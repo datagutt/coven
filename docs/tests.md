@@ -51,6 +51,20 @@ What it means for later steps:
 
 Not covered: the app through Caddy with a public certificate, x86-64, long runs, starting with a very large database, resizing and trackpad scrolling by hand, and a Mac going to sleep.
 
+## Step 2, tabs, splits, emotes and badges: passed on a Mac, not yet on Linux
+
+Run on 23 December 2026 against live Twitch chat, with the app driven by a script.
+
+- Emotes from 7TV, BetterTTV, FrankerFaceZ and Twitch, and badges, appeared in messages. The server fetched all 292 different pictures from two runs without a failure: 3 seconds the first time, 0.05 from its folder.
+- Emotes kept moving while no messages came in. That redraws the images without building the window's contents again.
+- Splits could be opened, resized, scrolled separately and closed. The other channels stayed as they were.
+- After the server was killed and started again, the app reconnected and found the pictures at their new address.
+- With two splits on screen the real app used 3.7% of a core and the server 1.1%.
+
+Found on the way: text measured a second time by the UI library can come out a hair wider than our layout made it, and then wraps. Give text boxes a fixed size and set `skip_text_measure`.
+
+Not covered: the Docker image, which now needs 12 threads and has not been built since; two real devices sharing tabs (only in the hub's and the model's tests); emotes that go on top of others in the real app (only in tests); more than 250 different pictures on one screen.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.

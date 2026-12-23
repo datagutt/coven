@@ -99,3 +99,32 @@ test "strangers get nothing, guesses are limited and a removed device is out at 
         }
     }
 }
+
+test "tabs reach the user's other devices, and new messages carry the channel's emotes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        joined(mut h, "zork", 1000)?
+        let (code, _) = make_device_code(1, 1000)?
+        let second = sit(mut h, 3)
+        h.ask(second, .Claim { version: protocol.VERSION, code, user: "", device: "phone" }, 1000)?
+        for at in 0..3u64 { let _ = heard(mut h, at) }
+        let tabs: Vec<protocol.Tab> = [protocol.Tab { id: 1, columns: [protocol.Column { splits: [protocol.Split { channel: 1 }] }] }]
+        h.ask(0, .Arrange { tabs: tabs.clone() }, 1000)?
+        assert heard(mut h, 0).is_empty() && heard(mut h, 1).is_empty() && heard(mut h, second)[0].starts_with("{\"Arranged\"")
+        assert tabs_of(1)? == tabs && tabs_of(2)?.is_empty()
+        h.ask(0, .Add { platform: "twitch", name: "forsen" }, 1000)?
+        h.hear(.In { name: "forsen", id: "22484632" }, 1000)?
+        assert h.relist && h.listed.len() == 1
+        let offer = Offer { channel: 1, source: .Bttv, known: [emote("Pog", "bttv/p", false)] }
+        h.offered(offer)?
+        // A list for a channel that has gone is dropped.
+        h.offered(Offer { channel: 9, source: .Bttv, known: [emote("Pog", "bttv/p", false)] })?
+        assert stored_offers()?.len() == 1
+        h.hear(lines(["@id=a;user-id=7;tmi-sent-ts=2000 :x!x@x PRIVMSG #forsen :so Pog"]), 2000)?
+        assert page(1, 99)?.0[0].emotes == [protocol.Emote { image: "bttv/p", w: 32, h: 32, len: 3, at: [3] }]
+        h.ask(0, .Remove { channel: 1 }, 3000)?
+        assert stored_offers()?.is_empty() && h.listed.is_empty()
+    }
+}
