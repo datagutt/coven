@@ -1,0 +1,79 @@
+namespace coven_server
+
+const DAY: i64 = 86400000
+
+fn said_by(user: str, id: str, text: str, at: i64) -> Happening {
+    .Said { platform_id: id.clone(), tags: "", message: protocol.Message { seq: 0, kind: .Chat, user_id: user.clone(), login: user.clone(), name: user.clone(), text: text.clone(), sent_ms: at } }
+}
+
+fn texts(e: protocol.Event) -> str {
+    match e {
+        .Messages { fresh, messages, .. } => {
+            let parts: Vec<str> = []
+            for m in messages { parts.push(if m.deleted { "(${m.text})" } else { m.text.clone() }) }
+            "${if fresh { "fresh " } else { "" }}${std.text.join(parts, " ")}"
+        }
+        .Cleared { user_id, .. } => "cleared $user_id"
+        _ => "?"
+    }
+}
+
+fn rev_of(e: protocol.Event) -> i64 { match e { .Messages { rev, .. } => rev, .Cleared { rev, .. } => rev, _ => 0 } }
+
+test "a reconnecting client gets what it missed, later deletions included" {
+    provide { std.sys.Clock.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let first = record([Incoming { channel: 1, what: said_by("a", "m1", "one", DAY) }, Incoming { channel: 2, what: said_by("a", "m1", "other", DAY) }, Incoming { channel: 1, what: said_by("b", "m2", "two", DAY) }], DAY)?
+        assert first.len() == 2 && texts(first[0]) == "one two" && texts(first[1]) == "other"
+        let seen = rev_of(catch_up(1, 0)?)
+        assert texts(catch_up(1, seen)?) == ""
+        // The platform repeats a message, deletes an old one and a new one arrives.
+        let _ = record([Incoming { channel: 1, what: said_by("b", "m2", "two", DAY) }, Incoming { channel: 1, what: said_by("b", "m3", "three", DAY) }, Incoming { channel: 1, what: .Deleted { platform_id: "m1" } }], DAY)?
+        assert texts(catch_up(1, seen)?) == "three (one)"
+        assert texts(catch_up(1, 0)?) == "fresh (one) two three"
+        // A rev from the future means the server's database was replaced.
+        assert texts(catch_up(1, 999)?) == "fresh (one) two three"
+        assert texts(catch_up(2, 0)?) == "fresh other"
+    }
+}
+
+test "a ban marks one user's recent messages and a clear marks everybody's" {
+    provide { std.sys.Clock.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let now = 10 * DAY
+        let _ = record([Incoming { channel: 1, what: said_by("a", "m1", "old", now - 2 * DAY) }, Incoming { channel: 1, what: said_by("a", "m2", "new", now) }, Incoming { channel: 1, what: said_by("b", "m3", "hi", now) }, Incoming { channel: 1, what: system_message("gap", now) }], now)?
+        let ban = record([Incoming { channel: 1, what: said_by("a", "m4", "again", now) }, Incoming { channel: 1, what: .Cleared { user_id: "a" } }], now)?
+        assert ban.len() == 2 && texts(ban[0]) == "again" && texts(ban[1]) == "cleared a"
+        assert rev_of(ban[1]) > rev_of(ban[0])
+        assert texts(catch_up(1, 0)?) == "fresh old (new) hi  (again)"
+        let _ = record([Incoming { channel: 1, what: .Cleared { user_id: "" } }], now)?
+        assert texts(catch_up(1, 0)?) == "fresh old (new) (hi)  (again)"
+        assert record([Incoming { channel: 1, what: .Cleared { user_id: "nobody" } }], now)?.len() == 0
+    }
+}
+
+test "history comes in pages and a client too far behind starts afresh" {
+    provide { std.sys.Clock.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let batch: Vec<Incoming> = []
+        for i in 1..1203u64 { batch.push(Incoming { channel: 1, what: said_by("a", "m$i", "$i", DAY) }) }
+        let _ = record(batch, DAY)?
+        let e = catch_up(1, 0)?
+        assert e is .Messages { messages, .. } && messages.len() == 200 && messages[0].text == "1003" && messages[199].text == "1202"
+        let (older, more) = page(1, 202)?
+        assert older.len() == 200 && more && older[0].text == "2" && older[199].text == "201"
+        let (last, no_more) = page(1, 2)?
+        assert last.len() == 1 && !no_more
+        assert catch_up(1, 100)? is .Messages { fresh, .. } && fresh
+        assert catch_up(1, 202)? is .Messages { fresh, messages, .. } && !fresh && messages.len() == 1000
+    }
+}
+
+test "old messages expire by channel and their numbers are not used again" {
+    provide { std.sys.Clock.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        add_channel(1, "twitch", "a")?
+        let now = 200 * DAY
+        let _ = record([Incoming { channel: 1, what: said_by("a", "m1", "old", now - 91 * DAY) }, Incoming { channel: 1, what: said_by("a", "m2", "kept", now - 89 * DAY) }, Incoming { channel: 1, what: said_by("a", "m3", "old too", now - 91 * DAY) }], now)?
+        assert expire(now)? == 2
+        assert texts(catch_up(1, 0)?) == "fresh kept"
+        let next = record([Incoming { channel: 1, what: said_by("a", "m4", "next", now) }], now)?
+        assert next[0] is .Messages { messages, .. } && messages[0].seq == 4
+    }
+}

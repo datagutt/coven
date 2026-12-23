@@ -1,0 +1,59 @@
+/// Client byte streams, plain or over the operating system's TLS (native/wire.h).
+namespace wire
+
+@derive(Copy, Eq, Show)
+pub enum Fault { Timeout, Closed, NoAddress, Untrusted, Failed }
+
+/// What went wrong, in words that follow "could not connect: ".
+pub fn Fault.words(f: Fault) -> str {
+    match f {
+        .Timeout => "it took too long to answer"
+        .Closed => "it closed the connection"
+        .NoAddress => "no address found for it"
+        .Untrusted => "its certificate is not trusted"
+        .Failed => "the connection failed"
+    }
+}
+
+/// Safe from any thread: a handle belongs to one `Wire`, and `Wire` is linear.
+pub shareable extern service NativeWire {
+    fn open(host: [u8], port: u64, tls: u32, timeout_ms: u64, mut status: u32) -> u64 = "coven_wire_open"
+    fn write(conn: u64, bytes: [u8], timeout_ms: u64) -> u32 = "coven_wire_write"
+    fn read(conn: u64, mut out: [u8], timeout_ms: u64, mut status: u32) -> u64 = "coven_wire_read"
+    fn close(conn: u64) = "coven_wire_close"
+}
+
+/// One open connection, used by one thread at a time; `close` must be called exactly once.
+pub linear struct Wire { priv conn: u64 }
+
+fn fault(status: u32) -> Fault {
+    match status { 1 => .Timeout, 2 => .Closed, 3 => .NoAddress, 4 => .Untrusted, _ => .Failed }
+}
+
+pub fn Wire.open(host: str, port: u64, tls: bool, timeout_ms: u64) -> Wire needs { NativeWire } fails { Fault } {
+    let status: u32 = 0
+    let name = std.bytes.of_str(host)
+    let conn = NativeWire.open(name, port, if tls { 1 } else { 0 }, timeout_ms, mut status)
+    if conn == 0 { fail fault(status) }
+    Wire { conn }
+}
+
+pub fn Wire.send(w: Wire, bytes: [u8]) needs { NativeWire } fails { Fault } {
+    let status = NativeWire.write(w.conn, bytes, 10000)
+    if status != 0 { fail fault(status) }
+}
+
+/// Appends what arrives within `timeout_ms` to `into`; nothing arriving is not a fault.
+pub fn Wire.read(w: Wire, mut into: std.bytes.Bytes, timeout_ms: u64) needs { NativeWire } fails { Fault } {
+    let chunk: [u8; 16384] = [0; 16384]
+    let status: u32 = 0
+    let n = NativeWire.read(w.conn, mut chunk, timeout_ms, mut status)
+    if status == 1 { return }
+    if status != 0 { fail fault(status) }
+    into.push_bytes(chunk[0..n])
+}
+
+pub fn Wire.close(move w: Wire) needs { NativeWire } {
+    let Wire { conn } = move w
+    NativeWire.close(conn)
+}

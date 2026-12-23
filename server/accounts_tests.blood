@@ -1,0 +1,70 @@
+namespace coven_server
+
+/// The token `code` gave, or "refused: ..." with why it didn't.
+fn try_claim(code: str, user: str, now: i64) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    match claim(code, user, "Mac", now)? { .Ok(token) => token, .Err(why) => "refused: $why" }
+}
+
+test "an invite makes one account and a device code adds a device to it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        assert is_new()?
+        let (invite, _) = make_invite(.None, true, 0)?
+        assert try_claim(invite, " ", 1)? == "refused: Refusal.NameNeeded"
+        let token = try_claim(invite, "Kaia", 1)?
+        assert try_claim(invite, "Zork", 1)? == "refused: Refusal.BadCode"
+        let s = sign_in(token, 2)? ?? fail std.NotFound {}
+        assert s.user == "Kaia" && s.host
+        assert sign_in("nonsense", 2)? is .None
+
+        let (code, _) = make_device_code(s.user_id, 0)?
+        assert code.len() == 9 && code.byte(4) == '-'
+        let other = sign_in(try_claim(code, "", 3)?, 3)? ?? fail std.NotFound {}
+        assert other.user_id == s.user_id && other.device_id != s.device_id
+        assert devices(s)?.len() == 2
+
+        assert !remove_device(s.user_id + 1, other.device_id)?
+        assert remove_device(s.user_id, other.device_id)?
+        assert devices(s)?.len() == 1
+    }
+}
+
+test "codes expire, may be typed in small letters, and names are unique whatever their case" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let (first, _) = make_invite(.None, true, 0)?
+        let s = sign_in(try_claim(first, "Kaia", 1)?, 1)? ?? fail std.NotFound {}
+        assert !valid_user_name("a\nb")
+        let (second, expires) = make_invite(.None, false, 0)?
+        assert try_claim(second, "kaia", 1)? == "refused: Refusal.NameTaken"
+        assert try_claim(second, "Zork", expires)? == "refused: Refusal.BadCode"
+        let (code, soon) = make_device_code(s.user_id, 0)?
+        let small = std.bytes.Bytes.new()
+        for i in 0..code.len() { let b = code.byte(i); small.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+        assert sign_in(try_claim(small.to_str()?, "", soon - 1)?, 1)? is .Some { .. }
+        // A host invite left over from an earlier start makes an ordinary account.
+        let (stale, _) = make_invite(.None, true, 0)?
+        assert sign_in(try_claim(stale, "Mallory", 1)?, 1)? is .Some(m) && !m.host
+        // A new link for somebody who lost every device.
+        let (again, _) = make_invite(user_named("KAIA")?, false, 0)?
+        assert sign_in(try_claim(again, "", 1)?, 1)? is .Some(back) && back.user_id == s.user_id && back.host
+    }
+}
+
+test "channels are shared, read positions only move forward" {
+    provide { std.sys.Clock.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        add_channel(1, "twitch", "kaia")?
+        add_channel(1, "twitch", "kaia")?
+        add_channel(2, "twitch", "kaia")?
+        add_channel(2, "twitch", "zork")?
+        assert wanted()?.len() == 2 && has_channel(1, 1)? && !has_channel(1, 2)?
+        assert mark_read(1, 1, 5)? && !mark_read(1, 1, 4)?
+        assert channels_of(1, Set.new())?[0].read == 5 && channels_of(2, Set.new())?[0].read == 0
+        remove_channel(2, 2)?
+        assert wanted()?.len() == 1
+    }
+}
+
+test "channel names are read from what people paste" {
+    assert twitch_name(" https://www.twitch.tv/Forsen?x=1 ") == .Some("forsen")
+    assert twitch_name("#kaia_") == .Some("kaia_")
+    for bad in ["", "a b", "naïve", "x\r\nPART", "https://twitch.tv/forsen/clip", "abcdefghijklmnopqrstuvwxyz"] { assert twitch_name(bad) is .None }
+}

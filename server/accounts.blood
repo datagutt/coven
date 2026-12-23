@@ -1,0 +1,101 @@
+/// Users, their devices and the one-time codes that let a device in. Tokens and codes are stored
+/// only as hashes, so a leaked database signs nobody in.
+namespace coven_server
+
+const INVITE_MS: i64 = 7 * 86400000
+const DEVICE_CODE_MS: i64 = 10 * 60000
+/// No 0, 1, I, L or O: these codes are read out and typed.
+const CODE_LETTERS: str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+@derive(sql.Row) pub struct Session { device_id: i64, user_id: i64, user: str, host: bool }
+@derive(sql.Row) struct CodeRow { user_id: Option<i64>, host: bool }
+@derive(sql.Row) struct DeviceRow { id: i64, name: str, seen_ms: i64 }
+
+fn hash(secret: str) -> str { std.enc.hex_32(std.crypto.sha256(secret)) }
+
+fn secret(bytes: u64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    std.enc.base64_str(std.sys.Random.bytes(bytes)?, .UrlNoPad)
+}
+
+fn store_code(code: str, user: Option<i64>, host: bool, expires_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO codes(hash, user_id, host, expires_ms) VALUES(${hash(code)}, $user, $host, $expires_ms)".exec()?
+}
+
+/// An invite for a new account, or a way back in for `user`.
+pub fn make_invite(user: Option<i64>, host: bool, now_ms: i64) -> (str, i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let code = secret(18)?
+    let expires = now_ms + INVITE_MS
+    store_code(code, user, host, expires)?
+    (move code, expires)
+}
+
+/// A short code, such as `ABCD-EFGH`, that signs in another device of `user`.
+pub fn make_device_code(user: i64, now_ms: i64) -> (str, i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let code = ""
+    for i in 0..8u64 {
+        if i == 4 { code.push("-") }
+        let at = std.rand.below(31)?
+        code.push(CODE_LETTERS[at..at + 1])
+    }
+    let expires = now_ms + DEVICE_CODE_MS
+    store_code(code, .Some(user), false, expires)?
+    (move code, expires)
+}
+
+pub fn valid_user_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 32 || name.trim() != name { return false }
+    for c in name.chars() { if c < 32 || c == 127 { return false } }
+    true
+}
+
+/// Uses up a code: makes the account if it is for a new one, then a device, and gives its token.
+pub fn claim(code: str, user: str, device: str, now_ms: i64) -> Result<str, protocol.Refusal> needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let token = secret(32)?
+    sql.tx_write() { mut tx: sql.Tx =>
+        let _ = tx.exec(sql"DELETE FROM codes WHERE expires_ms <= $now_ms")?
+        let row = tx.query_opt<CodeRow>(sql"SELECT user_id, host FROM codes WHERE hash IN (${hash(code)}, ${hash(upper(code))})")?
+        if row is .Some(c) {
+            let id = c.user_id ?? 0
+            if id == 0 {
+                if !valid_user_name(user) { return .Err(.NameNeeded) }
+                if tx.scalar<i64>(sql"SELECT count(*) FROM users WHERE name = $user")? > 0 { return .Err(.NameTaken) }
+                // Every start before the first account prints a host invite; only the first one used counts.
+                let host = c.host && tx.scalar<i64>(sql"SELECT count(*) FROM users")? == 0
+                id = tx.scalar<i64>(sql"INSERT INTO users(name, host, made_ms) VALUES($user, $host, $now_ms) RETURNING id")?
+            }
+            let _ = tx.exec(sql"DELETE FROM codes WHERE hash IN (${hash(code)}, ${hash(upper(code))})")?
+            let name = if valid_user_name(device) { device.clone() } else { "Unnamed device" }
+            let _ = tx.exec(sql"INSERT INTO devices(user_id, name, token_hash, seen_ms) VALUES($id, $name, ${hash(token)}, $now_ms)")?
+            .Ok(token.clone())
+        } else { .Err(.BadCode) }
+    }?
+}
+
+fn upper(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 'a' && b <= 'z' { b - 32 } else { b }) }
+    out.to_str() ?? ""
+}
+
+pub fn sign_in(token: str, now_ms: i64) -> Option<Session> needs { sql.Db } fails { sql.Error } {
+    let s = sql"SELECT d.id AS device_id, u.id AS user_id, u.name AS user, u.host AS host FROM devices d JOIN users u ON u.id = d.user_id WHERE d.token_hash = ${hash(token)}".query_opt<Session>()?
+    if s is .Some(on) { let _ = sql"UPDATE devices SET seen_ms = $now_ms WHERE id = ${on.device_id}".exec()? }
+    s
+}
+
+pub fn devices(s: Session) -> Vec<protocol.Device> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, name, seen_ms FROM devices WHERE user_id = ${s.user_id} ORDER BY id".query_as<DeviceRow>()?
+    [protocol.Device { id: r.id, name: r.name.clone(), seen_ms: r.seen_ms, this: r.id == s.device_id } for r in rows]
+}
+
+/// Signs a device out for good; only its own user can.
+pub fn remove_device(user: i64, device: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM devices WHERE id = $device AND user_id = $user".exec()? > 0
+}
+
+pub fn user_named(name: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id FROM users WHERE name = $name".scalar_opt<i64>()?
+}
+
+/// Whether anybody has an account yet.
+pub fn is_new() -> bool needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM users".scalar<i64>()? == 0 }

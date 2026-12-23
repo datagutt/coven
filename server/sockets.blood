@@ -1,0 +1,221 @@
+/// Runs the hub: one task that owns the database and every device's WebSocket, so nothing here
+/// needs a lock.
+namespace coven_server
+
+/// The biggest request a device may send.
+const MAX_REQUEST: u64 = 65536
+/// A device this far behind is hung up on; it catches up when it reconnects.
+const MAX_WAITING: u64 = 8388608
+/// How long a new connection may take to say who it is.
+const GREET_MS: i64 = 10000
+const PING_MS: i64 = 30000
+const SILENT_MS: i64 = 75000
+/// Connections that haven't said who they are.
+const MAX_STRANGERS: u64 = 64
+const ALIVE_MS: i64 = 5000
+const EXPIRE_MS: i64 = 3600000
+
+/// What the hub's task receives.
+pub linear enum ToHub {
+    Twitch(News)
+    /// A connection that finished its WebSocket handshake, and bytes that came with it.
+    Socket { fd: std.os.Fd, early: std.bytes.Bytes }
+    Stop
+}
+
+linear struct Link {
+    fd: std.os.Fd
+    id: u64
+    rx: std.bytes.Bytes
+    tx: std.bytes.Bytes
+    /// A request arriving in several frames.
+    part: std.bytes.Bytes
+    in_part: bool
+    since: i64
+    heard: i64
+    pinged: bool
+    /// Whether the poller also waits for room to write.
+    writing: bool
+    broken: bool
+}
+
+fn would_block(e: std.sys.IoError) -> bool { e.kind is .WouldBlock || e.kind.is_interrupted() }
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+fn flush(mut l: Link) needs { std.sys.Net } {
+    let at: u64 = 0
+    while at < l.tx.len() && !l.broken {
+        match (try std.sys.Net.send_from(l.fd, l.tx, at)) {
+            .Ok(n) => at += n
+            .Err(e) => { if !would_block(e) { l.broken = true }; break }
+        }
+    }
+    if at > 0 { l.tx.consume(at) }
+}
+
+/// Reads what has arrived and returns the complete requests.
+fn receive(mut l: Link, now: i64) -> Vec<str> needs { std.sys.Net } {
+    let out: Vec<str> = []
+    while l.rx.len() < 2 * MAX_REQUEST {
+        match (try std.sys.Net.recv_upto(l.fd, mut l.rx, 65536)) {
+            .Ok(0) => { l.broken = true; break }
+            .Ok(_) => { l.heard = now; l.pinged = false }
+            .Err(e) => { if !would_block(e) { l.broken = true }; break }
+        }
+    }
+    decode(mut l, mut out)
+    out
+}
+
+fn decode(mut l: Link, mut out: Vec<str>) {
+    loop {
+        match http.ws_decode_frame(l.rx, MAX_REQUEST) {
+            .Incomplete => return
+            .Frame { frame, consumed } => {
+                l.rx.consume(consumed)
+                // Browsers and apps must mask; a frame that isn't came from something else.
+                if !frame.masked { l.broken = true; return }
+                match frame.opcode {
+                    http.WS_OPCODE_TEXT | http.WS_OPCODE_CONTINUATION => {
+                        if l.in_part != (frame.opcode == http.WS_OPCODE_CONTINUATION) || l.part.len() + frame.payload.len() > MAX_REQUEST { l.broken = true; return }
+                        l.part.push_bytes(frame.payload)
+                        l.in_part = !frame.fin
+                        if frame.fin {
+                            match (try l.part.to_str()) { .Ok(text) => out.push(text), .Err(_) => { l.broken = true; return } }
+                            l.part.clear()
+                        }
+                    }
+                    http.WS_OPCODE_PING => http.ws_encode_frame_into(mut l.tx, true, http.WS_OPCODE_PONG, frame.payload, .None)
+                    http.WS_OPCODE_PONG => {}
+                    _ => { l.broken = true; return }
+                }
+            }
+            _ => { l.broken = true; return }
+        }
+    }
+}
+
+/// Moves what the hub wants to say to this device into its socket's buffer.
+fn deliver(mut h: Hub, mut l: Link) {
+    let at = h.seat(l.id) ?? return
+    for e in h.seats[at].out {
+        let text = std.json.encode(e)
+        http.ws_encode_frame_into(mut l.tx, true, http.WS_OPCODE_TEXT, text, .None)
+    }
+    h.seats[at].out = []
+    if h.seats[at].leave { http.ws_encode_frame_into(mut l.tx, true, http.WS_OPCODE_CLOSE, "", .None) }
+    if l.tx.len() > MAX_WAITING { l.broken = true }
+}
+
+fn handle(mut h: Hub, l: Link, requests: Vec<str>, now: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    for text in requests {
+        let at = h.seat(l.id) ?? return
+        if h.seats[at].leave { return }
+        match (try std.json.decode<protocol.Request>(text)) {
+            .Ok(r) => h.ask(at, move r, now)?
+            .Err(_) => h.seats[at].out.push(.Failed { what: "The server didn't understand that. One of the two may need an update." })
+        }
+    }
+}
+
+/// Sends what is waiting for one device and checks that it is still there; false means hang up.
+fn keep_up(mut h: Hub, mut l: Link, now: i64) -> bool needs { std.sys.Net } {
+    let at = h.seat(l.id) ?? return false
+    deliver(mut h, mut l)
+    if now - l.heard > SILENT_MS || (h.seats[at].session.is_none() && now - l.since > GREET_MS) { return false }
+    if now - l.heard > PING_MS && !l.pinged {
+        l.pinged = true
+        http.ws_encode_frame_into(mut l.tx, true, http.WS_OPCODE_PING, "", .None)
+    }
+    flush(mut l)
+    !l.broken && !(h.seats[at].leave && l.tx.len() == 0)
+}
+
+/// Runs until `Stop`. Hands out through `wakes` the way to wake it.
+pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>)
+    needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.os.Errno } {
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    match wakes.send(poller.waker(std.sys.Token { raw: 0 })?) {
+        .Ok(()) => {}
+        .Err(e) => {
+            let unsent = match move e { .Closed { item } => item, .Full { item } => item }
+            unsent.release()
+            return
+        }
+    }
+    let h = Hub.new()?
+    let links = Vec.new_linear<Link>()
+    defer { for l in move links { let Link { fd, .. } = move l; std.sys.Net.close_quiet(move fd) } }
+    let next_id: u64 = 1
+    let events: Vec<std.sys.PollEvent> = []
+    let alive = now_ms()
+    let expired: i64 = 0
+    let readable = std.sys.Interest.of(.Readable)
+    loop {
+        let now = now_ms()
+        loop {
+            match inbox.try_recv() {
+                .Ok(m) => match move m {
+                    .Twitch(n) => h.hear(move n, now)?
+                    .Socket { fd, early } => {
+                        let strangers: u64 = 0
+                        for s in h.seats { if s.session.is_none() { strangers += 1 } }
+                        let ok = strangers < MAX_STRANGERS && (try { std.sys.Net.set_nonblocking(fd, true)?; std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: next_id }, readable)? }).is_ok()
+                        if ok {
+                            let l = Link { fd, id: next_id, rx: move early, tx: std.bytes.Bytes.new(), part: std.bytes.Bytes.new(), in_part: false, since: now, heard: now, pinged: false, writing: false, broken: false }
+                            h.seats.push(Seat { id: next_id })
+                            let requests: Vec<str> = []
+                            decode(mut l, mut requests)
+                            links.push(move l)
+                            next_id += 1
+                            handle(mut h, links[links.len() - 1], requests, now)?
+                        } else { std.sys.Net.close_quiet(move fd) }
+                    }
+                    .Stop => { mark_alive(now)?; return }
+                }
+                .Err(.Closed) => return
+                .Err(_) => break
+            }
+        }
+        for e in events {
+            for i in 0..links.len() {
+                if links[i].id != e.token.raw || links[i].broken { continue }
+                if e.readable || e.hangup || e.error {
+                    let requests = receive(mut links[i], now)
+                    handle(mut h, links[i], requests, now)?
+                }
+            }
+        }
+        if h.rejoin {
+            h.rejoin = false
+            let _ = reader.send(Wanted { names: h.twitch.keys_view().to_vec() })
+        }
+        let i: u64 = 0
+        while i < links.len() {
+            if !keep_up(mut h, mut links[i], now) {
+                let .Ok(gone) = (try links.swap_remove(i)) else { break }
+                let Link { fd, id, .. } = move gone
+                let _ = try std.sys.Poll.deregister_fd(mut poller, fd.borrow())
+                std.sys.Net.close_quiet(move fd)
+                if h.seat(id) is .Some(at) { let _ = try h.seats.swap_remove(at) }
+                continue
+            }
+            if (links[i].tx.len() > 0) != links[i].writing {
+                let writing = !links[i].writing
+                links[i].writing = writing
+                std.sys.Poll.modify_fd(mut poller, links[i].fd.borrow(), std.sys.Token { raw: links[i].id }, if writing { readable.with(.Writable) } else { readable })?
+            }
+            i += 1
+        }
+        if now - alive >= ALIVE_MS { alive = now; mark_alive(now)? }
+        if now - expired >= EXPIRE_MS {
+            expired = now
+            let n = expire(now)?
+            if n > 0 { std.sys.Stdio.eprintln("$n old messages erased") }
+        }
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(1000000000))?
+    }
+}

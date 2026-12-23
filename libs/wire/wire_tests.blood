@@ -1,0 +1,52 @@
+namespace wire
+
+/// Echoes one connection's bytes until `total` have passed, then closes it.
+fn echo(listener: std.os.Fd, total: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let c = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move c)
+    let seen: u64 = 0
+    while seen < total {
+        let b = std.bytes.Bytes.new()
+        let n = std.sys.Net.recv_upto(c, mut b, 65536)?
+        if n == 0 { return }
+        std.sys.Net.send(c, b)?
+        seen += n
+    }
+}
+
+test "a plain connection carries more than its buffers hold and reports the end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, NativeWire } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?.to_u64()
+        let total: u64 = 3000000
+        scope {
+            let server = fork { echo(listener, total)? }
+            defer { assert server.join().is_ok() }
+            let w = Wire.open("127.0.0.1", port, false, 5000)?
+            defer Wire.close(move w)
+            let sent: Vec<u8> = [(i % 251).to_u8() for i in 0..100000u64]
+            let got = std.bytes.Bytes.new()
+            for _ in 0..30u64 {
+                w.send(sent)?
+                while got.len() < sent.len() { w.read(mut got, 5000)? }
+                assert got.view_of() == sent.view_of()
+                got.clear()
+            }
+            let ended: Option<Fault> = try { w.read(mut got, 5000)?; .None } catch { f => .Some(f) }
+            assert ended == .Some(.Closed) && got.len() == 0
+        }
+    }
+}
+
+test "a dead port and a silent server are faults, not hangs" {
+    provide { std.sys.Host, NativeWire } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        let port = (try std.sys.Net.local_port(listener)).ok() ?? 0
+        // Accepted by the system but never answered, so TLS never starts.
+        let silent = try Wire.open("127.0.0.1", port.to_u64(), true, 300)
+        match move silent { .Ok(w) => { Wire.close(move w); assert false }, .Err(f) => assert f == .Timeout }
+        std.sys.Net.close_quiet(move listener)
+        match (try Wire.open("127.0.0.1", port.to_u64(), false, 2000)) { .Ok(w) => { Wire.close(move w); assert false }, .Err(f) => assert f == .Closed }
+    }
+}

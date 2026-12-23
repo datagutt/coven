@@ -1,0 +1,22 @@
+namespace protocol
+
+test "messages survive the wire and tolerate fields from a newer version" {
+    let e = Event.Messages { channel: 2, rev: 9, fresh: true, messages: [Message { seq: 7, kind: .Action, name: "たぬき", text: "hé \"q\"\n", sent_ms: 5 }] }
+    assert std.json.decode<Event>(std.json.encode(e))? == e
+    assert std.json.decode<Request>(std.json.encode(Request.AddDevice))? == Request.AddDevice
+    let newer = "{\"Open\":{\"channel\":1,\"after\":2,\"later\":[{}]}}"
+    assert std.json.decode<Request>(newer)? == Request.Open { channel: 1, after: 2 }
+}
+
+test "links name a server and a code" {
+    assert parse_link(" https://chat.example.com/i/aB_-9 ") == .Some(Link { host: "chat.example.com", port: 443, tls: true, code: "aB_-9" })
+    assert parse_link("chat.example.com:8443/d/ABCD-EFGH") == .Some(Link { host: "chat.example.com", port: 8443, tls: true, code: "ABCD-EFGH" })
+    assert parse_link("http://localhost:8080/i/x") == .Some(Link { host: "localhost", port: 8080, tls: false, code: "x" })
+}
+
+test "links that are unsafe or broken are refused" {
+    for bad in ["", "hello", "https://chat.example.com/", "https://chat.example.com/x/abc", "http://chat.example.com/i/abc"
+        "https://user@chat.example.com/i/abc", "https:///i/abc", "https://a:0/i/abc", "https://a:99999/i/abc", "https://a/i/", "https://a/i/a\r\nX: y"] {
+        assert parse_link(bad) is .None
+    }
+}

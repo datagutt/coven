@@ -1,0 +1,141 @@
+/// What Coven's server and clients say to each other: one JSON value per WebSocket text message.
+///
+/// A client sends `Hello` or `Claim` first and nothing else until `Welcome` arrives.
+///
+/// Every stored message has a `seq`, its place in history, and the server numbers every change with
+/// a rising `rev`. A client remembers the highest `rev` it has seen in a channel and sends it in
+/// `Open` after a reconnect, so it gets what it missed, later deletions included.
+namespace protocol
+
+pub const VERSION: u64 = 1
+/// Where the server accepts WebSockets.
+pub const PATH: str = "/v1/socket"
+/// Messages the server sends for a channel opened fresh, and at most in one `Older`.
+pub const PAGE: u64 = 200
+/// A client further behind than this starts afresh instead of catching up.
+pub const CATCH_UP: u64 = 1000
+
+/// `Notice` is the platform speaking (a sub, a raid); `System` is Coven speaking.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Kind { Chat, Action, Notice, System }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Message {
+    seq: i64
+    kind: Kind
+    user_id: str = ""
+    login: str = ""
+    name: str = ""
+    /// `#rrggbb`, or "" when the user never chose one.
+    color: str = ""
+    text: str = ""
+    /// What a `Notice` says besides the user's own `text`.
+    notice: str = ""
+    sent_ms: i64
+    deleted: bool = false
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Channel {
+    id: i64
+    platform: str
+    name: str
+    /// Whether the server is receiving this channel's chat right now.
+    live: bool
+    /// The newest message this user has read, on any device.
+    read: i64
+    /// The channel's newest message.
+    newest: i64
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Device { id: i64, name: str, seen_ms: i64, this: bool }
+
+/// Client to server.
+@derive(std.Json, std.Eq, std.Show)
+pub enum Request {
+    Hello { version: u64, token: str }
+    /// Trades an invite or a device code for a token. `user` names a new account.
+    Claim { version: u64, code: str, user: str, device: str }
+    /// Follows a channel from `after`, a `rev`; 0 starts afresh.
+    Open { channel: i64, after: i64 }
+    Close { channel: i64 }
+    Older { channel: i64, before: i64 }
+    Add { platform: str, name: str }
+    Remove { channel: i64 }
+    Read { channel: i64, seq: i64 }
+    /// Asks for a code that signs in another of this user's devices.
+    AddDevice
+    /// Asks for an invite: to a new account, or for `user`, who lost every device. Host only.
+    Invite { user: str }
+    Devices
+    RemoveDevice { id: i64 }
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Refusal { BadToken, BadCode, NameNeeded, NameTaken, OldClient, OldServer, TooManyTries }
+
+/// Server to client.
+@derive(std.Json, std.Eq, std.Show)
+pub enum Event {
+    /// Answers `Claim`. Keep the token: it is shown once.
+    Claimed { token: str }
+    Welcome { user: str, host: bool, channels: Vec<Channel> }
+    /// The connection closes after this.
+    Refused { why: Refusal }
+    /// The user's channels changed, here or on another device.
+    Channels { channels: Vec<Channel> }
+    /// New and changed messages, oldest first; one with a known `seq` replaces it. `fresh` means
+    /// drop what you had.
+    Messages { channel: i64, rev: i64, fresh: bool, messages: Vec<Message> }
+    Older { channel: i64, messages: Vec<Message>, more: bool }
+    /// A moderator removed what `user_id` said from `since_ms` on; "" means everybody.
+    Cleared { channel: i64, rev: i64, user_id: str, since_ms: i64 }
+    Live { channel: i64, live: bool }
+    Read { channel: i64, seq: i64 }
+    /// A code for `AddDevice` (`invite` false) or `Invite`.
+    Code { code: str, invite: bool, expires_ms: i64 }
+    Devices { devices: Vec<Device> }
+    /// A request that could not be done, in words for the user.
+    Failed { what: str }
+}
+
+/// The part of an invite link or device code link a client needs to connect.
+@derive(std.Eq, std.Show)
+pub struct Link { host: str, port: u64, tls: bool, code: str }
+
+/// Reads `https://chat.example.com/i/CODE`, or the same without the scheme. Plain `http` is only
+/// for a server on this computer, because codes and chat would cross the network in the open.
+pub fn parse_link(text: str) -> Option<Link> {
+    let rest = text.trim().clone()
+    let tls = true
+    if rest.starts_with("https://") { rest = rest[8..rest.len()].clone() }
+    else if rest.starts_with("http://") { rest = rest[7..rest.len()].clone(); tls = false }
+    let slash = rest.find("/") ?? return .None
+    let host = rest[0..slash].clone()
+    let path = rest[slash..rest.len()].clone()
+    if path.len() < 4 || !(path.starts_with("/i/") || path.starts_with("/d/")) { return .None }
+    let code = path[3..path.len()].clone()
+    let port: u64 = if tls { 443 } else { 80 }
+    if (try host.find(":")) is .Ok(at) {
+        port = std.num.parse_u64(host[at + 1..host.len()]) ?? return .None
+        host = host[0..at].clone()
+    }
+    if port == 0 || port > 65535 || !valid_host(host) || !valid_code(code) { return .None }
+    if !tls && host != "localhost" && host != "127.0.0.1" { return .None }
+    .Some(Link { host: move host, port, tls, code: move code })
+}
+
+fn valid_host(s: str) -> bool {
+    if s.is_empty() || s.len() > 253 { return false }
+    for i in 0..s.len() { if !(alnum(s.byte(i)) || s.byte(i) == '.' || s.byte(i) == '-') { return false } }
+    true
+}
+
+fn valid_code(s: str) -> bool {
+    if s.len() > 64 { return false }
+    for i in 0..s.len() { if !(alnum(s.byte(i)) || s.byte(i) == '_' || s.byte(i) == '-') { return false } }
+    true
+}
+
+fn alnum(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }

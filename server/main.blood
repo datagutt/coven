@@ -1,0 +1,89 @@
+/// The Coven server. `coven-server` runs it; `coven-server invite [NAME]` prints a new invite, or a
+/// way back in for NAME, for a host who has no signed-in device.
+///
+/// Settings come from the environment: `COVEN_DB` (default `coven.db`), `COVEN_PORT` (8080),
+/// `COVEN_BIND` (`127.0.0.1`, or `any` for every address) and `COVEN_URL`, the address people use.
+namespace coven_server
+
+fn log(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+fn env(name: str, fallback: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? fallback.clone() }
+
+fn print_invite(name: str, url: str) needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.os.Errno } {
+    let whom = if name.is_empty() { Option<i64>.None } else { user_named(name)? }
+    if whom.is_none() && !name.is_empty() { log("Nobody here is called \"$name\"."); return }
+    let (code, _) = make_invite(whom, is_new()?, now_ms())?
+    log("Paste this link into the Coven app. It works once, for 7 days:\n\n  $url/i/$code\n")
+}
+
+/// Runs the hub and says why it ended, or "" when it was told to stop.
+fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>) -> str
+    needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    try { run_hub(inbox, wakes, reader)?; "" } catch {
+        std.sys.IoError { kind, .. } => "network: ${kind.message()}"
+        std.os.Errno { .. } => "no random numbers from the system"
+        sql.Error.Busy => "another program is using the database"
+        sql.Error.Constraint | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation => "the database refused a change"
+        _ => "the database failed"
+    }
+}
+
+fn serve(port: u16, everywhere: bool, url: str) -> u8
+    needs { sql.Db, wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals }
+    fails { sql.Error, std.sys.IoError, std.os.Errno, http.RouteConflict } {
+    if is_new()? { print_invite("", url)? }
+    let signals = std.sys.Signals.open([.Term, .Int])?
+    defer std.sys.Signals.close(move signals)?
+    let config = http.ServerConfig { port, addr: if everywhere { http.ANY_ADDR } else { http.LOOPBACK } }
+    let .Ok((server, handle)) = (try http.BoundServer.bind(move config)) else { log("port $port is taken or not allowed"); return 1 }
+    defer handle.release()
+    let to_hub = std.sync.Channel.unbounded<ToHub>()
+    let to_reader = std.sync.Channel.unbounded<Wanted>()
+    let wakes = std.sync.Channel.new<std.sys.Waker>(1)
+    log("listening on port $port")
+    let failed: str = scope {
+        // Without its hub the server is no use, so it stops and Docker starts it again.
+        let hub = fork { let why = hub_task(to_hub, wakes, to_reader); wakes.close(); handle.shutdown(); why }
+        match (try wakes.recv()) {
+            .Err(_) => { server.close(); hub.join_ok() }
+            .Ok(wake) => {
+                let reader = fork { read_twitch(to_reader, to_hub, wake) }
+                let web = try {
+                    provide { Web(to_hub, wake), http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } { server.run_on_signals(signals)?; "" }
+                } catch {
+                    std.sys.IoError { kind, path } => "web server: ${kind.message()} $path"
+                    _ => "two web routes collide"
+                }
+                to_reader.close()
+                if to_hub.send(.Stop) is .Err(e) { discard(move e) }
+                wake.wake()
+                reader.join_ok()
+                wake.release()
+                let why = hub.join_ok()
+                if why.is_empty() { web } else { why }
+            }
+        }
+    }
+    to_reader.release()
+    wakes.close_drain() { move w => w.release() }
+    empty(move to_hub)
+    if !failed.is_empty() { log("stopped: $failed"); return 1 }
+    log("stopped")
+    0
+}
+
+pub fn main() -> u8 fails { sql.Error, std.sys.IoError, std.os.Errno, http.RouteConflict } {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let args = std.os.args()
+        let url = env("COVEN_URL", "http://localhost:${env("COVEN_PORT", "8080")}")
+        let port = std.num.parse_u64(env("COVEN_PORT", "8080")) ?? 0
+        if port == 0 || port > 65535 { log("COVEN_PORT must be 1 to 65535"); return 2 }
+        provide { sql.sqlite.Open(env("COVEN_DB", "coven.db"), .{}) } {
+            let _ = sql.migrate(migrations())?
+            if args.len() == 0 { return serve(port.to_u16(), env("COVEN_BIND", "127.0.0.1") == "any", url)? }
+            if args[0] != "invite" || args.len() > 2 { log("usage: coven-server [invite [NAME]]"); return 2 }
+            print_invite(if args.len() > 1 { args[1] } else { "" }, url)?
+            0
+        }
+    }
+}

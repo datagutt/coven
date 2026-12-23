@@ -1,0 +1,207 @@
+/// The server's rules: who may ask for what, and who hears about it. It knows nothing of sockets;
+/// each connected device is a `Seat` whose `out` the caller delivers.
+namespace coven_server
+
+/// Wrong codes allowed a minute, across everybody, so a device code can't be guessed.
+const TRIES: u64 = 10
+
+pub struct Seat {
+    id: u64
+    session: Option<Session> = .None
+    opened: Set<i64> = Set.new()
+    out: Vec<protocol.Event> = []
+    /// Deliver `out`, then hang up.
+    leave: bool = false
+}
+
+pub struct Hub {
+    seats: Vec<Seat> = []
+    /// Wanted Twitch channels by name.
+    twitch: Map<str, i64> = Map.new()
+    /// Channels we receive now.
+    live: Set<i64> = Set.new()
+    /// When a channel stopped being received, so its history can say so.
+    lost: Map<i64, i64> = Map.new()
+    /// The reader must be told about `twitch`.
+    rejoin: bool = false
+    misses: u64 = 0
+    misses_since: i64 = 0
+}
+
+/// Starts from the stored channels. Anything sent since the last `mark_alive` was missed.
+pub fn Hub.new() -> Hub needs { sql.Db } fails { sql.Error } {
+    let h = Hub {}
+    let alive = sql"SELECT alive_ms FROM counter".scalar<i64>()?
+    h.refresh_channels(alive)?
+    if alive > 0 { for c in wanted()? { h.lost.insert(c.id, alive) } }
+    h
+}
+
+/// Notes that the server was running at `now_ms`.
+pub fn mark_alive(now_ms: i64) needs { sql.Db } fails { sql.Error } { let _ = sql"UPDATE counter SET alive_ms = $now_ms".exec()? }
+
+/// Follows a change in who has which channels; one nobody has any more stops being received.
+fn Hub.refresh_channels(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    h.twitch = Map.new()
+    for c in wanted()? { if c.platform == "twitch" { h.twitch.insert(c.name.clone(), c.id) } }
+    let kept: Set<i64> = Set.new()
+    for id in h.live.items_view() {
+        if (sql"SELECT count(*) FROM user_channels WHERE channel_id = $id".scalar<i64>()?) > 0 { let _ = kept.insert(id) } else { h.lost.insert(id, now_ms) }
+    }
+    h.live = move kept
+    h.rejoin = true
+}
+
+pub fn Hub.seat(h: Hub, id: u64) -> Option<u64> {
+    for i in 0..h.seats.len() { if h.seats[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Hub.tell_user(mut h: Hub, user: i64, e: protocol.Event) {
+    for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user { h.seats[i].out.push(e.clone()) } }
+}
+
+fn Hub.tell_channel(mut h: Hub, channel: i64, e: protocol.Event) {
+    for i in 0..h.seats.len() { if h.seats[i].opened.contains(channel) { h.seats[i].out.push(e.clone()) } }
+}
+
+fn Hub.refuse(mut h: Hub, at: u64, why: protocol.Refusal) {
+    h.seats[at].out.push(.Refused { why })
+    h.seats[at].leave = true
+}
+
+fn Hub.welcome(mut h: Hub, at: u64, token: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    match sign_in(token, now_ms)? {
+        .Some(s) => {
+            h.seats[at].out.push(.Welcome { user: s.user.clone(), host: s.host, channels: channels_of(s.user_id, h.live)? })
+            h.seats[at].session = .Some(move s)
+        }
+        .None => h.refuse(at, .BadToken)
+    }
+}
+
+fn wrong_version(theirs: u64) -> Option<protocol.Refusal> {
+    if theirs < protocol.VERSION { .Some(.OldClient) } else if theirs > protocol.VERSION { .Some(.OldServer) } else { .None }
+}
+
+/// Answers one request from the device in seat `at`.
+pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let me = match h.seats[at].session {
+        .Some(s) => s.clone()
+        .None => { h.greet(at, move r, now_ms)?; return }
+    }
+    let user = me.user_id
+    match move r {
+        .Hello { .. } | .Claim { .. } => h.refuse(at, .BadToken)
+        .Open { channel, after } => if has_channel(user, channel)? {
+            let _ = h.seats[at].opened.insert(channel)
+            h.seats[at].out.push(catch_up(channel, after)?)
+        }
+        .Close { channel } => { let _ = h.seats[at].opened.remove(channel) }
+        .Older { channel, before } => if has_channel(user, channel)? {
+            let (messages, more) = page(channel, before)?
+            h.seats[at].out.push(.Older { channel, messages, more })
+        }
+        .Add { platform, name } => {
+            if platform != "twitch" { h.seats[at].out.push(.Failed { what: "Coven can only read Twitch for now." }); return }
+            match twitch_name(name) {
+                .Some(login) => {
+                    add_channel(user, platform, login)?
+                    h.refresh_channels(now_ms)?
+                    h.tell_user(user, .Channels { channels: channels_of(user, h.live)? })
+                }
+                .None => h.seats[at].out.push(.Failed { what: "\"$name\" isn't a Twitch channel name." })
+            }
+        }
+        .Remove { channel } => {
+            remove_channel(user, channel)?
+            for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user { let _ = h.seats[i].opened.remove(channel) } }
+            h.refresh_channels(now_ms)?
+            h.tell_user(user, .Channels { channels: channels_of(user, h.live)? })
+        }
+        .Read { channel, seq } => if mark_read(user, channel, seq)? { h.tell_user(user, .Read { channel, seq }) }
+        .AddDevice => {
+            let (code, expires_ms) = make_device_code(user, now_ms)?
+            h.seats[at].out.push(.Code { code, invite: false, expires_ms })
+        }
+        .Invite { user: name } => {
+            if !me.host { h.seats[at].out.push(.Failed { what: "Only the host can invite people." }); return }
+            let whom = if name.is_empty() { Option<i64>.None } else { user_named(name)? }
+            if whom.is_none() && !name.is_empty() { h.seats[at].out.push(.Failed { what: "Nobody here is called \"$name\"." }); return }
+            let (code, expires_ms) = make_invite(whom, false, now_ms)?
+            h.seats[at].out.push(.Code { code, invite: true, expires_ms })
+        }
+        .Devices => h.seats[at].out.push(.Devices { devices: devices(me)? })
+        .RemoveDevice { id } => {
+            if remove_device(user, id)? {
+                for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.device_id == id { h.refuse(i, .BadToken) } }
+            }
+            if id != me.device_id { h.seats[at].out.push(.Devices { devices: devices(me)? }) }
+        }
+    }
+}
+
+/// A connection's first request, before we know who it is.
+fn Hub.greet(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    match move r {
+        .Hello { version, token } => {
+            if wrong_version(version) is .Some(why) { h.refuse(at, why); return }
+            h.welcome(at, token, now_ms)?
+        }
+        .Claim { version, code, user, device } => {
+            if wrong_version(version) is .Some(why) { h.refuse(at, why); return }
+            if now_ms - h.misses_since > 60000 { h.misses = 0; h.misses_since = now_ms }
+            if h.misses >= TRIES { h.refuse(at, .TooManyTries); return }
+            match claim(code, user, device, now_ms)? {
+                .Ok(token) => {
+                    h.seats[at].out.push(.Claimed { token: token.clone() })
+                    h.welcome(at, token, now_ms)?
+                }
+                .Err(why) => {
+                    if why is .BadCode { h.misses += 1 }
+                    h.refuse(at, why)
+                }
+            }
+        }
+        _ => h.refuse(at, .BadToken)
+    }
+}
+
+fn duration(ms: i64) -> str {
+    let s = (ms + 500) / 1000
+    if s < 60 { return "$s s" }
+    if s < 3600 { return "${s / 60} min" }
+    if s < 172800 { return "${s / 3600} h" }
+    "${s / 86400} days"
+}
+
+/// Stores what the reader heard and passes it on.
+pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let batch: Vec<Incoming> = []
+    match move n {
+        .Lines { lines } => for l in lines {
+            if h.twitch.lookup(l.channel()) is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what }) }
+        }
+        .In { name } => if h.twitch.lookup(name) is .Some(id) {
+            if h.live.insert(id) {
+                h.tell_channel(id, .Live { channel: id, live: true })
+                // Someone may have brought back a channel nobody was reading.
+                let since = h.lost.remove(id) ?? sql"SELECT sent_ms FROM messages WHERE channel_id = $id ORDER BY seq DESC LIMIT 1".scalar_opt<i64>()? ?? 0
+                if since > 0 { batch.push(Incoming { channel: id, what: system_message("Coven wasn't receiving this chat for ${duration(now_ms - since)}. Messages sent then are missing.", now_ms) }) }
+            }
+        }
+        .Lost { why: _ } => {
+            for id in h.live.items_view() { h.lost.insert(id, now_ms) }
+            let gone = h.live.items_view().to_vec()
+            h.live = Set.new()
+            for id in gone { h.tell_channel(id, .Live { channel: id, live: false }) }
+        }
+    }
+    if batch.is_empty() { return }
+    for e in record(batch, now_ms)? {
+        match e {
+            .Messages { channel, .. } | .Cleared { channel, .. } => h.tell_channel(channel, e)
+            _ => {}
+        }
+    }
+}

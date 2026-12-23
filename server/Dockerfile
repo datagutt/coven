@@ -1,4 +1,4 @@
-# Build from the repository root: docker build -f spikes/bouncer/Dockerfile -t coven-bouncer .
+# Build from the repository root: docker build -f server/Dockerfile -t coven-server .
 FROM debian:trixie-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git libssl-dev lld
 ARG BLOOD=0.0.20
@@ -10,12 +10,15 @@ ENV PATH=/opt/blood:$PATH
 WORKDIR /src
 # package.lock covers the whole workspace, so the build needs every package's manifest.
 COPY . .
-RUN blood pkg fetch && blood test spikes/bouncer && blood build bouncer.main -o /bouncer
+RUN blood pkg fetch && blood test server libs && blood build coven_server.main --release -o /coven-server
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3t64 && rm -rf /var/lib/apt/lists/* \
     && useradd --system coven && install -d -o coven /data
-COPY --from=build /bouncer /usr/local/bin/bouncer
+COPY --from=build /coven-server /usr/local/bin/coven-server
 USER coven
 VOLUME /data
-ENTRYPOINT ["bouncer", "/data/chat.db"]
+# Blood sizes its thread pool by CPU count, and a one-core server still runs three tasks at once.
+ENV COVEN_DB=/data/coven.db COVEN_BIND=any BLOOD_THREADS=4
+EXPOSE 8080
+CMD ["coven-server"]

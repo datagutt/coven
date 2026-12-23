@@ -1,7 +1,8 @@
+// Streams over plain sockets and the system's OpenSSL.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "tls_wire.h"
+#include "wire.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -20,6 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
+// `ssl` is NULL on a plain connection.
 typedef struct { int fd; SSL *ssl; } Conn;
 
 static pthread_once_t ctx_once = PTHREAD_ONCE_INIT;
@@ -59,15 +61,23 @@ static int wait_fd(int fd, short events, int64_t deadline) {
     }
 }
 
-// Turns a failed SSL call into a status, or COVEN_TLS_OK when it should be tried again.
+// Turns a failed SSL call into a status, or WIRE_OK when it should be tried again.
 static uint32_t settle(Conn *c, int rc, int64_t deadline) {
     int e = SSL_get_error(c->ssl, rc);
     if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) {
         int r = wait_fd(c->fd, e == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, deadline);
-        return r > 0 ? COVEN_TLS_OK : r == 0 ? COVEN_TLS_TIMEOUT : COVEN_TLS_FAILED;
+        return r > 0 ? WIRE_OK : r == 0 ? WIRE_TIMEOUT : WIRE_FAILED;
     }
-    if (e == SSL_ERROR_ZERO_RETURN || e == SSL_ERROR_SYSCALL) return COVEN_TLS_CLOSED;
-    return COVEN_TLS_FAILED;
+    if (e == SSL_ERROR_ZERO_RETURN || e == SSL_ERROR_SYSCALL) return WIRE_CLOSED;
+    return WIRE_FAILED;
+}
+
+// The same for a plain socket call that set errno, waiting for `events`.
+static uint32_t settle_plain(Conn *c, short events, int64_t deadline) {
+    if (errno == EINTR) return WIRE_OK;
+    if (errno != EAGAIN && errno != EWOULDBLOCK) return WIRE_CLOSED;
+    int r = wait_fd(c->fd, events, deadline);
+    return r > 0 ? WIRE_OK : r == 0 ? WIRE_TIMEOUT : WIRE_FAILED;
 }
 
 static int dial(const struct addrinfo *a, int64_t deadline) {
@@ -87,11 +97,11 @@ static int dial(const struct addrinfo *a, int64_t deadline) {
     return fd;
 }
 
-uint64_t coven_tls_open(const uint8_t *host, uint64_t host_len, uint64_t port, uint64_t timeout_ms, uint32_t *status) {
+uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, uint32_t tls, uint64_t timeout_ms, uint32_t *status) {
     char name[256], service[8];
-    *status = COVEN_TLS_FAILED;
+    *status = WIRE_FAILED;
     pthread_once(&ctx_once, make_ctx);
-    if (!ctx || host_len == 0 || host_len >= sizeof name || port == 0 || port > 65535) return 0;
+    if ((tls && !ctx) || host_len == 0 || host_len >= sizeof name || port == 0 || port > 65535) return 0;
     memcpy(name, host, host_len);
     name[host_len] = 0;
     if (strlen(name) != host_len) return 0;
@@ -100,7 +110,7 @@ uint64_t coven_tls_open(const uint8_t *host, uint64_t host_len, uint64_t port, u
 
     struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM}, *list = NULL;
     if (getaddrinfo(name, service, &hints, &list) != 0) {
-        *status = COVEN_TLS_NO_ADDRESS;
+        *status = WIRE_NO_ADDRESS;
         return 0;
     }
     int fd = -1;
@@ -111,10 +121,15 @@ uint64_t coven_tls_open(const uint8_t *host, uint64_t host_len, uint64_t port, u
     }
     freeaddrinfo(list);
     if (fd < 0) {
-        *status = now_ms() >= deadline ? COVEN_TLS_TIMEOUT : COVEN_TLS_CLOSED;
+        *status = now_ms() >= deadline ? WIRE_TIMEOUT : WIRE_CLOSED;
         return 0;
     }
     Conn *c = calloc(1, sizeof *c);
+    if (c && !tls) {
+        c->fd = fd;
+        *status = WIRE_OK;
+        return (uint64_t)(uintptr_t)c;
+    }
     SSL *ssl = c ? SSL_new(ctx) : NULL;
     if (!ssl || SSL_set_tlsext_host_name(ssl, name) != 1 || SSL_set1_host(ssl, name) != 1 || SSL_set_fd(ssl, fd) != 1) {
         SSL_free(ssl);
@@ -129,52 +144,66 @@ uint64_t coven_tls_open(const uint8_t *host, uint64_t host_len, uint64_t port, u
         int rc = SSL_connect(ssl);
         if (rc == 1) break;
         uint32_t s = settle(c, rc, deadline);
-        if (s != COVEN_TLS_OK) {
-            *status = s == COVEN_TLS_FAILED ? COVEN_TLS_UNTRUSTED : s;
+        if (s != WIRE_OK) {
+            *status = s == WIRE_FAILED ? WIRE_UNTRUSTED : s;
             SSL_free(ssl);
             close(fd);
             free(c);
             return 0;
         }
     }
-    *status = COVEN_TLS_OK;
+    *status = WIRE_OK;
     return (uint64_t)(uintptr_t)c;
 }
 
-uint32_t coven_tls_write(uint64_t conn, const uint8_t *bytes, uint64_t len, uint64_t timeout_ms) {
+uint32_t coven_wire_write(uint64_t conn, const uint8_t *bytes, uint64_t len, uint64_t timeout_ms) {
     Conn *c = (Conn *)(uintptr_t)conn;
-    if (!c) return COVEN_TLS_FAILED;
+    if (!c) return WIRE_FAILED;
     int64_t deadline = now_ms() + (int64_t)timeout_ms;
     for (uint64_t at = 0; at < len;) {
+        if (!c->ssl) {
+            ssize_t sent = send(c->fd, bytes + at, len - at, MSG_NOSIGNAL);
+            if (sent > 0) { at += (uint64_t)sent; continue; }
+            uint32_t s = settle_plain(c, POLLOUT, deadline);
+            if (s != WIRE_OK) return s;
+            continue;
+        }
         size_t n = 0;
         ERR_clear_error();
         int rc = SSL_write_ex(c->ssl, bytes + at, len - at, &n);
         if (rc == 1) { at += n; continue; }
         uint32_t s = settle(c, rc, deadline);
-        if (s != COVEN_TLS_OK) return s;
+        if (s != WIRE_OK) return s;
     }
-    return COVEN_TLS_OK;
+    return WIRE_OK;
 }
 
-uint64_t coven_tls_read(uint64_t conn, uint8_t *out, uint64_t cap, uint64_t timeout_ms, uint32_t *status) {
+uint64_t coven_wire_read(uint64_t conn, uint8_t *out, uint64_t cap, uint64_t timeout_ms, uint32_t *status) {
     Conn *c = (Conn *)(uintptr_t)conn;
-    *status = COVEN_TLS_FAILED;
+    *status = WIRE_FAILED;
     if (!c || cap == 0) return 0;
     int64_t deadline = now_ms() + (int64_t)timeout_ms;
     for (;;) {
+        if (!c->ssl) {
+            ssize_t got = recv(c->fd, out, cap, 0);
+            if (got > 0) { *status = WIRE_OK; return (uint64_t)got; }
+            uint32_t s = got == 0 ? WIRE_CLOSED : settle_plain(c, POLLIN, deadline);
+            if (s != WIRE_OK) { *status = s; return 0; }
+            continue;
+        }
         size_t n = 0;
         ERR_clear_error();
         int rc = SSL_read_ex(c->ssl, out, cap, &n);
-        if (rc == 1) { *status = COVEN_TLS_OK; return n; }
+        if (rc == 1) { *status = WIRE_OK; return n; }
         uint32_t s = settle(c, rc, deadline);
-        if (s != COVEN_TLS_OK) { *status = s; return 0; }
+        if (s != WIRE_OK) { *status = s; return 0; }
     }
 }
 
-void coven_tls_close(uint64_t conn) {
+void coven_wire_close(uint64_t conn) {
     Conn *c = (Conn *)(uintptr_t)conn;
     if (!c) return;
-    SSL_shutdown(c->ssl);
+    if (c->ssl) SSL_shutdown(c->ssl);
     SSL_free(c->ssl);
     close(c->fd);
     free(c);

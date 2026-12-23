@@ -1,0 +1,37 @@
+/// Turns a line of Twitch IRC into what happened. Pure, so it is tested on recorded chat.
+namespace coven_server
+
+const ACTION: str = "\x01ACTION "
+
+pub fn twitch_happening(l: Line, now_ms: i64) -> Option<Happening> {
+    match l.command {
+        "PRIVMSG" => {
+            let text = l.text()
+            let kind: protocol.Kind = .Chat
+            if text.starts_with(ACTION) {
+                kind = .Action
+                let end = if text.ends_with("\x01") { text.len() - 1 } else { text.len() }
+                text = text[ACTION.len()..end].clone()
+            }
+            .Some(.Said { platform_id: l.tag("id"), tags: l.raw_tags.clone(), message: said(l, kind, move text, "", now_ms) })
+        }
+        "USERNOTICE" => .Some(.Said { platform_id: l.tag("id"), tags: l.raw_tags.clone(), message: said(l, .Notice, l.text(), l.tag("system-msg"), now_ms) })
+        "CLEARMSG" => .Some(.Deleted { platform_id: l.tag("target-msg-id") })
+        "CLEARCHAT" => .Some(.Cleared { user_id: l.tag("target-user-id") })
+        _ => .None
+    }
+}
+
+fn said(l: Line, kind: protocol.Kind, move text: str, move notice: str, now_ms: i64) -> protocol.Message {
+    let login = if l.command == "USERNOTICE" { l.tag("login") } else { l.nick.clone() }
+    let shown = l.tag("display-name")
+    protocol.Message {
+        seq: 0, kind, user_id: l.tag("user-id"), name: if shown.is_empty() { login.clone() } else { move shown }, login: move login
+        color: l.tag("color"), text, notice, sent_ms: std.num.parse_i64(l.tag("tmi-sent-ts")) ?? now_ms
+    }
+}
+
+/// A line from Coven itself, such as a gap in the history.
+pub fn system_message(text: str, now_ms: i64) -> Happening {
+    .Said { platform_id: "", tags: "", message: protocol.Message { seq: 0, kind: .System, notice: text.clone(), sent_ms: now_ms } }
+}

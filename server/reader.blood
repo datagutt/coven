@@ -1,0 +1,128 @@
+/// Keeps one anonymous connection to Twitch chat and joins whatever channels the hub asks for.
+namespace coven_server
+
+const TWITCH_HOST: str = "irc.chat.twitch.tv"
+const TWITCH_PORT: u64 = 6697
+/// Twitch allows 20 joins every 10 seconds.
+const JOINS: u64 = 18
+const JOIN_WINDOW_NS: u64 = 10500000000
+/// Twitch pings about every 5 minutes; after this much silence we ask whether it is still there.
+const QUIET_NS: u64 = 60000000000
+const DEAD_NS: u64 = 75000000000
+const BATCH_NS: u64 = 100000000
+
+/// Hub to reader: the complete list of channels to be in.
+pub struct Wanted { names: Vec<str> }
+
+/// Reader to hub.
+pub enum News {
+    Lines { lines: Vec<Line> }
+    /// Twitch let us into a channel.
+    In { name: str }
+    /// The connection is gone, and every channel with it.
+    Lost { why: str }
+}
+
+/// Takes the complete lines out of `rx` and leaves the unfinished one.
+pub fn take_lines(mut rx: std.bytes.Bytes) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let from: u64 = 0
+    for i in 0..rx.len() {
+        if rx.view_of()[i] == '\n' {
+            let end = if i > from && rx.view_of()[i - 1] == '\r' { i - 1 } else { i }
+            let text = std.text.from_utf8_slice(rx.view_of()[from..end]) ?? ""
+            if parse_line(text) is .Some(l) { out.push(move l) }
+            from = i + 1
+        }
+    }
+    if from > 0 { rx.consume(from) }
+    out
+}
+
+struct Joins { inside: Set<str> = Set.new(), window: u64 = 0, used: u64 = 0 }
+
+/// The commands that bring us closer to `wanted` without passing Twitch's join limit.
+fn next_commands(mut j: Joins, wanted: Vec<str>, now: u64) -> str {
+    let out = ""
+    let gone: Vec<str> = []
+    for name in j.inside.items_view() { if !wanted.contains(name) { gone.push(name.clone()) } }
+    for name in gone { let _ = j.inside.remove(name); out.push("PART #$name\r\n") }
+    if j.window == 0 || now - j.window > JOIN_WINDOW_NS { j.window = now; j.used = 0 }
+    for name in wanted {
+        if j.used >= JOINS { break }
+        if j.inside.insert(name.clone()) { j.used += 1; out.push("JOIN #$name\r\n") }
+    }
+    out
+}
+
+fn tell(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, move n: News) needs { std.sys.Net } {
+    if hub.send(.Twitch(move n)) is .Err(e) { discard(move e) }
+    wake.wake()
+}
+
+/// One connection, from dialling until it breaks or `asked` closes.
+fn stay_connected(asked: std.sync.Channel<Wanted>, mut wanted: Vec<str>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, mut worked: bool)
+    needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random } fails { wire.Fault, std.os.Errno } {
+    let w = wire.Wire.open(TWITCH_HOST, TWITCH_PORT, true, 10000)?
+    defer wire.Wire.close(move w)
+    w.send("CAP REQ :twitch.tv/tags twitch.tv/commands\r\nNICK justinfan${10000 + std.rand.below(80000)?}\r\n")?
+    let rx = std.bytes.Bytes.new()
+    let joins = Joins {}
+    let batch: Vec<Line> = []
+    let heard = std.sys.Clock.now()
+    let flushed = heard
+    let asked_ping = false
+    loop {
+        while true { match asked.try_recv() { .Ok(next) => wanted = next.names.clone(), .Err(.Closed) => return, .Err(_) => break } }
+        let now = std.sys.Clock.now()
+        if worked {
+            let commands = next_commands(mut joins, wanted, now)
+            if !commands.is_empty() { w.send(commands)? }
+        }
+        if batch.len() > 0 && now - flushed > BATCH_NS {
+            tell(hub, wake, .Lines { lines: move batch })
+            batch = []
+            flushed = now
+        }
+        let before = rx.len()
+        w.read(mut rx, 50)?
+        if rx.len() > before { heard = std.sys.Clock.now(); asked_ping = false }
+        else if now > heard + DEAD_NS { fail .Timeout }
+        else if now > heard + QUIET_NS && !asked_ping { asked_ping = true; w.send("PING :coven\r\n")? }
+        if rx.len() > 1048576 { fail .Failed }
+        for l in move take_lines(mut rx) {
+            match l.command {
+                "001" => worked = true
+                "PING" => w.send("PONG :${l.text_of_ping()}\r\n")?
+                "RECONNECT" => fail .Closed
+                "ROOMSTATE" => tell(hub, wake, .In { name: l.channel().clone() })
+                "PRIVMSG" | "USERNOTICE" | "CLEARMSG" | "CLEARCHAT" => batch.push(move l)
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Runs until `asked` closes.
+pub fn read_twitch(asked: std.sync.Channel<Wanted>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let wanted: Vec<str> = []
+    let pause_ms: u64 = 250
+    while !asked.is_closed() {
+        // An idle server needs no connection.
+        while wanted.is_empty() { match (try asked.recv()) { .Ok(next) => wanted = next.names.clone(), .Err(_) => return } }
+        let worked = false
+        let why: str = try { stay_connected(asked, mut wanted, hub, wake, mut worked)?; "" } catch {
+            wire.Fault.Timeout => wire.Fault.Timeout.words()
+            wire.Fault.Closed => wire.Fault.Closed.words()
+            wire.Fault.NoAddress => wire.Fault.NoAddress.words()
+            wire.Fault.Untrusted => wire.Fault.Untrusted.words()
+            wire.Fault.Failed => wire.Fault.Failed.words()
+            std.os.Errno { .. } => "no random numbers from the system"
+        }
+        if why.is_empty() { return }
+        if worked { pause_ms = 250; tell(hub, wake, .Lost { why: why.clone() }) }
+        std.sys.Stdio.eprintln("twitch: $why, trying again in $pause_ms ms")
+        std.sys.Clock.sleep(std.time.millis(pause_ms.to_i64()))
+        pause_ms = std.num.min<u64>(pause_ms * 2, 30000)
+    }
+}
