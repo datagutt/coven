@@ -14,7 +14,7 @@ Settled on 23 December 2026.
 | The host registers the platform apps | No third-party login service sees anyone's tokens. |
 | No passwords: invite links and device codes | Nothing to leak or guess. A user who loses every device gets a new link. |
 | YouTube: private API to read, official API to send and moderate | The default quota allows about 500 messages or 50 bans a day for the whole server. Users can add their own Google app. |
-| MIT licence, Blood pinned to 0.0.20 | Moltorino is MIT. Blood changes without backward compatibility. We take ideas from Crypt but no code, because it has no licence. |
+| MIT licence, Blood pinned to 0.0.21 | Moltorino is MIT. Blood changes without backward compatibility. We take ideas from Crypt but no code, because it has no licence. |
 | Our own small package for animated WebP, nothing vendored | Blood decodes single WebP frames. Splitting an animation into frames and stacking them is a small job, and it keeps smooth edges that GIF would lose. Reported as [blood#2878](https://github.com/anomalyco/blood/issues/2878). |
 | Stay within the window's 256 images instead of copying Blood's `pkg/ui` | Only pictures on screen are uploaded, one image each, and the one off screen longest makes room. The package is 12 MB and changes daily. If a screen ever shows more than 250 different pictures, the rest stay blank until [blood#2078](https://github.com/anomalyco/blood/issues/2078) is fixed. |
 | Extensive theming by users | Asked for by the owner. What it covers is still open, see [the spec](spec.md#undecided). |

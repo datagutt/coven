@@ -1,7 +1,7 @@
 # Coven
 
 A self-hosted, always-on chat server for Twitch, Kick, YouTube and TikTok, with native clients.
-Written in [Blood](https://github.com/anomalyco/blood) 0.0.20. So far the Mac app can read Twitch chat through the server, with history, tabs, splits, emotes and badges.
+Written in [Blood](https://github.com/anomalyco/blood) 0.0.21. So far the Mac app can read Twitch chat through the server, with history, tabs, splits, emotes and badges.
 
 ## Try it on one Mac
 

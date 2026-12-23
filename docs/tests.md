@@ -51,7 +51,7 @@ What it means for later steps:
 
 Not covered: the app through Caddy with a public certificate, x86-64, long runs, starting with a very large database, resizing and trackpad scrolling by hand, and a Mac going to sleep.
 
-## Step 2, tabs, splits, emotes and badges: passed on a Mac, not yet on Linux
+## Step 2, tabs, splits, emotes and badges: passed
 
 Run on 23 December 2026 against live Twitch chat, with the app driven by a script.
 
@@ -61,9 +61,20 @@ Run on 23 December 2026 against live Twitch chat, with the app driven by a scrip
 - After the server was killed and started again, the app reconnected and found the pictures at their new address.
 - With two splits on screen the real app used 3.7% of a core and the server 1.1%.
 
-Found on the way: text measured a second time by the UI library can come out a hair wider than our layout made it, and then wraps. Give text boxes a fixed size and set `skip_text_measure`.
+The Docker image, built with Blood 0.0.21 on Linux arm64, on 24 December 2026:
 
-Not covered: the Docker image, which now needs 12 threads and has not been built since; two real devices sharing tabs (only in the hub's and the model's tests); emotes that go on top of others in the real app (only in tests); more than 250 different pictures on one screen.
+- The build ran the server's and the libraries' 41 tests on Linux.
+- With one CPU and 256 MB of memory it read 22 live channels using 0.8% of a core and 29 MB, made an invite while running, stopped in 0.6 seconds and kept its channels.
+- It served about 200 pictures at once in 0.2 seconds from its folder, and did so with `BLOOD_THREADS` at anything from 2 to 12.
+- Through Caddy with a certificate of its own making, chat and all 87 pictures came through.
+- The Mac app, driven by a script, showed three splits from it with no picture missing.
+
+Found on the way:
+
+- **Blood 0.0.20 can't run the server on one CPU.** Pictures never loaded, with no error, because `BLOOD_THREADS` could only lower the number of threads ([blood#1669](https://github.com/anomalyco/blood/issues/1669)). 0.0.21 fixes it.
+- Text measured a second time by the UI library can come out a hair wider than our layout made it, and then wraps. Give text boxes a fixed size and set `skip_text_measure`.
+
+Not covered: x86-64; Cmd+W and Shift+Cmd+W on a real keyboard; two real devices sharing tabs (only in the hub's and the model's tests); emotes that go on top of others in the real app (only in tests); more than 250 different pictures on one screen.
 
 ## Resource use
 
