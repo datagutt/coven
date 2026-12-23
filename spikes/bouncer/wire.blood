@@ -1,0 +1,48 @@
+/// Verified TLS client connections over the system's OpenSSL (native/tls_wire.h).
+namespace bouncer
+
+@derive(Copy, Eq, Show)
+pub enum WireFault { Timeout, Closed, NoAddress, Untrusted, Failed }
+
+pub extern service NativeTls {
+    fn open(host: [u8], port: u64, timeout_ms: u64, mut status: u32) -> u64 = "coven_tls_open"
+    fn write(conn: u64, bytes: [u8], timeout_ms: u64) -> u32 = "coven_tls_write"
+    fn read(conn: u64, mut out: [u8], timeout_ms: u64, mut status: u32) -> u64 = "coven_tls_read"
+    fn close(conn: u64) = "coven_tls_close"
+}
+
+/// One open connection; `close` must be called exactly once.
+pub linear struct Wire { priv conn: u64 }
+
+fn wire_fault(status: u32) -> WireFault {
+    match status { 1 => .Timeout, 2 => .Closed, 3 => .NoAddress, 4 => .Untrusted, _ => .Failed }
+}
+
+pub fn Wire.open(host: str, port: u64, timeout_ms: u64) -> Wire needs { NativeTls } fails { WireFault } {
+    let status: u32 = 0
+    let name = std.bytes.of_str(host)
+    let conn = NativeTls.open(name, port, timeout_ms, mut status)
+    if conn == 0 { fail wire_fault(status) }
+    Wire { conn }
+}
+
+pub fn Wire.send(w: Wire, text: str) needs { NativeTls } fails { WireFault } {
+    let bytes = std.bytes.of_str(text)
+    let status = NativeTls.write(w.conn, bytes, 10000)
+    if status != 0 { fail wire_fault(status) }
+}
+
+/// Appends what arrives within `timeout_ms` to `into`; nothing arriving is not a fault.
+pub fn Wire.read(w: Wire, mut into: std.bytes.Bytes, timeout_ms: u64) needs { NativeTls } fails { WireFault } {
+    let chunk: [u8; 16384] = [0; 16384]
+    let status: u32 = 0
+    let n = NativeTls.read(w.conn, mut chunk, timeout_ms, mut status)
+    if status == 1 { return }
+    if status != 0 { fail wire_fault(status) }
+    into.push_bytes(chunk[0..n])
+}
+
+pub fn Wire.close(move w: Wire) needs { NativeTls } {
+    let Wire { conn } = move w
+    NativeTls.close(conn)
+}

@@ -1,0 +1,67 @@
+/// Reads one line of Twitch IRC. Pure, so it can be tested on recorded chat.
+namespace bouncer
+
+pub struct Line { tags: Map<str, str>, raw_tags: str, nick: str, command: str, params: Vec<str> }
+
+/// Undoes IRCv3 tag escaping (`\s` is a space, `\:` a semicolon).
+pub fn unescape(s: str) -> str {
+    if !s.contains("\\") { return s.clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        i += 1
+        if b != '\\' { out.push_byte(b); continue }
+        if i >= s.len() { break }
+        let e = s.byte(i)
+        i += 1
+        out.push_byte(match e { 's' => ' ', ':' => ';', 'r' => '\r', 'n' => '\n', _ => e })
+    }
+    out.to_str() ?? ""
+}
+
+/// The text before `sep` and the text after it; everything and "" when `sep` is missing.
+fn cut(s: str, sep: str) -> (str, str) {
+    let at = s.find(sep) ?? return (s.clone(), "")
+    (s[0..at].clone(), s[at + sep.len()..s.len()].clone())
+}
+
+pub fn parse_line(text: str) -> Option<Line> {
+    let rest = text.clone()
+    let l = Line { tags: Map.new(), raw_tags: "", nick: "", command: "", params: [] }
+    if rest.starts_with("@") {
+        let body = rest[1..rest.len()].clone()
+        let (tags, after) = cut(body, " ")
+        for pair in tags.split(";") {
+            let (k, v) = cut(pair, "=")
+            l.tags.insert(move k, unescape(v))
+        }
+        l.raw_tags = move tags
+        rest = move after
+    }
+    if rest.starts_with(":") {
+        let body = rest[1..rest.len()].clone()
+        let (source, after) = cut(body, " ")
+        let (nick, _) = cut(source, "!")
+        l.nick = move nick
+        rest = move after
+    }
+    // The last parameter may hold spaces and starts with " :".
+    let (head, trailing) = cut(rest, " :")
+    for word in head.split(" ") {
+        if word.is_empty() { continue }
+        if l.command.is_empty() { l.command = word.clone() } else { l.params.push(word.clone()) }
+    }
+    if l.command.is_empty() { return .None }
+    if head.len() < rest.len() { l.params.push(move trailing) }
+    .Some(move l)
+}
+
+pub fn Line.tag(l: Line, key: str) -> str { l.tags.lookup(key) ?? "" }
+
+/// The channel's name without `#`, or "" when the line names none.
+pub fn Line.channel(l: Line) -> str {
+    if l.params.len() > 0 && l.params[0].starts_with("#") { l.params[0][1..l.params[0].len()] } else { "" }
+}
+
+pub fn Line.text(l: Line) -> str { if l.params.len() > 1 { l.params[1].clone() } else { "" } }

@@ -1,0 +1,15 @@
+# Words we use
+
+- **Server:** the Coven program that owns connections, history, accounts and settings.
+- **Host:** the person who runs a server and invites others.
+- **User:** a person invited to a server. Not a chatter.
+- **Device:** one client a user has connected. Added by an invite link or a device code.
+- **Client:** the app on a device.
+- **Platform:** Twitch, Kick, YouTube or TikTok.
+- **Account:** a user's login on a platform. A user can have several.
+- **Channel:** one streamer's chat on one platform.
+- **Merged channel:** several channels shown as one.
+- **Split:** a pane showing a channel or merged channel. A **tab** holds splits.
+- **Chatter:** someone who writes in a channel.
+- **Marked deleted:** a message a moderator removed, which Coven keeps and shows as removed.
+- **Private API:** a platform endpoint that isn't officially documented.

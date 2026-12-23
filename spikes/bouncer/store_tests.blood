@@ -1,0 +1,19 @@
+namespace bouncer
+
+fn said(id: str, user: str, text: str) -> Line {
+    parse_line("@id=$id;user-id=$user;display-name=U$user;tmi-sent-ts=5 :u$user!u@x PRIVMSG #coven :$text") ?? Line { tags: Map.new(), raw_tags: "", nick: "", command: "", params: [] }
+}
+
+test "messages are searchable, repeats are ignored and deletes only mark" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        open_store()?
+        let n = Counts {}
+        save([said("a", "1", "hello vampire"), said("b", "2", "hello there"), said("a", "1", "hello vampire")], 9, mut n)?
+        assert n.messages == 2 && n.repeats == 1
+        assert search_count("vampire")? == 1 && search_count("hello")? == 2
+        let gone = parse_line("@target-user-id=1 :tmi CLEARCHAT #coven :u1") ?? said("x", "x", "x")
+        save([move gone], 10, mut n)?
+        assert n.deletes == 1
+        assert sql"SELECT text FROM messages WHERE deleted_ms = 10".scalar<str>()? == "hello vampire"
+    }
+}

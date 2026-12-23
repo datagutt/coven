@@ -1,0 +1,29 @@
+namespace bouncer
+
+test "a chat message keeps its tags, channel and text" {
+    let .Some(l) = parse_line("@id=ab-1;display-name=Kaia;reply-parent-msg-body=hi\\sthere\\:\\\\o;color= :kaia!kaia@kaia.tmi.twitch.tv PRIVMSG #coven :a :b  c 🧛") else { fail std.NotFound {} }
+    assert l.command == "PRIVMSG" && l.nick == "kaia" && l.channel() == "coven"
+    assert l.text() == "a :b  c 🧛"
+    assert l.tag("reply-parent-msg-body") == "hi there;\\o"
+    assert l.tag("color") == "" && l.tag("missing") == ""
+}
+
+test "a ping carries its token" {
+    let .Some(l) = parse_line("PING :tmi.twitch.tv") else { fail std.NotFound {} }
+    assert l.command == "PING" && l.params[0] == "tmi.twitch.tv"
+}
+
+test "a cleared chat without a user has one parameter" {
+    let .Some(l) = parse_line("@room-id=1 :tmi.twitch.tv CLEARCHAT #coven") else { fail std.NotFound {} }
+    assert l.command == "CLEARCHAT" && l.text() == ""
+}
+
+test "an empty line is not a message" { assert parse_line("").is_none() }
+
+test "any text can be parsed without a trap" (seed: u64, mut random: std.Tape) {
+    let parts = ["@", ":", " ", ";", "=", "\\", "#", "x", " :", "é"]
+    let s = ""
+    for _ in 0..random.pick(20) { s.push(parts[random.pick(parts.len())]) }
+    // Whatever comes in, a line that parses names its command.
+    assert parse_line(s) is .None || !(parse_line(s) ?? fail std.NotFound {}).command.is_empty()
+}

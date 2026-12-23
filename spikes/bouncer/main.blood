@@ -1,0 +1,106 @@
+/// Throwaway test: can a Blood program in a container read live Twitch chat over OpenSSL, keep it
+/// and carry on after its connection drops?
+/// `bouncer DB SECONDS CHANNEL...` drops its own connection halfway through.
+namespace bouncer
+
+const HOST: str = "irc.chat.twitch.tv"
+const PORT: u64 = 6697
+
+fn log(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+/// Takes the complete lines out of `rx` and leaves the unfinished one.
+fn take_lines(mut rx: std.bytes.Bytes) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let from: u64 = 0
+    for i in 0..rx.len() {
+        if rx.view_of()[i] == '\n' {
+            let end = if i > from && rx.view_of()[i - 1] == '\r' { i - 1 } else { i }
+            let text = std.text.from_utf8_slice(rx.view_of()[from..end]) ?? ""
+            if parse_line(text) is .Some(l) { out.push(move l) }
+            from = i + 1
+        }
+    }
+    let rest = rx.view_of()[from..rx.len()].to_vec()
+    rx.clear()
+    rx.push_bytes(rest)
+    out
+}
+
+/// Reads until `until_ns` or a fault.
+fn listen(channels: str, until_ns: u64, mut n: Counts) needs { NativeTls, sql.Db, std.sys.Clock, std.sys.Stdio } fails { WireFault, sql.Error } {
+    let w = Wire.open(HOST, PORT, 10000)?
+    defer Wire.close(move w)
+    w.send("CAP REQ :twitch.tv/tags twitch.tv/commands\r\nNICK justinfan48271\r\nJOIN $channels\r\n")?
+    log("connected")
+    let rx = std.bytes.Bytes.new()
+    let batch: Vec<Line> = []
+    let saved = std.sys.Clock.now()
+    loop {
+        let now = std.sys.Clock.now()
+        if batch.len() > 0 && now - saved > 250000000 {
+            save(batch, std.sys.Clock.wall().ns / 1000000, mut n)?
+            batch.clear()
+            saved = now
+        }
+        if now >= until_ns { break }
+        w.read(mut rx, 100)?
+        for l in move take_lines(mut rx) {
+            match l.command {
+                "PING" => w.send("PONG :${l.text()}\r\n")?
+                "RECONNECT" => fail .Closed
+                "PRIVMSG" | "CLEARMSG" | "CLEARCHAT" => batch.push(move l)
+                _ => {}
+            }
+        }
+    }
+}
+
+fn run(seconds: u64, channels: str) -> u8 needs { NativeTls, sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    open_store()?
+    let had = sql"SELECT count(*) FROM messages".scalar<i64>()?
+    log("database opened with $had messages")
+    let n = Counts {}
+    let start = std.sys.Clock.now()
+    let end = start + seconds * 1000000000
+    // The first connection ends halfway, as if it had dropped.
+    let stop = start + seconds * 500000000
+    let wait_ms: u64 = 250
+    while std.sys.Clock.now() < end {
+        let lost: str = try {
+            listen(channels, stop, mut n)?
+            ""
+        } catch {
+            WireFault.Timeout => "timed out"
+            WireFault.Closed => "closed by Twitch"
+            WireFault.NoAddress => "no address found"
+            WireFault.Untrusted => "certificate not trusted"
+            WireFault.Failed => "failed"
+            _ => ?
+        }
+        if lost.is_empty() {
+            log("dropped on purpose after ${n.messages} messages")
+            stop = end
+            wait_ms = 250
+        } else {
+            log("connection lost: $lost, trying again in $wait_ms ms")
+            std.sys.Clock.sleep(std.time.millis(wait_ms.to_i64()))
+            wait_ms = std.num.min<u64>(wait_ms * 2, 30000)
+        }
+    }
+    let total = sql"SELECT count(*) FROM messages".scalar<i64>()?
+    log("saved ${n.messages} messages (${n.messages / seconds}/s), ${n.deletes} marked deleted, ${n.repeats} repeats; $total in the database")
+    for word in ["the", "lol"] { log("search '$word': ${search_count(word)?} messages") }
+    if n.messages == 0 { 1 } else { 0 }
+}
+
+pub fn main() -> u8 fails { sql.Error } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 3 { log("usage: bouncer DB SECONDS CHANNEL..."); return 2 }
+        let names: Vec<str> = []
+        for i in 2..args.len() { names.push("#${args[i]}") }
+        provide { NativeTls, sql.sqlite.Open(args[0], .{}) } {
+            run(std.num.parse_u64(args[1]) ?? 60, std.text.join(names, ","))?
+        }
+    }
+}
