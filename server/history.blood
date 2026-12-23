@@ -2,10 +2,15 @@
 ///
 /// One counter numbers everything: a new message takes the next number as its `seq` and `rev`, and
 /// a later change to it takes a new `rev`.
+///
+/// Our SQLite library finds rows for UPDATE and DELETE by reading the whole table unless they are
+/// named by `seq`, and `max(seq)` the same way. So look rows up with SELECT first.
 namespace coven_server
 
 /// A ban or a cleared chat reaches this far back, well past what any viewer still sees.
 const CLEAR_MS: i64 = 86400000
+/// Rows read at a time when walking through a channel's history.
+const STEP: u64 = 500
 
 /// Something that happened in a channel, whatever the platform.
 pub enum Happening {
@@ -67,21 +72,22 @@ pub fn record(batch: Vec<Incoming>, now_ms: i64) -> Vec<protocol.Event> needs { 
                         }
                     }
                     .Deleted { platform_id } => {
-                        let hit = tx.returning_opt<Stored>(sql"UPDATE messages SET deleted = 1, rev = ${rev + 1} WHERE channel_id = $channel AND platform_id = $platform_id AND deleted = 0 RETURNING ${sql.frag(COLUMNS)}")?
+                        let hit = tx.query_opt<Stored>(sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE channel_id = $channel AND platform_id = $platform_id AND deleted = 0")?
                         if hit is .Some(s) {
                             rev += 1
-                            news.push(to_message(s))
+                            mark_deleted(tx, s.seq, rev)?
+                            let marked = to_message(s)
+                            marked.deleted = true
+                            news.push(move marked)
                         }
                     }
                     .Cleared { user_id } => {
                         let since = now_ms - CLEAR_MS
                         let next = rev + 1
-                        let n = if user_id.is_empty() {
-                            tx.exec(sql"UPDATE messages SET deleted = 1, rev = $next WHERE channel_id = $channel AND deleted = 0 AND kind < 2 AND sent_ms >= $since")?
-                        } else {
-                            tx.exec(sql"UPDATE messages SET deleted = 1, rev = $next WHERE channel_id = $channel AND user_id = $user_id AND deleted = 0 AND kind < 2 AND sent_ms >= $since")?
-                        }
-                        if n > 0 {
+                        let hit = if user_id.is_empty() { said_since(tx, channel, since)? }
+                            else { tx.query_as<Place>(sql"SELECT seq, sent_ms, kind, deleted FROM messages WHERE channel_id = $channel AND user_id = $user_id AND deleted = 0 AND kind < 2 AND sent_ms >= $since")? }
+                        for p in hit { mark_deleted(tx, p.seq, next)? }
+                        if hit.len() > 0 {
                             // Earlier messages of this batch must arrive before the clear.
                             if news.len() > 0 { out.push(.Messages { channel, rev, fresh: false, messages: move news }); news = [] }
                             rev = next
@@ -123,14 +129,46 @@ pub fn page(channel: i64, before: i64) -> (Vec<protocol.Message>, bool) needs { 
     (move out, more)
 }
 
-/// Erases messages older than their channel keeps them; returns how many.
+/// Erases messages older than their channel keeps them; returns how many. Messages are stored in
+/// about the order they were sent, so it stops at the first step that has none to erase.
 pub fn expire(now_ms: i64) -> i64 needs { sql.Db } fails { sql.Error } {
     let gone: i64 = 0
     for c in sql"SELECT id, keep_days FROM channels".query_as<Keep>()? {
         let before = now_ms - c.keep_days * 86400000
-        gone += sql"DELETE FROM messages WHERE channel_id = ${c.id} AND sent_ms < $before".exec()?
+        let after: i64 = 0
+        loop {
+            let step = sql"SELECT seq, sent_ms, kind, deleted FROM messages WHERE channel_id = ${c.id} AND seq > $after ORDER BY seq LIMIT ${STEP.to_i64()}".query_as<Place>()?
+            let old = [p.seq for p in step if p.sent_ms < before]
+            if old.is_empty() { break }
+            sql.tx_write() { mut tx: sql.Tx => for seq in old { let _ = tx.exec(sql"DELETE FROM messages WHERE seq = $seq")? } }?
+            gone += old.len().to_i64()
+            after = step[step.len() - 1].seq
+        }
     }
     gone
 }
 
 @derive(sql.Row) struct Keep { id: i64, keep_days: i64 }
+@derive(sql.Row) struct Place { seq: i64, sent_ms: i64, kind: i64, deleted: bool }
+
+fn mark_deleted(tx: sql.Tx, seq: i64, rev: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"UPDATE messages SET deleted = 1, rev = $rev WHERE seq = $seq")?
+}
+
+/// What people said in a channel from `since` on that isn't marked deleted yet. It walks from the
+/// newest message and stops at the first step that is all older.
+fn said_since(tx: sql.Tx, channel: i64, since: i64) -> Vec<Place> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Place> = []
+    let before: i64 = 9223372036854775807
+    loop {
+        let step = tx.query_as<Place>(sql"SELECT seq, sent_ms, kind, deleted FROM messages WHERE channel_id = $channel AND seq < $before ORDER BY seq DESC LIMIT ${STEP.to_i64()}")?
+        let recent = false
+        for p in step {
+            before = p.seq
+            if p.sent_ms < since { continue }
+            recent = true
+            if !p.deleted && p.kind < 2 { out.push(p.clone()) }
+        }
+        if !recent { return out }
+    }
+}

@@ -21,8 +21,8 @@
 #include <time.h>
 #include <unistd.h>
 
-// `ssl` is NULL on a plain connection.
-typedef struct { int fd; SSL *ssl; } Conn;
+// `ssl` is NULL on a plain connection. `wake` is the caller's, or -1.
+typedef struct { int fd, wake; SSL *ssl; } Conn;
 
 static pthread_once_t ctx_once = PTHREAD_ONCE_INIT;
 static SSL_CTX *ctx;
@@ -47,25 +47,31 @@ static int64_t now_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-// 1 when ready, 0 on timeout, -1 on error.
-static int wait_fd(int fd, short events, int64_t deadline) {
+// 1 when ready, 0 on timeout or when bytes arrive on `wake`, -1 on error.
+static int wait_fd(int fd, short events, int wake, int64_t deadline) {
     for (;;) {
         int64_t left = deadline - now_ms();
         if (left < 0) left = 0;
         if (left > 60000) left = 60000;
-        struct pollfd p = {.fd = fd, .events = events};
-        int n = poll(&p, 1, (int)left);
-        if (n > 0) return 1;
+        // poll skips a negative descriptor.
+        struct pollfd p[2] = {{.fd = fd, .events = events}, {.fd = wake, .events = POLLIN}};
+        int n = poll(p, 2, (int)left);
+        if (n > 0 && p[0].revents) return 1;
+        if (n > 0) {
+            char junk[256];
+            while (read(wake, junk, sizeof junk) > 0) {}
+            return 0;
+        }
         if (n < 0 && errno != EINTR) return -1;
         if (now_ms() >= deadline) return 0;
     }
 }
 
 // Turns a failed SSL call into a status, or WIRE_OK when it should be tried again.
-static uint32_t settle(Conn *c, int rc, int64_t deadline) {
+static uint32_t settle(Conn *c, int rc, int wake, int64_t deadline) {
     int e = SSL_get_error(c->ssl, rc);
     if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) {
-        int r = wait_fd(c->fd, e == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, deadline);
+        int r = wait_fd(c->fd, e == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, wake, deadline);
         return r > 0 ? WIRE_OK : r == 0 ? WIRE_TIMEOUT : WIRE_FAILED;
     }
     if (e == SSL_ERROR_ZERO_RETURN || e == SSL_ERROR_SYSCALL) return WIRE_CLOSED;
@@ -73,10 +79,10 @@ static uint32_t settle(Conn *c, int rc, int64_t deadline) {
 }
 
 // The same for a plain socket call that set errno, waiting for `events`.
-static uint32_t settle_plain(Conn *c, short events, int64_t deadline) {
+static uint32_t settle_plain(Conn *c, short events, int wake, int64_t deadline) {
     if (errno == EINTR) return WIRE_OK;
     if (errno != EAGAIN && errno != EWOULDBLOCK) return WIRE_CLOSED;
-    int r = wait_fd(c->fd, events, deadline);
+    int r = wait_fd(c->fd, events, wake, deadline);
     return r > 0 ? WIRE_OK : r == 0 ? WIRE_TIMEOUT : WIRE_FAILED;
 }
 
@@ -88,7 +94,7 @@ static int dial(const struct addrinfo *a, int64_t deadline) {
     if (connect(fd, a->ai_addr, a->ai_addrlen) != 0) {
         int err = 0;
         socklen_t n = sizeof err;
-        if (errno != EINPROGRESS || wait_fd(fd, POLLOUT, deadline) <= 0 ||
+        if (errno != EINPROGRESS || wait_fd(fd, POLLOUT, -1, deadline) <= 0 ||
             getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &n) != 0 || err != 0) {
             close(fd);
             return -1;
@@ -97,7 +103,7 @@ static int dial(const struct addrinfo *a, int64_t deadline) {
     return fd;
 }
 
-uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, uint32_t tls, uint64_t timeout_ms, uint32_t *status) {
+uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, uint32_t tls, int32_t wake, uint64_t timeout_ms, uint32_t *status) {
     char name[256], service[8];
     *status = WIRE_FAILED;
     pthread_once(&ctx_once, make_ctx);
@@ -125,6 +131,7 @@ uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, 
         return 0;
     }
     Conn *c = calloc(1, sizeof *c);
+    if (c) c->wake = wake;
     if (c && !tls) {
         c->fd = fd;
         *status = WIRE_OK;
@@ -143,7 +150,7 @@ uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, 
         ERR_clear_error();
         int rc = SSL_connect(ssl);
         if (rc == 1) break;
-        uint32_t s = settle(c, rc, deadline);
+        uint32_t s = settle(c, rc, -1, deadline);
         if (s != WIRE_OK) {
             *status = s == WIRE_FAILED ? WIRE_UNTRUSTED : s;
             SSL_free(ssl);
@@ -164,7 +171,7 @@ uint32_t coven_wire_write(uint64_t conn, const uint8_t *bytes, uint64_t len, uin
         if (!c->ssl) {
             ssize_t sent = send(c->fd, bytes + at, len - at, MSG_NOSIGNAL);
             if (sent > 0) { at += (uint64_t)sent; continue; }
-            uint32_t s = settle_plain(c, POLLOUT, deadline);
+            uint32_t s = settle_plain(c, POLLOUT, -1, deadline);
             if (s != WIRE_OK) return s;
             continue;
         }
@@ -172,7 +179,7 @@ uint32_t coven_wire_write(uint64_t conn, const uint8_t *bytes, uint64_t len, uin
         ERR_clear_error();
         int rc = SSL_write_ex(c->ssl, bytes + at, len - at, &n);
         if (rc == 1) { at += n; continue; }
-        uint32_t s = settle(c, rc, deadline);
+        uint32_t s = settle(c, rc, -1, deadline);
         if (s != WIRE_OK) return s;
     }
     return WIRE_OK;
@@ -187,7 +194,7 @@ uint64_t coven_wire_read(uint64_t conn, uint8_t *out, uint64_t cap, uint64_t tim
         if (!c->ssl) {
             ssize_t got = recv(c->fd, out, cap, 0);
             if (got > 0) { *status = WIRE_OK; return (uint64_t)got; }
-            uint32_t s = got == 0 ? WIRE_CLOSED : settle_plain(c, POLLIN, deadline);
+            uint32_t s = got == 0 ? WIRE_CLOSED : settle_plain(c, POLLIN, c->wake, deadline);
             if (s != WIRE_OK) { *status = s; return 0; }
             continue;
         }
@@ -195,7 +202,7 @@ uint64_t coven_wire_read(uint64_t conn, uint8_t *out, uint64_t cap, uint64_t tim
         ERR_clear_error();
         int rc = SSL_read_ex(c->ssl, out, cap, &n);
         if (rc == 1) { *status = WIRE_OK; return n; }
-        uint32_t s = settle(c, rc, deadline);
+        uint32_t s = settle(c, rc, c->wake, deadline);
         if (s != WIRE_OK) { *status = s; return 0; }
     }
 }

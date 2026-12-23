@@ -50,3 +50,45 @@ What it means for later steps:
 - **A line holding right-to-left text needs a left-to-right mark in front**, or the name and time swap sides.
 
 Not covered: the app through Caddy with a public certificate, x86-64, long runs, starting with a very large database, resizing and trackpad scrolling by hand, and a Mac going to sleep.
+
+## Resource use
+
+Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.
+
+What the server does while nobody gets chat:
+
+| | Before | After |
+|---|---|---|
+| Checking the database at start and at the first write | 0.6 s | under 0.05 s |
+| Erasing old messages, every hour, with none old | 731 ms | 14 ms |
+| Listing a user's 16 channels, at every sign-in | 48 ms | 0.4 ms |
+| A moderator deletes one message | 51 ms | 0.3 ms |
+| A user is banned or timed out | 47 ms | 0.2 ms |
+| The whole chat is cleared, 18,750 messages | 1.6 s | 1.2 s |
+
+All but the last grew with the size of the whole database. Now they don't.
+
+Wakeups a second, from macOS's interrupt wakeup counter:
+
+| | Before | After |
+|---|---|---|
+| App, 16 silent channels | 25 | 8 |
+| App, 50 messages a second on screen | 21 | 7 |
+| Server, 16 silent channels | 26 | 12 |
+
+Steady load costs the same as before, within what varies from run to run:
+
+- Server, 16 channels with 2 messages a second each: 1 to 3% of a core and 6 to 9 MB of memory. 20 clients instead of none add about a third more instructions.
+- App, 50 messages a second on screen: about 4% of a core. Messages already share redraws, 10 a second, because the server sends them in batches.
+- App, only hidden channels busy: about 0.5% of a core, and no redraws.
+- App memory: about 12 MB of our own at start and 35 MB with 7,000 rows. macOS reports up to 240 MB, but a program that only clears a Metal texture already shows 129 MB.
+
+Still expensive, not fixed:
+
+- **A hidden app probably draws at full cost.** After we asked macOS to hide it, it still used 4.5% of a core with 50 messages a second, but macOS didn't confirm that it was hidden. Neither our code nor the UI library checks whether the window can be seen.
+- **The server writes far more than it stores.** 32 messages a second caused 0.9 to 1.5 MB of disk writes a second with a large database, mostly index pages. Saving less often would help, but delays chat.
+- **Our SQLite library reads the whole table for `UPDATE` and `DELETE`** unless rows are named by `seq`, and for `max(seq)`. Look rows up with `SELECT` first.
+
+To repeat it: run `bench/twitch.py`, a made-up Twitch. In a copy of the repository, point `server/reader.blood` at `127.0.0.1`, port 16667, without TLS. Build with `--release` and add channels named after their speed: `pm120_a` gets 120 messages a minute. Then `bench/cost.py 15 PID` shows what a process used over 15 seconds. Compare instructions (`minstr`) and wakeups (`int_wk`); CPU percentages change with how fast macOS runs the cores.
+
+Not measured: battery use, a window covered by another, live chat over TLS, and Linux.

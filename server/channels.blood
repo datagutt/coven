@@ -2,7 +2,7 @@
 namespace coven_server
 
 @derive(sql.Row) pub struct Joined { id: i64, platform: str, name: str }
-@derive(sql.Row) struct ChannelRow { id: i64, platform: str, name: str, read: i64, newest: i64 }
+@derive(sql.Row) struct ChannelRow { id: i64, platform: str, name: str, read: i64 }
 
 /// Every channel somebody has.
 pub fn wanted() -> Vec<Joined> needs { sql.Db } fails { sql.Error } {
@@ -10,8 +10,13 @@ pub fn wanted() -> Vec<Joined> needs { sql.Db } fails { sql.Error } {
 }
 
 pub fn channels_of(user: i64, live: Set<i64>) -> Vec<protocol.Channel> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT c.id AS id, c.platform AS platform, c.name AS name, uc.read AS read, coalesce((SELECT max(m.seq) FROM messages m WHERE m.channel_id = c.id), 0) AS newest FROM user_channels uc JOIN channels c ON c.id = uc.channel_id WHERE uc.user_id = $user ORDER BY uc.place, c.id".query_as<ChannelRow>()?
-    [protocol.Channel { id: r.id, platform: r.platform.clone(), name: r.name.clone(), live: live.contains(r.id), read: r.read, newest: r.newest } for r in rows]
+    let rows = sql"SELECT c.id AS id, c.platform AS platform, c.name AS name, uc.read AS read FROM user_channels uc JOIN channels c ON c.id = uc.channel_id WHERE uc.user_id = $user ORDER BY uc.place, c.id".query_as<ChannelRow>()?
+    let out: Vec<protocol.Channel> = []
+    for r in rows {
+        let newest = sql"SELECT seq FROM messages WHERE channel_id = ${r.id} ORDER BY seq DESC LIMIT 1".scalar_opt<i64>()? ?? 0
+        out.push(protocol.Channel { id: r.id, platform: r.platform.clone(), name: r.name.clone(), live: live.contains(r.id), read: r.read, newest })
+    }
+    out
 }
 
 pub fn has_channel(user: i64, channel: i64) -> bool needs { sql.Db } fails { sql.Error } {
