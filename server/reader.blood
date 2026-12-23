@@ -10,6 +10,8 @@ const JOIN_WINDOW_NS: u64 = 10500000000
 const QUIET_NS: u64 = 60000000000
 const DEAD_NS: u64 = 75000000000
 const BATCH_NS: u64 = 100000000
+/// How long a new channel may wait to be joined when Twitch is silent.
+const LOOK_MS: u64 = 250
 
 /// Hub to reader: the complete list of channels to be in.
 pub struct Wanted { names: Vec<str> }
@@ -85,7 +87,8 @@ fn stay_connected(asked: std.sync.Channel<Wanted>, mut wanted: Vec<str>, hub: st
             flushed = now
         }
         let before = rx.len()
-        w.read(mut rx, 50)?
+        // With messages waiting, wait only until they are due.
+        w.read(mut rx, if batch.is_empty() { LOOK_MS } else { (BATCH_NS - std.num.min<u64>(now - flushed, BATCH_NS)) / 1000000 + 1 })?
         if rx.len() > before { heard = std.sys.Clock.now(); asked_ping = false }
         else if now > heard + DEAD_NS { fail .Timeout }
         else if now > heard + QUIET_NS && !asked_ping { asked_ping = true; w.send("PING :coven\r\n")? }

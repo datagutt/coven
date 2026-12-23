@@ -15,10 +15,12 @@ enum {
 
 // Connects. With `tls`, completes a TLS 1.2+ handshake whose certificate is checked for `host`.
 // Returns a handle, or 0 with *status saying why. One thread at a time may use a handle.
-uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, uint32_t tls, uint64_t timeout_ms, uint32_t *status);
+// Bytes arriving on `wake`, a non-blocking descriptor or -1, are thrown away and end a read early.
+uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, uint32_t tls, int32_t wake, uint64_t timeout_ms, uint32_t *status);
 // Writes all of `bytes`; returns a status.
 uint32_t coven_wire_write(uint64_t conn, const uint8_t *bytes, uint64_t len, uint64_t timeout_ms);
-// Returns bytes read; 0 with *status set. A TIMEOUT leaves the connection usable.
+// Returns bytes read; 0 with *status set. A TIMEOUT, or being woken, leaves
+// the connection usable.
 uint64_t coven_wire_read(uint64_t conn, uint8_t *out, uint64_t cap, uint64_t timeout_ms, uint32_t *status);
 // Closes and frees. The handle must not be used again.
 void coven_wire_close(uint64_t conn);

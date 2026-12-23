@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define RX_CAP (256 * 1024)
 #define RX_CHUNK (64 * 1024)
@@ -17,11 +18,12 @@
 typedef struct {
     pthread_mutex_t lock;
     pthread_cond_t changed;
-    // The caller's handle, the state handler until it reports `cancelled`, and each pending
-    // callback hold one each.
+    // The caller's handle, the state handler until it reports `cancelled`, `wake` until it is
+    // cancelled, and each pending callback hold one each.
     int refs;
     nw_connection_t nw;
-    bool ready, ended, receiving;
+    dispatch_source_t wake; // or NULL
+    bool ready, ended, receiving, woken;
     uint32_t why; // the status once `ended`
     uint8_t *rx;
     size_t rx_at, rx_len;
@@ -33,6 +35,7 @@ static void drop(Conn *c) { // with the lock held; unlocks
     pthread_mutex_unlock(&c->lock);
     if (!last) return;
     nw_release(c->nw);
+    if (c->wake) dispatch_release(c->wake);
     pthread_cond_destroy(&c->changed);
     pthread_mutex_destroy(&c->lock);
     free(c->rx);
@@ -67,6 +70,32 @@ static struct timespec after_ms(uint64_t ms) {
     return t;
 }
 
+// Lets bytes on `fd` end a read early. The source watches a copy, so the caller may close its own.
+static void watch(Conn *c, int fd, dispatch_queue_t queue) {
+    int own = fd < 0 ? -1 : dup(fd);
+    if (own < 0) return;
+    dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)own, 0, queue);
+    if (!s) { close(own); return; }
+    c->wake = s;
+    c->refs++;
+    dispatch_source_set_event_handler(s, ^{
+        char junk[256];
+        ssize_t n;
+        while ((n = read(own, junk, sizeof junk)) > 0) {}
+        if (n == 0) dispatch_source_cancel(s);
+        pthread_mutex_lock(&c->lock);
+        c->woken = true;
+        pthread_cond_broadcast(&c->changed);
+        pthread_mutex_unlock(&c->lock);
+    });
+    dispatch_source_set_cancel_handler(s, ^{
+        close(own);
+        pthread_mutex_lock(&c->lock);
+        drop(c);
+    });
+    dispatch_resume(s);
+}
+
 // Asks for more bytes while there is room for them. With the lock held.
 static void receive(Conn *c) {
     if (c->receiving || c->ended || c->rx_len + RX_CHUNK > RX_CAP) return;
@@ -95,7 +124,7 @@ static void receive(Conn *c) {
     });
 }
 
-uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, uint32_t tls, uint64_t timeout_ms, uint32_t *status) {
+uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, uint32_t tls, int32_t wake, uint64_t timeout_ms, uint32_t *status) {
     char name[256], service[8];
     *status = WIRE_FAILED;
     if (host_len == 0 || host_len >= sizeof name || port == 0 || port > 65535) return 0;
@@ -128,6 +157,7 @@ uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, 
     nw_release(how);
     dispatch_queue_t queue = dispatch_queue_create("coven.wire", DISPATCH_QUEUE_SERIAL);
     nw_connection_set_queue(c->nw, queue);
+    watch(c, wake, queue);
     dispatch_release(queue);
     nw_connection_set_state_changed_handler(c->nw, ^(nw_connection_state_t state, nw_error_t error) {
         pthread_mutex_lock(&c->lock);
@@ -157,6 +187,7 @@ uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, 
     }
     *status = c->ended ? c->why : WIRE_TIMEOUT;
     nw_connection_force_cancel(c->nw);
+    if (c->wake) dispatch_source_cancel(c->wake);
     drop(c);
     return 0;
 }
@@ -196,7 +227,8 @@ uint64_t coven_wire_read(uint64_t conn, uint8_t *out, uint64_t cap, uint64_t tim
     if (!c || cap == 0) return 0;
     struct timespec deadline = after_ms(timeout_ms);
     pthread_mutex_lock(&c->lock);
-    while (c->rx_len == 0 && !c->ended && wait_until(c, &deadline)) {}
+    while (c->rx_len == 0 && !c->ended && !c->woken && wait_until(c, &deadline)) {}
+    c->woken = false;
     size_t n = c->rx_len < cap ? c->rx_len : (size_t)cap;
     if (n > 0) {
         memcpy(out, c->rx + c->rx_at, n);
@@ -215,5 +247,6 @@ void coven_wire_close(uint64_t conn) {
     if (!c) return;
     pthread_mutex_lock(&c->lock);
     nw_connection_cancel(c->nw);
+    if (c->wake) dispatch_source_cancel(c->wake);
     drop(c);
 }

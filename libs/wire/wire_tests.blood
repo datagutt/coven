@@ -39,6 +39,33 @@ test "a plain connection carries more than its buffers hold and reports the end"
     }
 }
 
+test "a wake ends a read early and leaves the connection usable" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, NativeWire } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?.to_u64()
+        let (near, far) = std.os.unix_pair_nonblocking()?
+        defer std.sys.Net.close_quiet(move near)
+        defer std.sys.Net.close_quiet(move far)
+        scope {
+            let server = fork { echo(listener, 5)? }
+            defer { assert server.join().is_ok() }
+            let w = Wire.open("127.0.0.1", port, false, 5000, far.borrow().raw_fd())?
+            defer Wire.close(move w)
+            let got = std.bytes.Bytes.new()
+            for _ in 0..3u64 {
+                let from = std.sys.Clock.now()
+                std.sys.Net.send(near, std.bytes.of_str(".."))?
+                w.read(mut got, 5000)?
+                assert got.len() == 0 && std.sys.Clock.now() - from < 2000000000
+            }
+            w.send("hello")?
+            while got.len() < 5 { w.read(mut got, 5000)? }
+            assert got.view_of() == std.bytes.of_str("hello")
+        }
+    }
+}
+
 test "a dead port and a silent server are faults, not hangs" {
     provide { std.sys.Host, NativeWire } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?

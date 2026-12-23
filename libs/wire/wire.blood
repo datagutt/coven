@@ -17,7 +17,7 @@ pub fn Fault.words(f: Fault) -> str {
 
 /// Safe from any thread: a handle belongs to one `Wire`, and `Wire` is linear.
 pub shareable extern service NativeWire {
-    fn open(host: [u8], port: u64, tls: u32, timeout_ms: u64, mut status: u32) -> u64 = "coven_wire_open"
+    fn open(host: [u8], port: u64, tls: u32, wake: i32, timeout_ms: u64, mut status: u32) -> u64 = "coven_wire_open"
     fn write(conn: u64, bytes: [u8], timeout_ms: u64) -> u32 = "coven_wire_write"
     fn read(conn: u64, mut out: [u8], timeout_ms: u64, mut status: u32) -> u64 = "coven_wire_read"
     fn close(conn: u64) = "coven_wire_close"
@@ -30,10 +30,12 @@ fn fault(status: u32) -> Fault {
     match status { 1 => .Timeout, 2 => .Closed, 3 => .NoAddress, 4 => .Untrusted, _ => .Failed }
 }
 
-pub fn Wire.open(host: str, port: u64, tls: bool, timeout_ms: u64) -> Wire needs { NativeWire } fails { Fault } {
+/// Bytes arriving on `wake`, a non-blocking descriptor, end a read early, so another thread can get
+/// the reader's attention without it having to look often.
+pub fn Wire.open(host: str, port: u64, tls: bool, timeout_ms: u64, wake: i32 = -1) -> Wire needs { NativeWire } fails { Fault } {
     let status: u32 = 0
     let name = std.bytes.of_str(host)
-    let conn = NativeWire.open(name, port, if tls { 1 } else { 0 }, timeout_ms, mut status)
+    let conn = NativeWire.open(name, port, if tls { 1 } else { 0 }, wake, timeout_ms, mut status)
     if conn == 0 { fail fault(status) }
     Wire { conn }
 }
@@ -43,7 +45,7 @@ pub fn Wire.send(w: Wire, bytes: [u8]) needs { NativeWire } fails { Fault } {
     if status != 0 { fail fault(status) }
 }
 
-/// Appends what arrives within `timeout_ms` to `into`; nothing arriving is not a fault.
+/// Appends what arrives within `timeout_ms` to `into`; nothing arriving, or being woken, is not a fault.
 pub fn Wire.read(w: Wire, mut into: std.bytes.Bytes, timeout_ms: u64) needs { NativeWire } fails { Fault } {
     let chunk: [u8; 16384] = [0; 16384]
     let status: u32 = 0
