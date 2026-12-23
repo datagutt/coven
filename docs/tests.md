@@ -59,6 +59,7 @@ Run on 23 December 2026 against live Twitch chat, with the app driven by a scrip
 - Emotes kept moving while no messages came in. That redraws the images without building the window's contents again.
 - Splits could be opened, resized, scrolled separately and closed. The other channels stayed as they were.
 - After the server was killed and started again, the app reconnected and found the pictures at their new address.
+- With only the app's connection cut for 45 seconds on 24 December, the server kept receiving. Once back, both splits had every message the server had, 59 and 209. An app that was closed for 30 seconds got the newest 200 and loads older ones when scrolled.
 - With two splits on screen the real app used 3.7% of a core and the server 1.1%.
 
 The Docker image, built with Blood 0.0.21 on Linux arm64, on 24 December 2026:
