@@ -77,3 +77,19 @@ test "old messages expire by channel and their numbers are not used again" {
         assert next[0] is .Messages { messages, .. } && messages[0].seq == 4
     }
 }
+
+test "long histories are cleared and expired all the way through" {
+    provide { std.sys.Clock.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        add_channel(1, "twitch", "a")?
+        let now = 200 * DAY
+        let batch: Vec<Incoming> = []
+        for i in 0..1300i64 { batch.push(Incoming { channel: 1, what: said_by("a", "o$i", "old", now - 95 * DAY + i) }) }
+        for i in 0..1300i64 { batch.push(Incoming { channel: 1, what: said_by("b", "n$i", "new", now - 1300 + i) }) }
+        let _ = record(batch, now)?
+        let _ = record([Incoming { channel: 1, what: .Cleared { user_id: "" } }], now)?
+        assert sql"SELECT count(*) FROM messages WHERE deleted = 1 AND user_id = 'b'".scalar<i64>()? == 1300
+        assert sql"SELECT count(*) FROM messages WHERE deleted = 1".scalar<i64>()? == 1300
+        assert expire(now)? == 1300 && expire(now)? == 0
+        assert sql"SELECT count(*) FROM messages WHERE user_id = 'b'".scalar<i64>()? == 1300
+    }
+}
