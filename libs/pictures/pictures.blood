@@ -1,0 +1,156 @@
+/// Decodes an emote or a badge, moving ones included, into frames ready to draw.
+///
+/// Blood's `image` package reads single WebP pictures; this splits a WebP animation into such
+/// pictures and stacks them (https://github.com/anomalyco/blood/issues/2878).
+namespace pictures
+
+/// Emotes are far smaller; this only stops hostile files.
+const CAPS: image.Caps = image.Caps { max_pixels: 1048576, max_chunks: 20000 }
+/// A longer animation starts over early instead of filling the memory.
+const MAX_BYTES: u64 = 16777216
+
+/// Straight RGBA frames, all `w` by `h` pixels. A still picture has one.
+pub struct Picture {
+    w: u64
+    h: u64
+    frames: Vec<Vec<u8>>
+    /// When each frame ends, counted from the animation's start.
+    ends_ms: Vec<u64>
+}
+
+pub fn Picture.bytes(p: Picture) -> u64 { p.w * p.h * 4 * p.frames.len() }
+
+/// Which frame shows at `now_ms`, and when the next one is due; 0 when it never changes.
+pub fn Picture.at(p: Picture, now_ms: u64) -> (u64, u64) {
+    let n = p.frames.len()
+    if n < 2 { return (0, 0) }
+    let t = now_ms % p.ends_ms[n - 1]
+    let lo: u64 = 0
+    let hi = n - 1
+    while lo < hi { let mid = (lo + hi) / 2; if p.ends_ms[mid] <= t { lo = mid + 1 } else { hi = mid } }
+    (lo, now_ms - t + p.ends_ms[lo])
+}
+
+/// Adds a frame; false when the picture has grown too big to take it. Like browsers, frames that
+/// ask for no time at all get a tenth of a second.
+fn Picture.push(mut p: Picture, pixels: Vec<u8>, delay_ms: u64) -> bool {
+    if p.frames.len() > 0 && p.bytes() + pixels.len() > MAX_BYTES { return false }
+    let start = if p.ends_ms.is_empty() { 0 } else { p.ends_ms[p.ends_ms.len() - 1] }
+    p.frames.push(pixels.clone())
+    p.ends_ms.push(start + if delay_ms <= 10 { 100 } else { delay_ms })
+    true
+}
+
+pub fn decode(bytes: [u8]) -> Picture fails { image.Error } {
+    if starts(bytes, 0, "GIF8") { return decode_gif(bytes)? }
+    if starts(bytes, 0, "RIFF") && starts(bytes, 12, "VP8X") && bytes.len > 20 && bytes[20] & 2 != 0 { return decode_webp(bytes)? }
+    let one = image.decode(bytes, CAPS)?
+    let p = Picture { w: one.w.to_u64(), h: one.h.to_u64(), frames: [], ends_ms: [] }
+    let _ = p.push(one.pixels, 0)
+    p
+}
+
+fn decode_gif(bytes: [u8]) -> Picture fails { image.Error } {
+    let r = image.gif_open(bytes, CAPS)?
+    let p = Picture { w: 0, h: 0, frames: [], ends_ms: [] }
+    while image.gif_next(bytes, mut r)? is .Some(f) {
+        p.w = r.frame.w.to_u64()
+        p.h = r.frame.h.to_u64()
+        if !p.push(r.frame.pixels, f.delay_ms.to_u64()) { break }
+    }
+    if p.frames.is_empty() { fail image.Error.Malformed }
+    p
+}
+
+fn starts(b: [u8], at: u64, tag: str) -> bool {
+    if b.len < at + tag.len() { return false }
+    for i in 0..tag.len() { if b[at + i] != tag.byte(i) { return false } }
+    true
+}
+
+/// A little-endian number of `n` bytes.
+fn number(b: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v += b[at + i].to_u64() << (8 * i) }
+    v
+}
+
+/// Where the chunk at `at` has its contents, and where the next chunk starts.
+fn chunk(b: [u8], at: u64, end: u64) -> (u64, u64, u64) fails { image.Error } {
+    if at + 8 > end { fail image.Error.Malformed }
+    let len = number(b, at + 4, 4)
+    if len > end - at - 8 { fail image.Error.Malformed }
+    (at + 8, at + 8 + len, std.num.min<u64>(at + 8 + len + len % 2, end))
+}
+
+fn decode_webp(b: [u8]) -> Picture fails { image.Error } {
+    let (head, head_end, at) = chunk(b, 12, b.len)?
+    if head_end - head < 10 { fail image.Error.Malformed }
+    let p = Picture { w: number(b, head + 4, 3) + 1, h: number(b, head + 7, 3) + 1, frames: [], ends_ms: [] }
+    if p.w * p.h > CAPS.max_pixels { fail image.Error.PixelLimit { w: p.w.to_u32(), h: p.h.to_u32() } }
+    let canvas: Vec<u8> = [0 for _ in 0..p.w * p.h * 4]
+    while at + 8 <= b.len {
+        let (from, to, next) = chunk(b, at, b.len)?
+        if starts(b, at, "ANMF") {
+            if to - from < 16 { fail image.Error.Malformed }
+            let x = number(b, from, 3) * 2
+            let y = number(b, from + 3, 3) * 2
+            let w = number(b, from + 6, 3) + 1
+            let h = number(b, from + 9, 3) + 1
+            if x + w > p.w || y + h > p.h { fail image.Error.Malformed }
+            let part = image.decode(alone(b, from + 16, to, w, h)?.view_of(), CAPS)?
+            if part.w.to_u64() != w || part.h.to_u64() != h { fail image.Error.Malformed }
+            let flags = b[from + 15]
+            stack(mut canvas, p.w, part.pixels, x, y, w, h, flags & 2 == 0)
+            if !p.push(canvas, number(b, from + 12, 3)) { break }
+            if flags & 1 != 0 { for r in 0..h { for i in 0..w * 4 { canvas[((y + r) * p.w + x) * 4 + i] = 0 } } }
+        }
+        at = next
+    }
+    if p.frames.is_empty() { fail image.Error.Malformed }
+    p
+}
+
+/// One animation frame as a WebP file of its own.
+fn alone(b: [u8], from: u64, to: u64, w: u64, h: u64) -> std.bytes.Bytes fails { image.Error } {
+    let body = std.bytes.Bytes.new()
+    let see_through = false
+    let at = from
+    while at + 8 <= to {
+        let (_, _, next) = chunk(b, at, to)?
+        if starts(b, at, "ALPH") { see_through = true }
+        if starts(b, at, "ALPH") || starts(b, at, "VP8") { body.push_bytes(b[at..next]) }
+        at = next
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("RIFF")
+    out.push_u32_le((body.len() + if see_through { 22 } else { 4 }).to_u32())
+    out.push_str("WEBP")
+    if see_through {
+        out.push_str("VP8X")
+        out.push_u32_le(10)
+        out.push_u32_le(16)
+        out.push_u24_le((w - 1).to_u32())
+        out.push_u24_le((h - 1).to_u32())
+    }
+    out.push_bytes(body.view_of())
+    out
+}
+
+/// Puts a frame on the canvas, over what is there or in its place.
+fn stack(mut canvas: Vec<u8>, canvas_w: u64, part: Vec<u8>, x: u64, y: u64, w: u64, h: u64, over: bool) {
+    for r in 0..h {
+        for c in 0..w {
+            let s = (r * w + c) * 4
+            let d = ((y + r) * canvas_w + x + c) * 4
+            let sa = part[s + 3].to_u32()
+            if !over || sa == 255 || canvas[d + 3] == 0 { for i in 0..4u64 { canvas[d + i] = part[s + i] }; continue }
+            if sa == 0 { continue }
+            // Straight colours: the lower layer counts for what the upper one lets through.
+            let below = canvas[d + 3].to_u32() * (255 - sa) / 255
+            let a = sa + below
+            for i in 0..3u64 { canvas[d + i] = ((part[s + i].to_u32() * sa + canvas[d + i].to_u32() * below) / a).to_u8() }
+            canvas[d + 3] = a.to_u8()
+        }
+    }
+}
