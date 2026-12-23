@@ -1,0 +1,227 @@
+/// What the client knows: channels, their messages and what the user is looking at. It knows
+/// nothing of windows or sockets, so every client can be built on it.
+namespace coven
+
+/// While the user follows a chat, a channel keeps between `KEEP` and `TRIM_AT` messages.
+pub const KEEP: u64 = 2000
+pub const TRIM_AT: u64 = 3000
+
+pub struct Room {
+    info: protocol.Channel
+    /// Oldest first, by `seq`.
+    messages: Vec<protocol.Message> = []
+    /// The highest `rev` seen; where to catch up from.
+    rev: i64 = 0
+    /// The server has older messages than these.
+    more: bool = false
+    /// Older ones have been asked for.
+    asked: bool = false
+}
+
+/// What happened to the current channel's messages since the window last looked.
+pub struct Change { reset: bool = false, older: u64 = 0, added: u64 = 0, edited: Vec<i64> = [] }
+
+pub fn Change.is_empty(c: Change) -> bool { !c.reset && c.older == 0 && c.added == 0 && c.edited.is_empty() }
+
+pub struct Code { text: str, invite: bool, expires_ms: i64 }
+
+pub struct Model {
+    user: str = ""
+    host: bool = false
+    online: bool = false
+    rooms: Vec<Room> = []
+    /// The channel on screen, 0 for none.
+    current: i64 = 0
+    devices: Vec<protocol.Device> = []
+    code: Option<Code> = .None
+    /// The last request that failed, in the server's words.
+    failed: str = ""
+    change: Change = Change {}
+    /// Requests to send.
+    out: Vec<protocol.Request> = []
+    /// A channel being added, to show once it is there.
+    adding: str = ""
+}
+
+pub fn Model.at(m: Model, id: i64) -> Option<u64> {
+    for i in 0..m.rooms.len() { if m.rooms[i].info.id == id { return .Some(i) } }
+    .None
+}
+
+/// Where the message `seq` is, or where it would go.
+pub fn place(messages: Vec<protocol.Message>, seq: i64) -> (u64, bool) {
+    let lo: u64 = 0
+    let hi = messages.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if messages[mid].seq < seq { lo = mid + 1 } else { hi = mid }
+    }
+    (lo, lo < messages.len() && messages[lo].seq == seq)
+}
+
+/// Whether a channel has messages the user hasn't read.
+pub fn Room.unread(r: Room) -> bool { r.info.newest > r.info.read }
+
+/// Whether `e` would change nothing on screen: more news for a channel already marked unread.
+pub fn Model.unseen(m: Model, e: protocol.Event) -> bool {
+    let id = match e { .Messages { channel, .. } => channel, .Cleared { channel, .. } => channel, _ => return false }
+    if id == m.current { return false }
+    let i = m.at(id) ?? return true
+    m.rooms[i].unread()
+}
+
+/// Queues a request; offline it is dropped, because nothing may be sent late.
+pub fn Model.ask(mut m: Model, move r: protocol.Request) { if m.online { m.out.push(move r) } }
+
+pub fn Model.choose(mut m: Model, id: i64) {
+    if id == m.current { return }
+    m.current = id
+    m.change = Change { reset: true }
+}
+
+/// Goes to the channel `n` places down in the list.
+pub fn Model.choose_nth(mut m: Model, n: u64) { if n < m.rooms.len() { m.choose(m.rooms[n].info.id) } }
+
+/// Adds the channel a user typed or pasted a link to, or goes to it when it is already here.
+pub fn Model.add(mut m: Model, typed: str) {
+    m.failed = ""
+    match protocol.twitch_name(typed) {
+        .Some(name) => {
+            for r in m.rooms { if r.info.name == name && r.info.platform == "twitch" { let id = r.info.id; m.choose(id); return } }
+            if !m.online { return }
+            m.adding = name.clone()
+            m.ask(.Add { platform: "twitch", name })
+        }
+        .None => m.failed = "\"${typed.trim()}\" isn't a Twitch channel name."
+    }
+}
+
+/// Asks for messages before the oldest one here, once.
+pub fn Model.older(mut m: Model) {
+    let i = m.at(m.current) ?? return
+    if !m.online || !m.rooms[i].more || m.rooms[i].asked || m.rooms[i].messages.is_empty() { return }
+    m.rooms[i].asked = true
+    m.ask(.Older { channel: m.current, before: m.rooms[i].messages[0].seq })
+}
+
+/// Notes that the user has seen everything in the current channel.
+pub fn Model.seen(mut m: Model) {
+    let i = m.at(m.current) ?? return
+    let newest = m.rooms[i].info.newest
+    if !m.online || m.rooms[i].info.read >= newest { return }
+    m.rooms[i].info.read = newest
+    m.ask(.Read { channel: m.current, seq: newest })
+}
+
+/// Drops the oldest messages of a channel that has too many; returns how many.
+pub fn Model.trim(mut m: Model, id: i64) -> u64 {
+    let i = m.at(id) ?? return 0
+    let n = m.rooms[i].messages.len()
+    if n < TRIM_AT { return 0 }
+    let kept: Vec<protocol.Message> = []
+    for k in n - KEEP..n { kept.push(m.rooms[i].messages[k].clone()) }
+    m.rooms[i].messages = move kept
+    m.rooms[i].more = true
+    n - KEEP
+}
+
+pub fn Model.lost(mut m: Model) {
+    m.online = false
+    m.out = []
+    m.code = .None
+    for i in 0..m.rooms.len() { m.rooms[i].asked = false }
+}
+
+/// Follows a new list of channels, keeping the messages of those already here.
+fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_start: bool) {
+    let old = std.mem.replace(mut m.rooms, [])
+    for info in channels {
+        let room = Room { info: info.clone() }
+        for i in 0..old.len() { if old[i].info.id == info.id {
+            room.messages = std.mem.replace(mut old[i].messages, [])
+            room.rev = old[i].rev
+            room.more = old[i].more
+            room.asked = old[i].asked && !fresh_start
+            room.info.newest = std.num.max<i64>(info.newest, old[i].info.newest)
+        } }
+        let known = false
+        for r in old { if r.info.id == info.id { known = true } }
+        m.rooms.push(move room)
+        if fresh_start || !known { m.ask(.Open { channel: info.id, after: m.rooms[m.rooms.len() - 1].rev }) }
+        if !m.adding.is_empty() && info.name == m.adding { m.adding = ""; m.choose(info.id) }
+    }
+    if m.at(m.current).is_none() { m.choose(if m.rooms.is_empty() { 0 } else { m.rooms[0].info.id }) }
+}
+
+fn Model.edited(mut m: Model, channel: i64, seq: i64) { if channel == m.current && !m.change.reset { m.change.edited.push(seq) } }
+
+fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Vec<protocol.Message>) {
+    let id = m.rooms[i].info.id
+    if fresh {
+        m.rooms[i].messages = []
+        m.rooms[i].rev = 0
+        m.rooms[i].asked = false
+        m.rooms[i].more = messages.len() >= protocol.PAGE
+        if id == m.current { m.change = Change { reset: true } }
+    }
+    m.rooms[i].rev = std.num.max<i64>(m.rooms[i].rev, rev)
+    for x in move messages {
+        let seq = x.seq
+        if m.rooms[i].messages.is_empty() || m.rooms[i].messages[m.rooms[i].messages.len() - 1].seq < seq {
+            m.rooms[i].info.newest = std.num.max<i64>(m.rooms[i].info.newest, seq)
+            m.rooms[i].messages.push(move x)
+            if id == m.current && !m.change.reset { m.change.added += 1 }
+        } else {
+            // One we don't have is older than what we loaded, and comes when we scroll there.
+            let (at, here) = place(m.rooms[i].messages, seq)
+            if here { m.rooms[i].messages[at] = move x; m.edited(id, seq) }
+        }
+    }
+    // The window trims the channel on screen, and only while it follows the newest message.
+    if id != m.current { let _ = m.trim(id) }
+}
+
+pub fn Model.hear(mut m: Model, move e: protocol.Event) {
+    match move e {
+        .Claimed { .. } | .Refused { .. } => {}
+        .Welcome { user, host, channels } => {
+            m.user = user
+            m.host = host
+            m.online = true
+            m.failed = ""
+            m.set_channels(move channels, true)
+        }
+        .Channels { channels } => m.set_channels(move channels, false)
+        .Messages { channel, rev, fresh, messages } => {
+            let i = m.at(channel) ?? return
+            m.messages(i, rev, fresh, move messages)
+        }
+        .Older { channel, messages, more } => {
+            let i = m.at(channel) ?? return
+            m.rooms[i].asked = false
+            let first = if m.rooms[i].messages.is_empty() { std.i64.MAX } else { m.rooms[i].messages[0].seq }
+            let all: Vec<protocol.Message> = []
+            for x in messages { if x.seq < first { all.push(x.clone()) } }
+            m.rooms[i].more = more
+            if all.is_empty() { return }
+            if channel == m.current && !m.change.reset { m.change.older += all.len() }
+            for x in move std.mem.replace(mut m.rooms[i].messages, []) { all.push(move x) }
+            m.rooms[i].messages = move all
+        }
+        .Cleared { channel, rev, user_id, since_ms } => {
+            let i = m.at(channel) ?? return
+            m.rooms[i].rev = std.num.max<i64>(m.rooms[i].rev, rev)
+            for k in 0..m.rooms[i].messages.len() {
+                let x = m.rooms[i].messages[k].clone()
+                if x.sent_ms < since_ms || x.deleted || !(x.kind is .Chat || x.kind is .Action) || (!user_id.is_empty() && x.user_id != user_id) { continue }
+                m.rooms[i].messages[k].deleted = true
+                m.edited(channel, x.seq)
+            }
+        }
+        .Live { channel, live } => { if m.at(channel) is .Some(i) { m.rooms[i].info.live = live } }
+        .Read { channel, seq } => { if m.at(channel) is .Some(i) { m.rooms[i].info.read = std.num.max<i64>(m.rooms[i].info.read, seq) } }
+        .Code { code, invite, expires_ms } => m.code = .Some(Code { text: code, invite, expires_ms })
+        .Devices { devices } => m.devices = devices
+        .Failed { what } => { m.failed = what; m.adding = "" }
+    }
+}

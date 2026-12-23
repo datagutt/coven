@@ -1,0 +1,213 @@
+/// Lays out the current channel's messages for the window.
+namespace coven
+
+const SIZE: f32 = 14.0
+const TIME_SIZE: f32 = 11.0
+pub const PAD_X: f32 = 14.0
+const PAD_Y: f32 = 4.0
+/// Rows drawn beyond the edges of the window.
+const OVER: f32 = 120.0
+const BOTTOM: i64 = 1000000000000
+
+/// Which style each part of a row has; the number is its index in the document.
+const BODY: u16 = 0
+const NAME: u16 = 1
+const TIME: u16 = 2
+const TINTED: u16 = 3
+const QUIET: u16 = 4
+
+pub struct Row {
+    seq: i64
+    doc: ui.tokens.RichDoc
+    lay: ui.tokens.RichLayout
+    h: f32
+    color: ui.Color
+    notice: bool
+    deleted: bool
+    /// Has right-to-left letters, so its parts need to be told that the line runs left to right.
+    mixed: bool
+}
+
+fn right_to_left(s: str) -> bool {
+    for c in s.chars() { if (c >= 0x590 && c <= 0x8ff) || (c >= 0xfb1d && c <= 0xfefc) { return true } }
+    false
+}
+
+pub struct Rows {
+    rows: Vec<Row> = []
+    list: ui.VList = ui.VList.from(16, 0, [], [], 100.0, OVER)
+    /// Stay at the newest message.
+    follow: bool = true
+    /// Messages that arrived below what the user is reading.
+    below: u64 = 0
+    width: f32 = 0.0
+    height: f32 = 0.0
+    advances: Map<u32, i64> = Map.new()
+    zone_hour: i64 = -1
+    zone: i64 = 0
+}
+
+/// Character widths measured beforehand: `RichMeasurer` cannot reach the window itself.
+struct Advances { map: view Map<u32, i64> }
+
+fn face_of(weight: u16) -> u8 { if weight >= 600 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
+
+/// One number for a character in one of the three looks we measure.
+fn glyph(c: u32, s: ui.tokens.TextStyle) -> u32 { c + (if s.weight >= 600 { 1 } else if s.size.raw < 800 { 2 } else { 0 }) * 2097152 }
+
+impl ui.tokens.RichMeasurer for Advances {
+    fn measure_text(m: Advances, text: view str, style: ui.tokens.TextStyle) -> i64 {
+        let sum: i64 = 0
+        for c in text.chars() { sum += m.map.lookup(glyph(c, style)) ?? 512 }
+        sum
+    }
+    fn metrics(_m: Advances, _style: ui.tokens.TextStyle) -> ui.tokens.RichFontMetrics { ui.tokens.RichFontMetrics { ascent: 13 * 64, descent: 4 * 64, leading: 2 * 64 } }
+}
+
+fn styles() -> [ui.tokens.TextStyle; 5] {
+    let body = ui.tokens.TextStyle.default()
+    let name = body
+    name.weight = 600
+    let time = body
+    time.size = ui.tokens.Pt64 { raw: 704 }
+    [body, name, time, body, body]
+}
+
+fn Rows.put(mut r: Rows, sh: ui.Window, mut doc: ui.tokens.RichDoc, text: str, style: u16) needs { ui.WindowHost } {
+    let s = styles()[style.to_u64()]
+    for c in text.chars() {
+        let key = glyph(c, s)
+        if !r.advances.contains(key) {
+            let one = ""
+            // Digits in times are all as wide as a 0, so the names line up.
+            if style == TIME && c >= '0' && c <= '9' { one.push("0") } else { std.text.push_char(mut one, c) }
+            r.advances.insert(key, (sh.measure_text(one, s.size.raw.to_f32() / 64.0, face_of(s.weight), "") * 64.0).to_i64())
+        }
+    }
+    let _ = doc.push_text(text, style)
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/// A message's time in the user's zone: `21:07`, or `3 Dec 21:07` when it isn't from today.
+fn Rows.clock(mut r: Rows, ms: i64) -> str needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: ms * 1000000 }
+    // The offset changes at most hourly, and asking for it is slow.
+    if ms / 3600000 != r.zone_hour { r.zone_hour = ms / 3600000; r.zone = std.sys.Clock.zone_offset(t) ?? 0 }
+    let at = std.time.at_offset(t, r.zone)
+    let today = std.time.at_offset(std.sys.Clock.wall(), r.zone).date
+    let clock = "${two(at.time.hour.to_u64())}:${two(at.time.minute.to_u64())}"
+    if at.date.day == today.day && at.date.month == today.month && at.date.year == today.year { clock } else { "${at.date.day.to_u64()} ${MONTHS[at.date.month.to_u64() - 1]} $clock" }
+}
+
+const DEFAULT_COLORS: [u32; 8] = [0xff7f50, 0x5f9ea0, 0x1e90ff, 0xdaa520, 0xff69b4, 0x9acd32, 0x00ff7f, 0xb57bff]
+
+/// The user's own colour, or one that is always the same for them, light enough to read.
+pub fn name_color(m: protocol.Message) -> ui.Color {
+    let own: Option<u64> = if m.color.len() == 7 { try std.num.parse_u64_radix(m.color[1..7], 16) } else { .None }
+    let rgb = match own {
+        .Some(v) => v.to_u32()
+        .None => { let sum: u64 = 0; for i in 0..m.login.len() { sum += m.login.byte(i).to_u64() }; DEFAULT_COLORS[sum % 8] }
+    }
+    let c = ui.Color.from_rgb(rgb, 1.0)
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    // 4.5:1 against the background (0.0065) needs this much light.
+    for _ in 0..12u64 {
+        if 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b >= 0.205 { break }
+        c = ui.Color.mix_srgb(c, white, 0.12)
+    }
+    c
+}
+
+fn plain(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
+
+fn Rows.build(mut r: Rows, sh: ui.Window, m: protocol.Message) -> Row needs { ui.WindowHost, std.sys.Clock } {
+    let doc = ui.tokens.RichDoc.new()
+    for s in styles() { let _ = doc.push_style(s) }
+    r.put(sh, mut doc, "${r.clock(m.sent_ms)}  ", TIME)
+    if m.kind is .System { r.put(sh, mut doc, m.notice, QUIET) }
+    else {
+        if !m.notice.is_empty() { r.put(sh, mut doc, "${m.notice}${if m.text.is_empty() { "" } else { "\n" }}", QUIET) }
+        if m.notice.is_empty() || !m.text.is_empty() {
+            let who = if m.name.is_empty() { m.login.clone() } else if plain(m.name) { m.name.clone() } else { "${m.name} (${m.login})" }
+            r.put(sh, mut doc, if m.kind is .Action { "$who " } else { "$who: " }, NAME)
+            r.put(sh, mut doc, m.text, if m.kind is .Action { TINTED } else { BODY })
+        }
+    }
+    let lay = ui.tokens.RichLayout.new()
+    let _ = ui.tokens.layout_rich(doc, ((r.width - 2.0 * PAD_X) * 64.0).to_i64(), Advances { map: r.advances }, mut lay)
+    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + PAD_Y, doc: move doc, lay: move lay, color: name_color(m), notice: m.kind is .Notice, deleted: m.deleted, mixed: right_to_left(m.text) }
+}
+
+/// Makes the list anew from `rows`, with row `top` at the top edge and `within` of it scrolled away.
+fn Rows.relist(mut r: Rows, top: u64, within: i64) {
+    let y = within
+    for i in 0..std.num.min<u64>(top, r.rows.len()) { y += ui.engine.height_units(r.rows[i].h) }
+    let n = r.rows.len()
+    r.list = ui.VList.from(n + 4096, 0, [ui.engine.height_units(row.h) for row in r.rows], [false for _ in 0..n], r.height, OVER)
+    let _ = r.list.scroll_to(y)
+}
+
+/// Follows what changed in the current channel, or in the window's size; false means nothing did.
+pub fn Rows.sync(mut r: Rows, sh: ui.Window, mut m: Model, width: f32, height: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    let c = std.mem.replace(mut m.change, Change {})
+    let rewrap = width != r.width
+    let taller = height != r.height
+    if c.is_empty() && !rewrap && !taller { return false }
+    r.width = width
+    r.height = height
+    let at = m.at(m.current)
+    if at.is_none() || c.reset { r.rows = []; r.follow = true; r.below = 0 }
+    let i = at ?? { r.relist(0, 0); return true }
+    let top = r.list.anchor.row
+    let within = r.list.anchor.within
+    if c.reset || rewrap {
+        r.rows = [r.build(sh, x) for x in m.rooms[i].messages]
+        r.relist(top + c.older, within)
+    } else {
+        if c.older > 0 {
+            let rows: Vec<Row> = []
+            for k in 0..c.older { rows.push(r.build(sh, m.rooms[i].messages[k])) }
+            for row in move std.mem.replace(mut r.rows, []) { rows.push(move row) }
+            r.rows = move rows
+        }
+        if c.older > 0 || taller { r.relist(top + c.older, within) }
+        for k in r.rows.len()..m.rooms[i].messages.len() {
+            r.rows.push(r.build(sh, m.rooms[i].messages[k]))
+            if !r.list.push(r.rows[k].h, false) { r.relist(r.list.anchor.row, r.list.anchor.within) }
+        }
+        for seq in c.edited {
+            let (k, here) = place(m.rooms[i].messages, seq)
+            if here { r.rows[k] = r.build(sh, m.rooms[i].messages[k]); let _ = r.list.resize(k, r.rows[k].h) }
+        }
+    }
+    if !r.follow { r.below += c.added; return true }
+    r.below = 0
+    let gone = m.trim(m.current)
+    if gone > 0 {
+        let kept: Vec<Row> = []
+        for row in move std.mem.replace(mut r.rows, []) { if row.seq >= m.rooms[i].messages[0].seq { kept.push(move row) } }
+        r.rows = move kept
+        r.relist(0, 0)
+    }
+    let _ = r.list.scroll_to(BOTTOM)
+    true
+}
+
+/// Scrolls by `dy` points; reaching the end follows the chat again.
+pub fn Rows.scroll(mut r: Rows, dy: f32) {
+    let moved = r.list.scroll_by(dy)
+    if dy < 0.0 { if moved { r.follow = false } } else if !moved || r.at_end() { r.follow = true; r.below = 0 }
+}
+
+fn Rows.at_end(r: Rows) -> bool {
+    let probe = r.list.rows.total() - r.list.view
+    r.list.offset() >= probe - 64
+}
+
+pub fn Rows.latest(mut r: Rows) { r.follow = true; r.below = 0; let _ = r.list.scroll_to(BOTTOM) }
+
+/// Whether the oldest loaded message is near enough that older ones should be fetched.
+pub fn Rows.near_top(r: Rows) -> bool { !r.follow && ui.engine.points(r.list.offset()) < 2.0 * r.height }

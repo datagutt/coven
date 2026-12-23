@@ -1,0 +1,103 @@
+namespace coven
+
+fn said(seq: i64, user: str, text: str) -> protocol.Message {
+    protocol.Message { seq, kind: .Chat, user_id: user.clone(), login: user.clone(), name: user.clone(), text: text.clone(), sent_ms: seq * 1000 }
+}
+
+fn channel(id: i64, name: str, newest: i64) -> protocol.Channel { protocol.Channel { id, platform: "twitch", name: name.clone(), live: true, read: 0, newest } }
+
+fn heard(from: i64, to: i64) -> Vec<protocol.Message> { [said(i, "a", "$i") for i in from..to] }
+
+fn joined() -> Model {
+    let m = Model {}
+    m.hear(.Welcome { user: "me", host: true, channels: [channel(1, "one", 5), channel(2, "two", 0)] })
+    m.hear(.Messages { channel: 1, rev: 5, fresh: true, messages: heard(3, 6) })
+    m
+}
+
+fn texts(m: Model, room: u64) -> str {
+    std.text.join([if x.deleted { "(${x.text})" } else { x.text.clone() } for x in m.rooms[room].messages], " ")
+}
+
+test "opening every channel, then catching up from where each stopped" {
+    let m = joined()
+    assert m.current == 1 && m.out == [.Open { channel: 1, after: 0 }, .Open { channel: 2, after: 0 }]
+    assert m.change.reset && texts(m, 0) == "3 4 5"
+    m.change = Change {}
+    m.lost()
+    m.add("ignored")
+    m.seen()
+    assert m.out.is_empty()
+    m.hear(.Welcome { user: "me", host: true, channels: [channel(1, "one", 7), channel(2, "two", 0)] })
+    assert m.out == [.Open { channel: 1, after: 5 }, .Open { channel: 2, after: 0 }]
+    let gone = said(4, "a", "4")
+    gone.deleted = true
+    m.hear(.Messages { channel: 1, rev: 9, fresh: false, messages: [gone, said(6, "b", "6"), said(7, "b", "7")] })
+    assert texts(m, 0) == "3 (4) 5 6 7" && m.rooms[0].rev == 9
+    assert !m.change.reset && m.change.added == 2 && m.change.edited == [4]
+}
+
+test "older pages arrive once each and join at the top" {
+    let m = joined()
+    m.out = []
+    m.older()
+    assert m.out.is_empty()
+    m.rooms[0].more = true
+    m.older()
+    m.older()
+    assert m.out == [.Older { channel: 1, before: 3 }]
+    m.change = Change {}
+    m.hear(.Older { channel: 1, messages: heard(1, 3), more: false })
+    assert texts(m, 0) == "1 2 3 4 5" && m.change.older == 2 && !m.rooms[0].more && !m.rooms[0].asked
+    // A deletion among messages we haven't loaded changes nothing.
+    m.hear(.Messages { channel: 1, rev: 6, fresh: false, messages: [said(0, "a", "0")] })
+    assert m.rooms[0].messages.len() == 5
+}
+
+test "a ban marks that user's messages from then on, and a clear everybody's" {
+    let m = joined()
+    m.hear(.Messages { channel: 1, rev: 6, fresh: false, messages: [said(6, "b", "6")] })
+    m.hear(.Cleared { channel: 1, rev: 7, user_id: "a", since_ms: 4000 })
+    assert texts(m, 0) == "3 (4) (5) 6"
+    m.hear(.Cleared { channel: 1, rev: 8, user_id: "", since_ms: 0 })
+    assert texts(m, 0) == "(3) (4) (5) (6)"
+}
+
+test "channels come and go without losing what is loaded" {
+    let m = joined()
+    m.out = []
+    m.add("  #Three ")
+    assert m.out == [.Add { platform: "twitch", name: "three" }]
+    m.out = []
+    m.hear(.Channels { channels: [channel(1, "one", 5), channel(3, "three", 0)] })
+    assert m.out == [.Open { channel: 3, after: 0 }] && m.current == 3 && texts(m, 0) == "3 4 5"
+    m.hear(.Channels { channels: [channel(1, "one", 5)] })
+    assert m.current == 1
+    m.hear(.Channels { channels: [] })
+    assert m.current == 0
+}
+
+test "reading reaches the server once" {
+    let m = joined()
+    m.out = []
+    m.seen()
+    m.seen()
+    assert m.out == [.Read { channel: 1, seq: 5 }]
+}
+
+test "a long chat is trimmed to its newest messages" {
+    let m = joined()
+    m.hear(.Messages { channel: 1, rev: 9, fresh: true, messages: heard(0, 3000) })
+    assert m.trim(1) == 1000 && m.rooms[0].messages.len() == 2000 && m.rooms[0].messages[0].seq == 1000 && m.rooms[0].more
+    assert m.trim(1) == 0
+}
+
+test "only news that shows is worth drawing" {
+    let m = joined()
+    assert !m.unseen(.Messages { channel: 1, rev: 9, fresh: false, messages: [] })
+    // The other channel has nothing unread, so its first message lights it up.
+    assert !m.unseen(.Messages { channel: 2, rev: 9, fresh: false, messages: [] })
+    m.hear(.Messages { channel: 2, rev: 9, fresh: false, messages: heard(8, 9) })
+    assert m.unseen(.Messages { channel: 2, rev: 10, fresh: false, messages: [] })
+    assert !m.unseen(.Read { channel: 2, seq: 8 })
+}

@@ -1,0 +1,152 @@
+/// What the window shows and what happens when it is used.
+namespace coven
+
+const SIDEBAR: f32 = 210.0
+const HEADER: f32 = 46.0
+const BANNER: f32 = 30.0
+
+@derive(std.Eq, Copy) pub enum Screen { SignIn, Chat, Settings }
+
+pub struct App {
+    m: Model = Model {}
+    rows: Rows = Rows {}
+    screen: Screen = .SignIn
+    /// The server this device is signed in to.
+    account: Option<Account> = .None
+    /// The sign-in form, and whether its answer is awaited.
+    link: str = ""
+    name: str = ""
+    busy: bool = false
+    /// Why signing in failed.
+    problem: str = ""
+    /// Why the connection is down.
+    offline: str = ""
+    add: str = ""
+    copied: bool = false
+    device: str = "Mac"
+    /// For the connection.
+    tell: Vec<ToNet> = []
+    /// For the clipboard.
+    copy: str = ""
+    /// `account` changed and must be stored or, if it is none, erased.
+    save: bool = false
+}
+
+pub enum Msg {
+    Wheel { dy: f32 }
+    Page { screens: f32 }
+    Latest
+    Choose { id: i64 }
+    ChooseNth { n: u64 }
+    Type { field: Field, text: str }
+    AddChannel
+    RemoveChannel
+    SignIn
+    Retry
+    Settings
+    Back
+    AddDevice
+    Invite
+    CopyCode
+    RemoveDevice { id: i64 }
+}
+
+@derive(std.Eq, Copy) pub enum Field { Link, Name, Add }
+
+pub fn refusal(why: protocol.Refusal) -> str {
+    match why {
+        .BadToken => "This device was signed out. Paste a new link to come back."
+        .BadCode => "This link was already used or has expired. Ask for a new one."
+        .NameNeeded => "Choose a name, up to 32 characters, for your new account."
+        .NameTaken => "Someone already has that name. Choose another."
+        .OldClient => "This app is too old for the server. Update Coven."
+        .OldServer => "The server is older than this app. Ask its host to update it."
+        .TooManyTries => "Too many wrong codes were tried. Wait a minute and try again."
+    }
+}
+
+/// Handles what the connection reports; false means nothing on screen changes.
+pub fn App.hear(mut a: App, n: FromNet) -> bool {
+    if n is .Heard { event } && a.m.unseen(event) { a.m.hear(event.clone()); return false }
+    match n {
+        .Joining => {}
+        .SignedIn { account } => { a.account = .Some(account.clone()); a.save = true }
+        .Lost { why, again } => {
+            a.m.lost()
+            a.offline = why.clone()
+            a.busy = false
+            if !again { a.problem = "Could not reach the server: $why." }
+        }
+        .Heard { event } => match event {
+            .Refused { why } => {
+                a.m.lost()
+                a.busy = false
+                a.problem = refusal(why)
+                a.screen = .SignIn
+                if why is .BadToken { a.account = .None; a.save = true; a.m = Model {}; a.m.change.reset = true }
+            }
+            .Welcome { .. } => {
+                a.m.hear(event.clone())
+                a.busy = false
+                a.problem = ""
+                a.offline = ""
+                a.link = ""
+                a.name = ""
+                if a.screen is .SignIn { a.screen = .Chat }
+            }
+            _ => a.m.hear(event.clone())
+        }
+    }
+    true
+}
+
+/// The link that carries a code to another device or person.
+fn App.code_link(a: App) -> str {
+    let c = match a.m.code { .Some(c) => c, .None => return "" }
+    let s = match a.account { .Some(s) => s, .None => return "" }
+    let port = if s.port == (if s.tls { 443 } else { 80 }) { "" } else { ":${s.port}" }
+    "${if s.tls { "https" } else { "http" }}://${s.host}$port/${if c.invite { "i" } else { "d" }}/${c.text}"
+}
+
+fn App.sign_in(mut a: App) {
+    if a.busy { return }
+    match protocol.parse_link(a.link) {
+        .Some(link) => {
+            a.busy = true
+            a.problem = ""
+            a.tell.push(.Claim { link, user: a.name.trim().clone(), device: a.device.clone() })
+        }
+        .None => a.problem = "That isn't a Coven link. It looks like https://chat.example.com/i/… and comes from the server's host or from another of your devices."
+    }
+}
+
+pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Wheel { dy } => a.rows.scroll(dy)
+        .Page { screens } => a.rows.scroll(screens * a.rows.height)
+        .Latest => a.rows.latest()
+        .Choose { id } => { a.m.choose(id); a.screen = .Chat }
+        .ChooseNth { n } => { a.m.choose_nth(n); a.screen = .Chat }
+        .Type { field, text } => match field { .Link => a.link = text.clone(), .Name => a.name = text.clone(), .Add => a.add = text.clone() }
+        .AddChannel => {
+            if a.add.trim().is_empty() { return move cmds }
+            a.m.add(a.add)
+            if a.m.failed.is_empty() { a.add = ""; a.screen = .Chat }
+        }
+        .RemoveChannel => a.m.ask(.Remove { channel: a.m.current })
+        .SignIn => a.sign_in()
+        .Retry => if a.account is .Some(s) { a.busy = true; a.problem = ""; a.tell.push(.SignIn { account: s.clone() }) }
+        .Settings => { a.screen = .Settings; a.m.code = .None; a.m.failed = ""; a.m.ask(.Devices) }
+        .Back => { a.screen = .Chat; a.m.code = .None }
+        .AddDevice => { a.copied = false; a.m.ask(.AddDevice) }
+        .Invite => { a.copied = false; a.m.ask(.Invite { user: "" }) }
+        .CopyCode => { a.copy = a.code_link(); a.copied = true }
+        .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
+    }
+    move cmds
+}
+
+/// The chat's height in a window `h` points high.
+pub fn App.chat_height(a: App, h: f32) -> f32 { h - HEADER - (if a.m.online { 0.0 } else { BANNER }) }
+
+pub fn chat_width(w: f32) -> f32 { w - SIDEBAR }

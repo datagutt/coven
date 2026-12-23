@@ -17,3 +17,4 @@ Settled on 23 December 2026.
 | MIT licence, Blood pinned to 0.0.20 | Moltorino is MIT. Blood changes without backward compatibility. We take ideas from Crypt but no code, because it has no licence. |
 | Our own small package for animated WebP, nothing vendored | Blood decodes single WebP frames. Splitting an animation into frames and stacking them is a small job, and it keeps smooth edges that GIF would lose. Reported as [blood#2878](https://github.com/anomalyco/blood/issues/2878). |
 | Copy Blood's `pkg/ui` only when step 2 needs more than 256 images | The fix is one constant per platform, but the package is 12 MB and changes daily. Step 1 shows no images. If [blood#2078](https://github.com/anomalyco/blood/issues/2078) isn't fixed by then, copy it from the v0.0.20 tag with a small patch file, and add right-clicks in the same patch. |
+| Extensive theming by users | Asked for by the owner. What it covers is still open, see [the spec](spec.md#undecided). |

@@ -1,0 +1,169 @@
+/// The connection to the server: one background task that dials, signs in and keeps trying.
+namespace coven
+
+/// The server pings a quiet client every 30 seconds; we ask sooner, so a connection that died
+/// while the computer slept is noticed quickly.
+const QUIET_NS: u64 = 12000000000
+const DEAD_NS: u64 = 20000000000
+const LONGEST_PAUSE_MS: u64 = 15000
+
+/// A server and the token that signs this device in to it.
+@derive(std.Json, std.Eq)
+pub struct Account { host: str, port: u64, tls: bool, token: str }
+
+/// Window to connection.
+pub enum ToNet {
+    SignIn { account: Account }
+    /// Trades the code in `link` for a token. `user` names a new account.
+    Claim { link: protocol.Link, user: str, device: str }
+    Say { request: protocol.Request }
+    Leave
+}
+
+/// Connection to window.
+pub enum FromNet {
+    Joining
+    Heard { event: protocol.Event }
+    /// The server gave this device its own token.
+    SignedIn { account: Account }
+    /// `again` means the connection keeps trying.
+    Lost { why: str, again: bool }
+}
+
+struct Job { account: Account, code: str = "", user: str = "", device: str = "" }
+
+fn job_of(m: ToNet) -> Option<Job> {
+    match m {
+        .SignIn { account } => .Some(Job { account: account.clone() })
+        .Claim { link, user, device } => .Some(Job { account: Account { host: link.host.clone(), port: link.port, tls: link.tls, token: "" }, code: link.code.clone(), user: user.clone(), device: device.clone() })
+        .Say { .. } | .Leave => .None
+    }
+}
+
+fn tell(news: std.sync.Channel<FromNet>, wake: std.os.Fd, move n: FromNet) needs { std.sys.Net } {
+    let _ = news.send(move n)
+    // A full pipe already holds a wake.
+    let byte = std.bytes.Bytes.new()
+    byte.push_byte('.')
+    let _ = try std.sys.Net.send_from(wake, byte, 0)
+}
+
+fn mask() -> [u8; 4] needs { std.sys.Random } fails { std.os.Errno } {
+    let b = std.sys.Random.bytes(4)?
+    [b[0], b[1], b[2], b[3]]
+}
+
+fn flush(w: wire.Wire, mut c: http.WsClient) needs { wire.NativeWire, std.sys.Random } fails { wire.Fault, std.os.Errno } {
+    while c.has_pending_reply() { let _ = c.encode_next_reply(mask()?) }
+    let n = c.tx_view().len()
+    if n > 0 { w.send(c.tx_view())?; c.consume_tx(n) }
+}
+
+/// One connection, from dialling until it breaks. Returns when `asked` closes or `job` changes.
+fn talk(asked: std.sync.Channel<ToNet>, news: std.sync.Channel<FromNet>, wake: std.os.Fd, mut job: Option<Job>, mut worked: bool)
+    needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random } fails { wire.Fault, http.WsError, std.os.Errno } {
+    let me = match job { .Some(j) => j.clone(), .None => return }
+    let w = wire.Wire.open(me.account.host, me.account.port, me.account.tls, 10000)?
+    defer wire.Wire.close(move w)
+    let r = std.sys.Random.bytes(16)?
+    let nonce: [u8; 16] = [0; 16]
+    for i in 0..16u64 { nonce[i] = r[i] }
+    let plain_port: u64 = if me.account.tls { 443 } else { 80 }
+    let host = if me.account.port == plain_port { me.account.host.clone() } else { "${me.account.host}:${me.account.port}" }
+    let c = http.WsClient.connect(host, protocol.PATH, nonce, [], .None, http.WsClientConfig { max_frame_bytes: 16777216, max_message_bytes: 16777216 })?
+    let heard = std.sys.Clock.now()
+    let pinged = false
+    loop {
+        loop {
+            match asked.try_recv() {
+                .Ok(m) => {
+                    // Whatever was asked before the server knew us is too old to send.
+                    if m is .Say { request } { if worked { c.send_text(std.json.encode(request), mask()?)? } }
+                    else { job = job_of(m); return }
+                }
+                .Err(.Closed) => { job = .None; return }
+                .Err(_) => break
+            }
+        }
+        flush(w, mut c)?
+        let rx = std.bytes.Bytes.new()
+        w.read(mut rx, 50)?
+        let now = std.sys.Clock.now()
+        if rx.len() > 0 { heard = now; pinged = false }
+        else if now > heard + DEAD_NS { fail .Timeout }
+        else if now > heard + QUIET_NS && !pinged && c.phase() is .Open { pinged = true; c.send_ping("", mask()?)? }
+        let events: Vec<http.WsEvent> = []
+        c.receive(rx.view_of(), mut events)?
+        for e in events {
+            match e {
+                .Opened { .. } => {
+                    let hello = if me.code.is_empty() { protocol.Request.Hello { version: protocol.VERSION, token: me.account.token.clone() } }
+                        else { protocol.Request.Claim { version: protocol.VERSION, code: me.code.clone(), user: me.user.clone(), device: me.device.clone() } }
+                    c.send_text(std.json.encode(hello), mask()?)?
+                }
+                .Message(.Text(text)) => {
+                    // An event this version doesn't know is one it can do without.
+                    let .Ok(event) = (try std.json.decode<protocol.Event>(text)) else { continue }
+                    match event {
+                        .Claimed { token } => {
+                            let account = me.account.clone()
+                            account.token = token.clone()
+                            job = .Some(Job { account: account.clone() })
+                            tell(news, wake, .SignedIn { account })
+                        }
+                        .Refused { .. } => { job = .None; tell(news, wake, .Heard { event }); return }
+                        .Welcome { .. } => {
+                            // Drop what was asked while signing in, before anyone hears we are ready.
+                            worked = true
+                            tell(news, wake, .Heard { event })
+                        }
+                        _ => tell(news, wake, .Heard { event })
+                    }
+                }
+                .Closed(_) => { let _: Option<()> = try flush(w, mut c); fail .Closed }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Runs until `asked` closes. Every `news` item also puts a byte in `wake`.
+pub fn run_net(asked: std.sync.Channel<ToNet>, news: std.sync.Channel<FromNet>, wake: std.os.Fd) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let job: Option<Job> = .None
+    let pause_ms: u64 = 250
+    loop {
+        while job.is_none() {
+            match (try asked.recv()) { .Ok(m) => job = job_of(m), .Err(_) => return }
+            pause_ms = 250
+        }
+        tell(news, wake, .Joining)
+        let worked = false
+        let why: str = try { talk(asked, news, wake, mut job, mut worked)?; "" } catch {
+            wire.Fault.Timeout => wire.Fault.Timeout.words()
+            wire.Fault.Closed => wire.Fault.Closed.words()
+            wire.Fault.NoAddress => wire.Fault.NoAddress.words()
+            wire.Fault.Untrusted => wire.Fault.Untrusted.words()
+            wire.Fault.Failed => wire.Fault.Failed.words()
+            std.os.Errno { .. } => "no random numbers from the system"
+            http.WsError.BadUpgrade { .. } => "that address isn't a Coven server"
+            _ => "it sent something that isn't Coven's protocol"
+        }
+        if why.is_empty() { continue }
+        // A code works once and we can't know whether it was used, so the user decides.
+        let again = if job is .Some(j) { j.code.is_empty() } else { false }
+        if !again { job = .None }
+        tell(news, wake, .Lost { why, again })
+        if !again { continue }
+        if worked { pause_ms = 250 }
+        let until = std.sys.Clock.now() + pause_ms * 1000000
+        while job.is_some() && std.sys.Clock.now() < until {
+            match asked.recv_timeout(std.num.max<u64>(until - std.num.min<u64>(std.sys.Clock.now(), until), 1)) {
+                .Ok(.Say { .. }) => {}
+                .Ok(m) => { job = job_of(m); break }
+                .Err(.Closed) => return
+                .Err(_) => break
+            }
+        }
+        pause_ms = std.num.min<u64>(pause_ms * 2, LONGEST_PAUSE_MS)
+    }
+}

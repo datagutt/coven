@@ -1,6 +1,6 @@
 # What the first tests showed
 
-Run on 23 December 2026 on an Apple Silicon Mac with a 120 Hz display. The code is in `spikes/` and is meant to be thrown away.
+Run on 23 December 2026 on an Apple Silicon Mac with a 120 Hz display. The chat window test is in `spikes/` and is meant to be thrown away. The server test became the real server.
 
 ## Chat window: passed
 
@@ -25,7 +25,7 @@ What it means for the client:
 
 ## Server: passed
 
-`spikes/bouncer` runs in a 153 MB Docker image on Linux arm64. It read 16 Twitch channels for 90 seconds without logging in.
+The first version ran in a 153 MB Docker image on Linux arm64. It read 16 Twitch channels for 90 seconds without logging in.
 
 - 786 messages saved and searchable, 6 marked deleted by moderators.
 - Dropped its connection halfway and carried on. Chat sent during a gap is not recovered yet.
@@ -33,4 +33,20 @@ What it means for the client:
 - Used about 10 MB of memory and 1% of a CPU core.
 - Standard `sqlite3` opened the database and its integrity check passed.
 
-Not covered: x86-64, long runs, WebSockets, sending, and more than one connection at a time.
+## Step 1, the app and the server together: passed
+
+Run against live Twitch chat, with the app driven by a script.
+
+- Signed in with an invite link, and signed in a second app with a device code. Removing that device signed it out.
+- Killed the server: the app kept its history readable, reconnected, and showed how long the server had missed the chat.
+- Scrolled back through 6,506 messages, including Japanese, Arabic and long links, using 93 MB of memory.
+- Read position moved from one app to the other.
+- Through Caddy, a test script received chat for 40 seconds. The app refused Caddy's untrusted test certificate, as it should.
+
+What it means for later steps:
+
+- **Redraw only when something visible changes.** Redrawing for messages in hidden channels cost about 17% of a core.
+- **Emoji draw in grey inside text.** Colour needs them placed as images, so it belongs with emotes in step 2.
+- **A line holding right-to-left text needs a left-to-right mark in front**, or the name and time swap sides.
+
+Not covered: the app through Caddy with a public certificate, x86-64, long runs, starting with a very large database, resizing and trackpad scrolling by hand, and a Mac going to sleep.
