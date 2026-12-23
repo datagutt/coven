@@ -25,7 +25,11 @@ Each step ends in something usable.
 5. Kick and merged channels. Needs a registered Kick app. Version 1 is done.
 6. YouTube, then mod tools on private APIs (unban requests, polls, predictions, raids), then paints, themes, translation, read-only TikTok and plugins.
 
-Linux, Windows and web clients follow the Mac app. An IRC gateway may come later. `/spam`, `/pyramid` and `/selfbot` will not be built.
+Linux, Windows and web clients follow the Mac app. An IRC gateway may come later. `/selfbot`, which posts from your account by itself, will not be built.
+
+## Undecided
+
+- `/spam` and `/pyramid`. Emote spam is normal in many Twitch chats and some allow small pyramids, so each chat's mods and the user decide what is acceptable, not Coven. Still open: whether to build them and with what limits.
 
 ## Rules
 
