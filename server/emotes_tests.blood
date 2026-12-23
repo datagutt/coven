@@ -1,0 +1,45 @@
+namespace coven_server
+
+fn emote(name: str, image: str, over: bool) -> Known { Known { name: name.clone(), image: image.clone(), w: 32, h: 32, over } }
+
+fn shown(found: Vec<protocol.Emote>) -> str {
+    let out: Vec<str> = []
+    for e in found { for at in e.at { out.push("${e.image}@$at+${e.len}${if e.over { "^" } else { "" }}") } }
+    std.text.join(out, " ")
+}
+
+test "words become emotes, and a channel's own win over everybody's" {
+    let all = Offers.new()
+    all.put(Offer { channel: 0, source: .SevenTv, known: [emote("Clap", "7tv/g", false), emote("Rain", "7tv/r", true)] })
+    all.put(Offer { channel: 1, source: .Bttv, known: [emote("Clap", "bttv/c", false)] })
+    all.put(Offer { channel: 1, source: .Ffz, known: [emote("Clap", "ffz/c", false), emote("Pog", "ffz/p", false)] })
+    assert shown(all.emotes(1, "Clap hé Clap  Rain Pog Claps", "")) == "bttv/c@0+4 bttv/c@9+4 7tv/r@15+4^ ffz/p@20+3"
+    assert shown(all.emotes(2, "Clap Pog", "")) == "7tv/g@0+4"
+    all.drop(1)
+    assert shown(all.emotes(1, "Clap Pog", "")) == "7tv/g@0+4"
+}
+
+test "Twitch counts characters, and nonsense in its tag is ignored" {
+    let all = Offers.new()
+    all.put(Offer { channel: 0, source: .Bttv, known: [emote("Kappa", "bttv/k", false)] })
+    // The first emote starts after one emoji, which is four bytes.
+    assert shown(all.emotes(1, "😀 Kappa é Kappa", "25:2-6,10-14")) == "twitch/25@5+5 twitch/25@14+5"
+    for bad in ["25", "25:", "25:3-1", "25:0-99", "25:x-y", "a.x:0-4", "/", ":0-4"] { assert shown(all.emotes(1, "hello", bad)) == "" }
+}
+
+test "badges come from the channel first" {
+    let all = Offers.new()
+    all.put(Offer { channel: 0, source: .Badges, known: [emote("subscriber/0", "badge/all", false), emote("vip/1", "badge/vip", false)] })
+    all.put(Offer { channel: 1, source: .Badges, known: [emote("subscriber/0", "badge/own", false)] })
+    let got = all.badges(1, "subscriber/0,vip/1,unknown/3")
+    assert got.len() == 2 && got[0].image == "badge/own" && got[1].image == "badge/vip"
+    assert all.badges(1, "").is_empty()
+}
+
+test "only pictures that can exist have an address" {
+    assert picture_url("7tv", "01F6MQ33FG000FFJ97ZB8MWV52") is .Some(_)
+    assert picture_url("badge", "5527c58c-fb7d-422d-b71b-f309dcb85cc1") is .Some(_)
+    for (source, id) in [("7tv", "../../../../../../etc/passwd"), ("twitch", "a/b"), ("twitch", ""), ("ffz", "9?x"), ("bttv", "54FA8F1401E468494B85B537"), ("nowhere", "1")] {
+        assert picture_url(source, id) is .None
+    }
+}

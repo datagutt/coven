@@ -1,0 +1,63 @@
+/// Serves emotes and badges to clients from a folder, fetching each from its own server the first
+/// time. Clients' addresses never reach those servers.
+namespace coven_server
+
+const MAX_PICTURE: u64 = 8388608
+/// The folder's size limit, and what it shrinks to when it is over.
+const FOLDER_MAX: u64 = 1073741824
+const FOLDER_KEEP: u64 = 805306368
+
+fn picture_type(b: [u8]) -> Option<str> {
+    if b.len < 12 { return .None }
+    if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return .Some("image/webp") }
+    if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return .Some("image/gif") }
+    if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return .Some("image/png") }
+    .None
+}
+
+fn picture(dir: str, source: str, id: str) -> Option<Vec<u8>> needs { wire.NativeWire, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { wire.Fault, std.sys.IoError, std.os.Errno } {
+    let (host, path) = picture_url(source, id) ?? return .None
+    let file = "$dir/$source-$id"
+    if (try std.sys.Fs.read(file)) is .Ok(b) { return .Some(b.clone()) }
+    let site = fetch.Site.new(host, 443, true)
+    defer fetch.Site.close(move site)
+    let a = site.ask(path, "", "", MAX_PICTURE)?
+    if a.status == 404 { return .None }
+    let b = std.bytes.Bytes.into_vec(move a.body)
+    if a.status != 200 || picture_type(b).is_none() { fail wire.Fault.Failed }
+    // Another worker may be storing the same one.
+    let part = "$file.${std.rand.below(1000000000)?}.part"
+    std.sys.Fs.write(part, b)?
+    std.sys.Fs.rename(part, file)?
+    .Some(b)
+}
+
+/// `/v1/image/SECRET/SOURCE/ID`. The secret keeps strangers from using the server to fetch things.
+pub layer Pictures(dir: str, words: str): http.WorkerHandler needs { wire.NativeWire, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if (req.param(0) ?? "") != words { return .Reply(http.Response.status(404)) }
+        try {
+            let b = picture(dir, req.param(1) ?? "", req.param(2) ?? "")? ?? return .Reply(http.Response.status(404))
+            let kind = picture_type(b) ?? "application/octet-stream"
+            .Reply(http.Response.bytes(200, move b).with_header("Content-Type", kind).with_header("Cache-Control", "private, max-age=31536000, immutable"))
+        } catch {
+            _ => .Reply(http.Response.status(502))
+        }
+    }
+}
+
+/// Deletes the pictures stored longest ago when the folder has grown too big.
+pub fn trim_pictures(dir: str) needs { std.sys.Fs } {
+    let files: Vec<(i64, u64, str)> = []
+    let total: u64 = 0
+    let .Ok(found) = (try std.sys.Fs.list(dir)) else { return }
+    for f in found {
+        if (try std.sys.Fs.stat("$dir/${f.name}")) is .Ok(s) { files.push((s.modified.ns, s.len, f.name.clone())); total += s.len }
+    }
+    if total <= FOLDER_MAX { return }
+    files.sort()
+    for (_, len, name) in files {
+        if total <= FOLDER_KEEP { break }
+        if (try std.sys.Fs.remove("$dir/$name")).is_ok() { total -= len }
+    }
+}

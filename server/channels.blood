@@ -1,4 +1,4 @@
-/// Which channels exist and who has them open.
+/// Which channels exist, who has them open and how they are arranged.
 namespace coven_server
 
 @derive(sql.Row) pub struct Joined { id: i64, platform: str, name: str }
@@ -35,3 +35,36 @@ pub fn remove_channel(user: i64, channel: i64) needs { sql.Db } fails { sql.Erro
 pub fn mark_read(user: i64, channel: i64, seq: i64) -> bool needs { sql.Db } fails { sql.Error } {
     sql"UPDATE user_channels SET read = $seq WHERE user_id = $user AND channel_id = $channel AND read < $seq".exec()? > 0
 }
+
+/// More than anybody can use; it stops a broken client from filling the database.
+const MAX_TABS: u64 = 65536
+
+pub fn tabs_of(user: i64) -> Vec<protocol.Tab> needs { sql.Db } fails { sql.Error } {
+    unpack<protocol.Tab>(sql"SELECT tabs FROM layouts WHERE user_id = $user".scalar_opt<str>()? ?? "")
+}
+
+pub fn store_tabs(user: i64, tabs: Vec<protocol.Tab>) needs { sql.Db } fails { sql.Error } {
+    let text = pack(tabs)
+    if text.len() > MAX_TABS { return }
+    let _ = sql"INSERT INTO layouts(user_id, tabs) VALUES($user, $text) ON CONFLICT(user_id) DO UPDATE SET tabs = excluded.tabs".exec()?
+}
+
+@derive(sql.Row) struct OfferRow { channel_id: i64, source: str, known: str }
+
+pub fn stored_offers() -> Vec<Offer> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Offer> = []
+    for r in sql"SELECT channel_id, source, known FROM offers".query_as<OfferRow>()? {
+        for s in SOURCES { if s.key() == r.source { out.push(Offer { channel: r.channel_id, source: s, known: unpack<Known>(r.known) }) } }
+    }
+    out
+}
+
+pub fn store_offer(o: Offer) needs { sql.Db } fails { sql.Error } {
+    let source = o.source.key()
+    let text = pack(o.known)
+    // Lists seldom change between two readings, and a big one is 100 kB.
+    if (sql"SELECT known FROM offers WHERE channel_id = ${o.channel} AND source = $source".scalar_opt<str>()? ?? "") == text { return }
+    let _ = sql"INSERT INTO offers(channel_id, source, known) VALUES(${o.channel}, $source, $text) ON CONFLICT(channel_id, source) DO UPDATE SET known = excluded.known".exec()?
+}
+
+pub fn forget_offers(channel: i64) needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM offers WHERE channel_id = $channel".exec()? }

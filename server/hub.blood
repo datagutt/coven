@@ -24,6 +24,13 @@ pub struct Hub {
     lost: Map<i64, i64> = Map.new()
     /// The reader must be told about `twitch`.
     rejoin: bool = false
+    /// Where clients find pictures.
+    images: str = ""
+    offers: Offers = Offers.new()
+    /// The channels whose emote lists are kept fresh.
+    listed: Vec<Listed> = []
+    /// The lists' task must be told about `listed`.
+    relist: bool = false
     misses: u64 = 0
     misses_since: i64 = 0
 }
@@ -34,6 +41,8 @@ pub fn Hub.new() -> Hub needs { sql.Db } fails { sql.Error } {
     let alive = sql"SELECT alive_ms FROM counter".scalar<i64>()?
     h.refresh_channels(alive)?
     if alive > 0 { for c in wanted()? { h.lost.insert(c.id, alive) } }
+    // Yesterday's lists serve until today's arrive.
+    for o in stored_offers()? { h.offers.put(o) }
     h
 }
 
@@ -50,6 +59,10 @@ fn Hub.refresh_channels(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Er
     }
     h.live = move kept
     h.rejoin = true
+    let listed: Vec<Listed> = []
+    for r in h.listed { if h.twitch.lookup(r.login) == .Some(r.channel) { listed.push(r.clone()) } else { h.offers.drop(r.channel); forget_offers(r.channel)? } }
+    h.relist = listed.len() != h.listed.len()
+    h.listed = move listed
 }
 
 pub fn Hub.seat(h: Hub, id: u64) -> Option<u64> {
@@ -73,7 +86,7 @@ fn Hub.refuse(mut h: Hub, at: u64, why: protocol.Refusal) {
 fn Hub.welcome(mut h: Hub, at: u64, token: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     match sign_in(token, now_ms)? {
         .Some(s) => {
-            h.seats[at].out.push(.Welcome { user: s.user.clone(), host: s.host, channels: channels_of(s.user_id, h.live)? })
+            h.seats[at].out.push(.Welcome { user: s.user.clone(), host: s.host, channels: channels_of(s.user_id, h.live)?, tabs: tabs_of(s.user_id)?, images: h.images.clone() })
             h.seats[at].session = .Some(move s)
         }
         .None => h.refuse(at, .BadToken)
@@ -120,6 +133,10 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
             h.tell_user(user, .Channels { channels: channels_of(user, h.live)? })
         }
         .Read { channel, seq } => if mark_read(user, channel, seq)? { h.tell_user(user, .Read { channel, seq }) }
+        .Arrange { tabs } => {
+            store_tabs(user, tabs)?
+            for i in 0..h.seats.len() { if i != at && h.seats[i].session is .Some(s) && s.user_id == user { h.seats[i].out.push(.Arranged { tabs: tabs.clone() }) } }
+        }
         .AddDevice => {
             let (code, expires_ms) = make_device_code(user, now_ms)?
             h.seats[at].out.push(.Code { code, invite: false, expires_ms })
@@ -175,14 +192,39 @@ fn duration(ms: i64) -> str {
     "${s / 86400} days"
 }
 
+/// Puts the emotes and badges into what was said.
+fn Hub.dress(h: Hub, channel: i64, l: Line, move what: Happening) -> Happening {
+    match move what {
+        .Said { platform_id, tags, message } => {
+            let m = move message
+            m.emotes = h.offers.emotes(channel, m.text, l.tag("emotes"))
+            m.badges = h.offers.badges(channel, l.tag("badges"))
+            .Said { platform_id, tags, message: move m }
+        }
+        w => w
+    }
+}
+
+/// Takes a new list of emotes or badges, for messages from now on.
+pub fn Hub.offered(mut h: Hub, o: Offer) needs { sql.Db } fails { sql.Error } {
+    // The channel may have gone while its list was on the way.
+    let wanted = o.channel == 0
+    for r in h.listed { if r.channel == o.channel { wanted = true } }
+    if !wanted { return }
+    h.offers.put(o)
+    store_offer(o)?
+}
+
 /// Stores what the reader heard and passes it on.
 pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     let batch: Vec<Incoming> = []
     match move n {
         .Lines { lines } => for l in lines {
-            if h.twitch.lookup(l.channel()) is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what }) }
+            if h.twitch.lookup(l.channel()) is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.dress(id, l, move what) }) }
         }
-        .In { name } => if h.twitch.lookup(name) is .Some(id) {
+        .In { name, id: number } => if h.twitch.lookup(name) is .Some(id) {
+            let r = Listed { channel: id, id: number, login: name }
+            if !h.listed.contains(r) && made_of(r.id, 1, 20, { b => is_digit(b) }) { h.listed.push(move r); h.relist = true }
             if h.live.insert(id) {
                 h.tell_channel(id, .Live { channel: id, live: true })
                 // Someone may have brought back a channel nobody was reading.

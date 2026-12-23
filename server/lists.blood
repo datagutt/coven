@@ -1,0 +1,86 @@
+/// Keeps the emote and badge lists fresh: one task that asks 7TV, BetterTTV, FrankerFaceZ and
+/// Twitch, and tells the hub what they offer.
+namespace coven_server
+
+const REFRESH_NS: u64 = 1200000000000
+/// After a list couldn't be read. The hub keeps using the old one.
+const AGAIN_NS: u64 = 120000000000
+/// A big 7TV channel is 3 MB.
+const MAX_LIST: u64 = 33554432
+
+/// A channel whose lists we want. `id` is Twitch's number for it.
+@derive(std.Eq) pub struct Listed { channel: i64, id: str, login: str }
+
+/// Hub to lists: the complete set of channels.
+pub struct Rooms { rooms: Vec<Listed> }
+
+struct Question { host: str, path: str, headers: str = "", body: str = "" }
+
+fn question(source: Source, r: Listed) -> Question {
+    let all = r.channel == 0
+    match source {
+        .SevenTv => Question { host: "7tv.io", path: if all { "/v3/emote-sets/global" } else { "/v3/users/twitch/${r.id}" } }
+        .Bttv => Question { host: "api.betterttv.net", path: if all { "/3/cached/emotes/global" } else { "/3/cached/users/twitch/${r.id}" } }
+        .Ffz => Question { host: "api.frankerfacez.com", path: if all { "/v1/set/global" } else { "/v1/room/id/${r.id}" } }
+        .Badges => Question { host: GQL_HOST.clone(), path: "/gql", headers: GQL_HEADERS.clone(), body: badge_question(r.login) }
+    }
+}
+
+/// What one source offers in one channel; a channel it doesn't know has nothing.
+fn ask(source: Source, r: Listed) -> Offer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let q = question(source, r)
+    let site = fetch.Site.new(q.host, 443, true)
+    defer fetch.Site.close(move site)
+    let a = site.ask(q.path, q.headers, q.body, MAX_LIST)?
+    if a.status == 404 { return Offer { channel: r.channel, source, known: [] } }
+    if a.status != 200 { fail wire.Fault.Failed }
+    let text = a.body.to_str() ?? fail wire.Fault.Failed
+    Offer { channel: r.channel, source, known: read_offer(source, r.channel == 0, text)? }
+}
+
+/// Runs until `asked` closes.
+pub fn keep_lists(asked: std.sync.Channel<Rooms>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, pictures: str)
+    needs { wire.NativeWire, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let everywhere = Listed { channel: 0, id: "", login: "" }
+    let rooms: Vec<Listed> = [everywhere.clone()]
+    let due: Map<str, u64> = Map.new()
+    loop {
+        while true {
+            match asked.try_recv() {
+                .Ok(next) => { rooms = [everywhere.clone()]; for r in next.rooms { rooms.push(r.clone()) } }
+                .Err(.Closed) => return
+                .Err(_) => break
+            }
+        }
+        // One question at a time, so a closing server never waits for more than one.
+        let first: Option<(Source, Listed)> = .None
+        let soonest = std.sys.Clock.now() + REFRESH_NS
+        for r in rooms { for s in SOURCES {
+            let at = due.lookup("${r.channel} ${s.key()}") ?? 0
+            if at < soonest { soonest = at; first = .Some((s, r.clone())) }
+        } }
+        let now = std.sys.Clock.now()
+        if soonest > now || first.is_none() {
+            trim_pictures(pictures)
+            match asked.recv_timeout(soonest - now) {
+                .Ok(next) => { rooms = [everywhere.clone()]; for r in next.rooms { rooms.push(r.clone()) } }
+                .Err(.Closed) => return
+                .Err(_) => {}
+            }
+            continue
+        }
+        let (source, r) = first ?? continue
+        let wait = try {
+            let offer = ask(source, r)?
+            if hub.send(.Offered(move offer)) is .Err(e) { discard(move e) }
+            wake.wake()
+            REFRESH_NS
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("${source.key()}: no list for ${if r.channel == 0 { "all channels" } else { r.login.clone() }}, trying again in 2 minutes")
+                AGAIN_NS
+            }
+        }
+        due.insert("${r.channel} ${source.key()}", now + wait)
+    }
+}

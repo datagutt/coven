@@ -1,0 +1,62 @@
+namespace fetch
+
+fn whole(text: str) -> Option<str> fails { wire.Fault } {
+    let b = std.bytes.of_str(text)
+    let h = read_head(b)? ?? return .None
+    let body = read_body(b, h)? ?? return .None
+    .Some("${h.status} ${body.to_str() ?? "?"}")
+}
+
+test "answers with a length, in chunks, and without a body" {
+    assert whole("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")? == .Some("200 hello")
+    assert whole("HTTP/1.1 304 Not Modified\r\n\r\n")? == .Some("304 ")
+    let chunked = "HTTP/1.1 404 No\r\ntransfer-encoding: Chunked\r\n\r\n5;x=1\r\nhello\r\nA\r\n, world.\r\n\r\n0\r\n\r\n"
+    assert whole(chunked)? == .Some("404 hello, world.\r\n")
+    for n in 0..chunked.len() { assert whole(chunked[0..n])? == .None }
+}
+
+test "answers we can't read are faults" {
+    for text in ["SSH-2.0-OpenSSH\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\nuntil it closes", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"] {
+        assert (try whole(text)).is_err()
+    }
+}
+
+/// Answers every request on each connection with its path, and hangs up after two.
+fn serve(listener: std.os.Fd, connections: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    for _ in 0..connections {
+        let c = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move c)
+        for _ in 0..2u64 {
+            let b = std.bytes.Bytes.new()
+            if std.sys.Net.recv_upto(c, mut b, 65536)? == 0 { break }
+            let path = (b.to_str() ?? "").split(" ")[1].clone()
+            std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: ${path.len()}\r\n\r\n$path"))?
+        }
+    }
+}
+
+fn visit(port: u64) -> str needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    let s = Site.new("127.0.0.1", port, false)
+    defer Site.close(move s)
+    let out = ""
+    for path in ["/a", "/bb", "/ccc"] {
+        let r = s.ask(path, "", "", 100)?
+        out = "$out${r.status}${r.body.to_str() ?? "?"} "
+    }
+    if (try s.ask("/longer", "", "", 3)).is_ok() { "a too long answer was taken" } else { out }
+}
+
+test "a connection is kept, and replaced when the server closed it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?.to_u64()
+        scope {
+            let server = fork { serve(listener, 2)? }
+            let seen = try visit(port)
+            let served = server.join()
+            assert seen is .Ok(text) && text == "200/a 200/bb 200/ccc "
+            assert served.is_ok()
+        }
+    }
+}

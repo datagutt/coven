@@ -6,6 +6,10 @@ const HOME: u32 = 1
 const INVITE_LINK: u32 = 2
 const DEVICE_LINK: u32 = 3
 const SOCKET: u32 = 4
+const PICTURE: u32 = 5
+
+/// Pictures are served by the workers in `pictures.blood`.
+pub const IMAGES: str = "/v1/image"
 
 const LINK_PAGE: str = """
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Coven</title>
@@ -18,6 +22,7 @@ pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker): http.Exchange 
         b.add(.Get, "/", HOME)?
         b.add(.Get, "/i/{code}", INVITE_LINK)?
         b.add(.Get, "/d/{code}", DEVICE_LINK)?
+        b.add_with_plan(.Get, "$IMAGES/{secret}/{source}/{id}", PICTURE, http.BodyPlan.Worker {})?
         b.add(.Get, protocol.PATH, SOCKET, http.RoutePolicy { route_kind: .Upgrade })?
     }
 
@@ -57,10 +62,10 @@ fn upgrade(req: http.Request) -> Option<http.Outcome> {
 /// Lets go of what a stopped hub didn't take.
 fn discard(move e: std.sync.SendError<ToHub>) needs { std.sys.Net } {
     let item = match move e { .Closed { item } => item, .Full { item } => item }
-    match move item { .Socket { fd, .. } => std.sys.Net.close_quiet(move fd), .Twitch(_) => {}, .Stop => {} }
+    match move item { .Socket { fd, .. } => std.sys.Net.close_quiet(move fd), .Twitch(_) => {}, .Offered(_) => {}, .Stop => {} }
 }
 
 /// Closes the hub's inbox and any connection still in it.
 fn empty(move hub: std.sync.Channel<ToHub>) needs { std.sys.Net } {
-    hub.close_drain() { move m => match move m { .Socket { fd, .. } => std.sys.Net.close_quiet(move fd), .Twitch(_) => {}, .Stop => {} } }
+    hub.close_drain() { move m => match move m { .Socket { fd, .. } => std.sys.Net.close_quiet(move fd), .Twitch(_) => {}, .Offered(_) => {}, .Stop => {} } }
 }

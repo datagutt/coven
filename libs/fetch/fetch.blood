@@ -1,0 +1,124 @@
+/// Asks a web server for something over `wire`, one request at a time.
+namespace fetch
+
+const TIMEOUT_MS: u64 = 15000
+
+pub struct Reply { status: u64, body: std.bytes.Bytes }
+
+/// One server, with its connection kept open between requests; `close` must be called once.
+pub linear struct Site { host: str, port: u64, tls: bool, priv line: Vec<wire.Wire> }
+
+pub fn Site.new(host: str, port: u64, tls: bool) -> Site { Site { host: host.clone(), port, tls, line: Vec.new_linear<wire.Wire>() } }
+
+fn Site.hang_up(mut s: Site) needs { wire.NativeWire } {
+    while (try s.line.pop_linear()) is .Ok(w) { wire.Wire.close(move w) }
+}
+
+pub fn Site.close(move s: Site) needs { wire.NativeWire } {
+    let Site { line, .. } = move s
+    for w in move line { wire.Wire.close(move w) }
+}
+
+/// Asks for `path`. `headers` are whole lines, each ending in CRLF; a `body` makes it a POST.
+/// Fails when the answer is bigger than `limit`.
+pub fn Site.ask(mut s: Site, path: str, headers: str, body: str, limit: u64) -> Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    let plain: u64 = if s.tls { 443 } else { 80 }
+    let host = if s.port == plain { s.host.clone() } else { "${s.host}:${s.port}" }
+    let length = if body.is_empty() { "" } else { "Content-Length: ${body.len()}\r\n" }
+    let text = "${if body.is_empty() { "GET" } else { "POST" }} $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: coven\r\n$headers$length\r\n$body"
+    // A kept connection may have been closed meanwhile; then a new one gets the same question.
+    if !s.line.is_empty() {
+        match (try s.exchange(text, limit)) { .Ok(r) => return r, .Err(_) => s.hang_up() }
+    }
+    s.line.push_linear(wire.Wire.open(s.host, s.port, s.tls, 10000)?)
+    match (try s.exchange(text, limit)) { .Ok(r) => r, .Err(f) => { s.hang_up(); fail f } }
+}
+
+fn Site.exchange(mut s: Site, text: str, limit: u64) -> Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    s.line[0].send(text)?
+    let until = std.sys.Clock.now() + TIMEOUT_MS * 1000000
+    let rx = std.bytes.Bytes.new()
+    let head: Option<Head> = .None
+    loop {
+        if head.is_none() { head = read_head(rx.view_of())? }
+        if head is .Some(h) {
+            if h.length > limit || rx.len() > h.size + limit + 65536 { fail .Failed }
+            if read_body(rx.view_of(), h)? is .Some(body) {
+                let r = Reply { status: h.status, body }
+                if h.last { s.hang_up() }
+                return r
+            }
+        } else if rx.len() > 65536 { fail .Failed }
+        if std.sys.Clock.now() > until { fail .Timeout }
+        s.line[0].read(mut rx, 1000)?
+    }
+}
+
+/// An answer's first lines. `size` is how long they are; `length` what follows, unless `chunked`.
+struct Head { size: u64, status: u64, length: u64 = 0, chunked: bool = false, last: bool = false }
+
+fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+    out.to_str() ?? ""
+}
+
+fn read_head(b: [u8]) -> Option<Head> fails { wire.Fault } {
+    let end: u64 = 0
+    for i in 3..b.len { if b[i] == '\n' && b[i - 1] == '\r' && b[i - 2] == '\n' && b[i - 3] == '\r' { end = i + 1; break } }
+    if end == 0 { return .None }
+    let text = std.text.from_utf8_slice(b[0..end]) ?? fail .Failed
+    let lines = text.split("\r\n")
+    if lines[0].len() < 12 || !lines[0].starts_with("HTTP/1.") { fail .Failed }
+    let h = Head { size: end, status: std.num.parse_u64(lines[0][9..12]) ?? fail .Failed }
+    let known = h.status == 204 || h.status == 304
+    for line in lines {
+        let at = line.find(":") ?? continue
+        let value = lower(line[at + 1..line.len()]).trim().clone()
+        match lower(line[0..at]) {
+            "content-length" => { h.length = std.num.parse_u64(value) ?? fail .Failed; known = true }
+            "transfer-encoding" => { if value != "chunked" { fail .Failed }; h.chunked = true; known = true }
+            "connection" => h.last = value == "close"
+            _ => {}
+        }
+    }
+    if !known { fail .Failed }
+    .Some(h)
+}
+
+/// The whole body, or none when more must arrive first.
+fn read_body(b: [u8], h: Head) -> Option<std.bytes.Bytes> fails { wire.Fault } {
+    let out = std.bytes.Bytes.new()
+    if !h.chunked {
+        if b.len < h.size + h.length { return .None }
+        out.push_bytes(b[h.size..h.size + h.length])
+        return .Some(out)
+    }
+    // Find the end before copying anything, because this runs again after every read.
+    let chunks: Vec<(u64, u64)> = []
+    let at = h.size
+    loop {
+        let from = at
+        let size: u64 = 0
+        while at < b.len && hex(b[at]) is .Some(d) { size = size * 16 + d; at += 1; if size > 1073741824 { fail .Failed } }
+        if at < b.len && at == from { fail .Failed }
+        while at < b.len && b[at] != '\n' { at += 1 }
+        at += 1
+        if size == 0 {
+            // Trailers end with an empty line.
+            let line = at
+            while at < b.len {
+                if b[at] == '\n' { if at - line < 2 { for (x, y) in chunks { out.push_bytes(b[x..y]) }; return .Some(out) }; line = at + 1 }
+                at += 1
+            }
+            return .None
+        }
+        if at + size + 2 > b.len { return .None }
+        chunks.push((at, at + size))
+        at += size + 2
+    }
+}
+
+fn hex(b: u8) -> Option<u64> {
+    if b >= '0' && b <= '9' { .Some((b - '0').to_u64()) } else if b >= 'a' && b <= 'f' { .Some((b - 'a').to_u64() + 10) } else if b >= 'A' && b <= 'F' { .Some((b - 'A').to_u64() + 10) } else { .None }
+}

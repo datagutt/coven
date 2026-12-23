@@ -1,0 +1,32 @@
+/// Twitch's private API: undocumented, and it may change any day. Nothing here may stop chat.
+namespace coven_server
+
+pub const GQL_HOST: str = "gql.twitch.tv"
+/// The id Twitch's own website uses when nobody is logged in.
+pub const GQL_HEADERS: str = "Client-ID: kimne78kx3ncx6brgo4mv6wki5h1ko\r\nContent-Type: application/json\r\n"
+
+@derive(std.Json) struct GqlQuery { query: str }
+@derive(std.Json) struct GqlBadge { setID: str = "", version: str = "", title: str = "", imageURL: str = "" }
+@derive(std.Json) struct GqlUser { broadcastBadges: Option<Vec<GqlBadge>> = .None }
+@derive(std.Json) struct GqlData { badges: Option<Vec<GqlBadge>> = .None, user: Option<GqlUser> = .None }
+@derive(std.Json) struct GqlReply { data: Option<GqlData> = .None }
+
+/// Asks for a channel's badges, or for the ones every channel has when `login` is "".
+pub fn badge_question(login: str) -> str {
+    let fields = "{ setID version title imageURL(size: DOUBLE) }"
+    std.json.encode(GqlQuery { query: if login.is_empty() { "{ badges $fields }" } else { "{ user(login: \"$login\") { broadcastBadges $fields } }" } })
+}
+
+fn read_badges(body: str) -> Vec<Known> fails { std.json.Bad } {
+    let r = std.json.decode<GqlReply>(body)?
+    let out: Vec<Known> = []
+    let d = r.data ?? return out
+    let found = if d.user is .Some(u) { u.broadcastBadges.clone() } else { d.badges.clone() }
+    for b in found ?? [] {
+        // https://static-cdn.jtvnw.net/badges/v1/ID/2
+        let parts = b.imageURL.split("/")
+        if parts.len() < 6 { continue }
+        if known("${b.setID}/${b.version}", "badge", parts[5], 18, 18, false) is .Some(k) { let named = k.clone(); named.title = b.title.clone(); out.push(move named) }
+    }
+    out
+}

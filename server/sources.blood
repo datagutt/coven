@@ -1,0 +1,87 @@
+/// Reads the emote lists of 7TV, BetterTTV and FrankerFaceZ. Pure; `lists.blood` does the asking.
+namespace coven_server
+
+/// No emote is drawn bigger than this, whatever its list says.
+const WIDEST: u64 = 256
+
+fn known(name: str, source: str, id: str, w: u64, h: u64, over: bool) -> Option<Known> {
+    if name.is_empty() || w == 0 || h == 0 || picture_url(source, id) is .None { return .None }
+    .Some(Known { name: name.clone(), image: "$source/$id", w: std.num.min<u64>(w, WIDEST), h: std.num.min<u64>(h, WIDEST), over })
+}
+
+@derive(std.Json) struct SevenFile { name: str = "", width: u64 = 0, height: u64 = 0 }
+@derive(std.Json) struct SevenHost { files: Option<Vec<SevenFile>> = .None }
+@derive(std.Json) struct SevenData { flags: u64 = 0, host: Option<SevenHost> = .None }
+@derive(std.Json) struct SevenEmote { id: str = "", name: str = "", flags: u64 = 0, data: Option<SevenData> = .None }
+@derive(std.Json) struct SevenSet { emotes: Option<Vec<SevenEmote>> = .None }
+@derive(std.Json) struct SevenUser { emote_set: Option<SevenSet> = .None }
+
+fn seven_set(s: SevenSet) -> Vec<Known> {
+    let out: Vec<Known> = []
+    if s.emotes is .Some(emotes) { for e in emotes {
+        let w: u64 = 32
+        let h: u64 = 32
+        let over = e.flags & 1 != 0
+        if e.data is .Some(d) {
+            if d.flags & 256 != 0 { over = true }
+            if d.host is .Some(host) && host.files is .Some(files) { for f in files { if f.name == "1x.webp" { w = f.width; h = f.height } } }
+        }
+        if known(e.name, "7tv", e.id, w, h, over) is .Some(k) { out.push(k) }
+    } }
+    out
+}
+
+@derive(std.Json) struct BttvEmote { id: str = "", code: str = "", width: Option<u64> = .None, height: Option<u64> = .None, modifier: bool = false }
+@derive(std.Json) struct BttvUser { channelEmotes: Vec<BttvEmote> = [], sharedEmotes: Vec<BttvEmote> = [] }
+
+/// Their list doesn't say which emotes belong on top of the one before.
+const BTTV_OVER: [str; 8] = ["SoSnowy", "IceCold", "SantaHat", "TopHat", "ReinDeer", "CandyCane", "cvMask", "cvHazmat"]
+
+fn bttv_set(mut out: Vec<Known>, emotes: Vec<BttvEmote>) {
+    for e in emotes {
+        if e.modifier { continue }
+        let over = false
+        for n in BTTV_OVER { if n == e.code { over = true } }
+        if known(e.code, "bttv", e.id, e.width ?? 28, e.height ?? 28, over) is .Some(k) { out.push(k) }
+    }
+}
+
+@derive(std.Json) struct FfzEmote { id: u64 = 0, name: str = "", width: Option<u64> = .None, height: Option<u64> = .None, modifier: bool = false, animated: Option<Map<str, str>> = .None }
+@derive(std.Json) struct FfzSet { emoticons: Vec<FfzEmote> = [] }
+@derive(std.Json) struct FfzSets { default_sets: Option<Vec<u64>> = .None, sets: Map<str, FfzSet> = Map.new() }
+
+fn ffz_sets(s: FfzSets) -> Vec<Known> {
+    let out: Vec<Known> = []
+    for key in s.sets.keys_view() {
+        // The global answer also holds sets that only some users have.
+        if s.default_sets is .Some(ids) && !ids.contains(std.num.parse_u64(key) ?? 0) { continue }
+        let set = s.sets.get_view(key) ?? continue
+        for e in set.emoticons {
+            if e.modifier { continue }
+            if known(e.name, if e.animated.is_some() { "ffz-moving" } else { "ffz" }, "${e.id}", e.width ?? 28, e.height ?? 28, false) is .Some(k) { out.push(k) }
+        }
+    }
+    out
+}
+
+/// What `source` answered for a channel, or for every channel when `everywhere`.
+pub fn read_offer(source: Source, everywhere: bool, body: str) -> Vec<Known> fails { std.json.Bad } {
+    match source {
+        .SevenTv => {
+            if everywhere { return seven_set(std.json.decode<SevenSet>(body)?) }
+            let u = std.json.decode<SevenUser>(body)?
+            if u.emote_set is .Some(s) { seven_set(s) } else { [] }
+        }
+        .Bttv => {
+            let out: Vec<Known> = []
+            if everywhere { bttv_set(mut out, std.json.decode<Vec<BttvEmote>>(body)?) } else {
+                let u = std.json.decode<BttvUser>(body)?
+                bttv_set(mut out, u.channelEmotes)
+                bttv_set(mut out, u.sharedEmotes)
+            }
+            out
+        }
+        .Ffz => ffz_sets(std.json.decode<FfzSets>(body)?)
+        .Badges => read_badges(body)?
+    }
+}

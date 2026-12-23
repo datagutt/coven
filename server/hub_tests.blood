@@ -18,7 +18,7 @@ fn lines(raw: Vec<str>) -> News {
 fn joined(mut h: Hub, name: str, now: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let (code, _) = make_invite(.None, h.seats.is_empty(), now)?
     let at = sit(mut h, h.seats.len() + 1)
-    h.ask(at, .Claim { version: 1, code, user: name.clone(), device: "test" }, now)?
+    h.ask(at, .Claim { version: protocol.VERSION, code, user: name.clone(), device: "test" }, now)?
 }
 
 test "two users share a channel, and each hears only what is theirs" {
@@ -27,8 +27,8 @@ test "two users share a channel, and each hears only what is theirs" {
         let h = Hub.new()?
         joined(mut h, "kaia", 1000)?
         joined(mut h, "zork", 1000)?
-        assert heard(mut h, 0)[1] == "{\"Welcome\":{\"user\":\"kaia\",\"host\":true,\"channels\":[]}}"
-        assert heard(mut h, 1)[1] == "{\"Welcome\":{\"user\":\"zork\",\"host\":false,\"channels\":[]}}"
+        assert heard(mut h, 0)[1] == "{\"Welcome\":{\"user\":\"kaia\",\"host\":true,\"channels\":[],\"tabs\":[],\"images\":\"\"}}"
+        assert heard(mut h, 1)[1] == "{\"Welcome\":{\"user\":\"zork\",\"host\":false,\"channels\":[],\"tabs\":[],\"images\":\"\"}}"
         h.ask(0, .Add { platform: "twitch", name: "Forsen" }, 1000)?
         assert h.twitch.contains("forsen") && h.rejoin
         assert heard(mut h, 0).len() == 1 && heard(mut h, 1).is_empty()
@@ -37,7 +37,7 @@ test "two users share a channel, and each hears only what is theirs" {
         assert heard(mut h, 1).is_empty()
         h.ask(1, .Add { platform: "twitch", name: "forsen" }, 1000)?
         for at in 0..2u64 { h.ask(at, .Open { channel: 1, after: 0 }, 1000)?; let _ = heard(mut h, at) }
-        h.hear(.In { name: "forsen" }, 1000)?
+        h.hear(.In { name: "forsen", id: "22484632" }, 1000)?
         h.hear(lines(["@id=a;user-id=7;tmi-sent-ts=2000 :x!x@x PRIVMSG #forsen :hi", "@id=b;user-id=7;tmi-sent-ts=2000 :x!x@x PRIVMSG #elsewhere :no"]), 2000)?
         for at in 0..2u64 {
             let got = heard(mut h, at)
@@ -61,14 +61,14 @@ test "lost chat is said in the history, after a dropped connection and after a r
         let h = Hub.new()?
         joined(mut h, "kaia", 1000)?
         h.ask(0, .Add { platform: "twitch", name: "forsen" }, 1000)?
-        h.hear(.In { name: "forsen" }, 1000)?
+        h.hear(.In { name: "forsen", id: "22484632" }, 1000)?
         assert page(1, 99)?.0.is_empty()
         h.hear(.Lost { why: "test" }, 10000)?
-        h.hear(.In { name: "forsen" }, 22000)?
+        h.hear(.In { name: "forsen", id: "22484632" }, 22000)?
         assert page(1, 99)?.0[0].notice.contains("for 12 s")
         mark_alive(30000)?
         let again = Hub.new()?
-        again.hear(.In { name: "forsen" }, 30000 + 7200000)?
+        again.hear(.In { name: "forsen", id: "22484632" }, 30000 + 7200000)?
         assert page(1, 99)?.0[1].notice.contains("for 2 h")
     }
 }
@@ -80,9 +80,9 @@ test "strangers get nothing, guesses are limited and a removed device is out at 
         joined(mut h, "kaia", 1000)?
         let (code, _) = make_device_code(1, 1000)?
         let second = sit(mut h, 2)
-        h.ask(second, .Claim { version: 1, code, user: "", device: "phone" }, 1000)?
+        h.ask(second, .Claim { version: protocol.VERSION, code, user: "", device: "phone" }, 1000)?
         assert h.seats[second].session is .Some { .. }
-        for r in [protocol.Request.Devices, protocol.Request.Open { channel: 1, after: 0 }, protocol.Request.Hello { version: 1, token: "x" }] {
+        for r in [protocol.Request.Devices, protocol.Request.Open { channel: 1, after: 0 }, protocol.Request.Hello { version: protocol.VERSION, token: "x" }] {
             let at = sit(mut h, 9)
             h.ask(at, r.clone(), 1000)?
             assert h.seats[at].leave && heard(mut h, at) == ["{\"Refused\":{\"why\":\"BadToken\"}}"]
@@ -94,7 +94,7 @@ test "strangers get nothing, guesses are limited and a removed device is out at 
         assert h.seats[second].leave && !h.seats[0].leave
         for i in 0..11u64 {
             let at = sit(mut h, 20 + i)
-            h.ask(at, .Claim { version: 1, code: "ABCD-EFGH", user: "", device: "" }, 1000)?
+            h.ask(at, .Claim { version: protocol.VERSION, code: "ABCD-EFGH", user: "", device: "" }, 1000)?
             assert heard(mut h, at)[0].contains(if i < 10 { "BadCode" } else { "TooManyTries" })
         }
     }
