@@ -22,33 +22,33 @@ fn texts(m: Model, room: u64) -> str {
 test "opening every channel, then catching up from where each stopped" {
     let m = joined()
     assert m.current == 1 && m.out == [.Open { channel: 1, after: 0 }, .Open { channel: 2, after: 0 }]
-    assert m.change.reset && texts(m, 0) == "3 4 5"
-    m.change = Change {}
+    assert m.rooms[0].change.reset && texts(m, 0) == "3 4 5"
+    m.rooms[0].change = Change {}
     m.lost()
-    m.add("ignored")
-    m.seen()
-    assert m.out.is_empty()
+    m.add("ignored", .Tab)
+    m.seen(1)
+    assert m.out.is_empty() && !m.failed.is_empty() && m.adding.is_empty()
     m.hear(.Welcome { user: "me", host: true, channels: [channel(1, "one", 7), channel(2, "two", 0)], tabs: [], images: "" })
     assert m.out == [.Open { channel: 1, after: 5 }, .Open { channel: 2, after: 0 }]
     let gone = said(4, "a", "4")
     gone.deleted = true
     m.hear(.Messages { channel: 1, rev: 9, fresh: false, messages: [gone, said(6, "b", "6"), said(7, "b", "7")] })
     assert texts(m, 0) == "3 (4) 5 6 7" && m.rooms[0].rev == 9
-    assert !m.change.reset && m.change.added == 2 && m.change.edited == [4]
+    assert !m.rooms[0].change.reset && m.rooms[0].change.added == 2 && m.rooms[0].change.edited == [4]
 }
 
 test "older pages arrive once each and join at the top" {
     let m = joined()
     m.out = []
-    m.older()
+    m.older(1)
     assert m.out.is_empty()
     m.rooms[0].more = true
-    m.older()
-    m.older()
+    m.older(1)
+    m.older(1)
     assert m.out == [.Older { channel: 1, before: 3 }]
-    m.change = Change {}
+    m.rooms[0].change = Change {}
     m.hear(.Older { channel: 1, messages: heard(1, 3), more: false })
-    assert texts(m, 0) == "1 2 3 4 5" && m.change.older == 2 && !m.rooms[0].more && !m.rooms[0].asked
+    assert texts(m, 0) == "1 2 3 4 5" && m.rooms[0].change.older == 2 && !m.rooms[0].more && !m.rooms[0].asked
     // A deletion among messages we haven't loaded changes nothing.
     m.hear(.Messages { channel: 1, rev: 6, fresh: false, messages: [said(0, "a", "0")] })
     assert m.rooms[0].messages.len() == 5
@@ -66,7 +66,7 @@ test "a ban marks that user's messages from then on, and a clear everybody's" {
 test "channels come and go without losing what is loaded" {
     let m = joined()
     m.out = []
-    m.add("  #Three ")
+    m.add("  #Three ", .Tab)
     assert m.out == [.Add { platform: "twitch", name: "three" }]
     m.out = []
     m.hear(.Channels { channels: [channel(1, "one", 5), channel(3, "three", 0)] })
@@ -80,8 +80,8 @@ test "channels come and go without losing what is loaded" {
 test "reading reaches the server once" {
     let m = joined()
     m.out = []
-    m.seen()
-    m.seen()
+    m.seen(1)
+    m.seen(1)
     assert m.out == [.Read { channel: 1, seq: 5 }]
 }
 
@@ -100,4 +100,46 @@ test "only news that shows is worth drawing" {
     m.hear(.Messages { channel: 2, rev: 9, fresh: false, messages: heard(8, 9) })
     assert m.unseen(.Messages { channel: 2, rev: 10, fresh: false, messages: [] })
     assert !m.unseen(.Read { channel: 2, seq: 8 })
+}
+
+test "a channel added beside another shares its tab, here and on the user's other devices" {
+    let m = joined()
+    let other = joined()
+    m.out = []
+    m.add("three", .Beside)
+    assert m.out == [.Add { platform: "twitch", name: "three" }]
+    m.out = []
+    let news = protocol.Event.Channels { channels: [channel(1, "one", 5), channel(2, "two", 0), channel(3, "three", 0)] }
+    m.hear(news.clone())
+    assert drawn(m.tabs) == "1:1|3 2:2" && m.current == 3 && m.shown() == [1, 3]
+    assert m.out == [.Open { channel: 3, after: 0 }, .Arrange { tabs: m.tabs.clone() }]
+    other.hear(news)
+    assert drawn(other.tabs) == "1:1 2:2 3:3" && other.current == 1
+    other.hear(.Arranged { tabs: m.tabs.clone() })
+    assert drawn(other.tabs) == "1:1|3 2:2" && other.rooms[2].change.reset
+}
+
+test "every channel on screen keeps track of its own news" {
+    let m = joined()
+    m.open(2, .Below)
+    assert drawn(m.tabs) == "1:1/2 2:2"
+    for i in 0..2u64 { m.rooms[i].change = Change {} }
+    m.hear(.Messages { channel: 2, rev: 9, fresh: false, messages: heard(8, 10) })
+    m.hear(.Messages { channel: 1, rev: 9, fresh: false, messages: heard(8, 9) })
+    assert m.rooms[0].change.added == 1 && m.rooms[1].change.added == 2
+    m.turn(-1)
+    assert m.tab == 2 && m.shown() == [2] && !m.rooms[1].change.reset
+    m.turn(1)
+    assert m.tab == 1 && m.current == 1 && m.rooms[0].change.reset
+}
+
+test "closing a split removes the channel only when no tab shows it any more" {
+    let m = joined()
+    m.open(2, .Beside)
+    m.out = []
+    m.close(2)
+    assert m.out == [.Arrange { tabs: m.tabs.clone() }] && m.current == 1
+    m.out = []
+    m.close(1)
+    assert m.out == [.Arrange { tabs: m.tabs.clone() }, .Remove { channel: 1 }] && m.tab == 2 && m.current == 2
 }

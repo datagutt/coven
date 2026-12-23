@@ -1,13 +1,14 @@
 /// Draws the window.
 namespace coven
 
-struct Look { bg: ui.Color, side: ui.Color, raised: ui.Color, line: ui.Color, text: ui.Color, muted: ui.Color, accent: ui.Color, warn: ui.Color, live: ui.Color }
+/// The colours everything is drawn in.
+pub struct Look { bg: ui.Color, side: ui.Color, bar: ui.Color, raised: ui.Color, line: ui.Color, text: ui.Color, muted: ui.Color, accent: ui.Color, on_accent: ui.Color, warn: ui.Color }
 
-fn look() -> Look {
+pub fn dark() -> Look {
     Look {
-        bg: ui.Color.from_rgb(0x131217, 1.0), side: ui.Color.from_rgb(0x1a191f, 1.0), raised: ui.Color.from_rgb(0x2a2831, 1.0)
-        line: ui.Color.from_rgb(0x2c2a33, 1.0), text: ui.Color.from_rgb(0xecebf0, 1.0), muted: ui.Color.from_rgb(0x9d9aa8, 1.0)
-        accent: ui.Color.from_rgb(0x7c4dff, 1.0), warn: ui.Color.from_rgb(0xffb454, 1.0), live: ui.Color.from_rgb(0x4ade80, 1.0)
+        bg: ui.Color.from_rgb(0x1a1b1e, 1.0), side: ui.Color.from_rgb(0x141518, 1.0), bar: ui.Color.from_rgb(0x111214, 1.0), raised: ui.Color.from_rgb(0x26282d, 1.0)
+        line: ui.Color.from_rgb(0x3a3c43, 1.0), text: ui.Color.from_rgb(0xececef, 1.0), muted: ui.Color.from_rgb(0xa0a2ab, 1.0)
+        accent: ui.Color.from_rgb(0xff8552, 1.0), on_accent: ui.Color.from_rgb(0x1f0a02, 1.0), warn: ui.Color.from_rgb(0xffb454, 1.0)
     }
 }
 
@@ -16,20 +17,30 @@ fn say(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.
     v.text_box(key, text, .Fill, .Hug, st)
 }
 
-fn button(mut v: ui.View<Msg>, key: str, label: str, main: bool, move msg: Msg) {
-    let l = look()
+fn button(a: App, mut v: ui.View<Msg>, key: str, label: str, main: bool, move msg: Msg) {
+    let l = a.look
     let st = v.style(ui.Style {
-        pad: ui.Insets.xy(14.0, 7.0), radius: 7.0, font: ui.Font.sized(13.0, ui.FACE_MEDIUM), focus_for: v.scope_id().child(key)
+        pad: ui.Insets.xy(12.0, 6.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_MEDIUM), focus_for: v.scope_id().child(key)
         bg: .Some(if main { l.accent } else { l.raised }), hover_bg: .Some(ui.Color.mix_srgb(if main { l.accent } else { l.raised }, l.text, 0.12))
-        color: .Some(if main { ui.Color.from_rgb(0xffffff, 1.0) } else { l.text })
+        color: .Some(if main { l.on_accent } else { l.text })
     })
     v.button_styled(key, label, st, move msg)
 }
 
-fn field(mut v: ui.View<Msg>, key: str, label: str, value: str, which: Field, move enter: Msg) {
-    let l = look()
+/// A button that is only a few letters or a sign, for bars.
+fn small(a: App, mut v: ui.View<Msg>, key: str, label: str, on: bool, size: f32, move msg: Msg) {
+    let l = a.look
     let st = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 6.0), radius: 7.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child(key)
+        pad: ui.Insets.xy(8.0, 4.0), font: ui.Font.sized(size, ui.FACE_MEDIUM), focus_for: v.scope_id().child(key)
+        bg: .Some(if on { l.raised } else { ui.Color.clear() }), hover_bg: .Some(l.line), color: .Some(if on { l.text } else { l.muted }), hover_color: .Some(l.text)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn field(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, which: Field, move enter: Msg) {
+    let l = a.look
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child(key)
         bg: .Some(l.bg), color: .Some(if value.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
     })
     v.field(key, label, value, ui.FieldSpec { style: st }) { move text => Msg.Type { field: which, text } }
@@ -37,144 +48,286 @@ fn field(mut v: ui.View<Msg>, key: str, label: str, value: str, which: Field, mo
 }
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
-    let root = v.style(ui.Style { bg: .Some(look().bg) })
-    v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        if a.screen is .SignIn { draw_sign_in(a, mut v) } else {
-            draw_sidebar(a, mut v)
-            if a.screen is .Settings { draw_settings(a, mut v) } else { draw_chat(a, mut v) }
+    let root = v.style(ui.Style { bg: .Some(a.look.bg) })
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        if a.screen is .SignIn { draw_sign_in(a, mut v); return }
+        if a.screen is .Settings { draw_settings(a, mut v); return }
+        draw_strip(a, mut v)
+        if a.adding is .Some(place) { draw_adding(a, mut v, place) }
+        if !a.m.failed.is_empty() {
+            let st = v.style(ui.Style { bg: .Some(a.look.side), pad: ui.Insets.xy(PAD_X, 0.0) })
+            v.row("failed", ui.Box { h: .Fixed(BANNER), align: .Center, style: st }) { mut v =>
+                say(mut v, "why", a.m.failed, 12.0, ui.FACE_MEDIUM, a.look.warn)
+                small(a, mut v, "dismiss", "×", false, 15.0, .Dismiss)
+            }
+        }
+        draw_banner(a, mut v)
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            if a.prefs.channels { draw_channels(a, mut v) }
+            draw_splits(a, mut v)
         }
     }
     if a.screen is .SignIn { return }
     let cmd = ui.Mods { cmd: true }
+    let cmd_shift = ui.Mods { cmd: true, shift: true }
     for n in 0..9u64 { v.key(.Char { ch: 49 + n.to_u32() }, cmd, .ChooseNth { n }) }
     v.key(.Char { ch: ',' }, cmd, .Settings)
+    v.key(.Tab, ui.Mods { ctrl: true }, .Turn { by: 1 })
+    v.key(.Tab, ui.Mods { ctrl: true, shift: true }, .Turn { by: -1 })
+    v.key(.Char { ch: 't' }, cmd, .StartAdding { place: .Tab })
+    v.key(.Char { ch: 'd' }, cmd, .StartAdding { place: .Beside })
+    v.key(.Char { ch: 'd' }, cmd_shift, .StartAdding { place: .Below })
+    v.key(.Char { ch: 'b' }, cmd, .Channels)
+    v.key(.Char { ch: '=' }, cmd, .Bigger { by: 1.0 })
+    v.key(.Char { ch: '=' }, cmd_shift, .Bigger { by: 1.0 })
+    v.key(.Char { ch: '-' }, cmd, .Bigger { by: -1.0 })
+    v.key(.Char { ch: '0' }, cmd, .Bigger { by: 0.0 })
     if a.screen is .Settings { v.key(.Escape, .{}, .Back) } else {
+        v.key(.Char { ch: 'w' }, cmd, .Close { channel: 0 })
         v.key(.PageUp, .{}, .Page { screens: -0.9 })
         v.key(.PageDown, .{}, .Page { screens: 0.9 })
-        v.key(.End, .{}, .Latest)
-        v.key(.Escape, .{}, .Latest)
+        v.key(.End, .{}, .Latest { channel: 0 })
+        v.key(.Escape, .{}, .Latest { channel: 0 })
+    }
+}
+
+fn draw_strip(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let bar = v.style(ui.Style { bg: .Some(l.bar) })
+    for n in 0..a.strip.len() {
+        v.row_at("strip", n, ui.Box { h: .Fixed(STRIP), align: .Center, style: bar }) { mut v =>
+            for t in a.strip[n] {
+                let id = a.m.tabs[t].id
+                let here = id == a.m.tab
+                let unread = !here && a.unread(a.m.tabs[t])
+                let st = v.style(ui.Style { pad: ui.Insets.xy(TAB_PAD, 0.0), bg: .Some(if here { l.accent } else { l.bar }), hover_bg: .Some(if here { l.accent } else { l.raised }) })
+                v.row_ix(id.to_u64(), ui.Box { w: .Hug, h: .Fill, align: .Center, style: st }) { mut v =>
+                    v.on_click(.ChooseTab { id })
+                    let name = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.on_accent } else if unread { l.text } else { l.muted }) })
+                    v.text("name", a.title(a.m.tabs[t]), name)
+                    // The dot's room is always there, so nothing moves when it lights up.
+                    let dot = v.style(ui.Style { bg: .Some(if unread { l.accent } else { ui.Color.clear() }), corners: .Circle })
+                    v.spacer("gap", .Fixed(TAB_DOT - 7.0), .Fixed(1.0))
+                    v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
+                }
+            }
+            v.spacer("fill", .Fill, .Fixed(1.0))
+            if n == 0 {
+                small(a, mut v, "plus", "+", a.adding.is_some(), 17.0, if a.adding.is_some() { .StopAdding } else { .StartAdding { place: .Tab } })
+                small(a, mut v, "channels", "Channels", a.prefs.channels, 12.0, .Channels)
+                small(a, mut v, "settings", "Settings", false, 12.0, .Settings)
+            }
+        }
+    }
+}
+
+fn draw_adding(a: App, mut v: ui.View<Msg>, place: Place) {
+    let l = a.look
+    let st = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.xy(PAD_X, 6.0) })
+    v.row("adding", ui.Box { h: .Fixed(ADD_BAR), gap: 6.0, align: .Center, style: st }) { mut v =>
+        field(a, mut v, "add", "Add a Twitch channel by name or link", a.add, .Add, .AddChannel)
+        if !a.m.tabs.is_empty() {
+            small(a, mut v, "tab", "New tab", place is .Tab, 12.0, .StartAdding { place: .Tab })
+            small(a, mut v, "beside", "Beside", place is .Beside, 12.0, .StartAdding { place: .Beside })
+            small(a, mut v, "below", "Below", place is .Below, 12.0, .StartAdding { place: .Below })
+        }
+        button(a, mut v, "go", "Add", true, .AddChannel)
+    }
+}
+
+/// Every channel the user has, for opening one next to what is on screen.
+fn draw_channels(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let side = v.style(ui.Style { bg: .Some(l.side) })
+    v.col("channels", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, style: side }) { mut v =>
+        v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+            for i in 0..a.m.rooms.len() {
+                let r = a.m.rooms[i].info
+                let here = a.pane(r.id).is_some()
+                let unread = a.m.rooms[i].unread() && !here
+                let row = v.style(ui.Style { pad: ui.Insets.xy(PAD_X, 0.0), bg: .Some(if r.id == a.m.current { l.raised } else { l.side }), hover_bg: .Some(l.raised) })
+                v.row_ix(i, ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, style: row }) { mut v =>
+                    v.on_click(.Choose { id: r.id })
+                    say(mut v, "name", r.name, 13.0, if unread { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if unread || here { l.text } else { l.muted })
+                    if !r.live && a.m.online {
+                        let quiet = v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(l.warn) })
+                        v.text("state", "joining", quiet)
+                    }
+                }
+            }
+        }
     }
 }
 
 fn draw_sign_in(a: App, mut v: ui.View<Msg>) {
-    let l = look()
+    let l = a.look
     v.col("sign_in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("form", ui.Box { w: .Fixed(400.0), gap: 12.0 }) { mut v =>
             say(mut v, "title", "Coven", 30.0, ui.FACE_BOLD, l.text)
             say(mut v, "how", "Paste the link you were given. A link from the host makes an account; a link from another of your devices signs this one in.", 13.0, ui.FACE_REGULAR, l.muted)
-            field(mut v, "link", "https://chat.example.com/i/…", a.link, .Link, .SignIn)
+            field(a, mut v, "link", "https://chat.example.com/i/…", a.link, .Link, .SignIn)
             // Only an invite can make an account.
-            if a.link.contains("/i/") { field(mut v, "name", "Your name, if this is a new account", a.name, .Name, .SignIn) }
+            if a.link.contains("/i/") { field(a, mut v, "name", "Your name, if this is a new account", a.name, .Name, .SignIn) }
             v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                button(mut v, "go", if a.busy { "Connecting…" } else { "Connect" }, true, .SignIn)
-                if a.account.is_some() && !a.busy { button(mut v, "retry", "Try again without a link", false, .Retry) }
+                button(a, mut v, "go", if a.busy { "Connecting…" } else { "Connect" }, true, .SignIn)
+                if a.account.is_some() && !a.busy { button(a, mut v, "retry", "Try again without a link", false, .Retry) }
             }
             if !a.problem.is_empty() { say(mut v, "problem", a.problem, 13.0, ui.FACE_REGULAR, l.warn) }
         }
     }
 }
 
-fn draw_sidebar(a: App, mut v: ui.View<Msg>) {
-    let l = look()
-    let side = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.all(8.0) })
-    v.col("side", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, gap: 8.0, style: side }) { mut v =>
-        v.scroll("channels", ui.Box { h: .Fill }) { mut v =>
-            for i in 0..a.m.rooms.len() {
-                let r = a.m.rooms[i].info
-                let here = r.id == a.m.current && a.screen is .Chat
-                let unread = a.m.rooms[i].unread() && !here
-                let row = v.style(ui.Style {
-                    radius: 7.0, pad: ui.Insets.xy(10.0, 7.0)
-                    bg: .Some(if here { l.raised } else { l.side }), hover_bg: .Some(l.raised)
-                })
-                v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center, style: row }) { mut v =>
-                    v.on_click(.Choose { id: r.id })
-                    let st = v.style(ui.Style { font: ui.Font.sized(14.0, if unread { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), color: .Some(if unread || here { l.text } else { l.muted }) })
-                    v.text_box("name", r.name, .Fill, .Hug, st)
-                    if !r.live && a.m.online {
-                        let quiet = v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(l.warn) })
-                        v.text("state", "joining", quiet)
-                    } else if unread {
-                        let dot = v.style(ui.Style { bg: .Some(l.accent), corners: .Circle })
-                        v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
-                    }
-                }
-            }
-        }
-        if !a.m.failed.is_empty() { say(mut v, "failed", a.m.failed, 12.0, ui.FACE_REGULAR, l.warn) }
-        field(mut v, "add", "Add a Twitch channel", a.add, .Add, .AddChannel)
-        button(mut v, "settings", "Settings", false, .Settings)
-    }
-}
-
 fn draw_banner(a: App, mut v: ui.View<Msg>) {
     if a.m.online { return }
-    let l = look()
+    let l = a.look
     let st = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(l.bg, l.warn, 0.18)), pad: ui.Insets.xy(PAD_X, 7.0) })
     v.row("banner", ui.Box { h: .Fixed(BANNER), align: .Center, style: st }) { mut v =>
         say(mut v, "why", if a.offline.is_empty() { "Connecting…" } else { "Lost the server: ${a.offline}. Trying again…" }, 12.0, ui.FACE_MEDIUM, l.warn)
     }
 }
 
-fn draw_chat(a: App, mut v: ui.View<Msg>) {
-    let l = look()
-    v.col("chat", ui.Box { h: .Fill }) { mut v =>
-        let head = v.style(ui.Style { pad: ui.Insets.xy(PAD_X, 8.0) })
-        v.row("head", ui.Box { h: .Fixed(HEADER), gap: 10.0, align: .Center, style: head }) { mut v =>
-            if a.m.at(a.m.current) is .Some(i) {
-                say(mut v, "name", a.m.rooms[i].info.name, 15.0, ui.FACE_SEMIBOLD, l.text)
-                button(mut v, "remove", "Remove channel", false, .RemoveChannel)
-            }
+fn draw_splits(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    if a.panes.is_empty() {
+        v.col("empty", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+            if !a.m.online { return }
+            let st = v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(l.muted) })
+            v.text("hint", if a.m.adding.is_empty() { "No channels yet." } else { "Joining ${a.m.adding}…" }, st)
+            if a.m.adding.is_empty() { v.row("first", ui.Box { w: .Hug }) { mut v => button(a, mut v, "add", "Add a channel", true, .StartAdding { place: .Tab }) } }
         }
-        draw_banner(a, mut v)
-        let quiet = if a.m.rooms.is_empty() { if a.m.online { "No channels yet. Add one at the bottom left." } else { "" } }
-            else if a.rows.rows.is_empty() { "Nothing has been said here since Coven joined." } else { "" }
-        if a.rows.rows.is_empty() {
-            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                let st = v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(l.muted) })
-                v.text("hint", quiet, st)
+        return
+    }
+    let columns = a.panes[a.panes.len() - 1].frame.column + 1
+    v.row("splits", ui.Box { h: .Fill }) { mut v =>
+        for c in 0..columns {
+            let wide: f32 = 0.0
+            for p in a.panes { if p.frame.column == c { wide = p.frame.w } }
+            v.col_ix(c, ui.Box { w: .Fixed(wide), h: .Fill }) { mut v =>
+                for i in 0..a.panes.len() { if a.panes[i].frame.column == c {
+                    draw_split(a, mut v, i)
+                    if i + 1 < a.panes.len() && a.panes[i + 1].frame.column == c { grip(a, mut v, a.panes[i].frame.row, .Some(c)) }
+                } }
             }
-            return
-        }
-        v.stack("messages", ui.Box { h: .Fill }) { mut v =>
-            draw_messages(a, mut v)
-            if !a.rows.follow {
-                v.col("float", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(12.0) }) { mut v =>
-                    let n = a.rows.below
-                    button(mut v, "latest", if n == 0 { "Go to the newest" } else if n == 1 { "1 new message" } else { "$n new messages" }, true, .Latest)
-                }
-            }
-        }
-        v.on_input() { move e =>
-            match e.kind { .Wheel { dy, .. } => .Send(Msg.Wheel { dy }), _ => .Pass }
+            if c + 1 < columns { grip(a, mut v, c, .None) }
         }
     }
 }
 
-fn draw_messages(a: App, mut v: ui.View<Msg>) {
-    let l = look()
-    let at = a.rows.list.shown()
+/// The line between two columns or, with `column`, between two splits in it.
+fn grip(a: App, mut v: ui.View<Msg>, n: u64, column: Option<u64>) {
+    let l = a.look
+    let st = v.style(ui.Style { bg: .Some(l.line), hover_bg: .Some(l.accent) })
+    let size = ui.Box { w: if column.is_none() { .Fixed(GRIP) } else { .Fill }, h: if column.is_none() { .Fill } else { .Fixed(GRIP) }, style: st }
+    v.rect("grip$n", size)
+    let left = a.left
+    let top = a.top
+    let wide = a.wide
+    let tall = a.tall
+    v.on_drag() { e =>
+        match e.kind {
+            .Start => .None
+            .Move => .Some(Msg.Size { column, n, at: if column.is_none() { (e.x - left) / wide } else { (e.y - top) / tall } })
+            .End | .Cancel => .Some(Msg.Sized)
+        }
+    }
+}
+
+fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
+    let l = a.look
+    let f = a.panes[i].frame
+    let r = a.m.at(f.channel) ?? return
+    let here = f.channel == a.m.current && a.panes.len() > 1
+    v.col_at("split", f.channel.to_u64(), ui.Box { h: .Fixed(f.h) }) { mut v =>
+        let head = v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true } })
+        v.row("head", ui.Box { h: .Fixed(HEAD), gap: 8.0, align: .Center, style: head }) { mut v =>
+            v.on_click(.Choose { id: f.channel })
+            say(mut v, "name", a.m.rooms[r].info.name, 13.0, ui.FACE_SEMIBOLD, if here { l.accent } else { l.text })
+            if !a.m.rooms[r].info.live && a.m.online {
+                let quiet = v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(l.warn) })
+                v.text("state", "joining", quiet)
+            }
+            small(a, mut v, "close", "×", false, 15.0, .Close { channel: f.channel })
+        }
+        if a.panes[i].rows.rows.is_empty() {
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(PAD_X) }) { mut v =>
+                let st = v.style(ui.Style { font: ui.Font.sized(13.0, 0), color: .Some(l.muted) })
+                v.text("hint", "Nothing said here since Coven joined.", st)
+            }
+            return
+        }
+        v.stack("messages", ui.Box { h: .Fill }) { mut v =>
+            draw_messages(a, mut v, i)
+            if !a.panes[i].rows.follow {
+                v.col("float", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(10.0) }) { mut v =>
+                    let n = a.panes[i].rows.below
+                    button(a, mut v, "latest", if n == 0 { "Go to the newest" } else if n == 1 { "1 new message" } else { "$n new messages" }, true, .Latest { channel: f.channel })
+                }
+            }
+        }
+        let channel = f.channel
+        v.on_input() { move e =>
+            match e.kind { .Wheel { dy, .. } => .Send(Msg.Wheel { channel, dy }), _ => .Pass }
+        }
+    }
+}
+
+/// An emoji, badge or emote; until its picture is here its room is empty, and its word is there
+/// when there is no picture.
+fn draw_mark(a: App, mut v: ui.View<Msg>, key: str, m: Mark, w: f32) {
+    if !m.emoji.is_empty() {
+        v.row(key, ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
+            v.icon("emoji", m.emoji, ui.Size { w: m.w, h: m.h }, ui.IconSpec { kind: .Emoji, tint: .Native {} })
+        }
+        return
+    }
+    v.row(key, ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
+        v.stack("layers", ui.Box { w: .Fixed(m.w), h: .Fixed(m.h), align: .Center, justify: .Center }) { mut v =>
+            for i in 0..m.layers.len() {
+                let id = a.gallery.image(m.layers[i].key)
+                if !id.is_none() {
+                    // A narrower one goes in the middle of the one below it.
+                    v.row_ix(i, ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.image("image", ui.Size { w: m.layers[i].w, h: m.layers[i].h }, id)
+                    }
+                }
+                else if i == 0 && a.gallery.missing(m.layers[i].key) {
+                    let st = v.style(ui.Style { font: ui.Font.sized(time_size(a.prefs.size), 0), color: .Some(a.look.muted) })
+                    v.text_box("word", m.word, .Fill, .Hug, st)
+                }
+            }
+        }
+    }
+}
+
+fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
+    let l = a.look
+    let size = a.prefs.size
+    let at = a.panes[i].rows.list.shown()
     v.list("list", ui.Box { h: .Fill }, at) { mut v =>
-        for i in at.first..at.end {
-            let row = a.rows.rows[i]
-            let st = v.style(ui.Style { opacity: if row.deleted { 0.38 } else { 1.0 }, bg: if row.notice { .Some(ui.Color.mix_srgb(l.bg, l.accent, 0.16)) } else { .None } })
+        for i2 in at.first..at.end {
+            let row = a.panes[i].rows.rows[i2]
+            let st = v.style(ui.Style { opacity: if row.deleted { 0.38 } else { 1.0 }, bg: if row.notice { .Some(ui.Color.mix_srgb(l.bg, l.accent, 0.13)) } else { .None } })
             v.col_ix(row.seq.to_u64(), ui.Box { h: .Hug, pad: ui.Insets.xy(PAD_X, PAD_Y / 2.0), style: st }) { mut v =>
                 for n in 0..row.lay.lines.len() {
                     let line = row.lay.lines[n]
                     v.row_ix(n, ui.Box { h: .Fixed(line.height.to_f32() / 64.0), align: .Center }) { mut v =>
                         for k in line.run_start.to_u64()..(line.run_start + line.run_len).to_u64() {
                             let run = row.lay.runs[k]
+                            let w = run.width.to_f32() / 64.0
+                            if run.is_atom { draw_mark(a, mut v, "$k", row.marks[run.atom_id.to_u64()], w); continue }
                             let from = run.byte_start.to_u64()
                             let part: view str = row.doc.text[from..from + run.byte_len.to_u64()]
-                            let look = v.style(match run.style_ix {
-                                NAME => ui.Style { font: ui.Font.sized(SIZE, ui.FACE_SEMIBOLD), color: .Some(row.color) }
-                                TIME => ui.Style { font: ui.Font.sized(TIME_SIZE, 0), color: .Some(l.muted) }
-                                TINTED => ui.Style { font: ui.Font.sized(SIZE, 0), color: .Some(row.color) }
-                                QUIET => ui.Style { font: ui.Font.sized(SIZE, 0), color: .Some(l.muted) }
-                                _ => ui.Style { font: ui.Font.sized(SIZE, 0), color: .Some(l.text) }
-                            })
-                            let w: ui.Sizing = .Fixed(run.width.to_f32() / 64.0)
-                            if row.mixed { v.text_box("$k", "\u{200e}$part", w, .Hug, look) } else { v.text_box("$k", part, w, .Hug, look) }
+                            let (pt, face, color) = match run.style_ix {
+                                NAME => (size, ui.FACE_SEMIBOLD, row.color)
+                                TIME => (time_size(size), ui.FACE_REGULAR, l.muted)
+                                TINTED => (size, ui.FACE_REGULAR, row.color)
+                                QUIET => (size, ui.FACE_REGULAR, l.muted)
+                                _ => (size, ui.FACE_REGULAR, l.text)
+                            }
+                            // Its width is known. Measured again it can come out a hair wider, and wrap.
+                            let look = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color), skip_text_measure: true })
+                            let h: ui.Sizing = .Fixed(std.f32.ceil(pt * 1.2))
+                            if row.mixed { v.text_box("$k", "\u{200e}$part", .Fixed(w), h, look) } else { v.text_box("$k", part, .Fixed(w), h, look) }
                         }
                     }
                 }
@@ -184,11 +337,11 @@ fn draw_messages(a: App, mut v: ui.View<Msg>) {
 }
 
 fn draw_settings(a: App, mut v: ui.View<Msg>) {
-    let l = look()
+    let l = a.look
     v.scroll("settings", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
         v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             say(mut v, "title", "Settings", 20.0, ui.FACE_BOLD, l.text)
-            button(mut v, "back", "Done", false, .Back)
+            button(a, mut v, "back", "Done", false, .Back)
         }
         draw_banner(a, mut v)
         say(mut v, "who", "Signed in as ${a.m.user}${if a.m.host { ", the host" } else { "" }}.", 13.0, ui.FACE_REGULAR, l.muted)
@@ -196,19 +349,19 @@ fn draw_settings(a: App, mut v: ui.View<Msg>) {
         for d in a.m.devices {
             v.row_ix(d.id.to_u64(), ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 say(mut v, "name", if d.this { "${d.name} (this one)" } else { d.name.clone() }, 13.0, ui.FACE_REGULAR, l.text)
-                button(mut v, "remove", if d.this { "Sign out" } else { "Remove" }, false, .RemoveDevice { id: d.id })
+                button(a, mut v, "remove", if d.this { "Sign out" } else { "Remove" }, false, .RemoveDevice { id: d.id })
             }
         }
         v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
-            button(mut v, "add", "Add a device", true, .AddDevice)
-            if a.m.host { button(mut v, "invite", "Invite someone", false, .Invite) }
+            button(a, mut v, "add", "Add a device", true, .AddDevice)
+            if a.m.host { button(a, mut v, "invite", "Invite someone", false, .Invite) }
         }
         if a.m.code is .Some(c) {
             let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
             v.col("code", ui.Box { gap: 10.0, style: card }) { mut v =>
                 say(mut v, "what", if c.invite { "Send this link to one person. It makes them an account, works once and lasts 7 days." } else { "Paste this link into Coven on the other device. It works once and lasts 10 minutes." }, 13.0, ui.FACE_REGULAR, l.muted)
                 say(mut v, "link", a.code_link(), 14.0, ui.FACE_MONO, l.text)
-                v.row("copy_row", ui.Box { gap: 8.0 }) { mut v => button(mut v, "copy", if a.copied { "Copied" } else { "Copy link" }, true, .CopyCode) }
+                v.row("copy_row", ui.Box { gap: 8.0 }) { mut v => button(a, mut v, "copy", if a.copied { "Copied" } else { "Copy link" }, true, .CopyCode) }
             }
         }
         if !a.m.failed.is_empty() { say(mut v, "failed", a.m.failed, 13.0, ui.FACE_REGULAR, l.warn) }

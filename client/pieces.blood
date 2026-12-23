@@ -1,0 +1,68 @@
+/// Cuts a message into words, emoji and emotes. Pure.
+namespace coven
+
+pub enum Piece {
+    Text { from: u64, to: u64 }
+    Emoji { from: u64, to: u64 }
+    /// Indexes into the message's `emotes`; later ones are drawn on top of the first.
+    Emotes { which: Vec<u64> }
+}
+
+/// Characters below U+1F000 that are drawn as pictures without being asked to.
+const BMP_EMOJI: str = "⌚⌛⏩⏪⏫⏬⏰⏳◽◾☔☕♈♉♊♋♌♍♎♏♐♑♒♓♿⚓⚡⚪⚫⚽⚾⛄⛅⛎⛔⛪⛲⛳⛵⛺⛽✅✊✋✨❌❎❓❔❕❗➕➖➗➰➿⬛⬜⭐⭕"
+
+fn is_emoji(cluster: str) -> bool {
+    let first = true
+    for c in cluster.chars() {
+        if first {
+            if c >= 0x1f000 && c < 0x20000 { return !cluster.contains("\u{fe0e}") }
+            for e in BMP_EMOJI.chars() { if e == c { return !cluster.contains("\u{fe0e}") } }
+            first = false
+        } else if c == 0xfe0f { return true }
+    }
+    false
+}
+
+fn cut_text(mut out: Vec<Piece>, text: str, from: u64, to: u64) {
+    let start = from
+    let at = from
+    while at < to {
+        // Nearly all chat is plain letters, which need no closer look.
+        if text.byte(at) < 128 && (at + 1 >= to || text.byte(at + 1) < 128) { at += 1; continue }
+        let next = std.num.min<u64>(std.text.next_grapheme(text, at), to)
+        if is_emoji(text[at..next]) {
+            if at > start { out.push(.Text { from: start, to: at }) }
+            out.push(.Emoji { from: at, to: next })
+            start = next
+        }
+        at = next
+    }
+    if to > start { out.push(.Text { from: start, to }) }
+}
+
+fn blank(text: str, from: u64, to: u64) -> bool { for i in from..to { if text.byte(i) != ' ' { return false } }; true }
+
+pub fn pieces(m: protocol.Message) -> Vec<Piece> {
+    let marks: Vec<(u64, u64)> = []
+    for i in 0..m.emotes.len() { for at in m.emotes[i].at { marks.push((at, i)) } }
+    marks.sort()
+    let out: Vec<Piece> = []
+    let pos: u64 = 0
+    // The emotes the next one could belong on.
+    let under: Vec<u64> = []
+    for (at, i) in marks {
+        let len = m.emotes[i].len
+        // Places outside the text can only come from a broken server.
+        if at < pos || len == 0 || len > m.text.len() || at > m.text.len() - len || !m.text.is_char_boundary(at) || !m.text.is_char_boundary(at + len) { continue }
+        if m.emotes[i].over && !under.is_empty() && blank(m.text, pos, at) { under.push(i) }
+        else {
+            if !under.is_empty() { out.push(.Emotes { which: std.mem.replace(mut under, []) }) }
+            cut_text(mut out, m.text, pos, at)
+            under = [i]
+        }
+        pos = at + len
+    }
+    if !under.is_empty() { out.push(.Emotes { which: under }) }
+    cut_text(mut out, m.text, pos, m.text.len())
+    out
+}

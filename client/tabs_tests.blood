@@ -1,0 +1,55 @@
+namespace coven
+
+/// Tabs as text: `1:a|b/c` is tab 1 with a beside a column of b over c.
+fn drawn(tabs: Vec<protocol.Tab>) -> str {
+    let out: Vec<str> = []
+    for t in tabs {
+        let columns: Vec<str> = []
+        for c in t.columns { columns.push(std.text.join(["${s.channel}" for s in c.splits], "/")) }
+        out.push("${t.id}:${std.text.join(columns, "|")}")
+    }
+    std.text.join(out, " ")
+}
+
+test "tabs follow the channels there are" {
+    let tabs = fit([], [1, 2])
+    assert drawn(tabs) == "1:1 2:2"
+    assert put(mut tabs, 1, 1, 2, false) && !put(mut tabs, 1, 1, 2, true) && !put(mut tabs, 9, 1, 3, true)
+    assert drawn(tabs) == "1:1|2 2:2"
+    assert drawn(fit(tabs, [1, 2, 3])) == "1:1|2 2:2 3:3"
+    assert drawn(fit(tabs, [1])) == "1:1" && drawn(fit(tabs, [])) == ""
+    // Nonsense from another client: the same channel twice, and empty columns and tabs.
+    let odd: Vec<protocol.Tab> = [protocol.Tab { id: 4, columns: [one(1), one(1), protocol.Column { splits: [] }] }, protocol.Tab { id: 4, columns: [one(2)] }, protocol.Tab { id: 5, columns: [] }]
+    assert drawn(fit(odd, [1, 2])) == "4:1 5:2"
+}
+
+test "splits go next to the one they were opened from and leave no gaps" {
+    let tabs = fit([], [1])
+    let _ = put(mut tabs, 1, 1, 2, false)
+    let _ = put(mut tabs, 1, 1, 3, true)
+    let _ = put(mut tabs, 1, 1, 4, false)
+    let _ = put(mut tabs, 1, 1, 5, true)
+    assert drawn(tabs) == "1:1/5/3|4|2"
+    take(mut tabs, 1, 4)
+    take(mut tabs, 1, 1)
+    assert drawn(tabs) == "1:5/3|2"
+    for id in [2i64, 3, 5] { take(mut tabs, 1, id) }
+    assert drawn(tabs) == ""
+}
+
+test "splits share the room to the last point, and dragging moves one line only" {
+    let tabs = fit([], [1])
+    let _ = put(mut tabs, 1, 1, 2, false)
+    let _ = put(mut tabs, 1, 2, 3, false)
+    let _ = put(mut tabs, 1, 2, 4, true)
+    let f = frames(tabs[0], 1000.0, 701.0, 4.0)
+    assert f.len() == 4 && f[0].w == 329.0 && f[1].x == 333.0 && f[3].x + f[3].w == 1000.0
+    assert f[1].h + f[2].h == 697.0 && f[2].y == f[1].h + 4.0
+    let s = drag([100, 100, 200], 0, 0.3)
+    assert s == [3000, 2000, 5000]
+    // A split can't be dragged away, and the last one has no line after it.
+    let small = drag([100, 100], 0, -3.0)
+    assert small[0] >= 1190 && small[0] <= 1210
+    assert drag([100, 100], 1, 0.1) == [5000, 5000]
+    assert parts([0, 0]) == [0.5, 0.5]
+}

@@ -1,0 +1,141 @@
+/// Tabs and the splits in them. Every function leaves tabs in which each channel appears at most
+/// once per tab, and no tab or column is empty.
+namespace coven
+
+/// Where a channel goes when it is added.
+@derive(std.Eq, std.Show, Copy) pub enum Place { Tab, Beside, Below }
+
+/// The narrowest a split can be made, as a part of all its neighbours together.
+const LEAST: f32 = 0.12
+
+pub fn channels_in(t: protocol.Tab) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for c in t.columns { for s in c.splits { out.push(s.channel) } }
+    out
+}
+
+pub fn tab_at(tabs: Vec<protocol.Tab>, id: i64) -> Option<u64> {
+    for i in 0..tabs.len() { if tabs[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn one(channel: i64) -> protocol.Column { protocol.Column { splits: [protocol.Split { channel }] } }
+
+fn new_tab(mut tabs: Vec<protocol.Tab>, channel: i64) -> i64 {
+    let id: i64 = 1
+    for t in tabs { if t.id >= id { id = t.id + 1 } }
+    tabs.push(protocol.Tab { id, columns: [one(channel)] })
+    id
+}
+
+/// Makes tabs fit the channels there are: gone ones leave, and one that is in no tab gets its own.
+pub fn fit(tabs: Vec<protocol.Tab>, channels: Vec<i64>) -> Vec<protocol.Tab> {
+    let out: Vec<protocol.Tab> = []
+    let shown: Vec<i64> = []
+    for t in tabs {
+        let here: Vec<i64> = []
+        let columns: Vec<protocol.Column> = []
+        for c in t.columns {
+            let splits: Vec<protocol.Split> = []
+            for s in c.splits { if channels.contains(s.channel) && !here.contains(s.channel) { here.push(s.channel); splits.push(s.clone()) } }
+            if !splits.is_empty() { columns.push(protocol.Column { share: c.share, splits }) }
+        }
+        if columns.is_empty() || tab_at(out, t.id).is_some() { continue }
+        for id in here { shown.push(id) }
+        out.push(protocol.Tab { id: t.id, columns })
+    }
+    for id in channels { if !shown.contains(id) { let _ = new_tab(mut out, id) } }
+    out
+}
+
+/// Puts `channel` in tab `id`, next to the split that shows `by`; false when it is there already.
+pub fn put(mut tabs: Vec<protocol.Tab>, id: i64, by: i64, channel: i64, below: bool) -> bool {
+    let t = tab_at(tabs, id) ?? return false
+    if channels_in(tabs[t]).contains(channel) { return false }
+    let column = tabs[t].columns.len() - 1
+    let row = tabs[t].columns[column].splits.len() - 1
+    for c in 0..tabs[t].columns.len() { for s in 0..tabs[t].columns[c].splits.len() { if tabs[t].columns[c].splits[s].channel == by { column = c; row = s } } }
+    if below {
+        let splits: Vec<protocol.Split> = []
+        for s in 0..tabs[t].columns[column].splits.len() {
+            splits.push(tabs[t].columns[column].splits[s].clone())
+            // The new one takes as much room as the one it was put under.
+            if s == row { splits.push(protocol.Split { channel, share: tabs[t].columns[column].splits[s].share }) }
+        }
+        tabs[t].columns[column].splits = splits
+    } else {
+        let columns: Vec<protocol.Column> = []
+        for c in 0..tabs[t].columns.len() {
+            columns.push(tabs[t].columns[c].clone())
+            if c == column { let next = one(channel); next.share = tabs[t].columns[c].share; columns.push(move next) }
+        }
+        tabs[t].columns = columns
+    }
+    true
+}
+
+/// Takes `channel` out of tab `id`, and the tab away when that was its last split.
+pub fn take(mut tabs: Vec<protocol.Tab>, id: i64, channel: i64) {
+    let out: Vec<protocol.Tab> = []
+    for t in tabs {
+        if t.id != id { out.push(t.clone()); continue }
+        let columns: Vec<protocol.Column> = []
+        for c in t.columns {
+            let splits: Vec<protocol.Split> = [s.clone() for s in c.splits if s.channel != channel]
+            if !splits.is_empty() { columns.push(protocol.Column { share: c.share, splits }) }
+        }
+        if !columns.is_empty() { out.push(protocol.Tab { id, columns }) }
+    }
+    tabs = move out
+}
+
+/// How much of the room each of these shares gets; the parts add up to 1.
+pub fn parts(shares: Vec<u64>) -> Vec<f32> {
+    let sum: u64 = 0
+    // A share of 0 or a huge one can only come from a broken client.
+    let sane: Vec<u64> = [std.num.min<u64>(std.num.max<u64>(s, 1), 1000000) for s in shares]
+    for s in sane { sum += s }
+    [s.to_f32() / sum.to_f32() for s in sane]
+}
+
+/// Moves the line after the `n`th of these to `at`, a part of the whole; the others keep their size.
+pub fn drag(shares: Vec<u64>, n: u64, at: f32) -> Vec<u64> {
+    let p = parts(shares)
+    let out: Vec<u64> = [std.f32.round(x * 10000.0).to_u64() for x in p]
+    if n + 1 >= p.len() { return out }
+    let before: f32 = 0.0
+    for i in 0..n { before += p[i] }
+    let both = p[n] + p[n + 1]
+    let least = std.num.min<f32>(LEAST, both / 2.0)
+    let first = std.num.min<f32>(std.num.max<f32>(at - before, least), both - least)
+    out[n] = std.f32.round(first * 10000.0).to_u64()
+    out[n + 1] = std.f32.round((both - first) * 10000.0).to_u64()
+    out
+}
+
+/// A split's place on screen, in points. `column` and `row` say which one it is.
+@derive(Copy) pub struct Frame { channel: i64, column: u64, row: u64, x: f32, y: f32, w: f32, h: f32 }
+
+/// Divides `w` by `h` points among a tab's splits, with `grip` points between them, on whole
+/// points so nothing is blurred.
+pub fn frames(t: protocol.Tab, w: f32, h: f32, grip: f32) -> Vec<Frame> {
+    let out: Vec<Frame> = []
+    let wide = parts([c.share for c in t.columns])
+    let x: f32 = 0.0
+    let across: f32 = 0.0
+    for c in 0..t.columns.len() {
+        across += wide[c]
+        let right = if c + 1 == t.columns.len() { w } else { std.f32.round(w * across) }
+        let tall = parts([s.share for s in t.columns[c].splits])
+        let y: f32 = 0.0
+        let down: f32 = 0.0
+        for s in 0..tall.len() {
+            down += tall[s]
+            let bottom = if s + 1 == tall.len() { h } else { std.f32.round(h * down) }
+            out.push(Frame { channel: t.columns[c].splits[s].channel, column: c, row: s, x, y, w: right - x - (if c + 1 == t.columns.len() { 0.0 } else { grip }), h: bottom - y - (if s + 1 == tall.len() { 0.0 } else { grip }) })
+            y = bottom
+        }
+        x = right
+    }
+    out
+}

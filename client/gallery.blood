@@ -1,0 +1,174 @@
+/// Emotes and badges: fetched and decoded in the background, kept while there is room, and
+/// uploaded only while on screen, because a window holds at most 256 images.
+namespace coven
+
+const MAX_UPLOADED: u64 = 250
+const MAX_DECODED: u64 = 134217728
+/// Moving emotes share their redraws, at most 30 a second.
+const TICK_MS: u64 = 33
+const NEVER: u64 = 9223372036854775807
+const RETRY_MS: u64 = 10000
+
+/// Window to fetchers.
+pub struct Want { account: Account, images: str, key: str }
+
+/// Fetchers to window. `gone` means asking again is no use.
+pub struct Got { images: str, key: str, picture: Option<pictures.Picture>, gone: bool }
+
+struct Shot { key: str, picture: pictures.Picture, id: ui.ImageId = ui.ImageId.none(), frame: u64 = 0, used: u64 = 0 }
+
+pub struct Gallery {
+    /// The address pictures are at; changes when the server restarts.
+    images: str = ""
+    shots: Vec<Shot> = []
+    /// Where each picture is in `shots`.
+    at: Map<str, u64> = Map.new()
+    asked: Set<str> = Set.new()
+    /// Pictures that couldn't be had, and when to try again.
+    failed: Map<str, u64> = Map.new()
+    want: Vec<str> = []
+    bytes: u64 = 0
+    uploaded: u64 = 0
+    /// Counts calls of `show`, to know what was on screen last.
+    round: u64 = 0
+    /// When the next moving emote changes.
+    due_ms: u64 = NEVER
+    ticked_ms: u64 = 0
+}
+
+/// Follows the server to a new address; everything not here yet is asked for anew.
+pub fn Gallery.move_to(mut g: Gallery, images: str) {
+    if images == g.images { return }
+    g.images = images.clone()
+    g.asked = Set.new()
+    g.failed = Map.new()
+}
+
+pub fn Gallery.take(mut g: Gallery, move got: Got, now_ms: u64) {
+    if got.images != g.images { return }
+    let Got { key, picture, gone, .. } = move got
+    let _ = g.asked.remove(key)
+    match move picture {
+        .Some(p) => {
+            if g.at.contains(key) { return }
+            g.bytes += p.bytes()
+            g.at.insert(key.clone(), g.shots.len())
+            g.shots.push(Shot { key, picture: move p, used: g.round })
+        }
+        .None => g.failed.insert(key, if gone { NEVER } else { now_ms + RETRY_MS })
+    }
+}
+
+/// The image to draw, or none when it isn't here.
+pub fn Gallery.image(g: Gallery, key: str) -> ui.ImageId { if g.at.lookup(key) is .Some(i) { g.shots[i].id } else { ui.ImageId.none() } }
+
+/// Whether to draw the word instead.
+pub fn Gallery.missing(g: Gallery, key: str) -> bool { g.failed.contains(key) }
+
+/// Readies the pictures on screen. `rebuild` means others are drawn than before, `repaint` that a
+/// moving one took its next step.
+pub fn Gallery.show(mut g: Gallery, mut sh: ui.Window, keys: Vec<str>, now_ms: u64, mut rebuild: bool, mut repaint: bool) needs { ui.WindowHost } {
+    g.round += 1
+    let tick = now_ms >= g.due_ms && now_ms >= g.ticked_ms + TICK_MS
+    if tick { g.ticked_ms = now_ms }
+    let due = NEVER
+    let waiting: Vec<u64> = []
+    for key in keys {
+        let i = g.at.lookup(key) ?? {
+            if g.asked.contains(key) { continue }
+            if g.failed.lookup(key) is .Some(when) { if when > now_ms { continue }; let _ = g.failed.remove(key) }
+            let _ = g.asked.insert(key.clone())
+            g.want.push(key.clone())
+            continue
+        }
+        if g.shots[i].used == g.round { continue }
+        g.shots[i].used = g.round
+        if g.shots[i].id.is_none() { waiting.push(i); continue }
+        let (frame, next) = g.shots[i].picture.at(now_ms)
+        if next == 0 { continue }
+        if tick && frame != g.shots[i].frame { g.upload(mut sh, i, frame); repaint = true }
+        due = std.num.min<u64>(due, if frame == g.shots[i].frame { next } else { now_ms })
+    }
+    for i in waiting {
+        if g.uploaded >= MAX_UPLOADED && !g.hide_one(mut sh) { break }
+        let (frame, next) = g.shots[i].picture.at(now_ms)
+        g.upload(mut sh, i, frame)
+        if g.shots[i].id.is_none() { continue }
+        g.uploaded += 1
+        rebuild = true
+        if next > 0 { due = std.num.min<u64>(due, next) }
+    }
+    g.due_ms = due
+    if g.bytes > MAX_DECODED { g.forget(mut sh) }
+}
+
+fn Gallery.upload(mut g: Gallery, mut sh: ui.Window, i: u64, frame: u64) needs { ui.WindowHost } {
+    let id = sh.replace_image(g.shots[i].id, g.shots[i].picture.frames[frame], g.shots[i].picture.w, g.shots[i].picture.h)
+    g.shots[i].id = id
+    g.shots[i].frame = frame
+}
+
+/// Takes the image that was off screen longest from the window; false when all are on it.
+fn Gallery.hide_one(mut g: Gallery, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let oldest: Option<u64> = .None
+    let used = g.round
+    for i in 0..g.shots.len() { if !g.shots[i].id.is_none() && g.shots[i].used < used { used = g.shots[i].used; oldest = .Some(i) } }
+    let i = oldest ?? return false
+    sh.release_image(g.shots[i].id)
+    g.shots[i].id = ui.ImageId.none()
+    g.uploaded -= 1
+    true
+}
+
+/// Drops the pictures that were off screen longest until a quarter of the room is free.
+fn Gallery.forget(mut g: Gallery, mut sh: ui.Window) needs { ui.WindowHost } {
+    let ages: Vec<u64> = [s.used for s in g.shots if s.used < g.round]
+    ages.sort()
+    let sizes = g.bytes
+    let limit: u64 = 0
+    for age in ages {
+        if sizes <= MAX_DECODED / 4 * 3 { break }
+        if age == limit { continue }
+        limit = age
+        for s in g.shots { if s.used == age { sizes -= s.picture.bytes() } }
+    }
+    let kept: Vec<Shot> = Vec.new<Shot>()
+    let at: Map<str, u64> = Map.new()
+    for s in move std.mem.replace(mut g.shots, []) {
+        if s.used <= limit {
+            if !s.id.is_none() { sh.release_image(s.id); g.uploaded -= 1 }
+            continue
+        }
+        at.insert(s.key.clone(), kept.len())
+        kept.push(move s)
+    }
+    g.shots = move kept
+    g.at = move at
+    g.bytes = sizes
+}
+
+fn get(mut site: fetch.Site, w: Want) -> Got needs { wire.NativeWire, std.sys.Clock } {
+    let none = Got { images: w.images.clone(), key: w.key.clone(), picture: .None, gone: false }
+    let .Ok(a) = (try site.ask("${w.images}${w.key}", "", "", 8388608)) else { return none }
+    if a.status != 200 { none.gone = a.status == 404; return none }
+    match (try pictures.decode(a.body.view_of())) {
+        .Ok(p) => Got { images: w.images.clone(), key: w.key.clone(), picture: .Some(move p), gone: false }
+        .Err(_) => { none.gone = true; none }
+    }
+}
+
+/// Fetches pictures until `wanted` closes. Several may run at once.
+pub fn run_fetcher(wanted: std.sync.Channel<Want>, got: std.sync.Channel<Got>, wake: std.os.Fd) needs { wire.NativeWire, std.sys.Net, std.sys.Clock } {
+    let sites = Vec.new_linear<fetch.Site>()
+    let at: Option<Account> = .None
+    while (try wanted.recv()) is .Ok(w) {
+        if at is .None || at is .Some(a) && a != w.account {
+            while (try sites.pop_linear()) is .Ok(s) { fetch.Site.close(move s) }
+            sites.push_linear(fetch.Site.new(w.account.host, w.account.port, w.account.tls))
+            at = .Some(w.account.clone())
+        }
+        let _ = got.send(get(mut sites[0], w))
+        nudge(wake)
+    }
+    for s in move sites { fetch.Site.close(move s) }
+}
