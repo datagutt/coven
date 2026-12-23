@@ -1,0 +1,302 @@
+/// Throwaway test: can `ui` smoothly show a very fast chat full of animated emotes?
+/// `chat_window --bench` runs both phases and prints frame timings; without it the chat keeps
+/// running and the wheel scrolls.
+namespace chat_window
+
+const W: f32 = 900.0
+const H: f32 = 1000.0
+const PAD: f32 = 10.0
+const EMOTE_H: f32 = 28.0
+const SEED_ROWS: u64 = 2000
+const MSGS_PER_S: u64 = 100
+const PHASE_NS: u64 = 15000000000
+const MAX_ROWS: u64 = 60000
+
+const NAMES: [str; 8] = ["datagutt", "NightOwl", "mod_kaia", "grüßgott", "pixel_pete", "たぬき", "VelvetFox", "zork"]
+const WORDS: [str; 16] = ["that", "was", "actually", "insane", "no", "way", "clip", "it", "please", "chat", "is", "this", "real", "https://example.com/watch", "GG", "naïve"]
+
+@derive(Copy) pub enum Msg { Wheel { dy: f32 } }
+
+/// `ui` holds at most 256 images a window, so an emote has one image and its pixels are replaced
+/// when the frame changes.
+struct Emote { frames: Vec<Vec<u8>>, ends_ms: Vec<u64>, total_ms: u64, px_w: u64, px_h: u64, w: f32, shown: u64 = 0 }
+
+struct Row { doc: ui.tokens.RichDoc, lay: ui.tokens.RichLayout, name_color: u64 }
+
+struct Chat {
+    emotes: Vec<Emote>
+    /// Each emote's one image.
+    now: Vec<ui.ImageId>
+    rows: Vec<Row>
+    list: ui.VList
+    advances: Map<u32, i64>
+    seed: u64
+    follow: bool = true
+    shown_emotes: u64 = 0
+}
+
+/// Per-character advances measured beforehand: `RichMeasurer` cannot reach the window itself.
+struct Advances { map: view Map<u32, i64>, m: ui.tokens.RichFontMetrics }
+
+impl ui.tokens.RichMeasurer for Advances {
+    fn measure_text(m: Advances, text: view str, _style: ui.tokens.TextStyle) -> i64 {
+        let sum: i64 = 0
+        for c in text.chars() { sum += m.map.lookup(c) ?? 512 }
+        sum
+    }
+    fn metrics(m: Advances, _style: ui.tokens.TextStyle) -> ui.tokens.RichFontMetrics { m.m }
+}
+
+fn pick(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 48271 % 2147483647
+    seed % n
+}
+
+fn learn(mut c: Chat, sh: ui.Window, text: str) needs { ui.WindowHost } {
+    for ch in text.chars() {
+        if !c.advances.contains(ch) {
+            let one = ""
+            std.text.push_char(mut one, ch)
+            let key: u32 = ch
+            c.advances.insert(key, (sh.measure_text(one, 14.0, 0, "") * 64.0).to_i64())
+        }
+    }
+}
+
+fn add_row(mut c: Chat, sh: ui.Window) needs { ui.WindowHost } {
+    let who = pick(mut c.seed, NAMES.len())
+    let doc = ui.tokens.RichDoc.new()
+    let _ = doc.push_style(ui.tokens.TextStyle.default())
+    let name = "${NAMES[who]}: "
+    learn(mut c, sh, name)
+    let _ = doc.push_text_tagged(name, 0, 1)
+    let parts = 6 + pick(mut c.seed, 9)
+    for _ in 0..parts {
+        if pick(mut c.seed, 10) < 6 {
+            let e = pick(mut c.seed, c.emotes.len())
+            let _ = doc.push_atom(ui.tokens.InlineAtom {
+                width: ((c.emotes[e].w + 4.0) * 64.0).to_i64(), height: (EMOTE_H * 64.0).to_i64(), id: e.to_u32(), align: .Center
+            })
+        } else {
+            let word = "${WORDS[pick(mut c.seed, WORDS.len())]} "
+            learn(mut c, sh, word)
+            let _ = doc.push_text(word, 0)
+        }
+    }
+    let lay = ui.tokens.RichLayout.new()
+    let metrics = ui.tokens.RichFontMetrics { ascent: 13 * 64, descent: 4 * 64, leading: 3 * 64 }
+    let _ = ui.tokens.layout_rich(doc, ((W - 2.0 * PAD) * 64.0).to_i64(), Advances { map: c.advances, m: metrics }, mut lay)
+    let h = lay.total_height.to_f32() / 64.0 + 6.0
+    c.rows.push(Row { doc: move doc, lay: move lay, name_color: who })
+    let _ = c.list.push(h, false)
+}
+
+fn name_color(ix: u64) -> ui.Color {
+    match ix % 4 {
+        0 => ui.Color.srgb(255, 127, 80, 1.0)
+        1 => ui.Color.srgb(100, 180, 255, 1.0)
+        2 => ui.Color.srgb(120, 220, 120, 1.0)
+        _ => ui.Color.srgb(220, 130, 255, 1.0)
+    }
+}
+
+fn draw(c: Chat, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(24, 24, 27, 1.0)) })
+    let body = v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(ui.Color.srgb(239, 239, 241, 1.0)) })
+    let names = [v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(name_color(i)) }) for i in 0..4u64]
+    let at = c.list.shown()
+    v.col("root", ui.Box { h: .Fill, style: bg }) { mut v =>
+        v.list("chat", ui.Box { h: .Fill }, at) { mut v =>
+            for i in at.first..at.end {
+                let row = c.rows[i]
+                v.col_ix(i, ui.Box { h: .Hug, pad: ui.Insets.xy(PAD, 3.0) }) { mut v =>
+                    for l in 0..row.lay.lines.len() {
+                        let line = row.lay.lines[l]
+                        v.row_ix(l, ui.Box { h: .Fixed(line.height.to_f32() / 64.0), align: .Center }) { mut v =>
+                            for k in line.run_start.to_u64()..(line.run_start + line.run_len).to_u64() {
+                                let run = row.lay.runs[k]
+                                if run.is_atom {
+                                    let e = run.atom_id.to_u64()
+                                    v.image("$k", ui.Size { w: c.emotes[e].w, h: EMOTE_H }, c.now[e])
+                                    v.spacer("s$k", .Fixed(4.0), .Fixed(1.0))
+                                } else {
+                                    let a = run.byte_start.to_u64()
+                                    let part: view str = row.doc.text[a..a + run.byte_len.to_u64()]
+                                    let style = if run.item_ix == 0 { names[row.name_color % 4] } else { body }
+                                    v.text_box("$k", part, .Fixed(run.width.to_f32() / 64.0), .Hug, style)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v.on_input() { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(Msg.Wheel { dy })
+            _ => .Pass
+        }
+    }
+}
+
+fn on(mut c: Chat, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Wheel { dy } => {
+            let _ = c.list.scroll_by(dy)
+            c.follow = dy > 0.0 && c.list.shown().end == c.list.len()
+        }
+    }
+    move cmds
+}
+
+/// Decodes every frame of every emote and gives each its own texture.
+fn load_emotes(mut c: Chat, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for f in std.sys.Fs.list("assets/emotes")? {
+        let bytes = std.sys.Fs.read("assets/emotes/${f.name}")?
+        let e = Emote { frames: [], ends_ms: [], total_ms: 0, px_w: 0, px_h: 0, w: EMOTE_H }
+        try {
+            let r = image.gif_open(bytes, image.Caps.default())?
+            while image.gif_next(bytes, mut r)? is .Some(frame) {
+                e.w = EMOTE_H * r.frame.w.to_f32() / r.frame.h.to_f32()
+                e.px_w = r.frame.w.to_u64()
+                e.px_h = r.frame.h.to_u64()
+                e.frames.push(r.frame.pixels.clone())
+                e.total_ms += std.num.max<u64>(frame.delay_ms.to_u64(), 20)
+                e.ends_ms.push(e.total_ms)
+            }
+        } catch { err => std.sys.Stdio.eprintln("skipped ${f.name}: ${err}") }
+        if e.frames.len() > 0 {
+            c.now.push(sh.upload_image(e.frames[0], e.px_w, e.px_h))
+            c.emotes.push(move e)
+        }
+    }
+}
+
+/// Moves every emote on screen to its frame for `now_ms`; returns how many images were replaced.
+fn animate(mut c: Chat, mut sh: ui.Window, now_ms: u64) -> u64 needs { ui.WindowHost } {
+    let on_screen: Vec<bool> = [false for _ in 0..c.emotes.len()]
+    let at = c.list.shown()
+    for i in at.first..at.end { for r in c.rows[i].lay.runs { if r.is_atom { on_screen[r.atom_id.to_u64()] = true } } }
+    let uploads: u64 = 0
+    for i in 0..c.emotes.len() {
+        if !on_screen[i] { continue }
+        let t = now_ms % c.emotes[i].total_ms
+        let k: u64 = 0
+        while c.emotes[i].ends_ms[k] <= t { k += 1 }
+        if k != c.emotes[i].shown {
+            c.now[i] = sh.replace_image(c.now[i], c.emotes[i].frames[k], c.emotes[i].px_w, c.emotes[i].px_h)
+            c.emotes[i].shown = k
+            uploads += 1
+        }
+    }
+    uploads
+}
+
+/// Emotes whose image `ui` refused: they would be drawn blank.
+fn blank(c: Chat) -> u64 {
+    let n: u64 = 0
+    for id in c.now { if id.is_none() { n += 1 } }
+    n
+}
+
+fn visible_emotes(c: Chat) -> u64 {
+    let at = c.list.shown()
+    let n: u64 = 0
+    for i in at.first..at.end { for r in c.rows[i].lay.runs { if r.is_atom { n += 1 } } }
+    n
+}
+
+fn ms(ns: u64) -> str {
+    let hundredths = ns / 10000
+    let frac = hundredths % 100
+    "${hundredths / 100}.${if frac < 10 { "0" } else { "" }}$frac"
+}
+
+fn report(name: str, mut gaps: Vec<u64>, mut work: Vec<u64>, emotes: u64, uploads: u64, blank: u64) needs { std.sys.Stdio } {
+    if gaps.len() < 10 { return }
+    gaps.sort()
+    work.sort()
+    let n = gaps.len()
+    let sum: u64 = 0
+    let late: u64 = 0
+    for g in gaps { sum += g; if g > 12500000 { late += 1 } }
+    std.sys.Stdio.eprintln("$name: $n frames, ${n * 1000000000 / sum} fps, gap p50 ${ms(gaps[n / 2])} p99 ${ms(gaps[n * 99 / 100])} max ${ms(gaps[n - 1])} ms; over 12.5 ms: $late; our work p50 ${ms(work[n / 2])} p99 ${ms(work[n * 99 / 100])} ms; ~$emotes emotes on screen, ${uploads / n} image updates a frame, $blank blank")
+}
+
+fn run(bench: bool) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let sh = ui.Window.open(W, H, "Coven chat test", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let c = Chat {
+        emotes: [], now: [], rows: [], advances: Map.new(), seed: 20261223
+        list: ui.VList.from(MAX_ROWS, 0, [], [], H, 60.0)
+    }
+    let t0 = std.sys.Clock.now()
+    load_emotes(mut c, mut sh)?
+    let frames: u64 = 0
+    for e in c.emotes { frames += e.frames.len() }
+    let t1 = std.sys.Clock.now()
+    std.sys.Stdio.eprintln("${c.emotes.len()} emotes, $frames frames decoded in ${ms(t1 - t0)} ms")
+    for _ in 0..SEED_ROWS { add_row(mut c, sh) }
+    std.sys.Stdio.eprintln("$SEED_ROWS messages laid out in ${ms(std.sys.Clock.now() - t1)} ms")
+
+    let w = ui.Scene.open<Msg>(4096, W, H)
+    let ev = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let text = ui.OutlineText {}
+    let start = std.sys.Clock.now()
+    let last = start
+    let added: u64 = 0
+    let gaps: Vec<u64> = []
+    let work: Vec<u64> = []
+    let phase: u64 = 0
+    let uploads: u64 = 0
+    loop {
+        let open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut(mut ev, 0, 32)
+            sh.poll_inputs_with(0, mut into, mut w, mut c, text, draw, on)
+        }
+        if !open { break }
+        let now = std.sys.Clock.now()
+        let since = now - start
+        while added < since * MSGS_PER_S / 1000000000 && c.rows.len() < MAX_ROWS {
+            add_row(mut c, sh)
+            added += 1
+        }
+        let scrolling = bench && phase == 1
+        if scrolling {
+            // Down and up through history at 3,000 points a second.
+            let t = (since % 8000000000).to_f32() / 1000000000.0
+            let y = if t < 4.0 { t * 3000.0 } else { (8.0 - t) * 3000.0 }
+            let _ = c.list.scroll_to(ui.engine.units(y))
+        } else if c.follow {
+            let _ = c.list.scroll_to(1000000000000)
+        }
+        uploads += animate(mut c, mut sh, now / 1000000)
+        w.invalidate()
+        let kind = w.step_with(c, mut sh, text, draw)
+        let stepped = std.sys.Clock.now()
+        if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, true) }
+        let done = std.sys.Clock.now()
+        if since > 1000000000 { gaps.push(done - last); work.push(stepped - now) }
+        last = done
+        if bench && since > (phase + 1) * PHASE_NS {
+            let _ = sh.screenshot("out/phase$phase.png")
+            report(if phase == 0 { "following, $MSGS_PER_S msg/s" } else { "scrolling, $MSGS_PER_S msg/s" }, mut gaps, mut work, visible_emotes(c), uploads, blank(c))
+            uploads = 0
+            gaps.clear()
+            work.clear()
+            phase += 1
+            last = std.sys.Clock.now()
+            if phase == 2 { break }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        run(args.len() > 0 && args[0] == "--bench")?
+    }
+}
