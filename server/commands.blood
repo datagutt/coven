@@ -1,0 +1,56 @@
+/// Reads what a user typed into the message box.
+namespace coven_server
+
+/// Twitch's longest timeout, two weeks.
+const LONGEST_TIMEOUT: u64 = 1209600
+
+@derive(std.Eq, std.Show)
+pub enum Command {
+    Say { text: str }
+    Timeout { login: str, seconds: u64, reason: str }
+    Ban { login: str, reason: str }
+    Unban { login: str }
+}
+
+/// `90`, `10m`, `1h`, `2d` or `1w` as seconds.
+fn seconds_of(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 9 { return .None }
+    let unit: u64 = match s.byte(s.len() - 1) { 's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400, 'w' => 604800, _ => 0 }
+    let n = std.num.parse_u64(if unit == 0 { s.clone() } else { s[0..s.len() - 1].clone() }) ?? return .None
+    let all = n * (if unit == 0 { 1 } else { unit })
+    if all == 0 || all > LONGEST_TIMEOUT { .None } else { .Some(all) }
+}
+
+/// What to do about `typed`, or why it can't be done. A command we don't know is never said aloud.
+pub fn read_command(typed: str) -> Result<Command, str> {
+    // Twitch would end the message at a line break.
+    let text = std.text.join([w.clone() for w in std.text.split(typed, "\n")], " ").replace("\r", " ").trim().clone()
+    if text.is_empty() { return .Err("There is nothing to send.") }
+    if text.char_count() > protocol.MAX_TEXT { return .Err("Twitch allows ${protocol.MAX_TEXT} characters in a message.") }
+    if !text.starts_with("/") || text.starts_with("/me ") { return .Ok(.Say { text }) }
+    let (name, rest) = cut(text, " ")
+    let (who, after) = cut(rest.trim().clone(), " ")
+    let login = protocol.twitch_name(who)
+    let left = after.trim().clone()
+    match name {
+        "/ban" => .Ok(.Ban { login: login ?? return .Err("Write it like this: /ban name reason"), reason: left })
+        "/unban" | "/untimeout" => .Ok(.Unban { login: login ?? return .Err("Write it like this: $name name") })
+        "/timeout" => {
+            let whom = login ?? return .Err("Write it like this: /timeout name 10m reason")
+            let (first, more) = cut(left, " ")
+            match seconds_of(first) {
+                .Some(seconds) => .Ok(.Timeout { login: whom, seconds, reason: more.trim().clone() })
+                .None => if first.is_empty() { .Ok(.Timeout { login: whom, seconds: 600, reason: "" }) } else { .Err("\"$first\" isn't a time up to two weeks, such as 90, 10m or 1d.") }
+            }
+        }
+        _ => .Err("Coven doesn't know $name. Nothing was sent.")
+    }
+}
+
+/// A length of time in words.
+fn long(seconds: u64) -> str {
+    if seconds % 86400 == 0 { let n = seconds / 86400; return if n == 1 { "1 day" } else { "$n days" } }
+    if seconds % 3600 == 0 { let n = seconds / 3600; return if n == 1 { "1 hour" } else { "$n hours" } }
+    if seconds % 60 == 0 { let n = seconds / 60; return if n == 1 { "1 minute" } else { "$n minutes" } }
+    if seconds == 1 { "1 second" } else { "$seconds seconds" }
+}

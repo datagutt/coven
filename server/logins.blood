@@ -1,0 +1,358 @@
+/// Users' logins on Twitch, and what they do with them. The hub keeps the access tokens, in memory
+/// only, and hands one to a task in `errands.blood` with everything it wants done.
+namespace coven_server
+
+const CHECK_MS: i64 = 3600000
+/// How long before a token ends we get a new one.
+const EARLY_MS: i64 = 600000
+const RETRY_MS: i64 = 30000
+/// Twitch ignores an account for an hour when it says more than 20 things in 30 seconds, or 100
+/// where it is a moderator, or more than one a second where it isn't.
+const WINDOW_MS: i64 = 30000
+const SAID_MAX: u64 = 20
+const SAID_MAX_MOD: u64 = 100
+
+/// One user's login.
+pub struct Key {
+    account: i64
+    user: i64
+    /// Twitch's number for them.
+    id: str
+    login: str
+    name: str
+    /// "" when Twitch no longer accepts it.
+    refresh: str
+    /// "" until there is one.
+    token: str = ""
+    ends: i64 = 0
+    /// A new token has been asked for, or may be again at `next_try`.
+    asking: bool = false
+    next_try: i64 = 0
+    checked: i64 = 0
+    /// Rooms it can moderate besides its own.
+    mods: Set<str> = Set.new()
+    /// When it said something lately, and in which channel.
+    said: Vec<(i64, i64)> = []
+    /// Waiting for a token.
+    parked: Vec<Errand> = []
+}
+
+/// A login being made.
+pub struct Login { user: i64, seat: u64, device: str = "", ends: i64, every: i64 = 5000, next_ask: i64 = 0, asking: bool = true }
+
+@derive(sql.Row) struct AccountRow { id: i64, user_id: i64, platform_id: str, login: str, name: str, refresh: str }
+
+pub fn stored_keys() -> Vec<Key> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, user_id, platform_id, login, name, refresh FROM accounts WHERE platform = 'twitch' ORDER BY id".query_as<AccountRow>()?
+    [Key { account: r.id, user: r.user_id, id: r.platform_id.clone(), login: r.login.clone(), name: r.name.clone(), refresh: r.refresh.clone() } for r in rows]
+}
+
+fn store_refresh(account: i64, refresh: str) needs { sql.Db } fails { sql.Error } { let _ = sql"UPDATE accounts SET refresh = $refresh WHERE id = $account".exec()? }
+
+fn Hub.key(h: Hub, account: i64) -> Option<u64> {
+    for i in 0..h.keys.len() { if h.keys[i].account == account { return .Some(i) } }
+    .None
+}
+
+/// Twitch's number for a channel, or "" while it isn't known.
+fn Hub.room(h: Hub, channel: i64) -> str {
+    for r in h.listed { if r.channel == channel { return r.id.clone() } }
+    ""
+}
+
+fn Key.can_moderate(k: Key, room: str) -> bool { !room.is_empty() && !k.refresh.is_empty() && (k.id == room || k.mods.contains(room)) }
+
+/// The users who have a login.
+fn Hub.key_users(h: Hub) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for k in h.keys { if !out.contains(k.user) { out.push(k.user) } }
+    out
+}
+
+fn Hub.accounts_of(h: Hub, user: i64) -> Vec<protocol.Account> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<protocol.Account> = []
+    for k in h.keys {
+        if k.user != user { continue }
+        let a = protocol.Account { id: k.account, platform: "twitch", login: k.login.clone(), name: k.name.clone(), broken: k.refresh.is_empty() }
+        for r in h.listed { if k.can_moderate(r.id) && has_channel(user, r.channel)? { a.mods.push(r.channel) } }
+        out.push(move a)
+    }
+    out
+}
+
+fn Hub.tell_accounts(mut h: Hub, user: i64) needs { sql.Db } fails { sql.Error } {
+    let accounts = h.accounts_of(user)?
+    h.tell_user(user, .Accounts { accounts })
+}
+
+fn Hub.tell_seat(mut h: Hub, id: u64, move e: protocol.Event) { if h.seat(id) is .Some(at) { h.seats[at].out.push(move e) } }
+
+fn Hub.log_in(mut h: Hub, at: u64, user: i64, platform: str, now_ms: i64) {
+    let seat = h.seats[at].id
+    if platform != "twitch" { h.tell_seat(seat, .LoginOver { problem: "Coven can only log in to Twitch for now." }); return }
+    if !h.can_log_in { h.tell_seat(seat, .LoginOver { problem: "The host hasn't given this server a Twitch app yet. The README says how." }); return }
+    h.stop_login(user)
+    h.logins.push(Login { user, seat, ends: now_ms + 60000 })
+    h.errands.push(Errand { task: .Begin, user, seat, born: now_ms })
+}
+
+fn Hub.stop_login(mut h: Hub, user: i64) {
+    let kept: Vec<Login> = []
+    for l in h.logins { if l.user != user { kept.push(l.clone()) } }
+    h.logins = move kept
+}
+
+fn Hub.log_out(mut h: Hub, user: i64, account: i64, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let k = h.key(account) ?? return
+    if h.keys[k].user != user { return }
+    let _ = sql"DELETE FROM accounts WHERE id = $account".exec()?
+    if !h.keys[k].token.is_empty() { h.errands.push(Errand { task: .Revoke, token: h.keys[k].token.clone(), user, seat: 0, born: now_ms }) }
+    let _ = try h.keys.swap_remove(k)
+    h.tell_accounts(user)?
+}
+
+/// Has something done with an account, once it has a token.
+fn Hub.run(mut h: Hub, k: u64, move e: Errand) {
+    e.account = h.keys[k].account
+    e.me = h.keys[k].id.clone()
+    e.token = h.keys[k].token.clone()
+    if e.token.is_empty() { h.keys[k].parked.push(move e) } else { h.errands.push(move e) }
+}
+
+/// Tells the device that asked why something wasn't done.
+fn Hub.undone(mut h: Hub, e: Errand, why: str) {
+    match e.task {
+        .Send { text, .. } => h.tell_seat(e.seat, .Unsent { channel: e.channel, text: text.clone(), reply: e.reply, why: why.clone() })
+        .Ban { .. } | .Unban { .. } | .Delete { .. } => h.tell_seat(e.seat, .Failed { what: why.clone() })
+        _ => {}
+    }
+}
+
+/// Whether an account may say one more thing now; if not, why.
+fn Key.quiet(mut k: Key, channel: i64, mod: bool, now_ms: i64) -> str {
+    let lately: Vec<(i64, i64)> = []
+    for s in k.said { if now_ms - s.0 < WINDOW_MS { lately.push(s) } }
+    k.said = move lately
+    if !mod { for s in k.said { if s.1 == channel && now_ms - s.0 < 1000 { return "Twitch allows one message a second here." } } }
+    if k.said.len() >= (if mod { SAID_MAX_MOD } else { SAID_MAX }) { return "That is as many messages as Twitch allows in 30 seconds. Wait a moment." }
+    k.said.push((now_ms, channel))
+    ""
+}
+
+fn Hub.send(mut h: Hub, at: u64, user: i64, channel: i64, account: i64, text: str, reply: i64, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let seat = h.seats[at].id
+    let why = h.try_send(seat, user, channel, account, text, reply, now_ms)?
+    if !why.is_empty() { h.tell_seat(seat, .Unsent { channel, text: text.clone(), reply, why }) }
+}
+
+fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, text: str, reply: i64, now_ms: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let k = h.key(account) ?? return "This account is no longer logged in."
+    if h.keys[k].user != user || !has_channel(user, channel)? { return "This account is no longer logged in." }
+    if h.keys[k].refresh.is_empty() { return "Twitch no longer accepts this login. Log in again in Settings." }
+    let room = h.room(channel)
+    if room.is_empty() { return "Coven is still joining this channel." }
+    let order = match read_command(text) { .Ok(o) => o, .Err(why) => return why }
+    let mod = h.keys[k].can_moderate(room)
+    let task: Task = match order {
+        .Say { text: said } => {
+            let parent = if reply == 0 { "" } else { platform_id_of(channel, reply)? }
+            if reply != 0 && parent.is_empty() { return "That message can't be answered." }
+            let why = h.keys[k].quiet(channel, mod, now_ms)
+            if !why.is_empty() { return why }
+            .Send { room, text: said, reply: parent }
+        }
+        .Ban { login, reason } => .Ban { room, whom: Whom { id: "", login }, seconds: 0, reason }
+        .Timeout { login, seconds, reason } => .Ban { room, whom: Whom { id: "", login }, seconds, reason }
+        .Unban { login } => .Unban { room, whom: Whom { id: "", login } }
+    }
+    if !(task is .Send { .. }) && !mod { return "This account isn't a moderator here." }
+    h.run(k, Errand { task, user, seat, born: now_ms, channel, reply })
+    ""
+}
+
+fn Hub.moderate(mut h: Hub, at: u64, user: i64, channel: i64, account: i64, act: protocol.Act, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let seat = h.seats[at].id
+    let why = h.try_moderate(seat, user, channel, account, act, now_ms)?
+    if !why.is_empty() { h.tell_seat(seat, .Failed { what: why }) }
+}
+
+fn Hub.try_moderate(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, act: protocol.Act, now_ms: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let k = h.key(account) ?? return "This account is no longer logged in."
+    let room = h.room(channel)
+    if h.keys[k].user != user || !has_channel(user, channel)? { return "This account is no longer logged in." }
+    if !h.keys[k].can_moderate(room) { return "This account isn't a moderator here." }
+    let task: Task = match act {
+        .Ban { user_id } => .Ban { room, whom: whom_of(channel, user_id)?, seconds: 0, reason: "" }
+        .Timeout { user_id, seconds } => {
+            if seconds == 0 || seconds > LONGEST_TIMEOUT { return "A timeout lasts from a second to two weeks." }
+            .Ban { room, whom: whom_of(channel, user_id)?, seconds, reason: "" }
+        }
+        .Unban { user_id } => .Unban { room, whom: whom_of(channel, user_id)? }
+        .Delete { seq } => {
+            let message = platform_id_of(channel, seq)?
+            if message.is_empty() { return "That message can't be deleted." }
+            .Delete { room, message }
+        }
+    }
+    let nobody = match task { .Ban { whom, .. } => whom.id.is_empty(), .Unban { whom, .. } => whom.id.is_empty(), _ => false }
+    if nobody { return "Coven doesn't know this user." }
+    h.run(k, Errand { task, user, seat, born: now_ms, channel })
+    ""
+}
+
+/// A chatter who has said something in `channel`; an empty id when they haven't.
+fn whom_of(channel: i64, user_id: str) -> Whom needs { sql.Db } fails { sql.Error } {
+    let login = sql"SELECT login FROM messages WHERE channel_id = $channel AND user_id = $user_id ORDER BY seq DESC LIMIT 1".scalar_opt<str>()?
+    if user_id.is_empty() || login.is_none() { return Whom { id: "", login: "" } }
+    Whom { id: user_id.clone(), login: login ?? "" }
+}
+
+fn Hub.card(mut h: Hub, at: u64, user: i64, channel: i64, user_id: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    if !has_channel(user, channel)? { return }
+    let c = card(channel, user_id)? ?? return
+    let whom = Whom { id: c.user_id.clone(), login: c.login.clone() }
+    h.seats[at].out.push(.Card { card: c })
+    let room = h.room(channel)
+    // An account that can moderate here is told more.
+    let best: Option<u64> = .None
+    for i in 0..h.keys.len() { if h.keys[i].user == user && !h.keys[i].refresh.is_empty() && (best.is_none() || h.keys[i].can_moderate(room)) { best = .Some(i) } }
+    let k = best ?? return
+    let mod = h.keys[k].can_moderate(room)
+    h.run(k, Errand { task: .Look { room, whom, mod }, user, seat: h.seats[at].id, born: now_ms, channel })
+}
+
+/// Keeps logins going: asks after new ones, and renews and checks tokens. Runs about once a second.
+pub fn Hub.tend(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let over: Vec<Login> = []
+    let going: Vec<Login> = []
+    for l in std.mem.replace(mut h.logins, []) {
+        if now_ms > l.ends { over.push(l.clone()); continue }
+        let next = l.clone()
+        if !next.asking && now_ms >= next.next_ask {
+            next.asking = true
+            h.errands.push(Errand { task: .Poll { device: next.device.clone() }, user: next.user, seat: next.seat, born: now_ms })
+        }
+        going.push(move next)
+    }
+    h.logins = move going
+    for l in over { h.tell_seat(l.seat, .LoginOver { problem: if l.device.is_empty() { "Twitch didn't answer. Try again." } else { "The code has expired. Start again." } }) }
+    for i in 0..h.keys.len() {
+        if h.keys[i].refresh.is_empty() || !h.can_log_in { continue }
+        let bare = h.keys[i].token.is_empty()
+        if !h.keys[i].asking && now_ms >= h.keys[i].next_try && (bare || now_ms > h.keys[i].ends - EARLY_MS) {
+            h.keys[i].asking = true
+            h.errands.push(Errand { task: .Refresh { refresh: h.keys[i].refresh.clone() }, account: h.keys[i].account, user: h.keys[i].user, seat: 0, born: now_ms })
+        }
+        if !bare && (h.keys[i].checked == 0 || now_ms - h.keys[i].checked > CHECK_MS) {
+            h.keys[i].checked = now_ms
+            h.run(i, Errand { task: .Check, user: h.keys[i].user, seat: 0, born: now_ms })
+        }
+        let late: Vec<Errand> = []
+        let parked: Vec<Errand> = []
+        for e in std.mem.replace(mut h.keys[i].parked, []) { if now_ms - e.born > PROMPT_MS { late.push(e.clone()) } else { parked.push(e.clone()) } }
+        h.keys[i].parked = move parked
+        for e in late { h.undone(e, "Twitch can't be reached right now. Nothing was done.") }
+    }
+}
+
+/// Takes the answer to an errand.
+pub fn Hub.ran(mut h: Hub, r: Ran, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let e = r.errand
+    match e.task {
+        .Begin | .Poll { .. } => { h.login_answered(r, now_ms)?; return }
+        .Revoke => return
+        _ => {}
+    }
+    // The user may have logged out meanwhile.
+    let k = h.key(e.account) ?? return
+    match r.answer {
+        .Fresh { access, refresh, seconds } => {
+            store_refresh(e.account, refresh)?
+            h.keys[k].refresh = refresh.clone()
+            h.keys[k].token = access.clone()
+            h.keys[k].ends = now_ms + seconds * 1000
+            // Never renew more than once a minute, whatever Twitch says about how long it lasts.
+            h.keys[k].next_try = now_ms + 60000
+            h.keys[k].asking = false
+            for p in std.mem.replace(mut h.keys[k].parked, []) { h.run(k, p.clone()) }
+        }
+        .Denied => {
+            if e.task is .Refresh { .. } {
+                store_refresh(e.account, "")?
+                h.keys[k].refresh = ""
+                h.keys[k].token = ""
+                h.keys[k].asking = false
+                for p in std.mem.replace(mut h.keys[k].parked, []) { h.undone(p, "Twitch no longer accepts this login. Log in again in Settings.") }
+                h.tell_accounts(h.keys[k].user)?
+                return
+            }
+            // The token ended early. Once more with a new one, unless that is what this was.
+            if h.keys[k].token == e.token { h.keys[k].token = ""; h.keys[k].next_try = 0 }
+            if e.again { h.undone(e, "Twitch doesn't let this account do that."); return }
+            let once_more = e.clone()
+            once_more.again = true
+            h.run(k, move once_more)
+        }
+        .Checked { mods } => if mods is .Some(rooms) {
+            let now: Set<str> = Set.new()
+            for m in rooms { let _ = now.insert(m.clone()) }
+            h.keys[k].mods = move now
+            h.tell_accounts(h.keys[k].user)?
+        }
+        .Fine => match e.task {
+            .Ban { whom, seconds, .. } => h.tell_seat(e.seat, .Done { what: if seconds == 0 { "${whom.login} is banned." } else { "${whom.login} is timed out for ${long(seconds)}." } })
+            .Unban { whom, .. } => h.tell_seat(e.seat, .Done { what: "${whom.login} can chat again." })
+            _ => {}
+        }
+        .Profile { made_ms, follow } => if e.task is .Look { whom, .. } { h.tell_seat(e.seat, .Profile { user_id: whom.id.clone(), made_ms, follow }) }
+        .Refused { why } => h.undone(e, why)
+        .Unreached => {
+            if e.task is .Refresh { .. } { h.keys[k].asking = false; h.keys[k].next_try = now_ms + RETRY_MS }
+            else { h.undone(e, "Twitch didn't answer, so this may not have been done.") }
+        }
+        _ => {}
+    }
+}
+
+fn Hub.login_answered(mut h: Hub, r: Ran, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let e = r.errand
+    let at: Option<u64> = .None
+    for i in 0..h.logins.len() {
+        if h.logins[i].user == e.user && h.logins[i].asking && h.logins[i].device == (if e.task is .Poll { device } { device.clone() } else { "" }) { at = .Some(i) }
+    }
+    let i = match at {
+        .Some(i) => i
+        .None => {
+            // They changed their mind while Twitch let them in.
+            if r.answer is .Granted { grant } { h.errands.push(Errand { task: .Revoke, token: grant.access.clone(), user: e.user, seat: 0, born: now_ms }) }
+            return
+        }
+    }
+    h.logins[i].asking = false
+    let problem = match r.answer {
+        .Code { device, code, url, seconds, every } => {
+            h.logins[i].device = device.clone()
+            h.logins[i].ends = now_ms + seconds * 1000
+            h.logins[i].every = std.num.max<i64>(every, 1) * 1000
+            h.logins[i].next_ask = now_ms + h.logins[i].every
+            h.tell_seat(e.seat, .LoginCode { url: url.clone(), code: code.clone(), expires_ms: h.logins[i].ends })
+            return
+        }
+        .Pending => { h.logins[i].next_ask = now_ms + h.logins[i].every; return }
+        .Unreached => if e.task is .Poll { .. } { h.logins[i].next_ask = now_ms + 2 * h.logins[i].every; return } else { "Twitch didn't answer. Try again." }
+        .Granted { grant } => { h.keep(e.user, grant, now_ms)?; "" }
+        .Refused { why } => why.clone()
+        _ => "Twitch didn't accept the login. The code may have expired. Start again."
+    }
+    h.stop_login(e.user)
+    h.tell_seat(e.seat, .LoginOver { problem })
+}
+
+/// Stores a new login, or the renewal of one the user already had.
+fn Hub.keep(mut h: Hub, user: i64, g: Grant, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let account = sql"INSERT INTO accounts(user_id, platform, platform_id, login, name, refresh) VALUES($user, 'twitch', ${g.id}, ${g.login}, ${g.name}, ${g.refresh}) ON CONFLICT(user_id, platform, platform_id) DO UPDATE SET login = excluded.login, name = excluded.name, refresh = excluded.refresh RETURNING id".scalar<i64>()?
+    let key = Key { account, user, id: g.id.clone(), login: g.login.clone(), name: g.name.clone(), refresh: g.refresh.clone(), token: g.access.clone(), ends: now_ms + g.seconds * 1000, next_try: now_ms + 60000 }
+    if g.mods is .Some(rooms) { key.checked = now_ms; for m in rooms { let _ = key.mods.insert(m.clone()) } }
+    if h.key(account) is .Some(k) { h.keys[k] = move key } else { h.keys.push(move key) }
+    h.tell_accounts(user)?
+}

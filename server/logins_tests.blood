@@ -1,0 +1,145 @@
+namespace coven_server
+
+fn done(mut h: Hub, answer: Answer, now: i64) needs { sql.Db } fails { sql.Error } {
+    let e = h.errands[0].clone()
+    h.errands = [h.errands[i].clone() for i in 1..h.errands.len()]
+    h.ran(Ran { errand: move e, answer: answer.clone() }, now)?
+}
+
+/// Kaia, who has forsen's chat and is logged in to Twitch as number 7, and Zork, who has it too.
+fn logged_in(mods: Vec<str>) -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let h = Hub.new()?
+    h.can_log_in = true
+    joined(mut h, "kaia", 1000)?
+    joined(mut h, "zork", 1000)?
+    for at in 0..2u64 { h.ask(at, .Add { platform: "twitch", name: "forsen" }, 1000)? }
+    h.hear(.In { name: "forsen", id: "22484632" }, 1000)?
+    h.hear(lines(["@id=m1;user-id=9;tmi-sent-ts=2000 :spam!x@x PRIVMSG #forsen :buy", "@id=m2;user-id=9;reply-parent-msg-id=m1;reply-parent-display-name=Spam;reply-parent-msg-body=buy;tmi-sent-ts=2000 :spam!x@x PRIVMSG #forsen :@Spam now"]), 2000)?
+    h.ask(0, .Login { platform: "twitch" }, 2000)?
+    done(mut h, .Code { device: "dev", code: "ABCD", url: "https://www.twitch.tv/activate", seconds: 1800, every: 5 }, 2000)?
+    h.tend(3000)?
+    assert h.errands.is_empty()
+    h.tend(7000)?
+    done(mut h, .Pending, 7000)?
+    h.tend(12000)?
+    assert h.errands[0].task is .Poll { device } && device == "dev"
+    done(mut h, .Granted { grant: Grant { access: "t1", refresh: "r1", seconds: 14000, id: "7", login: "kaia", name: "Kaia", mods: .Some(mods.clone()) } }, 12000)?
+    h
+}
+
+test "a login is made, kept over a restart and ended" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in(["22484632"])?
+        let told = heard(mut h, 0)
+        assert told[told.len() - 3].starts_with("{\"LoginCode\"") && told[told.len() - 1] == "{\"LoginOver\":{\"problem\":\"\"}}"
+        assert told[told.len() - 2] == "{\"Accounts\":{\"accounts\":[{\"id\":1,\"platform\":\"twitch\",\"login\":\"kaia\",\"name\":\"Kaia\",\"broken\":false,\"mods\":[1]}]}}"
+        // Nobody else hears of it, and nobody ever sees a token.
+        for t in heard(mut h, 1) { assert !t.contains("Kaia") }
+        for t in told { assert !t.contains("t1") && !t.contains("r1") }
+        assert h.logins.is_empty()
+        let again = Hub.new()?
+        again.can_log_in = true
+        assert again.keys.len() == 1 && again.keys[0].token.is_empty()
+        again.tend(20000)?
+        assert again.errands.len() == 1 && again.errands[0].task is .Refresh { refresh } && refresh == "r1"
+        done(mut again, .Fresh { access: "t2", refresh: "r2", seconds: 14000 }, 20000)?
+        again.tend(20000)?
+        assert again.errands.len() == 1 && again.errands[0].task is .Check && again.errands[0].token == "t2"
+        assert stored_keys()?[0].refresh == "r2"
+        // Zork can't log Kaia out.
+        h.ask(1, .Logout { account: 1 }, 30000)?
+        assert h.keys.len() == 1
+        h.ask(0, .Logout { account: 1 }, 30000)?
+        assert h.keys.is_empty() && stored_keys()?.is_empty() && h.errands[0].task is .Revoke
+    }
+}
+
+test "messages are sent as the right account, and never late, too often or twice" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(1, .Send { channel: 1, account: 1, text: "as you", reply: 0 }, 20000)?
+        assert h.errands.is_empty() && heard(mut h, 1)[0].contains("no longer logged in")
+        h.ask(0, .Send { channel: 1, account: 1, text: "hi", reply: 2 }, 20000)?
+        assert h.errands[0].task is .Send { room, text, reply } && room == "22484632" && text == "hi" && reply == "m2"
+        h.ask(0, .Send { channel: 1, account: 1, text: "hi", reply: 0 }, 20500)?
+        assert h.errands.len() == 1 && heard(mut h, 0)[0].contains("one message a second")
+        done(mut h, .Refused { why: "Twitch says: no" }, 20600)?
+        assert heard(mut h, 0) == ["{\"Unsent\":{\"channel\":1,\"text\":\"hi\",\"reply\":2,\"why\":\"Twitch says: no\"}}"]
+        for n in 1..20i64 { h.ask(0, .Send { channel: 1, account: 1, text: "$n", reply: 0 }, 20000 + n * 1000)? }
+        assert h.errands.len() == 19 && heard(mut h, 0).is_empty()
+        h.ask(0, .Send { channel: 1, account: 1, text: "20", reply: 0 }, 41000)?
+        assert h.errands.len() == 19 && heard(mut h, 0)[0].contains("30 seconds")
+        h.errands = []
+        // A token that ended early: once more with a new one, but not after ten seconds.
+        h.ask(0, .Send { channel: 1, account: 1, text: "late", reply: 0 }, 90000)?
+        done(mut h, .Denied, 90100)?
+        assert h.errands.is_empty() && h.keys[0].parked.len() == 1
+        h.tend(90200)?
+        assert h.errands.len() == 1 && h.errands[0].task is .Refresh { .. }
+        done(mut h, .Fresh { access: "t2", refresh: "r2", seconds: 14000 }, 90300)?
+        assert h.errands.len() == 1 && h.errands[0].token == "t2" && h.errands[0].again
+        done(mut h, .Denied, 90400)?
+        assert heard(mut h, 0)[0].contains("doesn't let this account")
+        h.ask(0, .Send { channel: 1, account: 1, text: "stuck", reply: 0 }, 100000)?
+        assert h.errands.is_empty()
+        h.tend(111000)?
+        assert h.keys[0].parked.is_empty() && heard(mut h, 0)[0].contains("Nothing was done")
+        // Twitch takes the login back.
+        done(mut h, .Denied, 111000)?
+        assert heard(mut h, 0)[0].contains("\"broken\":true")
+        h.ask(0, .Send { channel: 1, account: 1, text: "x", reply: 0 }, 200000)?
+        assert heard(mut h, 0)[0].contains("Log in again")
+    }
+}
+
+test "only moderators moderate, and a delete always names a message" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        let _ = heard(mut h, 0)
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Delete { seq: 1 } }, 20000)?
+        h.ask(0, .Send { channel: 1, account: 1, text: "/ban spam", reply: 0 }, 20000)?
+        let told = heard(mut h, 0)
+        assert h.errands.is_empty() && told.len() == 2 && told[0].contains("isn't a moderator") && told[1].contains("isn't a moderator")
+        let _ = h.keys[0].mods.insert("22484632")
+        h.ask(1, .Moderate { channel: 1, account: 1, act: .Delete { seq: 1 } }, 20000)?
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Delete { seq: 99 } }, 20000)?
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Ban { user_id: "555" } }, 20000)?
+        // The gap notice has no id on Twitch.
+        h.hear(.Lost { why: "test" }, 21000)?
+        h.hear(.In { name: "forsen", id: "22484632" }, 25000)?
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Delete { seq: 3 } }, 25000)?
+        assert h.errands.is_empty()
+        let _ = heard(mut h, 0)
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Delete { seq: 1 } }, 25000)?
+        assert h.errands[0].task is .Delete { message, .. } && message == "m1"
+        h.errands = []
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Timeout { user_id: "9", seconds: 600 } }, 25000)?
+        done(mut h, .Fine, 25000)?
+        h.ask(0, .Send { channel: 1, account: 1, text: "/unban spam", reply: 0 }, 25000)?
+        done(mut h, .Fine, 25000)?
+        assert heard(mut h, 0) == ["{\"Done\":{\"what\":\"spam is timed out for 10 minutes.\"}}", "{\"Done\":{\"what\":\"spam can chat again.\"}}"]
+    }
+}
+
+test "a card shows what a chatter said, and their profile follows" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in(["22484632"])?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(1, .Card { channel: 1, user_id: "9" }, 20000)?
+        // Zork has no login, so there is nobody to ask Twitch as.
+        assert h.errands.is_empty() && heard(mut h, 1)[0].contains("\"said\":2")
+        h.ask(0, .Card { channel: 1, user_id: "9" }, 20000)?
+        let told = heard(mut h, 0)
+        assert told.len() == 1 && told[0].contains("\"reply\":{\"name\":\"Spam\",\"text\":\"buy\"}")
+        assert h.errands[0].task is .Look { mod, .. } && mod
+        done(mut h, .Profile { made_ms: 5, follow: .Never }, 20000)?
+        assert heard(mut h, 0) == ["{\"Profile\":{\"user_id\":\"9\",\"made_ms\":5,\"follow\":\"Never\"}}"]
+        h.ask(0, .Card { channel: 1, user_id: "nobody" }, 20000)?
+        assert heard(mut h, 0).is_empty() && h.errands.is_empty()
+    }
+}

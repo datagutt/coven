@@ -19,22 +19,26 @@ pub fn Site.close(move s: Site) needs { wire.NativeWire } {
     for w in move line { wire.Wire.close(move w) }
 }
 
-/// Asks for `path`. `headers` are whole lines, each ending in CRLF; a `body` makes it a POST.
-/// Fails when the answer is bigger than `limit`.
-pub fn Site.ask(mut s: Site, path: str, headers: str, body: str, limit: u64) -> Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+/// Asks for `path`. `headers` are whole lines, each ending in CRLF; a `body` makes it a POST unless
+/// `method` says otherwise. Fails when the answer is bigger than `limit`.
+pub fn Site.ask(mut s: Site, path: str, headers: str, body: str, limit: u64, method: str = "") -> Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
     let plain: u64 = if s.tls { 443 } else { 80 }
     let host = if s.port == plain { s.host.clone() } else { "${s.host}:${s.port}" }
     let length = if body.is_empty() { "" } else { "Content-Length: ${body.len()}\r\n" }
-    let text = "${if body.is_empty() { "GET" } else { "POST" }} $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: coven\r\n$headers$length\r\n$body"
-    // A kept connection may have been closed meanwhile; then a new one gets the same question.
+    let verb = if !method.is_empty() { method.clone() } else if body.is_empty() { "GET" } else { "POST" }
+    let text = "$verb $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: coven\r\n$headers$length\r\n$body"
+    let begun = false
+    // A kept connection may have been closed meanwhile; then a new one gets the same question. Any
+    // other trouble may mean it was heard, and asking twice could say something twice.
     if !s.line.is_empty() {
-        match (try s.exchange(text, limit)) { .Ok(r) => return r, .Err(_) => s.hang_up() }
+        match (try s.exchange(text, limit, mut begun)) { .Ok(r) => return r, .Err(f) => { s.hang_up(); if begun || f is .Timeout { fail f } } }
     }
     s.line.push_linear(wire.Wire.open(s.host, s.port, s.tls, 10000)?)
-    match (try s.exchange(text, limit)) { .Ok(r) => r, .Err(f) => { s.hang_up(); fail f } }
+    match (try s.exchange(text, limit, mut begun)) { .Ok(r) => r, .Err(f) => { s.hang_up(); fail f } }
 }
 
-fn Site.exchange(mut s: Site, text: str, limit: u64) -> Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+/// `begun` becomes true once an answer has started to arrive.
+fn Site.exchange(mut s: Site, text: str, limit: u64, mut begun: bool) -> Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
     s.line[0].send(text)?
     let until = std.sys.Clock.now() + TIMEOUT_MS * 1000000
     let rx = std.bytes.Bytes.new()
@@ -51,6 +55,7 @@ fn Site.exchange(mut s: Site, text: str, limit: u64) -> Reply needs { wire.Nativ
         } else if rx.len() > 65536 { fail .Failed }
         if std.sys.Clock.now() > until { fail .Timeout }
         s.line[0].read(mut rx, 1000)?
+        if rx.len() > 0 { begun = true }
     }
 }
 

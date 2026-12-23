@@ -1,0 +1,268 @@
+/// Does things on Twitch in a user's name: logging in, sending and moderating. Each task here asks
+/// Twitch one thing at a time and tells the hub the answer, so the hub never waits.
+namespace coven_server
+
+/// What we ask users to allow.
+const SCOPES: str = "user:write:chat user:read:moderated_channels moderator:manage:banned_users moderator:manage:chat_messages moderator:read:followers"
+/// Nobody wants to say something this long after they pressed Enter.
+pub const PROMPT_MS: i64 = 10000
+const MAX_ANSWER: u64 = 1048576
+
+/// The app the host registered with Twitch, and where Twitch is.
+pub struct TwitchApp { id: str, secret: str, api: str = "api.twitch.tv", auth: str = "id.twitch.tv", port: u64 = 443, tls: bool = true }
+
+/// A chatter; without an `id` it is looked up.
+@derive(std.Eq, std.Show) pub struct Whom { id: str, login: str }
+
+/// `room` is Twitch's number for a channel.
+pub enum Task {
+    /// Asks for a code the user can log in with.
+    Begin
+    /// Asks whether the user has.
+    Poll { device: str }
+    Refresh { refresh: str }
+    /// Whether a token still works, which Twitch wants asked every hour, and where it can moderate.
+    Check
+    Revoke
+    Send { room: str, text: str, reply: str }
+    Ban { room: str, whom: Whom, seconds: u64, reason: str }
+    Unban { room: str, whom: Whom }
+    Delete { room: str, message: str }
+    Look { room: str, whom: Whom, mod: bool }
+}
+
+pub struct Errand {
+    task: Task
+    /// The account it is for, and its user on Twitch; 0 and "" while logging in.
+    account: i64 = 0
+    me: str = ""
+    token: str = ""
+    user: i64
+    /// The device that wants to know.
+    seat: u64
+    born: i64
+    /// Has been tried with an old token.
+    again: bool = false
+    /// For `Send`: what to give back when it fails.
+    channel: i64 = 0
+    reply: i64 = 0
+}
+
+pub struct Grant {
+    access: str
+    refresh: str
+    seconds: i64
+    id: str
+    login: str
+    name: str
+    /// Rooms it can moderate, or none when Twitch didn't say.
+    mods: Option<Vec<str>>
+}
+
+pub enum Answer {
+    Code { device: str, code: str, url: str, seconds: i64, every: i64 }
+    /// The user hasn't logged in yet.
+    Pending
+    Granted { grant: Grant }
+    /// New tokens; the old ones no longer count.
+    Fresh { access: str, refresh: str, seconds: i64 }
+    /// The login or its token is no good.
+    Denied
+    Checked { mods: Option<Vec<str>> }
+    Fine
+    /// Twitch said no, in its words.
+    Refused { why: str }
+    Profile { made_ms: i64, follow: protocol.Follow }
+    /// Twitch couldn't be asked, or didn't answer.
+    Unreached
+}
+
+pub struct Ran { errand: Errand, answer: Answer }
+
+@derive(std.Json) struct CodeBody { device_code: str, user_code: str, verification_uri: str, expires_in: i64, interval: i64 }
+@derive(std.Json) struct TokenBody { access_token: str, refresh_token: str, expires_in: i64 }
+@derive(std.Json) struct Trouble { message: str = "" }
+@derive(std.Json) struct Person { id: str, login: str, display_name: str, created_at: str = "" }
+@derive(std.Json) struct People { data: Vec<Person> }
+@derive(std.Json) struct Moderated { broadcaster_id: str }
+@derive(std.Json) struct Page { cursor: str = "" }
+@derive(std.Json) struct ModeratedPage { data: Vec<Moderated>, pagination: Page = Page {} }
+@derive(std.Json) struct Dropped { code: str = "", message: str = "" }
+@derive(std.Json) struct Outcome { is_sent: bool, drop_reason: Option<Dropped> = .None }
+@derive(std.Json) struct Outcomes { data: Vec<Outcome> }
+@derive(std.Json) struct Followed { followed_at: str }
+@derive(std.Json) struct Followers { data: Vec<Followed> }
+@derive(std.Json) struct BanData { user_id: str, duration: u64, reason: str }
+@derive(std.Json) struct BanBody { data: BanData }
+
+fn escaped(s: str) -> str { let out = ""; std.enc.push_percent(mut out, s, .Component); out }
+
+fn form(pairs: Vec<(str, str)>) -> str { std.text.join(["$k=${escaped(v)}" for (k, v) in pairs], "&") }
+
+fn millis_of(time: str) -> i64 {
+    let t: Option<std.time.Timestamp> = try std.time.parse_rfc3339(time)
+    if t is .Some(at) { at.ns / 1000000 } else { 0 }
+}
+
+/// Fits in a header and a web address as it is, which Twitch's tokens and numbers always do.
+fn safe(s: str) -> bool { made_of(s, 1, 512, { b => is_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_' }) }
+
+linear struct Desk { app: TwitchApp, api: fetch.Site, auth: fetch.Site }
+
+fn Desk.sign_in(mut d: Desk, path: str, body: str) -> fetch.Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    d.auth.ask(path, "Content-Type: application/x-www-form-urlencoded\r\n", body, MAX_ANSWER)?
+}
+
+fn Desk.helix(mut d: Desk, token: str, path: str, body: str, method: str = "") -> fetch.Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    let json = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" }
+    d.api.ask("/helix/$path", "Authorization: Bearer $token\r\nClient-Id: ${d.app.id}\r\n$json", body, MAX_ANSWER, method)?
+}
+
+fn body_of(r: fetch.Reply) -> str { r.body.to_str() ?? "" }
+
+/// What an answer that isn't a success means.
+fn no(r: fetch.Reply) -> Answer {
+    if r.status == 401 { return .Denied }
+    if r.status == 429 { return .Refused { why: "Twitch wants fewer requests for now. Try again in a minute." } }
+    if r.status >= 500 { return .Unreached }
+    let t: Option<Trouble> = try std.json.decode<Trouble>(body_of(r))
+    let why = if t is .Some(x) { x.message.clone() } else { "" }
+    .Refused { why: if why.is_empty() { "Twitch refused (${r.status})." } else { "Twitch says: $why" } }
+}
+
+/// The rooms `me` can moderate besides their own, or none when Twitch won't say.
+fn Desk.rooms(mut d: Desk, token: str, me: str) -> Option<Vec<str>> needs { wire.NativeWire, std.sys.Clock } {
+    let out: Vec<str> = []
+    let after = ""
+    // Twitch gives 100 at a time.
+    for _ in 0..50u64 {
+        let r: Option<fetch.Reply> = try d.helix(token, "moderation/channels?user_id=$me&first=100${if after.is_empty() { "" } else { "&after=${escaped(after)}" }}", "")
+        let got = r ?? return .None
+        if got.status != 200 { return .None }
+        let page: Option<ModeratedPage> = try std.json.decode<ModeratedPage>(body_of(got))
+        let p = page ?? return .None
+        for c in p.data { out.push(c.broadcaster_id.clone()) }
+        if p.pagination.cursor.is_empty() { break }
+        after = p.pagination.cursor.clone()
+    }
+    .Some(out)
+}
+
+/// Reads the answer to a login, and asks whose it is.
+fn Desk.grant(mut d: Desk, r: fetch.Reply) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let t = std.json.decode<TokenBody>(body_of(r))?
+    if !safe(t.access_token) || !safe(t.refresh_token) { fail wire.Fault.Failed }
+    let who = d.helix(t.access_token, "users", "")?
+    if who.status != 200 { return no(who) }
+    let people = std.json.decode<People>(body_of(who))?
+    if people.data.is_empty() || !safe(people.data[0].id) { fail wire.Fault.Failed }
+    let p = people.data[0].clone()
+    let mods = d.rooms(t.access_token, p.id)
+    .Granted { grant: Grant { access: t.access_token.clone(), refresh: t.refresh_token.clone(), seconds: t.expires_in, id: p.id.clone(), login: p.login.clone(), name: p.display_name.clone(), mods } }
+}
+
+/// Twitch's number for a chatter, or none when there is no such user.
+fn Desk.number(mut d: Desk, token: str, w: Whom) -> Result<str, Answer> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    if !w.id.is_empty() { return .Ok(w.id.clone()) }
+    let r = d.helix(token, "users?login=${escaped(w.login)}", "")?
+    if r.status != 200 { return .Err(no(r)) }
+    let people = std.json.decode<People>(body_of(r))?
+    if people.data.is_empty() { return .Err(.Refused { why: "Twitch has no user called ${w.login}." }) }
+    .Ok(people.data[0].id.clone())
+}
+
+fn Desk.run(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    match e.task {
+        .Begin => {
+            let r = d.sign_in("/oauth2/device", form([("client_id", d.app.id.clone()), ("scopes", SCOPES.clone())]))?
+            if r.status != 200 { return if r.status >= 500 { .Unreached } else { .Refused { why: "Twitch didn't accept this server's Twitch app. Ask the host to check it." } } }
+            let c = std.json.decode<CodeBody>(body_of(r))?
+            if !c.verification_uri.starts_with("https://www.twitch.tv/") { fail wire.Fault.Failed }
+            .Code { device: c.device_code.clone(), code: c.user_code.clone(), url: c.verification_uri.clone(), seconds: c.expires_in, every: c.interval }
+        }
+        .Poll { device } => {
+            let r = d.sign_in("/oauth2/token", form([("client_id", d.app.id.clone()), ("client_secret", d.app.secret.clone()), ("scopes", SCOPES.clone()), ("device_code", device.clone()), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")]))?
+            if r.status == 200 { return d.grant(r)? }
+            if r.status >= 500 || r.status == 429 { return .Unreached }
+            if body_of(r).contains("authorization_pending") || body_of(r).contains("slow_down") { .Pending } else { .Denied }
+        }
+        .Refresh { refresh } => {
+            let r = d.sign_in("/oauth2/token", form([("client_id", d.app.id.clone()), ("client_secret", d.app.secret.clone()), ("refresh_token", refresh.clone()), ("grant_type", "refresh_token")]))?
+            if r.status == 200 {
+                let t = std.json.decode<TokenBody>(body_of(r))?
+                if !safe(t.access_token) || !safe(t.refresh_token) { fail wire.Fault.Failed }
+                return .Fresh { access: t.access_token.clone(), refresh: t.refresh_token.clone(), seconds: t.expires_in }
+            }
+            // Only these two are about this user's login. A wrong secret says 403.
+            if r.status == 400 || r.status == 401 { .Denied } else { .Unreached }
+        }
+        .Check => {
+            let r = d.auth.ask("/oauth2/validate", "Authorization: OAuth ${e.token}\r\n", "", MAX_ANSWER)?
+            if r.status == 401 { return .Denied }
+            if r.status != 200 { return .Unreached }
+            .Checked { mods: d.rooms(e.token, e.me) }
+        }
+        .Revoke => { let _ = d.sign_in("/oauth2/revoke", form([("client_id", d.app.id.clone()), ("token", e.token.clone())]))?; .Fine }
+        .Send { room, text, reply } => {
+            let m: Map<str, str> = Map.new()
+            m.insert("broadcaster_id", room.clone())
+            m.insert("sender_id", e.me.clone())
+            m.insert("message", text.clone())
+            if !reply.is_empty() { m.insert("reply_parent_message_id", reply.clone()) }
+            let r = d.helix(e.token, "chat/messages", std.json.encode(m))?
+            if r.status != 200 { return no(r) }
+            let o = std.json.decode<Outcomes>(body_of(r))?
+            if o.data.is_empty() || o.data[0].is_sent { return .Fine }
+            let why = if o.data[0].drop_reason is .Some(x) { x.message.clone() } else { "" }
+            .Refused { why: if why.is_empty() { "Twitch didn't let this message through." } else { "Twitch says: $why" } }
+        }
+        .Ban { room, whom, seconds, reason } => {
+            let id = match d.number(e.token, whom)? { .Ok(id) => id, .Err(a) => return a }
+            // No duration, or 0, bans for good.
+            let r = d.helix(e.token, "moderation/bans?broadcaster_id=$room&moderator_id=${e.me}", std.json.encode(BanBody { data: BanData { user_id: id, duration: seconds, reason: reason.clone() } }))?
+            if r.status == 200 { .Fine } else { no(r) }
+        }
+        .Unban { room, whom } => {
+            let id = match d.number(e.token, whom)? { .Ok(id) => id, .Err(a) => return a }
+            let r = d.helix(e.token, "moderation/bans?broadcaster_id=$room&moderator_id=${e.me}&user_id=${escaped(id)}", "", "DELETE")?
+            if r.status == 204 { .Fine } else { no(r) }
+        }
+        .Delete { room, message } => {
+            // Without a message Twitch would empty the whole chat.
+            if message.is_empty() { return .Refused { why: "That message can't be deleted." } }
+            let r = d.helix(e.token, "moderation/chat?broadcaster_id=$room&moderator_id=${e.me}&message_id=${escaped(message)}", "", "DELETE")?
+            if r.status == 204 { .Fine } else { no(r) }
+        }
+        .Look { room, whom, mod } => {
+            let r = d.helix(e.token, "users?id=${escaped(whom.id)}", "")?
+            if r.status != 200 { return no(r) }
+            let people = std.json.decode<People>(body_of(r))?
+            if people.data.is_empty() { return .Refused { why: "Twitch no longer has this user." } }
+            let follow: protocol.Follow = .Unknown
+            // Only moderators are told who follows.
+            if mod {
+                let f = d.helix(e.token, "channels/followers?broadcaster_id=$room&user_id=${escaped(whom.id)}", "")?
+                if f.status == 200 {
+                    let all = std.json.decode<Followers>(body_of(f))?
+                    follow = if all.data.is_empty() { .Never } else { .Since { ms: millis_of(all.data[0].followed_at) } }
+                }
+            }
+            .Profile { made_ms: millis_of(people.data[0].created_at), follow }
+        }
+    }
+}
+
+fn Errand.prompt(e: Errand) -> bool { match e.task { .Send { .. } | .Ban { .. } | .Unban { .. } | .Delete { .. } => true, _ => false } }
+
+/// Runs until `todo` closes.
+pub fn run_errands(todo: std.sync.Channel<Errand>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, app: TwitchApp) needs { wire.NativeWire, std.sys.Net, std.sys.Clock } {
+    let d = Desk { app: app.clone(), api: fetch.Site.new(app.api, app.port, app.tls), auth: fetch.Site.new(app.auth, app.port, app.tls) }
+    while (try todo.recv()) is .Ok(e) {
+        let answer: Answer = if e.prompt() && now_ms() - e.born > PROMPT_MS { .Unreached } else { try { d.run(e)? } catch { _ => .Unreached } }
+        if hub.send(.Ran(Ran { errand: e.clone(), answer })) is .Err(x) { discard(move x) }
+        wake.wake()
+    }
+    let Desk { api, auth, .. } = move d
+    fetch.Site.close(move api)
+    fetch.Site.close(move auth)
+}

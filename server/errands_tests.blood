@@ -1,0 +1,76 @@
+namespace coven_server
+
+/// Plays Twitch: one connection, giving `answers` in turn and returning what it was asked.
+fn play_twitch(listener: std.os.Fd, answers: Vec<str>) -> Vec<str> needs { std.sys.Net } fails { std.sys.IoError } {
+    let asked: Vec<str> = []
+    let c = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move c)
+    for a in answers {
+        let b = std.bytes.Bytes.new()
+        if std.sys.Net.recv_upto(c, mut b, 65536)? == 0 { break }
+        asked.push((b.to_str() ?? "").clone())
+        let (status, body) = cut(a, " ")
+        std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 $status X\r\nContent-Length: ${body.len()}\r\n\r\n$body"))?
+    }
+    asked
+}
+
+/// Runs `task` against `answers`; what Twitch was asked, and the answer the hub gets.
+fn try_task(task: Task, answers: Vec<str>) -> (Vec<str>, Answer) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?.to_u64()
+    let app = TwitchApp { id: "app", secret: "s&cret", api: "127.0.0.1", auth: "127.0.0.1", port, tls: false }
+    scope {
+        let twitch = fork { play_twitch(listener, answers)? }
+        let d = Desk { app: app.clone(), api: fetch.Site.new(app.api, app.port, app.tls), auth: fetch.Site.new(app.auth, app.port, app.tls) }
+        let answer: Answer = try { d.run(Errand { task: task.clone(), me: "7", token: "tok", user: 1, seat: 1, born: 0 })? } catch { _ => .Unreached }
+        let Desk { api, auth, .. } = move d
+        fetch.Site.close(move api)
+        fetch.Site.close(move auth)
+        let asked: Vec<str> = match twitch.join() { .Ok(a) => a, .Err(_) => [] }
+        (asked, answer)
+    }
+}
+
+test "sending, and what Twitch may answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let say = Task.Send { room: "22", text: "hé \"you\"", reply: "m-1" }
+        let (asked, sent) = try_task(say, ["200 {\"data\":[{\"message_id\":\"x\",\"is_sent\":true}]}"])?
+        assert sent is .Fine
+        assert asked[0].starts_with("POST /helix/chat/messages HTTP/1.1\r\n") && asked[0].contains("Authorization: Bearer tok\r\nClient-Id: app\r\n")
+        for part in ["\"broadcaster_id\":\"22\"", "\"sender_id\":\"7\"", "\"message\":\"hé \\\"you\\\"\"", "\"reply_parent_message_id\":\"m-1\""] { assert asked[0].contains(part) }
+        assert try_task(say, ["200 {\"data\":[{\"message_id\":\"\",\"is_sent\":false,\"drop_reason\":{\"code\":\"slow_mode\",\"message\":\"Slow down.\"}}]}"])?.1 is .Refused { why } && why == "Twitch says: Slow down."
+        assert try_task(say, ["401 {\"message\":\"Invalid OAuth token\"}"])?.1 is .Denied
+        assert try_task(say, ["500 oops"])?.1 is .Unreached
+        assert try_task(say, ["200 nonsense"])?.1 is .Unreached
+        // No answer at all: it isn't said a second time.
+        assert try_task(say, [])?.1 is .Unreached
+    }
+}
+
+test "moderating names the user and the message" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let (asked, a) = try_task(.Ban { room: "22", whom: Whom { id: "", login: "spam" }, seconds: 600, reason: "x" }, ["200 {\"data\":[{\"id\":\"9\",\"login\":\"spam\",\"display_name\":\"Spam\"}]}", "200 {}"])?
+        assert a is .Fine && asked[0].starts_with("GET /helix/users?login=spam ") && asked[1].starts_with("POST /helix/moderation/bans?broadcaster_id=22&moderator_id=7 ")
+        assert asked[1].ends_with("{\"data\":{\"user_id\":\"9\",\"duration\":600,\"reason\":\"x\"}}")
+        assert try_task(.Ban { room: "22", whom: Whom { id: "", login: "gone" }, seconds: 0, reason: "" }, ["200 {\"data\":[]}"])?.1 is .Refused { why } && why.contains("no user called gone")
+        let (undo, b) = try_task(.Unban { room: "22", whom: Whom { id: "9", login: "spam" } }, ["204 "])?
+        assert b is .Fine && undo[0].starts_with("DELETE /helix/moderation/bans?broadcaster_id=22&moderator_id=7&user_id=9 ")
+        let (gone, c) = try_task(.Delete { room: "22", message: "a-b" }, ["204 "])?
+        assert c is .Fine && gone[0].starts_with("DELETE /helix/moderation/chat?broadcaster_id=22&moderator_id=7&message_id=a-b ")
+    }
+}
+
+test "logging in and renewing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        assert try_task(.Poll { device: "d" }, ["400 {\"status\":400,\"message\":\"authorization_pending\"}"])?.1 is .Pending
+        assert try_task(.Poll { device: "d" }, ["400 {\"status\":400,\"message\":\"invalid device code\"}"])?.1 is .Denied
+        let (asked, fresh) = try_task(.Refresh { refresh: "r+1" }, ["200 {\"access_token\":\"new\",\"refresh_token\":\"r2\",\"expires_in\":100,\"scope\":[],\"token_type\":\"bearer\"}"])?
+        assert fresh is .Fresh { access, refresh, seconds } && access == "new" && refresh == "r2" && seconds == 100
+        assert asked[0].ends_with("client_id=app&client_secret=s%26cret&refresh_token=r%2B1&grant_type=refresh_token")
+        assert try_task(.Refresh { refresh: "r" }, ["400 {\"message\":\"Invalid refresh token\"}"])?.1 is .Denied
+        // A wrong secret is the host's mistake and must not end everybody's login.
+        assert try_task(.Refresh { refresh: "r" }, ["403 {\"message\":\"invalid client secret\"}"])?.1 is .Unreached
+    }
+}

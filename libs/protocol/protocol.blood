@@ -7,13 +7,15 @@
 /// `Open` after a reconnect, so it gets what it missed, later deletions included.
 namespace protocol
 
-pub const VERSION: u64 = 2
+pub const VERSION: u64 = 3
 /// Where the server accepts WebSockets.
 pub const PATH: str = "/v1/socket"
 /// Messages the server sends for a channel opened fresh, and at most in one `Older`.
 pub const PAGE: u64 = 200
 /// A client further behind than this starts afresh instead of catching up.
 pub const CATCH_UP: u64 = 1000
+/// The most characters a message may have.
+pub const MAX_TEXT: u64 = 500
 
 /// `Notice` is the platform speaking (a sub, a raid); `System` is Coven speaking.
 @derive(std.Json, std.Eq, std.Show, Copy)
@@ -37,6 +39,10 @@ pub struct Emote {
 @derive(std.Json, std.Eq, std.Show)
 pub struct Badge { image: str, title: str }
 
+/// What a message answers.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Reply { name: str, text: str }
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct Message {
     seq: i64
@@ -53,6 +59,7 @@ pub struct Message {
     deleted: bool = false
     badges: Vec<Badge> = []
     emotes: Vec<Emote> = []
+    reply: Option<Reply> = .None
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -70,6 +77,44 @@ pub struct Channel {
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct Device { id: i64, name: str, seen_ms: i64, this: bool }
+
+/// A user's login on a platform.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Account {
+    id: i64
+    platform: str
+    login: str
+    name: str
+    /// The platform stopped accepting it, so the user must log in again.
+    broken: bool = false
+    /// The user's channels it can moderate.
+    mods: Vec<i64> = []
+}
+
+/// Something a moderator does.
+@derive(std.Json, std.Eq, std.Show)
+pub enum Act {
+    Ban { user_id: str }
+    Timeout { user_id: str, seconds: u64 }
+    Unban { user_id: str }
+    Delete { seq: i64 }
+}
+
+/// What the server knows about a chatter by itself; their `Profile` follows when it can be had.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Card {
+    channel: i64
+    user_id: str
+    login: str
+    name: str
+    color: str
+    /// How many messages the server has from them in this channel, and the newest of those.
+    said: i64
+    messages: Vec<Message>
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Follow { Unknown, Never, Since { ms: i64 } }
 
 /// A tab holds columns side by side, and a column holds chats on top of each other. A `share` is a
 /// size relative to its neighbours'.
@@ -103,6 +148,15 @@ pub enum Request {
     Invite { user: str }
     Devices
     RemoveDevice { id: i64 }
+    /// Starts a login on a platform; `LoginCode` answers.
+    Login { platform: str }
+    StopLogin
+    Logout { account: i64 }
+    /// Says `text` as `account`. `reply` is the `seq` of the message it answers, or 0.
+    Send { channel: i64, account: i64, text: str, reply: i64 }
+    Moderate { channel: i64, account: i64, act: Act }
+    /// Asks about a chatter.
+    Card { channel: i64, user_id: str }
 }
 
 @derive(std.Json, std.Eq, std.Show, Copy)
@@ -133,6 +187,18 @@ pub enum Event {
     /// A code for `AddDevice` (`invite` false) or `Invite`.
     Code { code: str, invite: bool, expires_ms: i64 }
     Devices { devices: Vec<Device> }
+    /// The user's logins on platforms, which only they hear about.
+    Accounts { accounts: Vec<Account> }
+    /// The user must open `url` and check that it shows `code`.
+    LoginCode { url: str, code: str, expires_ms: i64 }
+    /// The login ended. `problem` is "" when it worked.
+    LoginOver { problem: str }
+    /// A message that was not sent, so the user can try again.
+    Unsent { channel: i64, text: str, reply: i64, why: str }
+    /// Something a moderator asked for was done.
+    Done { what: str }
+    Card { card: Card }
+    Profile { user_id: str, made_ms: i64, follow: Follow }
     /// A request that could not be done, in words for the user.
     Failed { what: str }
 }
