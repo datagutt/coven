@@ -85,7 +85,7 @@ Steady load costs the same as before, within what varies from run to run:
 
 Still expensive, not fixed:
 
-- **A hidden app draws at full cost.** Hiding it changed nothing: 4.5% of a core with 50 messages a second. The UI library doesn't tell us whether the window can be seen.
+- **A hidden app probably draws at full cost.** After we asked macOS to hide it, it still used 4.5% of a core with 50 messages a second, but macOS didn't confirm that it was hidden. Neither our code nor the UI library checks whether the window can be seen.
 - **The server writes far more than it stores.** 32 messages a second caused 0.9 to 1.5 MB of disk writes a second with a large database, mostly index pages. Saving less often would help, but delays chat.
 - **Our SQLite library reads the whole table for `UPDATE` and `DELETE`** unless rows are named by `seq`, and for `max(seq)`. Look rows up with `SELECT` first.
 
