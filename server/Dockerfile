@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=build /coven-server /usr/local/bin/coven-server
 USER coven
 VOLUME /data
-# Blood sizes its thread pool by CPU count, and a one-core server still runs nine tasks at once.
-ENV COVEN_DB=/data/coven.db COVEN_BIND=any BLOOD_THREADS=12
+# Blood sizes its thread pool by CPU count, and a one-core server still runs eleven tasks at once.
+ENV COVEN_DB=/data/coven.db COVEN_BIND=any BLOOD_THREADS=16
 EXPOSE 8080
 CMD ["coven-server"]

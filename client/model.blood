@@ -27,6 +27,15 @@ pub fn Change.is_empty(c: Change) -> bool { !c.reset && c.older == 0 && c.added 
 
 pub struct Code { text: str, invite: bool, expires_ms: i64 }
 
+/// A login the user has to finish in a browser.
+pub struct Coming { url: str, code: str }
+
+/// The chatter whose card is open, with what is known of them so far.
+pub struct Person { channel: i64, user_id: str, card: Option<protocol.Card> = .None, made_ms: i64 = 0, follow: protocol.Follow = .Unknown }
+
+/// A message that wasn't sent.
+pub struct Unsent { channel: i64, text: str, reply: i64 }
+
 pub struct Model {
     user: str = ""
     host: bool = false
@@ -43,6 +52,20 @@ pub struct Model {
     code: Option<Code> = .None
     /// The last request that failed, in the server's words.
     failed: str = ""
+    /// The last thing a moderator had done.
+    done: str = ""
+    /// The user's logins on platforms.
+    accounts: Vec<protocol.Account> = []
+    /// Waiting for a login's code, or for the user to use it.
+    logging_in: bool = false
+    coming: Option<Coming> = .None
+    /// Why the last login failed.
+    login_problem: str = ""
+    person: Option<Person> = .None
+    /// `person` changed since the window last looked.
+    person_new: bool = false
+    /// Messages to give back to the user.
+    unsent: Vec<Unsent> = []
     /// Requests to send.
     out: Vec<protocol.Request> = []
     /// A channel being added, to show once it is there.
@@ -215,8 +238,53 @@ pub fn Model.trim(mut m: Model, id: i64) -> u64 {
     n - KEEP
 }
 
+/// The account to write with: `liked` while it works, or else the first that does.
+pub fn Model.speaker(m: Model, liked: i64) -> Option<u64> {
+    let first: Option<u64> = .None
+    for i in 0..m.accounts.len() {
+        if m.accounts[i].broken { continue }
+        if m.accounts[i].id == liked { return .Some(i) }
+        if first.is_none() { first = .Some(i) }
+    }
+    first
+}
+
+/// The account that can moderate a channel, `liked` before others.
+pub fn Model.moderator(m: Model, liked: i64, channel: i64) -> Option<i64> {
+    let first: Option<i64> = .None
+    for c in m.accounts {
+        if c.broken || !c.mods.contains(channel) { continue }
+        if c.id == liked { return .Some(c.id) }
+        if first.is_none() { first = .Some(c.id) }
+    }
+    first
+}
+
+/// Opens the card of someone who wrote in a channel.
+pub fn Model.look(mut m: Model, channel: i64, user_id: str) {
+    if !m.online { m.failed = "User cards need the server, which is out of reach."; return }
+    m.person = .Some(Person { channel, user_id: user_id.clone() })
+    m.person_new = true
+    m.ask(.Card { channel, user_id: user_id.clone() })
+}
+
+/// Keeps the open card's messages up to date.
+fn Model.said(mut m: Model, channel: i64, x: protocol.Message) {
+    if m.person is .Some(p) && p.channel == channel && p.user_id == x.user_id && p.card is .Some(c) {
+        let card = c.clone()
+        let (at, here) = place(card.messages, x.seq)
+        if here { card.messages[at] = x.clone() } else if at == card.messages.len() { card.messages.push(x.clone()); card.said += 1 }
+        let next = p.clone()
+        next.card = .Some(move card)
+        m.person = .Some(move next)
+        m.person_new = true
+    }
+}
+
 pub fn Model.lost(mut m: Model) {
     m.online = false
+    m.logging_in = false
+    m.coming = .None
     m.out = []
     m.code = .None
     for i in 0..m.rooms.len() { m.rooms[i].asked = false }
@@ -266,6 +334,7 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
     m.rooms[i].rev = std.num.max<i64>(m.rooms[i].rev, rev)
     for x in move messages {
         let seq = x.seq
+        m.said(id, x)
         if m.rooms[i].messages.is_empty() || m.rooms[i].messages[m.rooms[i].messages.len() - 1].seq < seq {
             m.rooms[i].info.newest = std.num.max<i64>(m.rooms[i].info.newest, seq)
             m.rooms[i].messages.push(move x)
@@ -318,6 +387,8 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
                 let x = m.rooms[i].messages[k].clone()
                 if x.sent_ms < since_ms || x.deleted || !(x.kind is .Chat || x.kind is .Action) || (!user_id.is_empty() && x.user_id != user_id) { continue }
                 m.rooms[i].messages[k].deleted = true
+                let gone = m.rooms[i].messages[k].clone()
+                m.said(channel, gone)
                 m.edited(i, x.seq)
             }
         }
@@ -326,6 +397,23 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Code { code, invite, expires_ms } => m.code = .Some(Code { text: code, invite, expires_ms })
         .Devices { devices } => m.devices = devices
         .Failed { what } => { m.failed = what; m.adding = "" }
-        _ => {}
+        .Accounts { accounts } => m.accounts = accounts
+        .LoginCode { url, code, .. } => if m.logging_in { m.coming = .Some(Coming { url, code }) }
+        .LoginOver { problem } => { m.logging_in = false; m.coming = .None; m.login_problem = problem }
+        .Unsent { channel, text, reply, why } => { m.failed = why; m.unsent.push(Unsent { channel, text, reply }) }
+        .Done { what } => m.done = what
+        .Card { card } => if m.person is .Some(p) && p.channel == card.channel && p.user_id == card.user_id {
+            let next = p.clone()
+            next.card = .Some(card)
+            m.person = .Some(move next)
+            m.person_new = true
+        }
+        .Profile { user_id, made_ms, follow } => if m.person is .Some(p) && p.user_id == user_id {
+            let next = p.clone()
+            next.made_ms = made_ms
+            next.follow = follow
+            m.person = .Some(move next)
+            m.person_new = true
+        }
     }
 }

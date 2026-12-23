@@ -1,0 +1,284 @@
+/// Writing, answering and moderating: the message box, the buttons on a message and user cards.
+namespace coven
+
+const BOX: f32 = 38.0
+const QUOTE: f32 = 26.0
+const CARD: f32 = 330.0
+/// How long the chat stays put after the pointer moved over it, so a message doesn't slide away
+/// from under a click on its buttons.
+const HOLD_NS: u64 = 2000000000
+const DONE_NS: u64 = 4000000000
+
+/// The message being answered.
+pub struct Quote { seq: i64, name: str, text: str }
+
+/// A user card in words.
+pub struct Told { name: str = "", color: ui.Color = ui.Color.clear(), login: str = "", facts: Vec<str> = [], lines: Vec<(str, str, bool)> = [] }
+
+fn App.speaks(a: App) -> bool { a.m.speaker(a.prefs.account).is_some() }
+
+/// How much of a split its message box takes.
+fn App.foot(a: App, channel: i64) -> f32 {
+    if !a.speaks() { return 0.0 }
+    BOX + (if a.quotes.contains(channel) { QUOTE } else { 0.0 })
+}
+
+/// Where the message box of a channel is in the window's tree, for giving it the keyboard.
+fn App.box_id(a: App, channel: i64) -> ui.Id {
+    let column: u64 = 0
+    for p in a.panes { if p.frame.channel == channel { column = p.frame.column } }
+    ui.Id.root().child("root").child("body").child("main").child("splits").index(column).child("split").index(channel.to_u64()).child("box").child("say")
+}
+
+/// Sends what was typed. It stays when it can't be sent, because nothing may be sent late.
+fn App.say(mut a: App, channel: i64) {
+    let text = a.typed.lookup(channel) ?? ""
+    if text.trim().is_empty() { return }
+    let who = a.m.speaker(a.prefs.account) ?? return
+    if !a.m.online { a.m.failed = "Not sent: the server is out of reach."; return }
+    if text.trim().char_count() > protocol.MAX_TEXT { a.m.failed = "Not sent: Twitch allows ${protocol.MAX_TEXT} characters."; return }
+    let reply = if a.quotes.lookup(channel) is .Some(q) { q.seq } else { 0 }
+    a.m.failed = ""
+    a.m.ask(.Send { channel, account: a.m.accounts[who].id, text, reply })
+    let _ = a.typed.remove(channel)
+    let _ = a.quotes.remove(channel)
+    if a.pane(channel) is .Some(i) { a.panes[i].rows.latest() }
+}
+
+fn App.quote(mut a: App, channel: i64, seq: i64) {
+    let i = a.m.at(channel) ?? return
+    let (at, here) = place(a.m.rooms[i].messages, seq)
+    if !here { return }
+    let x = a.m.rooms[i].messages[at].clone()
+    a.quotes.insert(channel, Quote { seq, name: if x.name.is_empty() { x.login.clone() } else { x.name.clone() }, text: x.text.clone() })
+}
+
+/// Gives back messages that weren't sent, unless the user is already writing another.
+fn App.take_back(mut a: App) {
+    for u in std.mem.replace(mut a.m.unsent, []) {
+        if !(a.typed.lookup(u.channel) ?? "").is_empty() { continue }
+        a.typed.insert(u.channel, u.text.clone())
+        if u.reply != 0 { a.quote(u.channel, u.reply) }
+    }
+}
+
+/// Writes with the next account.
+fn App.next_account(mut a: App) {
+    let now = a.m.speaker(a.prefs.account) ?? return
+    let n = a.m.accounts.len()
+    for step in 1..n {
+        let i = (now + step) % n
+        if !a.m.accounts[i].broken { a.prefs.account = a.m.accounts[i].id; a.save_prefs = true; return }
+    }
+}
+
+fn App.moderate(mut a: App, channel: i64, act: protocol.Act) {
+    if !a.m.online { a.m.failed = "Nothing was done: the server is out of reach."; return }
+    let who = a.m.moderator(a.prefs.account, channel) ?? return
+    a.m.failed = ""
+    a.m.ask(.Moderate { channel, account: who, act: act.clone() })
+}
+
+/// Follows time: holds the chat under the pointer for a moment, and puts away what was said to be
+/// done. False when nothing changed.
+fn App.wait(mut a: App) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let changed = false
+    if a.pointed != 0 {
+        a.held = a.pointed
+        a.held_until = now + HOLD_NS
+        if a.pane(a.pointed) is .Some(i) && a.panes[i].rows.slid { a.panes[i].rows.slid = false; changed = true }
+        a.pointed = 0
+    }
+    if a.held != 0 && now > a.held_until { a.held = 0 }
+    for i in 0..a.panes.len() {
+        let hold = a.held == a.panes[i].frame.channel
+        if a.panes[i].rows.held && !hold { a.panes[i].rows.held = false; if a.panes[i].rows.follow && a.panes[i].rows.below > 0 { a.panes[i].rows.latest(); a.panes[i].rows.slid = true }; changed = true }
+        a.panes[i].rows.held = hold
+    }
+    if a.m.done.is_empty() { a.done_until = 0 }
+    else if a.done_until == 0 { a.done_until = now + DONE_NS; a.done_said = a.m.done.clone(); changed = true }
+    else if a.done_said != a.m.done { a.done_until = 0; changed = true }
+    else if now > a.done_until { a.m.done = ""; changed = true }
+    changed
+}
+
+/// Puts the open card in words, when it changed.
+fn App.tell_person(mut a: App) -> bool needs { std.sys.Clock } {
+    if !a.m.person_new { return false }
+    a.m.person_new = false
+    let told = Told { color: a.look.text }
+    if a.m.person is .Some(p) && p.card is .Some(c) {
+        told.name = if c.name.is_empty() { c.login.clone() } else { c.name.clone() }
+        told.login = c.login.clone()
+        told.color = name_color(protocol.Message { seq: 0, kind: .Chat, login: c.login.clone(), color: c.color.clone(), sent_ms: 0 })
+        if p.made_ms > 0 { told.facts.push("Account made ${a.ink.day(p.made_ms)}") }
+        match p.follow {
+            .Since { ms } => told.facts.push("Follows since ${a.ink.day(ms)}")
+            .Never => told.facts.push("Doesn't follow")
+            .Unknown => {}
+        }
+        told.facts.push(if c.said == 1 { "1 message kept from this channel" } else { "${c.said} messages kept from this channel" })
+        for m in c.messages { told.lines.push((a.ink.clock(m.sent_ms), if m.text.is_empty() { m.notice.clone() } else { m.text.clone() }, m.deleted)) }
+    }
+    a.told = move told
+    true
+}
+
+fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64, name: str) {
+    let who = a.m.speaker(a.prefs.account) ?? return
+    let l = a.look
+    if a.quotes.lookup(channel) is .Some(q) {
+        let st = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true }, clip_children: true })
+        v.row("quote", ui.Box { h: .Fixed(QUOTE), gap: 6.0, align: .Center, style: st }) { mut v =>
+            say(mut v, "to", short("Replying to ${q.name}: ${q.text}", 90), 12.0, ui.FACE_REGULAR, l.muted)
+            small(a, mut v, "stop", "×", false, 14.0, .StopReply { channel })
+        }
+    }
+    let bar = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.xy(6.0, 5.0) })
+    v.row("box", ui.Box { h: .Fixed(BOX), gap: 4.0, align: .Center, style: bar }) { mut v =>
+        let several: u64 = 0
+        for c in a.m.accounts { if !c.broken { several += 1 } }
+        if several > 1 { small(a, mut v, "as", a.m.accounts[who].name, true, 12.0, .NextAccount) }
+        let text = a.typed.lookup(channel) ?? ""
+        let st = v.style(ui.Style {
+            pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("say")
+            bg: .Some(l.bg), color: .Some(if text.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+        })
+        v.field("say", "Message $name as ${a.m.accounts[who].name}", text, ui.FieldSpec { h: .Fixed(28.0), style: st }) { move typed => Msg.Write { channel, text: typed } }
+        v.on_key(.Enter, .{}, .Say { channel })
+        let n = text.char_count()
+        if n > protocol.MAX_TEXT - 100 {
+            let left = v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(if n > protocol.MAX_TEXT { l.warn } else { l.muted }) })
+            v.text("left", "$n/${protocol.MAX_TEXT}", left)
+        }
+    }
+}
+
+/// The first `most` characters of `text`.
+pub fn short(text: str, most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n == most { out.push("…"); break }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}
+
+/// The buttons on the message under the pointer.
+fn draw_acts(a: App, mut v: ui.View<Msg>, channel: i64, row: Row) {
+    let l = a.look
+    v.row("acts", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.raised), radius: 4.0, border_w: 1.0, border: .Some(l.line) })
+        v.row("bar", ui.Box { w: .Hug, h: .Fixed(21.0), align: .Center, style: st }) { mut v =>
+            tiny(a, mut v, "reply", "Reply", l.text, .ReplyTo { channel, seq: row.seq })
+            if a.m.moderator(a.prefs.account, channel).is_some() && !row.deleted {
+                tiny(a, mut v, "delete", "Delete", l.text, .Act { channel, act: .Delete { seq: row.seq } })
+                tiny(a, mut v, "timeout", "10 min", l.warn, .Act { channel, act: .Timeout { user_id: row.user_id.clone(), seconds: 600 } })
+                tiny(a, mut v, "ban", "Ban", l.warn, .Act { channel, act: .Ban { user_id: row.user_id.clone() } })
+            }
+        }
+    }
+}
+
+fn tiny(a: App, mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, move msg: Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(7.0, 2.0), font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(color), hover_bg: .Some(a.look.line), radius: 3.0 })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// Says that something was done, over the chat so that nothing moves.
+fn draw_done(a: App, mut v: ui.View<Msg>) {
+    if a.m.done.is_empty() { return }
+    let l = a.look
+    v.row("done_place", ui.Box { h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, HEAD + 8.0) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.raised), radius: 6.0, border_w: 1.0, border: .Some(l.line), overlay: true })
+        v.row("done", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(12.0, 6.0), style: st }) { mut v =>
+            v.text("what", a.m.done, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(l.text) }))
+        }
+    }
+}
+
+fn draw_person(a: App, mut v: ui.View<Msg>) {
+    let p = match a.m.person { .Some(p) => p, .None => return }
+    let l = a.look
+    v.row("card_place", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.xy(12.0, HEAD + 6.0) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.side), radius: 8.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+        v.col("card", ui.Box { w: .Fixed(std.f32.min(CARD, a.window_w - 24.0)), gap: 8.0, pad: ui.Insets.all(12.0), style: st }) { mut v =>
+            v.row("top", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                say(mut v, "name", if a.told.name.is_empty() { "…" } else { a.told.name.clone() }, 17.0, ui.FACE_BOLD, a.told.color)
+                small(a, mut v, "close", "×", false, 16.0, .CloseCard)
+            }
+            v.col("facts", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+                for i in 0..a.told.facts.len() { say(mut v, "fact$i", a.told.facts[i], 12.0, ui.FACE_REGULAR, l.muted) }
+            }
+            if a.m.moderator(a.prefs.account, p.channel).is_some() {
+                v.row("time", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    v.text("for", "Time out:", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) }))
+                    let spans: [(str, str, u64); 4] = [("m1", "1 min", 60), ("m10", "10 min", 600), ("h1", "1 h", 3600), ("d1", "1 d", 86400)]
+                    for (key, label, seconds) in spans {
+                        chip(a, mut v, key, label, l.text, .Act { channel: p.channel, act: .Timeout { user_id: p.user_id.clone(), seconds } })
+                    }
+                    v.space()
+                }
+                v.row("ban", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    chip(a, mut v, "ban", "Ban", l.warn, .Act { channel: p.channel, act: .Ban { user_id: p.user_id.clone() } })
+                    chip(a, mut v, "unban", "Unban or end timeout", l.text, .Act { channel: p.channel, act: .Unban { user_id: p.user_id.clone() } })
+                    v.space()
+                }
+            }
+            v.row("links", ui.Box { gap: 4.0 }) { mut v =>
+                if !a.told.login.is_empty() { chip(a, mut v, "twitch", "Open on Twitch", l.text, .Browse { url: "https://www.twitch.tv/${a.told.login}" }) }
+                v.space()
+            }
+            v.scroll("said", ui.Box { h: .Fixed(std.f32.max(40.0, std.f32.min(240.0, a.window_h - 290.0))), gap: 4.0 }) { mut v =>
+                // The newest first, where the eye lands.
+                for n in 0..a.told.lines.len() {
+                    let (time, text, gone) = a.told.lines[a.told.lines.len() - 1 - n]
+                    let row = v.style(ui.Style { opacity: if gone { 0.45 } else { 1.0 } })
+                    v.row_ix(n, ui.Box { gap: 8.0, style: row }) { mut v =>
+                        let st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(l.muted) })
+                        v.text("time", time, st)
+                        say(mut v, "text", text, 12.5, ui.FACE_REGULAR, l.text)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn chip(a: App, mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, move msg: Msg) {
+    let l = a.look
+    let st = v.style(ui.Style { pad: ui.Insets.xy(9.0, 4.0), radius: 4.0, font: ui.Font.sized(12.0, ui.FACE_MEDIUM), bg: .Some(l.raised), hover_bg: .Some(l.line), color: .Some(color), focus_for: v.scope_id().child(key) })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// The part of the settings about logins on platforms.
+fn draw_accounts(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "accounts", "Twitch accounts", 15.0, ui.FACE_SEMIBOLD, l.text)
+    if a.m.accounts.is_empty() && !a.m.logging_in { say(mut v, "why", "Log in to send messages and moderate. Reading needs no account. The login is kept on your Coven server, not on this Mac.", 13.0, ui.FACE_REGULAR, l.muted) }
+    for c in a.m.accounts {
+        v.row_at("account", c.id.to_u64(), ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            say(mut v, "name", if c.broken { "${c.name}: Twitch ended this login. Log in again to use it." } else { c.name.clone() }, 13.0, ui.FACE_REGULAR, if c.broken { l.warn } else { l.text })
+            button(a, mut v, "out", "Log out", false, .Logout { account: c.id })
+        }
+    }
+    if a.m.logging_in {
+        let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
+        v.col("login", ui.Box { gap: 10.0, style: card }) { mut v =>
+            if a.m.coming is .Some(c) {
+                say(mut v, "how", "Open Twitch, check that it shows this code, and allow Coven. Then come back here.", 13.0, ui.FACE_REGULAR, l.muted)
+                say(mut v, "code", c.code, 24.0, ui.FACE_MONO, l.text)
+            } else { say(mut v, "how", "Asking Twitch for a code…", 13.0, ui.FACE_REGULAR, l.muted) }
+            v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                if a.m.coming is .Some(c) { button(a, mut v, "open", "Open Twitch", true, .Browse { url: c.url.clone() }) }
+                button(a, mut v, "cancel", "Cancel", false, .StopLogin)
+            }
+        }
+    } else {
+        v.row("login_row", ui.Box { gap: 8.0 }) { mut v => button(a, mut v, "login", if a.m.accounts.is_empty() { "Log in to Twitch" } else { "Add another account" }, a.m.accounts.is_empty(), .Login) }
+        if !a.m.login_problem.is_empty() { say(mut v, "problem", a.m.login_problem, 13.0, ui.FACE_REGULAR, l.warn) }
+    }
+}

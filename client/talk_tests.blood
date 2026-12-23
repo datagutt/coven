@@ -1,0 +1,69 @@
+namespace coven
+
+fn account(id: i64, broken: bool, mods: Vec<i64>) -> protocol.Account {
+    protocol.Account { id, platform: "twitch", login: "me$id", name: "Me$id", broken, mods: mods.clone() }
+}
+
+fn talking() -> App {
+    let a = App { device: "test", account: .None, prefs: Prefs {} }
+    a.m = joined()
+    a.m.online = true
+    a.m.hear(.Accounts { accounts: [account(1, true, [1]), account(2, false, []), account(3, false, [1])] })
+    a.m.out = []
+    a
+}
+
+test "sending with a working account, and answering" {
+    let a = talking()
+    a.typed.insert(1, "  ")
+    a.say(1)
+    assert a.m.out.is_empty()
+    a.typed.insert(1, "hello")
+    a.quote(1, 99)
+    assert !a.quotes.contains(1)
+    a.quote(1, 4)
+    a.say(1)
+    assert a.m.out == [.Send { channel: 1, account: 2, text: "hello", reply: 4 }]
+    assert !a.typed.contains(1) && !a.quotes.contains(1)
+    a.next_account()
+    assert a.prefs.account == 3
+    a.next_account()
+    assert a.prefs.account == 2
+}
+
+test "nothing is sent late: offline or too long, the text stays" {
+    let a = talking()
+    a.typed.insert(1, "hello")
+    a.m.online = false
+    a.say(1)
+    assert a.m.out.is_empty() && a.typed.lookup(1) == .Some("hello") && !a.m.failed.is_empty()
+    a.m.online = true
+    a.typed.insert(1, "é".repeat(protocol.MAX_TEXT + 1))
+    a.say(1)
+    assert a.m.out.is_empty() && a.typed.contains(1)
+}
+
+test "what wasn't sent comes back, but never over something newer" {
+    let a = talking()
+    a.m.hear(.Unsent { channel: 1, text: "old", reply: 4, why: "no" })
+    a.take_back()
+    assert a.typed.lookup(1) == .Some("old") && a.quotes.contains(1) && a.m.failed == "no"
+    a.typed.insert(1, "newer")
+    a.m.hear(.Unsent { channel: 1, text: "older", reply: 0, why: "no" })
+    a.take_back()
+    assert a.typed.lookup(1) == .Some("newer") && a.m.unsent.is_empty()
+}
+
+test "moderating uses an account that may, and only while online" {
+    let a = talking()
+    a.moderate(1, .Delete { seq: 4 })
+    a.moderate(2, .Delete { seq: 4 })
+    assert a.m.out == [.Moderate { channel: 1, account: 3, act: .Delete { seq: 4 } }]
+    a.m.online = false
+    a.moderate(1, .Ban { user_id: "a" })
+    assert a.m.out.len() == 1 && !a.m.failed.is_empty()
+}
+
+test "cutting text by characters" {
+    assert short("blåbær", 3) == "blå…" && short("blå", 3) == "blå"
+}

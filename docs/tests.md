@@ -77,6 +77,23 @@ Found on the way:
 
 Not covered: x86-64; Cmd+W and Shift+Cmd+W on a real keyboard; two real devices sharing tabs (only in the hub's and the model's tests); emotes that go on top of others in the real app (only in tests); more than 250 different pictures on one screen.
 
+## Step 3, logging in, sending and moderating: passed against a made-up Twitch
+
+Run on 24 December 2026 with the app driven by a script, and a small program that answers like Twitch's chat, login and API. Not yet tried with a real Twitch account.
+
+- Logged in with a code, sent, and answered a message. The app's own messages came back through chat like everybody else's.
+- Deleted a message with its button, and timed someone out from their user card and with `/timeout`.
+- When Twitch refused a message or command, the app said why and put the text back in the box.
+- With the server gone, a message stayed in the box and was not sent later. After the server started again the login still worked.
+- The Docker image, with one CPU and 256 MB, got a login code from the real Twitch.
+
+How it behaves:
+
+- **A chat you point at stays put for 2 seconds** after the pointer last moved, so a message can't slide away from under a click on Ban. After that the buttons hide until the pointer moves again.
+- **The server keeps to Twitch's limits on messages** and says so instead of sending, because going over them gets the account ignored for an hour.
+
+Not covered: a real account, whether Twitch's API treats `/me` as chat does, several accounts in the real app (only in tests), and AutoMod, which isn't built.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.

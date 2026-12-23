@@ -12,7 +12,7 @@ const GRIP: f32 = 4.0
 const TAB_PAD: f32 = 12.0
 const TAB_DOT: f32 = 12.0
 /// The buttons at the end of the tabs.
-const STRIP_ENDS: f32 = 172.0
+const STRIP_ENDS: f32 = 230.0
 
 @derive(std.Eq, Copy) pub enum Screen { SignIn, Chat, Settings }
 
@@ -30,6 +30,9 @@ pub struct App {
     left: f32 = 0.0
     top: f32 = 0.0
     wide: f32 = 0.0
+    /// How large the window is.
+    window_w: f32 = 1000.0
+    window_h: f32 = 700.0
     tall: f32 = 0.0
     /// Where a channel being typed would go, or none when none is.
     adding: Option<Place> = .None
@@ -46,11 +49,24 @@ pub struct App {
     offline: str = ""
     add: str = ""
     copied: bool = false
+    /// What is being written in each channel, and what it answers.
+    typed: Map<i64, str> = Map.new()
+    quotes: Map<i64, Quote> = Map.new()
+    /// The channel the pointer just moved over, and the one that therefore stays put for a while.
+    pointed: i64 = 0
+    held: i64 = 0
+    held_until: u64 = 0
+    /// When to put away `m.done`, and what it said when that was decided.
+    done_until: u64 = 0
+    done_said: str = ""
+    told: Told = Told {}
     device: str = "Mac"
     /// For the connection.
     tell: Vec<ToNet> = []
     /// For the clipboard.
     copy: str = ""
+    /// For the browser.
+    browse: str = ""
     /// `account` changed and must be stored or, if it is none, erased.
     save: bool = false
     save_prefs: bool = false
@@ -58,7 +74,7 @@ pub struct App {
 
 /// What this device remembers about how it looks.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0 }
 
 pub struct Pane { frame: Frame, rows: Rows = Rows {} }
 
@@ -91,6 +107,22 @@ pub enum Msg {
     Invite
     CopyCode
     RemoveDevice { id: i64 }
+    Write { channel: i64, text: str }
+    /// Sends what was written.
+    Say { channel: i64 }
+    ReplyTo { channel: i64, seq: i64 }
+    StopReply { channel: i64 }
+    NextAccount
+    Act { channel: i64, act: protocol.Act }
+    /// Opens a user card.
+    Look { channel: i64, user_id: str }
+    CloseCard
+    /// The pointer moved over a channel's messages.
+    Point { channel: i64 }
+    Login
+    StopLogin
+    Logout { account: i64 }
+    Browse { url: str }
 }
 
 @derive(std.Eq, Copy) pub enum Field { Link, Name, Add }
@@ -137,7 +169,7 @@ pub fn App.hear(mut a: App, n: FromNet) -> bool {
                 a.name = ""
                 if a.screen is .SignIn { a.screen = .Chat }
             }
-            _ => a.m.hear(event.clone())
+            _ => { a.m.hear(event.clone()); a.take_back() }
         }
     }
     true
@@ -175,9 +207,11 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Latest { channel } => {
             // Escape first puts away what is open.
             if channel == 0 && a.adding.is_some() { a.adding = .None; return move cmds }
+            if channel == 0 && a.m.person.is_some() { a.m.person = .None; return move cmds }
+            if channel == 0 && a.quotes.contains(a.m.current) { let _ = a.quotes.remove(a.m.current); return move cmds }
             if a.pane(if channel == 0 { a.m.current } else { channel }) is .Some(i) { a.panes[i].rows.latest() }
         }
-        .Choose { id } => { a.m.choose(id); a.screen = .Chat }
+        .Choose { id } => { a.m.choose(id); a.screen = .Chat; if a.speaks() { cmds.focus(a.box_id(a.m.current)) } }
         .ChooseTab { id } => { a.m.choose_tab(id); a.screen = .Chat }
         .ChooseNth { n } => { a.m.choose_nth(n); a.screen = .Chat }
         .Turn { by } => { a.m.turn(by); a.screen = .Chat }
@@ -211,6 +245,19 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Invite => { a.copied = false; a.m.ask(.Invite { user: "" }) }
         .CopyCode => { a.copy = a.code_link(); a.copied = true }
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
+        .Write { channel, text } => { a.typed.insert(channel, text.clone()); if channel != a.m.current { a.m.choose(channel) } }
+        .Say { channel } => a.say(channel)
+        .ReplyTo { channel, seq } => { a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
+        .StopReply { channel } => { let _ = a.quotes.remove(channel) }
+        .NextAccount => a.next_account()
+        .Act { channel, act } => a.moderate(channel, act)
+        .Look { channel, user_id } => a.m.look(channel, user_id)
+        .CloseCard => a.m.person = .None
+        .Point { channel } => a.pointed = channel
+        .Login => if a.m.online { a.m.logging_in = true; a.m.login_problem = ""; a.m.ask(.Login { platform: "twitch" }) } else { a.m.login_problem = "The server is out of reach." }
+        .StopLogin => { a.m.logging_in = false; a.m.coming = .None; a.m.ask(.StopLogin) }
+        .Logout { account } => a.m.ask(.Logout { account })
+        .Browse { url } => a.browse = url.clone()
     }
     move cmds
 }
@@ -229,6 +276,8 @@ fn App.unread(a: App, t: protocol.Tab) -> bool {
 /// when nothing changed.
 pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
     a.ink.set_size(a.prefs.size)
+    a.window_w = w
+    a.window_h = h
     if !(a.screen is .Chat) { return false }
     a.strip = [[]]
     let used: f32 = 0.0
@@ -244,7 +293,9 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     a.wide = std.num.max<f32>(w - a.left, 1.0)
     a.tall = std.num.max<f32>(h - a.top, 1.0)
     let here: Vec<Frame> = if tab_at(a.m.tabs, a.m.tab) is .Some(t) { frames(a.m.tabs[t], a.wide, a.tall, GRIP) } else { [] }
-    let changed = here.len() != a.panes.len()
+    let changed = a.wait()
+    if a.tell_person() { changed = true }
+    if here.len() != a.panes.len() { changed = true }
     let old = std.mem.replace(mut a.panes, [])
     for f in here {
         let rows = Rows {}
@@ -253,7 +304,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         if !known { changed = true; if a.m.at(f.channel) is .Some(i) { a.m.rooms[i].change = Change { reset: true } } }
         a.panes.push(Pane { frame: f, rows: move rows })
         let n = a.panes.len() - 1
-        if a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, f.h - HEAD) { changed = true }
+        if a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, f.h - HEAD - a.foot(f.channel)) { changed = true }
     }
     changed
 }

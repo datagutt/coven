@@ -1,7 +1,7 @@
 # Coven
 
 A self-hosted, always-on chat server for Twitch, Kick, YouTube and TikTok, with native clients.
-Written in [Blood](https://github.com/anomalyco/blood) 0.0.21. So far the Mac app can read Twitch chat through the server, with history, tabs, splits, emotes and badges.
+Written in [Blood](https://github.com/anomalyco/blood) 0.0.21. So far the Mac app can read Twitch chat through the server, with history, tabs, splits, emotes and badges, and once you log in to Twitch, send, reply and moderate.
 
 ## Try it on one Mac
 
@@ -21,6 +21,21 @@ The server keeps everything in `coven.db` in the folder you start it from, and u
 | ⌘1 to ⌘9, ⌃Tab | Go to a tab |
 | ⌘B | Show or hide the channel list |
 | ⌘+, ⌘−, ⌘0 | Text size |
+| Enter, Esc | Send; stop answering, close the user card or go to the newest message |
+
+## Sending and moderating
+
+Reading needs no Twitch account. To let people log in, the host registers an app with Twitch once:
+
+1. Open [Twitch's developer console](https://dev.twitch.tv/console/apps/create). The account needs two-factor authentication.
+2. Pick any name, `http://localhost` as the OAuth redirect URL (Coven doesn't use it), the category *Chat Bot* and the client type *Confidential*.
+3. Make a client secret, then start the server with the client ID and the secret in `COVEN_TWITCH_ID` and `COVEN_TWITCH_SECRET`. With Docker, put both in a file called `.env` beside `compose.yaml`.
+
+Then each person logs in under Settings in the app. The server keeps the login. The app never sees it.
+
+Point at a message for its buttons, or click a name for the user card. The message box also takes `/me`, `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]`, `/unban NAME` and `/untimeout NAME`. Any other command is refused, never said in chat.
+
+## Hosting
 
 To host it for other devices, use `compose.yaml`, which puts Caddy in front for HTTPS.
 

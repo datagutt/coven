@@ -62,9 +62,13 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             }
         }
         draw_banner(a, mut v)
-        v.row("body", ui.Box { h: .Fill }) { mut v =>
-            if a.prefs.channels { draw_channels(a, mut v) }
-            draw_splits(a, mut v)
+        v.stack("body", ui.Box { h: .Fill }) { mut v =>
+            v.row("main", ui.Box { h: .Fill }) { mut v =>
+                if a.prefs.channels { draw_channels(a, mut v) }
+                draw_splits(a, mut v)
+            }
+            draw_done(a, mut v)
+            draw_person(a, mut v)
         }
     }
     if a.screen is .SignIn { return }
@@ -113,6 +117,7 @@ fn draw_strip(a: App, mut v: ui.View<Msg>) {
             }
             v.spacer("fill", .Fill, .Fixed(1.0))
             if n == 0 {
+                if a.m.accounts.is_empty() && a.m.online { small(a, mut v, "login", "Log in", false, 12.0, .Settings) }
                 small(a, mut v, "plus", "+", a.adding.is_some(), 17.0, if a.adding.is_some() { .StopAdding } else { .StartAdding { place: .Tab } })
                 small(a, mut v, "channels", "Channels", a.prefs.channels, 12.0, .Channels)
                 small(a, mut v, "settings", "Settings", false, 12.0, .Settings)
@@ -253,6 +258,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
                 let st = v.style(ui.Style { font: ui.Font.sized(13.0, 0), color: .Some(l.muted) })
                 v.text("hint", "Nothing said here since Coven joined.", st)
             }
+            draw_box(a, mut v, f.channel, a.m.rooms[r].info.name)
             return
         }
         v.stack("messages", ui.Box { h: .Fill }) { mut v =>
@@ -265,9 +271,11 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
             }
         }
         let channel = f.channel
+        let pointing = a.speaks()
         v.on_input() { move e =>
-            match e.kind { .Wheel { dy, .. } => .Send(Msg.Wheel { channel, dy }), _ => .Pass }
+            match e.kind { .Wheel { dy, .. } => .Send(Msg.Wheel { channel, dy }), .Move => if pointing { .Send(Msg.Point { channel }) } else { .Pass }, _ => .Pass }
         }
+        draw_box(a, mut v, f.channel, a.m.rooms[r].info.name)
     }
 }
 
@@ -303,11 +311,17 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
     let l = a.look
     let size = a.prefs.size
     let at = a.panes[i].rows.list.shown()
+    let channel = a.panes[i].frame.channel
+    let speaks = a.speaks()
+    let slid = a.panes[i].rows.slid
     v.list("list", ui.Box { h: .Fill }, at) { mut v =>
         for i2 in at.first..at.end {
             let row = a.panes[i].rows.rows[i2]
             let st = v.style(ui.Style { opacity: if row.deleted { 0.38 } else { 1.0 }, bg: if row.notice { .Some(ui.Color.mix_srgb(l.bg, l.accent, 0.13)) } else { .None } })
-            v.col_ix(row.seq.to_u64(), ui.Box { h: .Hug, pad: ui.Insets.xy(PAD_X, PAD_Y / 2.0), style: st }) { mut v =>
+            let mine = v.scope_id().index(row.seq.to_u64())
+            v.stack_ix(row.seq.to_u64(), ui.Box { h: .Hug }) { mut v =>
+              if speaks { v.on_click(.Choose { id: channel }) }
+              v.col("lines", ui.Box { h: .Hug, pad: ui.Insets.xy(PAD_X, PAD_Y / 2.0), style: st }) { mut v =>
                 for n in 0..row.lay.lines.len() {
                     let line = row.lay.lines[n]
                     v.row_ix(n, ui.Box { h: .Fixed(line.height.to_f32() / 64.0), align: .Center }) { mut v =>
@@ -328,9 +342,12 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                             let look = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color), skip_text_measure: true })
                             let h: ui.Sizing = .Fixed(std.f32.ceil(pt * 1.2))
                             if row.mixed { v.text_box("$k", "\u{200e}$part", .Fixed(w), h, look) } else { v.text_box("$k", part, .Fixed(w), h, look) }
+                            if run.style_ix == NAME && !row.user_id.is_empty() { v.on_click(.Look { channel, user_id: row.user_id.clone() }) }
                         }
                     }
                 }
+              }
+              if speaks && !slid && !row.user_id.is_empty() && v.hover_within(mine) { draw_acts(a, mut v, channel, row) }
             }
         }
     }
@@ -345,6 +362,7 @@ fn draw_settings(a: App, mut v: ui.View<Msg>) {
         }
         draw_banner(a, mut v)
         say(mut v, "who", "Signed in as ${a.m.user}${if a.m.host { ", the host" } else { "" }}.", 13.0, ui.FACE_REGULAR, l.muted)
+        draw_accounts(a, mut v)
         say(mut v, "devices", "Your devices", 15.0, ui.FACE_SEMIBOLD, l.text)
         for d in a.m.devices {
             v.row_ix(d.id.to_u64(), ui.Box { gap: 10.0, align: .Center }) { mut v =>
