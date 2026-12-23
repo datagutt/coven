@@ -1,3 +1,4 @@
+<!-- Posted on 23 December 2026: https://github.com/anomalyco/blood/issues/2878 -->
 # [image] Read animated WebP one frame at a time, like GIF
 
 **Problem**
