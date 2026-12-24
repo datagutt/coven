@@ -20,13 +20,17 @@ const OLD_CHANNELS: u64 = 300
 /// A platform and a channel's name there.
 @derive(std.Eq, std.Show) pub struct Address { platform: str, name: str }
 
-/// More than one channel is a merged split. Shares are parts of the whole.
-@derive(std.Eq, std.Show) pub struct OldSplit { share: f32, channels: Vec<Address> }
+/// More than one channel is a merged split. With `inner` it holds columns again, and has none itself.
+/// Shares are parts of the whole.
+@derive(std.Eq, std.Show) pub struct OldSplit { share: f32, channels: Vec<Address>, inner: Vec<OldColumn> = [] }
 @derive(std.Eq, std.Show) pub struct OldColumn { share: f32, splits: Vec<OldSplit> }
+
+/// `quiet` is for a tab that only lights for highlights.
+@derive(std.Eq, std.Show) pub struct OldTab { name: str, quiet: bool, columns: Vec<OldColumn> }
 
 /// What Chatterino's files have for Coven.
 @derive(std.Eq, std.Show) pub struct Brought {
-    tabs: Vec<Vec<OldColumn>> = []
+    tabs: Vec<OldTab> = []
     highlights: Vec<protocol.Rule> = []
     ignores: Vec<protocol.Ignore> = []
     /// Whether people blocked on Twitch are hidden, and where not, when that isn't what Chatterino starts with.
@@ -36,10 +40,8 @@ const OLD_CHANNELS: u64 = 300
     /// Where the tabs are: `top`, `left`, `right`, `bottom`, or "" when the file doesn't say.
     side: str = ""
     behind: Vec<Behind> = []
-    /// Tabs with names, splits with filters, and tabs whose splits had to be put another way.
-    named: u64 = 0
+    /// Splits with filters.
     filtered: u64 = 0
-    bent: u64 = 0
 }
 
 fn Brought.leave(mut b: Brought, from: Bring, what: str, why: str, name: str) {
@@ -50,7 +52,14 @@ fn Brought.leave(mut b: Brought, from: Bring, what: str, why: str, name: str) {
 /// The channels in all tabs, each once.
 pub fn Brought.channels(b: Brought) -> Vec<Address> {
     let out: Vec<Address> = []
-    for t in b.tabs { for c in t { for s in c.splits { for x in s.channels { if !out.contains(x) { out.push(x.clone()) } } } } }
+    for t in b.tabs { for x in old_channels(t.columns) { if !out.contains(x) { out.push(x.clone()) } } }
+    out
+}
+
+/// The channels in all splits, from the left, and in a column from the top.
+fn old_channels(columns: Vec<OldColumn>) -> Vec<Address> {
+    let out: Vec<Address> = []
+    for c in columns { for s in c.splits { for x in s.channels { out.push(x.clone()) }; for x in old_channels(s.inner) { out.push(x.clone()) } } }
     out
 }
 
@@ -94,15 +103,13 @@ pub fn Brought.take_layout(mut b: Brought, file: [u8]) -> bool {
             if (old_text(w, "type") == "main") != main { continue }
             let tabs = old_list(w, "tabs")
             while old_next(mut tabs) is .Some(t) {
-                let bent = false
                 let filtered = b.filtered
-                let columns = if old_in(t, "splits2") is .Some(root) { b.columns_of(root, 0, mut bent) } else { [] }
-                let left = b.once(columns, mut known)
+                let columns = if old_in(t, "splits2") is .Some(root) { b.columns_of(root, 0) } else { [] }
+                let here: Vec<Address> = []
+                let left = b.once(columns, mut known, mut here)
                 if left.is_empty() { b.filtered = filtered; continue }
                 if b.tabs.len() >= OLD_CHANNELS { b.leave(.Tabs, "tab", "after the first $OLD_CHANNELS, which is as many as Coven brings", old_name(old_text(t, "title"))); continue }
-                if !old_text(t, "title").trim().is_empty() { b.named += 1 }
-                if bent { b.bent += 1 }
-                b.tabs.push(move left)
+                b.tabs.push(OldTab { name: short(old_text(t, "title").trim(), NAME_MOST), quiet: !old_flag(t, "highlightsEnabled", true), columns: left })
             }
         }
     }
@@ -110,8 +117,7 @@ pub fn Brought.take_layout(mut b: Brought, file: [u8]) -> bool {
 }
 
 /// Coven shows a channel once in a tab.
-fn Brought.once(mut b: Brought, columns: Vec<OldColumn>, mut known: Vec<Address>) -> Vec<OldColumn> {
-    let here: Vec<Address> = []
+fn Brought.once(mut b: Brought, columns: Vec<OldColumn>, mut known: Vec<Address>, mut here: Vec<Address>) -> Vec<OldColumn> {
     let out: Vec<OldColumn> = []
     for c in columns {
         let splits: Vec<OldSplit> = []
@@ -126,17 +132,16 @@ fn Brought.once(mut b: Brought, columns: Vec<OldColumn>, mut known: Vec<Address>
                 here.push(x.clone())
                 channels.push(x.clone())
             }
-            if !channels.is_empty() { splits.push(OldSplit { share: s.share, channels }) }
+            let inner = b.once(s.inner, mut known, mut here)
+            if !channels.is_empty() || !inner.is_empty() { splits.push(OldSplit { share: s.share, channels, inner }) }
         }
         if !splits.is_empty() { out.push(OldColumn { share: c.share, splits }) }
     }
     out
 }
 
-/// A split, or splits beside or below each other, as columns of splits. Chatterino nests these as deep
-/// as one likes. Coven has columns with splits, so of rows above each other the first columns become
-/// one, and so on. `bent` is set when that isn't how it looked.
-fn Brought.columns_of(mut b: Brought, c: std.json.Cursor, deep: u64, mut bent: bool) -> Vec<OldColumn> {
+/// A split, or splits beside or below each other, as columns of splits.
+fn Brought.columns_of(mut b: Brought, c: std.json.Cursor, deep: u64) -> Vec<OldColumn> {
     let kind = old_text(c, "type")
     if kind == "split" {
         let channels = if old_in(c, "data") is .Some(d) { b.channels_at(d) } else { [] }
@@ -148,42 +153,37 @@ fn Brought.columns_of(mut b: Brought, c: std.json.Cursor, deep: u64, mut bent: b
     if deep >= OLD_DEPTH { return [] }
     let across = kind != "vertical"
     let parts: Vec<(f32, Vec<OldColumn>)> = []
-    let most: u64 = 0
     let items = old_list(c, "items")
     while old_next(mut items) is .Some(x) {
-        let inside = b.columns_of(x, deep + 1, mut bent)
+        let inside = b.columns_of(x, deep + 1)
         if inside.is_empty() { continue }
         let n = old_number(x, if across { "flexh" } else { "flexv" }) ?? 1.0
-        if inside.len() > (if parts.is_empty() { 0 } else { parts[most].1.len() }) { most = parts.len() }
         parts.push((if n >= 0.01 && n <= 1000.0 { n.to_f32() } else { 1.0 }, inside))
     }
     if parts.is_empty() { return [] }
+    if parts.len() == 1 { return parts[0].1.clone() }
     let sum: f32 = 0.0
     for p in parts { sum += p.0 }
-    let out: Vec<OldColumn> = []
     if across {
+        let out: Vec<OldColumn> = []
         for p in parts { for k in p.1 { out.push(OldColumn { share: k.share * p.0 / sum, splits: k.splits.clone() }) } }
         return out
     }
-    for i in 0..parts[most].1.len() {
-        let splits: Vec<OldSplit> = []
-        let tall: f32 = 0.0
-        for p in parts {
-            if i >= p.1.len() { bent = true; continue }
-            if std.f32.abs(p.1[i].share - parts[most].1[i].share) > 0.02 { bent = true }
-            tall += p.0
-            for s in p.1[i].splits { splits.push(OldSplit { share: s.share * p.0, channels: s.channels.clone() }) }
-        }
-        for k in 0..splits.len() { splits[k].share /= tall }
-        out.push(OldColumn { share: parts[most].1[i].share, splits })
+    let splits: Vec<OldSplit> = []
+    for p in parts {
+        if p.1.len() > 1 { splits.push(OldSplit { share: p.0 / sum, channels: [], inner: p.1.clone() }); continue }
+        for s in p.1[0].splits { splits.push(OldSplit { share: s.share * p.0 / sum, ..s.clone() }) }
     }
-    out
+    [OldColumn { share: 1.0, splits }]
 }
+
+/// One of the splits in special.blood, which are here for everybody and on no platform.
+fn old_special_at(id: i64) -> Address { Address { platform: "", name: special_name(id).clone() } }
 
 /// What a split with all whispers has for a channel. No real one has a capital in its name.
 const OLD_WHISPERS: str = "Whispers"
 
-/// The channels a split shows. Mentions and the like have none.
+/// The channels a split shows.
 fn Brought.channels_at(mut b: Brought, c: std.json.Cursor) -> Vec<Address> {
     let out: Vec<Address> = []
     match old_text(c, "type") {
@@ -196,7 +196,10 @@ fn Brought.channels_at(mut b: Brought, c: std.json.Cursor) -> Vec<Address> {
         }
         "" => {}
         "whispers" => out.push(Address { platform: "twitch", name: OLD_WHISPERS })
-        "automod" | "mentions" | "watching" | "live" | "misc" => b.leave(.Tabs, "split", "with mentions, AutoMod and the like, and not a channel", "")
+        "mentions" => out.push(old_special_at(protocol.MENTIONS))
+        "live" => out.push(old_special_at(protocol.STREAMS))
+        "automod" => out.push(old_special_at(protocol.AUTOMOD))
+        "watching" => b.leave(.Tabs, "split", "with what you watch in the browser, which Coven can't know", "")
         _ => b.leave(.Tabs, "split", "of a kind that Coven doesn't know", "")
     }
     out

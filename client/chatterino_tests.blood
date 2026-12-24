@@ -15,12 +15,13 @@ fn old_layout(windows: Vec<str>) -> str { "{\"windows\":[${std.text.join(windows
 
 fn laid(text: str) -> Brought { let b = Brought {}; assert b.take_layout(std.bytes.of_str(text)); b }
 
-/// Such as `one | two / three`: columns, and splits below each other. `+` merges.
+/// Such as `one | two / three`: columns, and splits below each other. `+` merges, and columns in a split
+/// are in brackets.
 fn shape(t: Vec<OldColumn>) -> str {
-    std.text.join([std.text.join([std.text.join([x.name.clone() for x in s.channels], "+") for s in c.splits], " / ") for c in t], " | ")
+    std.text.join([std.text.join([if s.inner.is_empty() { std.text.join([x.name.clone() for x in s.channels], "+") } else { "(${shape(s.inner)})" } for s in c.splits], " / ") for c in t], " | ")
 }
 
-fn shapes(b: Brought) -> Vec<str> { [shape(t) for t in b.tabs] }
+fn shapes(b: Brought) -> Vec<str> { [shape(t.columns) for t in b.tabs] }
 
 test "tabs of all windows come over in order, the main one's first" {
     let b = laid(old_layout([
@@ -32,7 +33,7 @@ test "tabs of all windows come over in order, the main one's first" {
         ])
     ]))
     assert shapes(b) == ["one | two", "one / four", "three"]
-    assert b.named == 1 && b.bent == 0 && b.filtered == 0 && b.behind.is_empty() && b.channels().len() == 4
+    assert [t.name.clone() for t in b.tabs] == ["Friends", "", ""] && b.filtered == 0 && b.behind.is_empty() && b.channels().len() == 4
 }
 
 test "sizes, and rows in columns in rows" {
@@ -42,10 +43,9 @@ test "sizes, and rows in columns in rows" {
         old_tab("", old_box("vertical", "1", [half, half.replace("\"a\"", "\"c\"").replace("\"b\"", "\"d\"")]))
         old_tab("", old_box("vertical", "1", [old_split("top"), old_box("horizontal", "3", [old_split("left"), old_split("right")])]))
     ])]))
-    assert shapes(b) == ["x | y / z", "a / c | b / d", "top / left | right"]
-    assert b.tabs[0][0].share == 0.75 && b.tabs[0][1].splits[0].share == 0.5
-    // Only in the last does something change place.
-    assert b.bent == 1 && b.tabs[2][0].splits[1].share == 0.75
+    assert shapes(b) == ["x | y / z", "(a | b) / (c | d)", "top / (left | right)"]
+    assert b.tabs[0].columns[0].share == 0.75 && b.tabs[0].columns[1].splits[0].share == 0.5
+    assert b.tabs[2].columns[0].splits[1].share == 0.75 && b.tabs[2].columns[0].splits[1].inner[0].share == 0.5
 }
 
 fn old_special(kind: str) -> str { "{\"type\":\"split\",\"data\":{\"type\":\"$kind\"}}" }
@@ -56,9 +56,9 @@ test "what isn't a channel is counted, and so is a second time in a tab" {
         old_tab("", old_box("horizontal", "1", [old_split("one"), old_split("ONE"), old_split("not a name"), old_special("hologram"), old_split("")]))
         old_tab("", old_split("two").replace("\"filters\":[]", "\"filters\":[\"{1b1f0d3e-0000-0000-0000-000000000000}\"]"))
     ])]))
-    assert shapes(b) == ["Whispers", "one", "two"] && b.filtered == 1 && b.named == 1
+    assert shapes(b) == ["Mentions | Whispers | Live | AutoMod", "one", "two"] && b.filtered == 1 && b.channels().len() == 6
     assert b.lines() == [
-        "Splits with mentions, AutoMod and the like, and not a channel: 4"
+        "Splits with what you watch in the browser, which Coven can't know: 1"
         "Channels with a name that Twitch and Kick don't have: 1 (not a name)"
         "Splits of a kind that Coven doesn't know: 1"
         "Channels that a tab had twice: 1 (one)"
@@ -70,7 +70,7 @@ test "the fork's Kick channels and merged splits" {
     let multi = "{\"type\":\"split\",\"moderationMode\":false,\"data\":{\"type\":\"multi\",\"children\":[{\"platform\":\"Twitch\",\"channel\":\"one\"},{\"platform\":\"Kick\",\"channel\":\"one\"},{\"platform\":\"Trovo\",\"channel\":\"x\"}],\"indicatorMode\":1,\"activeIndex\":0},\"filters\":[],\"flexh\":1,\"flexv\":1}"
     let b = laid(old_layout([old_window("main", [old_tab("", old_box("horizontal", "1", [kick, multi]))])]))
     assert shapes(b) == ["kick_er | one+one"]
-    assert b.tabs[0][1].splits[0].channels == [Address { platform: "twitch", name: "one" }, Address { platform: "kick", name: "one" }]
+    assert b.tabs[0].columns[1].splits[0].channels == [Address { platform: "twitch", name: "one" }, Address { platform: "kick", name: "one" }]
     assert b.behind.len() == 1
 }
 
@@ -86,7 +86,7 @@ test "broken and strange files are refused or give nothing, and never stop the a
     }
     // Sizes that make no sense count as 1, and what nests deeper than anyone's is left.
     let b = laid(old_layout([old_window("main", [old_tab("", old_box("horizontal", "1", [old_split("a").replace("\"flexh\":1", "\"flexh\":-7"), old_split("b").replace("\"flexh\":1", "\"flexh\":1e300")]))])]))
-    assert b.tabs[0][0].share == 0.5 && b.tabs[0][1].share == 0.5
+    assert b.tabs[0].columns[0].share == 0.5 && b.tabs[0].columns[1].share == 0.5
     let deep = old_split("a")
     for _ in 0..30u64 { deep = "{\"type\":\"vertical\",\"items\":[$deep]}" }
     assert laid(old_layout([old_window("main", [old_tab("", deep)])])).tabs.is_empty()
