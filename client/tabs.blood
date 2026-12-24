@@ -3,14 +3,14 @@
 namespace coven
 
 /// Where a channel goes when it is added.
-@derive(std.Eq, std.Show, Copy) pub enum Place { Tab, Beside, Below }
+@derive(std.Eq, std.Show, Copy) pub enum Place { Tab, Beside, Below, Merge }
 
 /// The narrowest a split can be made, as a part of all its neighbours together.
 const LEAST: f32 = 0.12
 
 pub fn channels_in(t: protocol.Tab) -> Vec<i64> {
     let out: Vec<i64> = []
-    for c in t.columns { for s in c.splits { out.push(s.channel) } }
+    for c in t.columns { for s in c.splits { for id in channels_of(s) { out.push(id) } } }
     out
 }
 
@@ -37,7 +37,7 @@ pub fn fit(tabs: Vec<protocol.Tab>, channels: Vec<i64>) -> Vec<protocol.Tab> {
         let columns: Vec<protocol.Column> = []
         for c in t.columns {
             let splits: Vec<protocol.Split> = []
-            for s in c.splits { if channels.contains(s.channel) && !here.contains(s.channel) { here.push(s.channel); splits.push(s.clone()) } }
+            for s in c.splits { if sift(s, channels, mut here) is .Some(left) { splits.push(left) } }
             if !splits.is_empty() { columns.push(protocol.Column { share: c.share, splits }) }
         }
         if columns.is_empty() || tab_at(out, t.id).is_some() { continue }
@@ -54,7 +54,7 @@ pub fn put(mut tabs: Vec<protocol.Tab>, id: i64, by: i64, channel: i64, below: b
     if channels_in(tabs[t]).contains(channel) { return false }
     let column = tabs[t].columns.len() - 1
     let row = tabs[t].columns[column].splits.len() - 1
-    for c in 0..tabs[t].columns.len() { for s in 0..tabs[t].columns[c].splits.len() { if tabs[t].columns[c].splits[s].channel == by { column = c; row = s } } }
+    for c in 0..tabs[t].columns.len() { for s in 0..tabs[t].columns[c].splits.len() { if channels_of(tabs[t].columns[c].splits[s]).contains(by) { column = c; row = s } } }
     if below {
         let splits: Vec<protocol.Split> = []
         for s in 0..tabs[t].columns[column].splits.len() {
@@ -81,7 +81,8 @@ pub fn take(mut tabs: Vec<protocol.Tab>, id: i64, channel: i64) {
         if t.id != id { out.push(t.clone()); continue }
         let columns: Vec<protocol.Column> = []
         for c in t.columns {
-            let splits: Vec<protocol.Split> = [s.clone() for s in c.splits if s.channel != channel]
+            let splits: Vec<protocol.Split> = []
+            for s in c.splits { if split_of(s.share, [x for x in channels_of(s) if x != channel]) is .Some(left) { splits.push(left) } }
             if !splits.is_empty() { columns.push(protocol.Column { share: c.share, splits }) }
         }
         if !columns.is_empty() { out.push(protocol.Tab { id, columns }) }

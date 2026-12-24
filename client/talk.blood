@@ -20,14 +20,14 @@ fn App.speaks(a: App) -> bool { a.m.speaker(a.prefs.account).is_some() }
 /// How much of a split its message box takes.
 fn App.foot(a: App, channel: i64) -> f32 {
     if !a.speaks() { return 0.0 }
-    BOX + (if a.quotes.contains(channel) { QUOTE } else { 0.0 })
+    BOX + (if a.quotes.contains(a.aim(channel)) { QUOTE } else { 0.0 })
 }
 
 /// Where the message box of a channel is in the window's tree, for giving it the keyboard.
 fn App.box_id(a: App, channel: i64) -> ui.Id {
     let column: u64 = 0
-    for p in a.panes { if p.frame.channel == channel { column = p.frame.column } }
-    ui.Id.root().child("window").child("root").child("body").child("main").child("splits").index(column).child("split").index(channel.to_u64()).child("box").child("say")
+    if a.pane(channel) is .Some(i) { column = a.panes[i].frame.column }
+    ui.Id.root().child("window").child("root").child("body").child("main").child("splits").index(column).child("split").index(a.m.home(channel).to_u64()).child("box").child("say")
 }
 
 /// Sends what was typed. It stays when it can't be sent, because nothing may be sent late.
@@ -56,7 +56,8 @@ fn App.quote(mut a: App, channel: i64, seq: i64) {
 /// Gives back messages that weren't sent, unless the user is already writing another.
 fn App.take_back(mut a: App) {
     for u in std.mem.replace(mut a.m.unsent, []) {
-        if !(a.typed.lookup(u.channel) ?? "").is_empty() { continue }
+        if !(a.typed.lookup(u.channel) ?? "").is_empty() || !(a.typed.lookup(a.aim(u.channel)) ?? "").is_empty() { continue }
+        a.aim_at(u.channel)
         a.typed.insert(u.channel, u.text.clone())
         if u.reply != 0 { a.quote(u.channel, u.reply) }
     }
@@ -93,7 +94,7 @@ fn App.wait(mut a: App) -> bool needs { std.sys.Clock } {
     if a.menu is .Some(o) { a.held = o.channel; a.held_until = now + HOLD_NS }
     if a.held != 0 && now > a.held_until { a.held = 0 }
     for i in 0..a.panes.len() {
-        let hold = a.held == a.panes[i].frame.channel
+        let hold = a.held != 0 && a.pane(a.held) == .Some(i)
         if a.panes[i].rows.held && !hold { a.panes[i].rows.held = false; if a.panes[i].rows.follow && a.panes[i].rows.below > 0 { a.panes[i].rows.latest(); a.panes[i].rows.slid = true }; changed = true }
         a.panes[i].rows.held = hold
     }
@@ -138,6 +139,7 @@ fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64, name: str) {
     }
     let bar = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.xy(6.0, 5.0) })
     v.row("box", ui.Box { h: .Fixed(BOX), gap: 4.0, align: .Center, style: bar }) { mut v =>
+        draw_aim(a, mut v, channel)
         let several: u64 = 0
         for c in a.m.accounts { if !c.broken { several += 1 } }
         if several > 1 { small(a, mut v, "as", a.m.accounts[who].name, true, 12.0, .NextAccount) }

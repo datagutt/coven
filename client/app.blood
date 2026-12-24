@@ -55,6 +55,8 @@ pub struct App {
     /// What is being written in each channel, and what it answers.
     typed: Map<i64, str> = Map.new()
     quotes: Map<i64, Quote> = Map.new()
+    /// Where a merged split's message box writes to, by the channel the split goes by.
+    aims: Map<i64, i64> = Map.new()
     /// The channel the pointer just moved over, and the one that therefore stays put for a while.
     pointed: i64 = 0
     held: i64 = 0
@@ -82,7 +84,10 @@ pub struct App {
 @derive(std.Json, std.Eq)
 pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0 }
 
-pub struct Pane { frame: Frame, rows: Rows = Rows {} }
+/// `also` has the other channels of a merged split.
+pub struct Pane { frame: Frame, also: Vec<i64> = [], rows: Rows = Rows {} }
+
+fn Pane.all(p: Pane) -> Vec<i64> { channels_of(protocol.Split { channel: p.frame.channel, also: p.also.clone() }) }
 
 pub enum Msg {
     Wheel { channel: i64, dy: f32 }
@@ -121,6 +126,10 @@ pub enum Msg {
     Say { channel: i64 }
     ReplyTo { channel: i64, seq: i64 }
     StopReply { channel: i64 }
+    /// Makes a merged split's message box write to this one of its channels.
+    Aim { channel: i64 }
+    /// Takes a channel out of a merged split, into its own or away.
+    Part { channel: i64, close: bool }
     NextAccount
     Act { channel: i64, act: protocol.Act }
     /// Opens a user card.
@@ -205,7 +214,7 @@ fn App.sign_in(mut a: App) {
 }
 
 fn App.pane(a: App, channel: i64) -> Option<u64> {
-    for i in 0..a.panes.len() { if a.panes[i].frame.channel == channel { return .Some(i) } }
+    for i in 0..a.panes.len() { if a.panes[i].frame.channel == channel || a.panes[i].also.contains(channel) { return .Some(i) } }
     .None
 }
 
@@ -221,7 +230,8 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if channel == 0 && had_menu { return move cmds }
             if channel == 0 && a.adding.is_some() { a.adding = .None; return move cmds }
             if channel == 0 && a.m.person.is_some() { a.m.person = .None; return move cmds }
-            if channel == 0 && a.quotes.contains(a.m.current) { let _ = a.quotes.remove(a.m.current); return move cmds }
+            let to = a.aim(a.m.current)
+            if channel == 0 && a.quotes.contains(to) { let _ = a.quotes.remove(to); return move cmds }
             if a.pane(if channel == 0 { a.m.current } else { channel }) is .Some(i) { a.panes[i].rows.latest() }
         }
         .Choose { id } => { a.m.choose(id); a.screen = .Chat; if a.speaks() { cmds.focus(a.box_id(a.m.current)) } }
@@ -235,7 +245,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             a.adding = .Some(if a.m.tabs.is_empty() { .Tab } else { place })
             a.screen = .Chat
             a.m.failed = ""
-            cmds.focus(ui.Id.root().child("root").child("adding").child("add"))
+            cmds.focus(ui.Id.root().child("window").child("root").child("adding").child("add"))
         }
         .StopAdding => a.adding = .None
         .Dismiss => a.m.failed = ""
@@ -263,8 +273,10 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
         .Write { channel, text } => { a.typed.insert(channel, text.clone()); if channel != a.m.current { a.m.choose(channel) } }
         .Say { channel } => a.say(channel)
-        .ReplyTo { channel, seq } => { a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
+        .ReplyTo { channel, seq } => { a.aim_at(channel); a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
         .StopReply { channel } => { let _ = a.quotes.remove(channel) }
+        .Aim { channel } => { a.aim_at(channel); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
+        .Part { channel, close } => a.m.part(channel, close)
         .NextAccount => a.next_account()
         .Act { channel, act } => a.moderate(channel, act)
         .Look { channel, user_id } => a.m.look(channel, user_id)
@@ -280,7 +292,10 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 
 /// What a tab is called: its channels.
 fn App.title(a: App, t: protocol.Tab) -> str {
-    std.text.join([if a.m.at(id) is .Some(i) { a.m.rooms[i].info.name.clone() } else { "" } for id in channels_in(t)], " + ")
+    // A streamer's channels on several platforms often have one name.
+    let names: Vec<str> = []
+    for id in channels_in(t) { if a.m.at(id) is .Some(i) && !names.contains(a.m.rooms[i].info.name) { names.push(a.m.rooms[i].info.name.clone()) } }
+    std.text.join(names, " + ")
 }
 
 fn App.unread(a: App, t: protocol.Tab) -> bool {
@@ -317,10 +332,13 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     for f in here {
         let rows = Rows {}
         let known = false
-        for i in 0..old.len() { if old[i].frame.channel == f.channel { rows = std.mem.replace(mut old[i].rows, Rows {}); known = true } }
-        if !known { changed = true; if a.m.at(f.channel) is .Some(i) { a.m.rooms[i].change = Change { reset: true } } }
-        a.panes.push(Pane { frame: f, rows: move rows })
+        let all = a.m.mates(f.channel)
+        let also = all.slice(1, all.len())
+        for i in 0..old.len() { if old[i].frame.channel == f.channel && old[i].also == also { rows = std.mem.replace(mut old[i].rows, Rows {}); known = true } }
+        if !known { changed = true; for id in all { if a.m.at(id) is .Some(i) { a.m.rooms[i].change = Change { reset: true } } } }
+        a.panes.push(Pane { frame: f, also: move also, rows: move rows })
         let n = a.panes.len() - 1
+        if all.len() > 1 { if a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, f.h - HEAD - a.foot(f.channel)) { changed = true }; continue }
         if a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, f.h - HEAD - a.foot(f.channel)) { changed = true }
     }
     changed
@@ -335,9 +353,9 @@ fn App.tab_width(mut a: App, sh: ui.Window, n: u64) -> f32 needs { ui.WindowHost
 pub fn App.attend(mut a: App, looking: bool) {
     if !(a.screen is .Chat) { return }
     for i in 0..a.panes.len() {
-        let id = a.panes[i].frame.channel
-        if a.panes[i].rows.near_top() { a.m.older(id) }
-        if looking && a.panes[i].rows.follow { a.m.seen(id) }
+        let all = a.panes[i].all()
+        if a.panes[i].rows.near_top() { a.m.older_of(all) }
+        if looking && a.panes[i].rows.follow { for id in all { a.m.seen(id) } }
     }
 }
 

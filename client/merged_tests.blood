@@ -1,0 +1,145 @@
+namespace coven
+
+/// Channels 1 and 2 merged: 1 has 99 to 299 but 150 and more before that, 2 has 5, 150 and 310.
+fn merged() -> App {
+    let a = App { device: "test", account: .None, prefs: Prefs {} }
+    a.m.hear(.Welcome { user: "me", host: true, channels: [channel(1, "one", 299), channel(2, "two", 310)], tabs: [protocol.Tab { id: 1, columns: [protocol.Column { splits: [protocol.Split { channel: 1, also: [2] }] }] }], images: "" })
+    a.m.hear(.Messages { channel: 1, rev: 310, fresh: true, messages: [x.clone() for x in heard(99, 300) if x.seq != 150] })
+    a.m.hear(.Messages { channel: 2, rev: 310, fresh: true, messages: [said(5, "b", "5"), said(150, "b", "150"), said(310, "b", "310")] })
+    a.m.hear(.Accounts { accounts: [account(1, false, [1])] })
+    a.m.out = []
+    a.screen = .Chat
+    a
+}
+
+fn news(id: i64, seqs: Vec<i64>) -> protocol.Event { .Messages { channel: id, rev: 0, fresh: false, messages: [said(s, "a", "$s") for s in seqs] } }
+
+/// What the first split shows, as `count first last`, and whether it is in order.
+fn seen(a: App) -> str {
+    let r = a.panes[0].rows.rows
+    if r.is_empty() { return "0" }
+    for i in 1..r.len() { if r[i - 1].seq >= r[i].seq { return "out of order" } }
+    "${r.len()} ${r[0].seq} ${r[r.len() - 1].seq}"
+}
+
+fn has(a: App, seq: i64) -> bool { for r in a.panes[0].rows.rows { if r.seq == seq { return true } }; false }
+
+test "tabs keep merged splits whole, and a channel in them once" {
+    let tabs = fit([], [1, 2, 3])
+    assert put_at(mut tabs, 1, 1, 2, .Merge) && put_at(mut tabs, 1, 2, 3, .Merge) && !put_at(mut tabs, 1, 3, 1, .Merge)
+    assert drawn(tabs) == "1:1+2+3 2:2 3:3" && channels_in(tabs[0]) == [1, 2, 3]
+    assert !put_at(mut tabs, 1, 1, 3, .Beside)
+    assert drawn(fit(tabs, [2, 3])) == "1:2+3 2:2 3:3"
+    assert put_at(mut tabs, 1, 2, 4, .Below) && drawn(tabs) == "1:1+2+3/4 2:2 3:3"
+    // Merging two splits of a tab takes the channel out of the one it had.
+    assert put_at(mut tabs, 1, 4, 1, .Merge) && drawn(tabs) == "1:2+3/4+1 2:2 3:3"
+    let odd: Vec<protocol.Tab> = [protocol.Tab { id: 4, columns: [protocol.Column { splits: [protocol.Split { channel: 1, also: [1, 2, 9] }, protocol.Split { channel: 2, also: [3] }] }] }]
+    assert drawn(fit(odd, [1, 2, 3])) == "4:1+2/3"
+    // Tabs stored before there were merged splits.
+    assert std.json.decode<protocol.Split>("{\"share\":7,\"channel\":3}")? == protocol.Split { share: 7, channel: 3 }
+}
+
+test "merging, taking out and closing channels" {
+    let m = joined()
+    m.open(2, .Merge)
+    assert drawn(m.tabs) == "1:1+2 2:2" && m.current == 1 && m.shown() == [1, 2]
+    m.choose(2)
+    assert m.current == 1
+    m.out = []
+    m.part(1, false)
+    assert drawn(m.tabs) == "1:2|1 2:2" && m.out == [.Arrange { tabs: m.tabs.clone() }]
+    m.open(1, .Merge)
+    assert m.current == 1 && drawn(m.tabs) == "1:2|1 2:2"
+    m.choose(2)
+    m.open(1, .Merge)
+    assert m.current == 2 && drawn(m.tabs) == "1:2+1 2:2"
+    m.out = []
+    m.part(1, true)
+    assert drawn(m.tabs) == "1:2 2:2" && m.out == [.Arrange { tabs: m.tabs.clone() }, .Remove { channel: 1 }]
+    // A channel the server doesn't have yet joins the split it was meant for.
+    m.add("three", .Merge)
+    m.hear(.Channels { channels: [channel(2, "two", 0), channel(3, "three", 0)] })
+    assert drawn(m.tabs) == "1:2+3 2:2" && m.current == 2
+    m.out = []
+    m.close(2)
+    assert drawn(m.tabs) == "2:2" && m.out == [.Arrange { tabs: m.tabs.clone() }, .Remove { channel: 3 }]
+}
+
+test "a merged split shows only stretches that every channel has" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = merged()
+        let _ = a.arrange(sh, 500.0, 400.0)
+        // Channel 1 may have said more before 99, so 5 waits.
+        assert seen(a) == "202 99 310" && has(a, 150) && !has(a, 5)
+        assert !a.arrange(sh, 500.0, 400.0)
+        // Only channel 1 holds the others back, so only it is asked.
+        a.panes[0].rows.scroll(-100000.0)
+        a.attend(true)
+        assert a.m.out == [.Older { channel: 1, before: 99 }]
+        a.m.hear(.Older { channel: 1, messages: heard(50, 99), more: true })
+        assert a.arrange(sh, 500.0, 400.0) && seen(a) == "251 50 310" && a.panes[0].rows.rows[a.panes[0].rows.list.anchor.row].seq == 99
+        // An answer without messages also shows what was waiting.
+        a.m.hear(.Older { channel: 1, messages: [], more: false })
+        assert a.arrange(sh, 500.0, 400.0) && seen(a) == "252 5 310" && a.panes[0].rows.rows[a.panes[0].rows.list.anchor.row].seq == 99
+
+        // While reading up here, one channel catches up with something older than what is shown last.
+        a.m.hear(news(1, [305, 320]))
+        a.m.hear(news(2, [315]))
+        assert a.arrange(sh, 500.0, 400.0) && seen(a) == "255 5 320" && a.panes[0].rows.below == 3 && !a.panes[0].rows.follow
+        let gone = said(150, "b", "150")
+        gone.deleted = true
+        a.m.hear(.Messages { channel: 2, rev: 0, fresh: false, messages: [gone] })
+        a.m.hear(.Cleared { channel: 1, rev: 0, user_id: "a", since_ms: 299000 })
+        assert a.arrange(sh, 500.0, 400.0)
+        assert [r.seq for r in a.panes[0].rows.rows if r.deleted] == [150, 299, 305, 320]
+        assert a.panes[0].rows.rows[a.panes[0].rows.first(150)].from == 2
+
+        // Trimming the busy channel hides what the quiet one said before.
+        a.panes[0].rows.latest()
+        a.m.hear(news(1, [s for s in 400..3200i64]))
+        assert a.arrange(sh, 500.0, 400.0) && seen(a) == "2000 1200 3199"
+        assert a.m.rooms[1].messages.len() == 4
+        a.m.hear(news(2, [3200]))
+        assert a.arrange(sh, 500.0, 400.0) && seen(a) == "2001 1200 3200"
+        a.m.out = []
+        a.attend(true)
+        assert a.m.out == [.Read { channel: 1, seq: 3199 }, .Read { channel: 2, seq: 3200 }]
+        // Taken apart, neither split has anything of the other.
+        a.m.part(2, false)
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert a.panes.len() == 2 && seen(a) == "2000 1200 3199" && a.panes[0].rows.rows[0].from == 0 && a.panes[1].rows.rows.len() == 5
+    }
+}
+
+test "the message box writes to one channel and follows a reply" {
+    let a = merged()
+    assert a.aim(1) == 1 && a.aim(2) == 1
+    a.typed.insert(1, "hello")
+    a.aim_at(2)
+    assert a.aim(1) == 2 && a.typed.lookup(2) == .Some("hello") && !a.typed.contains(1)
+    a.quote(2, 150)
+    a.say(2)
+    assert a.m.out == [.Send { channel: 2, account: 1, text: "hello", reply: 150 }]
+    // Switching gives up the answer, which belongs to the other channel.
+    a.quote(2, 150)
+    a.aim_at(a.next_aim(2))
+    assert a.aim(1) == 1 && a.quotes.len() == 0
+    a.m.hear(.Unsent { channel: 2, text: "again", reply: 150, why: "no" })
+    a.take_back()
+    assert a.aim(1) == 2 && a.typed.lookup(2) == .Some("again") && a.quotes.contains(2)
+    // Not over what is being written now, though it goes to the other channel.
+    a.m.hear(.Unsent { channel: 1, text: "older", reply: 0, why: "no" })
+    a.take_back()
+    assert a.aim(1) == 2 && !a.typed.contains(1)
+}
+
+test "channels are told apart by platform, or by name on the same one" {
+    let a = merged()
+    assert [o.letter.clone() for o in a.origins([1, 2])] == ["O", "T"]
+    a.m.rooms[0].info.platform = "kick"
+    assert [o.letter.clone() for o in a.origins([1, 2])] == ["K", "T"]
+    a.m.rooms[1].info.name = "one"
+    assert a.title(a.m.tabs[0]) == "one"
+}

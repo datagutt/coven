@@ -2,13 +2,15 @@
 namespace coven
 
 /// The colours everything is drawn in.
-pub struct Look { bg: ui.Color, side: ui.Color, bar: ui.Color, raised: ui.Color, line: ui.Color, text: ui.Color, muted: ui.Color, accent: ui.Color, on_accent: ui.Color, warn: ui.Color }
+pub struct Look { bg: ui.Color, side: ui.Color, bar: ui.Color, raised: ui.Color, line: ui.Color, text: ui.Color, muted: ui.Color, accent: ui.Color, on_accent: ui.Color, warn: ui.Color, origins: [ui.Color; 6] }
 
 pub fn dark() -> Look {
     Look {
         bg: ui.Color.from_rgb(0x1a1b1e, 1.0), side: ui.Color.from_rgb(0x141518, 1.0), bar: ui.Color.from_rgb(0x111214, 1.0), raised: ui.Color.from_rgb(0x26282d, 1.0)
         line: ui.Color.from_rgb(0x3a3c43, 1.0), text: ui.Color.from_rgb(0xececef, 1.0), muted: ui.Color.from_rgb(0xa0a2ab, 1.0)
         accent: ui.Color.from_rgb(0xff8552, 1.0), on_accent: ui.Color.from_rgb(0x1f0a02, 1.0), warn: ui.Color.from_rgb(0xffb454, 1.0)
+        // The channels of a merged split.
+        origins: [ui.Color.from_rgb(0xb08cff, 1.0), ui.Color.from_rgb(0x5fd068, 1.0), ui.Color.from_rgb(0xff7a7a, 1.0), ui.Color.from_rgb(0x59b8ff, 1.0), ui.Color.from_rgb(0xf0c94a, 1.0), ui.Color.from_rgb(0xf58ad0, 1.0)]
     }
 }
 
@@ -140,8 +142,10 @@ fn draw_adding(a: App, mut v: ui.View<Msg>, place: Place) {
             small(a, mut v, "tab", "New tab", place is .Tab, 12.0, .StartAdding { place: .Tab })
             small(a, mut v, "beside", "Beside", place is .Beside, 12.0, .StartAdding { place: .Beside })
             small(a, mut v, "below", "Below", place is .Below, 12.0, .StartAdding { place: .Below })
+            small(a, mut v, "merge", "Merge", place is .Merge, 12.0, .StartAdding { place: .Merge })
         }
-        button(a, mut v, "go", "Add", true, .AddChannel)
+        // In a narrow window the field needs the room, and Enter adds too.
+        if a.window_w >= 440.0 { button(a, mut v, "go", "Add", true, .AddChannel) }
     }
 }
 
@@ -155,7 +159,7 @@ fn draw_channels(a: App, mut v: ui.View<Msg>) {
                 let r = a.m.rooms[i].info
                 let here = a.pane(r.id).is_some()
                 let unread = a.m.rooms[i].unread() && !here
-                let row = v.style(ui.Style { pad: ui.Insets.xy(PAD_X, 0.0), bg: .Some(if r.id == a.m.current { l.raised } else { l.side }), hover_bg: .Some(l.raised) })
+                let row = v.style(ui.Style { pad: ui.Insets.xy(PAD_X, 0.0), bg: .Some(if a.m.home(r.id) == a.m.current { l.raised } else { l.side }), hover_bg: .Some(l.raised) })
                 v.row_ix(i, ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, style: row }) { mut v =>
                     v.on_click(.Choose { id: r.id })
                     say(mut v, "name", r.name, 13.0, if unread { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if unread || here { l.text } else { l.muted })
@@ -246,11 +250,14 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
     let l = a.look
     let f = a.panes[i].frame
     let r = a.m.at(f.channel) ?? return
+    let to = a.aim(f.channel)
+    let to_name = if a.m.at(to) is .Some(t) { a.m.rooms[t].info.name.clone() } else { "" }
     let here = f.channel == a.m.current && a.panes.len() > 1
     v.col_at("split", f.channel.to_u64(), ui.Box { h: .Fixed(f.h) }) { mut v =>
         let head = v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true } })
         v.row("head", ui.Box { h: .Fixed(HEAD), gap: 8.0, align: .Center, style: head }) { mut v =>
             v.on_click(.Choose { id: f.channel })
+            if !a.panes[i].also.is_empty() { draw_sources(a, mut v, i); return }
             say(mut v, "name", a.m.rooms[r].info.name, 13.0, ui.FACE_SEMIBOLD, if here { l.accent } else { l.text })
             if !a.m.rooms[r].info.live && a.m.online {
                 let quiet = v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(l.warn) })
@@ -263,7 +270,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
                 let st = v.style(ui.Style { font: ui.Font.sized(13.0, 0), color: .Some(l.muted) })
                 v.text("hint", "Nothing said here since Coven joined.", st)
             }
-            draw_box(a, mut v, f.channel, a.m.rooms[r].info.name)
+            draw_box(a, mut v, to, to_name)
             return
         }
         v.stack("messages", ui.Box { h: .Fill }) { mut v =>
@@ -280,7 +287,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
         v.on_input() { move e =>
             match e.kind { .Wheel { dy, .. } => .Send(Msg.Wheel { channel, dy }), .Move => if pointing { .Send(Msg.Point { channel }) } else { .Pass }, _ => .Pass }
         }
-        draw_box(a, mut v, f.channel, a.m.rooms[r].info.name)
+        draw_box(a, mut v, to, to_name)
     }
 }
 
@@ -316,17 +323,18 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
     let l = a.look
     let size = a.prefs.size
     let at = a.panes[i].rows.list.shown()
-    let channel = a.panes[i].frame.channel
+    let origins = if a.panes[i].also.is_empty() { [] } else { a.origins(a.panes[i].all()) }
     let speaks = a.speaks()
     let slid = a.panes[i].rows.slid
     v.list("list", ui.Box { h: .Fill }, at) { mut v =>
         for i2 in at.first..at.end {
             let row = a.panes[i].rows.rows[i2]
+            let channel = if row.from == 0 { a.panes[i].frame.channel } else { row.from }
             let st = v.style(ui.Style { opacity: if row.deleted { 0.38 } else { 1.0 }, bg: if row.notice { .Some(ui.Color.mix_srgb(l.bg, l.accent, 0.13)) } else { .None } })
             let mine = v.scope_id().index(row.seq.to_u64())
             v.stack_ix(row.seq.to_u64(), ui.Box { h: .Hug }) { mut v =>
               if speaks { v.on_click(.Choose { id: channel }) }
-              v.col("lines", ui.Box { h: .Hug, pad: ui.Insets.xy(PAD_X, PAD_Y / 2.0), style: st }) { mut v =>
+              v.col("lines", ui.Box { h: .Hug, pad: ui.Insets { left: PAD_X + (if row.from == 0 { 0.0 } else { gutter(size) }), top: PAD_Y / 2.0, right: PAD_X, bottom: PAD_Y / 2.0, specified: true }, style: st }) { mut v =>
                 for n in 0..row.lay.lines.len() {
                     let line = row.lay.lines[n]
                     v.row_ix(n, ui.Box { h: .Fixed(line.height.to_f32() / 64.0), align: .Center }) { mut v =>
@@ -355,6 +363,7 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                     }
                 }
               }
+              if row.from != 0 { draw_from(a, mut v, origins, row) }
               if speaks && !slid && !row.user_id.is_empty() && v.hover_within(mine) { draw_acts(a, mut v, channel, row) }
             }
             v.on_input() { move e => asks_menu(channel, row.seq, e) }
