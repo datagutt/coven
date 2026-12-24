@@ -80,6 +80,9 @@ pub struct Hub {
     silences: Vec<Silence> = []
     /// What was said before the server read a channel, from elsewhere.
     earlier: Earlier = Earlier {}
+    pins: Pins = Pins {}
+    /// Suspicious chatters, the longest known first.
+    suspects: Vec<protocol.Suspect> = []
 }
 
 /// Starts from the stored channels. Anything sent since the last `mark_alive` was missed.
@@ -155,10 +158,13 @@ fn Hub.welcome(mut h: Hub, at: u64, token: str, now_ms: i64) needs { sql.Db } fa
             h.seats[at].out.push(.Themes { themes: themes_of(s.user_id)? })
             h.seats[at].out.push(.Picks { picks: picks_of(s.user_id)? })
             h.seats[at].out.push(.Commands { commands: commands_of(s.user_id)? })
+            h.seats[at].out.push(.Modding { modding: modding_of(s.user_id)? })
             h.seats[at].out.push(.Offered { themes: offered_to(s.user_id)? })
             h.seats[at].out.push(.Plugins { plugins: h.plugins_of(s.user_id) })
             let held = h.held_for(s.user_id)?
             if !held.is_empty() { h.seats[at].out.push(.Held { held }) }
+            let suspects = h.suspects_for(s.user_id)?
+            if !suspects.is_empty() { h.seats[at].out.push(.Suspects { suspects }) }
             h.seats[at].session = .Some(move s)
         }
         .None => h.refuse(at, .BadToken)
@@ -186,6 +192,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
             // It may have come in, or turned out to be offline, between being added and opened.
             if h.live.contains(channel) { h.seats[at].out.push(.Live { channel, live: true }) } else if h.off.contains(channel) { h.seats[at].out.push(.Offline { channel }) }
             h.show_modes(at, user, channel, now_ms)
+            if h.pins.now.lookup(channel) is .Some(pin) { h.seats[at].out.push(.Pin { channel, pin: .Some(pin.clone()) }) }
         }
         .Close { channel } => { let _ = h.seats[at].opened.remove(channel) }
         .Older { channel, before } => if has_channel(user, channel)? {
@@ -220,6 +227,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .Block { account, user_id, login, on } => h.block(at, user, account, user_id, login, on, now_ms)?
         .SetThemes { themes } => h.set_themes(at, user, themes)?
         .SetCommands { commands } => h.set_commands(at, user, commands)?
+        .SetModding { modding } => h.set_modding(at, user, modding)?
         .AddDevice => {
             let (code, expires_ms) = make_device_code(user, now_ms)?
             h.seats[at].out.push(.Code { code, invite: false, expires_ms })
@@ -362,6 +370,7 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
             if h.names.lookup("twitch ${l.channel()}") is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.pin("twitch", h.dress(id, l, move what)) }) }
         }
         .Heard { platform, heard } => for (name, what) in move heard { if h.names.lookup("$platform $name") is .Some(id) { batch.push(Incoming { channel: id, what: if platform == "kick" { h.pin(platform, h.dress_kick(id, move what)) } else { h.pin(platform, move what) } }) } }
+        .Pinned { platform, name, pin } => if h.names.lookup("$platform $name") is .Some(id) { h.pin_came(id, pin)? }
         .In { platform, name, id: number } => if h.names.lookup("$platform $name") is .Some(id) {
             h.wardrobe.enter(id, platform, number)
             if platform == "youtube" { h.tubes.insert(id, number.clone()) }

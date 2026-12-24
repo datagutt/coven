@@ -1,0 +1,107 @@
+/// Chatters Twitch calls suspicious: a moderator had them watched or restricted, or Twitch thinks they
+/// came back after a ban. Twitch tells of them only as they write or as that changes, so the list grows
+/// while the server runs, and it is kept in memory only.
+namespace coven_server
+
+const READ_SUSPECTS: str = "moderator:read:suspicious_users"
+const MANAGE_SUSPECTS: str = "moderator:manage:suspicious_users"
+const SUSPECT_MESSAGE: str = "channel.suspicious_user.message"
+const SUSPECT_EVENTS: Vec<str> = [SUSPECT_MESSAGE, "channel.suspicious_user.update"]
+const MAX_SUSPECTS: u64 = 1000
+/// Nobody can let the message of a restricted chatter through, so it only waits to be seen.
+const RESTRICTED_MS: i64 = 3600000
+
+@derive(std.Json) struct OddText { message_id: str = "", text: str = "" }
+@derive(std.Json) struct OddEvent {
+    broadcaster_user_id: str, user_id: str, user_login: str = "", user_name: str = "", low_trust_status: str = ""
+    types: Option<Vec<str>> = .None, ban_evasion_evaluation: Option<str> = .None, shared_ban_channel_ids: Option<Vec<str>> = .None, message: Option<OddText> = .None
+}
+@derive(std.Json) struct OddPayload { event: OddEvent }
+@derive(std.Json) struct OddMessage { payload: OddPayload }
+
+/// Why somebody is suspicious, in words, or "".
+fn OddEvent.why(e: OddEvent) -> str {
+    let evades = e.ban_evasion_evaluation ?? ""
+    if evades == "likely" { return "Probably back after a ban" }
+    if evades == "possible" { return "Maybe back after a ban" }
+    let bans = (e.shared_ban_channel_ids ?? []).len()
+    if bans > 0 { return "Banned in ${if bans == 1 { "a channel" } else { "$bans channels" }} that shares its bans" }
+    if (e.types ?? []).contains("manually_added") { return "Added by a moderator" }
+    ""
+}
+
+/// Takes one of Twitch's events about a suspicious chatter.
+fn Hub.hear_suspect(mut h: Hub, kind: str, body: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let .Ok(m) = (try std.json.decode<OddMessage>(body)) else { return }
+    let e = m.payload.event.clone()
+    let channel: i64 = 0
+    for r in h.listed { if r.platform == "twitch" && r.id == e.broadcaster_user_id { channel = r.channel } }
+    if channel == 0 || e.user_id.is_empty() { return }
+    let how: protocol.Watch = match e.low_trust_status { "active_monitoring" | "monitored" => .Watched, "restricted" => .Restricted, _ => .Off }
+    let why = e.why()
+    h.suspect(protocol.Suspect { channel, user_id: e.user_id.clone(), login: e.user_login.clone(), name: e.user_name.clone(), how, why: why.clone() }, kind == SUSPECT_MESSAGE)?
+    if kind != SUSPECT_MESSAGE || !(how is .Restricted) { return }
+    let said = e.message ?? return
+    // Several accounts here may moderate the channel, and each is told.
+    if said.message_id.is_empty() || h.waiting(said.message_id).is_some() || h.held.len() >= MAX_HELD / 2 { return }
+    let held = protocol.Held { channel, id: said.message_id.clone(), login: e.user_login.clone(), name: e.user_name.clone(), text: said.text.clone(), why, user_id: e.user_id.clone(), restricted: true }
+    h.held.push(Waiting { held: held.clone(), since: now_ms })
+    h.tell_deciders(channel, .Held { held: [held] }, READ_SUSPECTS)?
+}
+
+/// Notes what is known of somebody, and tells those who moderate there when it is new.
+fn Hub.suspect(mut h: Hub, s: protocol.Suspect, wrote: bool = false) needs { sql.Db } fails { sql.Error } {
+    let at: Option<u64> = .None
+    for i in 0..h.suspects.len() { if h.suspects[i].user_id == s.user_id && h.suspects[i].channel == s.channel { at = .Some(i); break } }
+    let new = s.clone()
+    if at is .Some(i) {
+        // Only some of the events say why.
+        if new.why.is_empty() { new.why = h.suspects[i].why.clone() }
+        if h.suspects[i] == new { return }
+        if new.how is .Off { let _ = try h.suspects.remove(i) } else { h.suspects[i] = new.clone() }
+    } else {
+        if new.how is .Off { return }
+        if h.suspects.len() >= MAX_SUSPECTS { let _ = try h.suspects.remove(0) }
+        h.suspects.push(new.clone())
+    }
+    h.tell_deciders(s.channel, .Suspects { suspects: [new], wrote }, READ_SUSPECTS)?
+}
+
+/// Everybody suspicious in the channels where this user may know.
+fn Hub.suspects_for(h: Hub, user: i64) -> Vec<protocol.Suspect> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<protocol.Suspect> = []
+    let asked: Map<i64, bool> = Map.new()
+    for s in h.suspects {
+        if !asked.contains(s.channel) { asked.insert(s.channel, h.decides(user, s.channel, READ_SUSPECTS)?) }
+        if asked.lookup(s.channel) ?? false { out.push(s.clone()) }
+    }
+    out
+}
+
+/// A chatter in `channel`. Somebody restricted may never have written where we could see it.
+fn Hub.whom(h: Hub, channel: i64, user_id: str) -> Whom needs { sql.Db } fails { sql.Error } {
+    let w = whom_of(channel, user_id)?
+    if w.id.is_empty() { for s in h.suspects { if s.channel == channel && s.user_id == user_id { return Whom { id: user_id.clone(), login: s.login.clone() } } } }
+    w
+}
+
+@derive(std.Json) struct OddBody { user_id: str, status: str }
+
+fn Desk.watch(mut d: Desk, e: Errand, room: str, whom: Whom, how: protocol.Watch) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let id = match d.number(e.token, whom)? { .Ok(n) => n, .Err(a) => return a }
+    let path = "moderation/suspicious_users?broadcaster_id=$room&moderator_id=${e.me}"
+    let answer = match how {
+        .Off => d.just(e.token, "$path&user_id=${escaped(id)}", "", "DELETE")?
+        .Watched => d.just(e.token, path, std.json.encode(OddBody { user_id: id.clone(), status: "ACTIVE_MONITORING" }), "POST")?
+        .Restricted => d.just(e.token, path, std.json.encode(OddBody { user_id: id.clone(), status: "RESTRICTED" }), "POST")?
+    }
+    if answer is .Fine { .Suspected { whom: Whom { id, login: whom.login.clone() }, how } } else { answer }
+}
+
+fn watch_done(login: str, how: protocol.Watch) -> str {
+    match how {
+        .Off => "$login is no longer watched or restricted."
+        .Watched => "$login is watched now."
+        .Restricted => "$login is restricted: only moderators see what they write."
+    }
+}

@@ -7,7 +7,7 @@
 /// `Open` after a reconnect, so it gets what it missed, later deletions included.
 namespace protocol
 
-pub const VERSION: u64 = 8
+pub const VERSION: u64 = 9
 /// Where the server accepts WebSockets.
 pub const PATH: str = "/v1/socket"
 /// Messages the server sends for a channel opened fresh, and at most in one `Older`.
@@ -143,9 +143,10 @@ pub struct Account {
     extras: Extras = .Off
 }
 
-/// A message AutoMod holds back until a moderator decides. Only those who may decide hear of it.
+/// A message AutoMod holds back until a moderator decides. Only those who may decide hear of it. A
+/// `restricted` one is from someone who is restricted in the channel, and nobody can let it through.
 @derive(std.Json, std.Eq, std.Show)
-pub struct Held { channel: i64, id: str, login: str, name: str, text: str, why: str }
+pub struct Held { channel: i64, id: str, login: str, name: str, text: str, why: str, user_id: str = "", restricted: bool = false }
 
 /// A channel that streams now. `login` is its name on the platform, as in `Channel.name`.
 @derive(std.Json, std.Eq, std.Show)
@@ -154,12 +155,16 @@ pub struct Stream { platform: str, login: str, name: str, title: str = "", game:
 /// Something a moderator does.
 @derive(std.Json, std.Eq, std.Show)
 pub enum Act {
-    Ban { user_id: str }
-    Timeout { user_id: str, seconds: u64 }
+    Ban { user_id: str, reason: str = "" }
+    Timeout { user_id: str, seconds: u64, reason: str = "" }
     Unban { user_id: str }
     Delete { seq: i64 }
-    /// Allows or denies a held message.
+    /// Allows or denies a held message. One from a restricted chatter is only put away.
     Review { id: str, allow: bool }
+    /// Pins a message above the chat for some seconds, or with 0 until the stream ends; and takes it down.
+    Pin { seq: i64, seconds: u64 }
+    Unpin
+    Suspect { user_id: str, how: Watch }
 }
 
 /// What the server knows about a chatter by itself; their `Profile` follows when it can be had.
@@ -274,6 +279,8 @@ pub enum Request {
     SetThemes { themes: Themes }
     /// Changes the commands this user made, on all their devices.
     SetCommands { commands: Vec<OwnCommand> }
+    /// Changes the user's buttons beside messages and lengths of a timeout, on all their devices.
+    SetModding { modding: Modding }
     /// Asks for a code that signs in another of this user's devices.
     AddDevice
     /// Asks for an invite: to a new account, or for `user`, who lost every device. Host only.
@@ -370,6 +377,8 @@ pub enum Event {
     /// The commands the user made: after `Welcome`, and when they changed on another device. The app
     /// fills them in before it sends them.
     Commands { commands: Vec<OwnCommand> }
+    /// The user's buttons beside messages: after `Welcome`, and when they changed on another device.
+    Modding { modding: Modding }
     /// What the server's other users share, all of it: after `Welcome`, and when that changed.
     Offered { themes: Vec<Offered> }
     /// The emotes the user likes and used last: after `Welcome`, and when that changed.
@@ -426,6 +435,11 @@ pub enum Event {
     Held { held: Vec<Held> }
     /// A held message was decided, by anyone, or it is too late to.
     Settled { channel: i64, id: str }
+    /// What is pinned above a chat now: when it is opened and something is, and when that changes.
+    Pin { channel: i64, pin: Option<Pinned> }
+    /// Suspicious chatters in channels the user moderates, besides those already known. `Off` ends it.
+    /// `wrote` says that we hear of the one in it because of a message they just wrote.
+    Suspects { suspects: Vec<Suspect>, wrote: bool = false }
     Card { card: Card }
     Profile { user_id: str, made_ms: i64, follow: Follow }
     /// Answers `Inspect`, and follows `Use` when that changed something `Inspect` shows.

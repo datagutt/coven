@@ -14,6 +14,15 @@ pub enum Chore {
     Color { color: str }
     People { vips: bool }
     Marker { text: str }
+    /// In `modding.blood`.
+    Clip { title: str, seconds: u64 }
+    Chatters
+    /// Both are in `pins.blood`. It pins a message that is there, or else says `text` and pins that; for
+    /// 0 seconds means until the stream ends.
+    Pin { message: str, text: str, seconds: u64 }
+    Unpin
+    /// In `suspects.blood`.
+    Watch { whom: Whom, how: protocol.Watch }
 }
 
 /// The chore a command is for, or why it isn't written right; none when it isn't for one.
@@ -29,6 +38,14 @@ fn read_chore(name: str, rest: str) -> Option<Result<Chore, str>> {
         "/mods" => .Ok(.People { vips: false })
         "/vips" => .Ok(.People { vips: true })
         "/marker" => if rest.char_count() > MARKER { .Err("A marker's text can have $MARKER characters.") } else { .Ok(.Marker { text: rest.clone() }) }
+        "/clip" => read_clip(rest)
+        "/chatters" => .Ok(.Chatters)
+        "/pin" => read_pin(rest)
+        "/unpin" => .Ok(.Unpin)
+        "/monitor" | "/unmonitor" | "/restrict" | "/unrestrict" => match protocol.twitch_name(cut(rest, " ").0) {
+            .Some(login) => .Ok(.Watch { whom: Whom { id: "", login }, how: match name { "/monitor" => .Watched, "/restrict" => .Restricted, _ => .Off } })
+            .None => .Err("Write it like this: $name name")
+        }
         _ => return .None
     })
 }
@@ -40,7 +57,9 @@ fn chore_done(c: Chore) -> str {
     match c {
         .Shun { who, on, .. } => if on { "$who is blocked." } else { "$who is no longer blocked." }
         .Color { .. } => "Your name has another colour now."
-        .People { .. } | .Marker { .. } => ""
+        .Pin { .. } => "The message is pinned."
+        .Unpin => "The pinned message is taken down."
+        .People { .. } | .Marker { .. } | .Clip { .. } | .Chatters | .Watch { .. } => ""
     }
 }
 
@@ -73,6 +92,11 @@ fn Desk.do_chore(mut d: Desk, e: Errand, room: str, chore: Chore) -> Answer need
             let what = if vips { "VIP" } else { "moderator" }
             .Told { text: if names.is_empty() { "This channel has no ${what}s." } else { "${names.len()}${if after.is_empty() { "" } else { " or more" }} $what${if names.len() == 1 { "" } else { "s" }}: ${std.text.join(names, ", ")}" } }
         }
+        .Clip { title, seconds } => d.clip(t, room, title, seconds)?
+        .Chatters => d.chatters(e, room)?
+        .Pin { message, text, seconds } => d.pin(e, room, message, text, seconds)?
+        .Unpin => d.unpin(e, room)?
+        .Watch { whom, how } => d.watch(e, room, whom, how)?
         .Marker { text } => {
             let m: Map<str, str> = Map.new()
             m.insert("user_id", room.clone())

@@ -1,0 +1,79 @@
+namespace coven_server
+
+test "a user's buttons are kept, reach their other devices only, and bad ones change nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        joined(mut h, "zork", 1000)?
+        let (code, _) = make_device_code(1, 1000)?
+        let second = sit(mut h, 3)
+        h.ask(second, .Claim { version: protocol.VERSION, code, user: "", device: "phone" }, 1000)?
+        assert heard(mut h, second).contains(std.json.encode(protocol.Event.Modding { modding: protocol.first_modding() }))
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        let mine = protocol.Modding { buttons: [protocol.ModButton { text: "/warn {user} no ads", label: "Ads", sign: .Eye }], times: [5] }
+        h.ask(0, .SetModding { modding: mine.clone() }, 1000)?
+        assert heard(mut h, 0).is_empty() && heard(mut h, 1).is_empty()
+        assert heard(mut h, second) == [std.json.encode(protocol.Event.Modding { modding: mine.clone() })]
+        h.ask(0, .SetModding { modding: protocol.Modding { buttons: [], times: [0] } }, 1000)?
+        let told = heard(mut h, 0)
+        assert told.len() == 2 && told[0].contains("Failed") && told[1].contains("no ads")
+        assert modding_of(1)? == mine && modding_of(2)? == protocol.first_modding()
+    }
+}
+
+test "commands about messages, clips and people" {
+    let good: Vec<(str, Command)> = [
+        ("/banid 123 being rude", .Ban { login: "123", reason: "being rude", id: "123" }), ("/delete", .Delete { id: "" }), ("/delete 885196de-cb67", .Delete { id: "885196de-cb67" })
+        ("/pin", .Do { chore: .Pin { message: "", text: "", seconds: 1200 } }), ("/pin 5m", .Do { chore: .Pin { message: "", text: "", seconds: 300 } }), ("/pin 60", .Do { chore: .Pin { message: "", text: "", seconds: 60 } })
+        ("/pin end", .Do { chore: .Pin { message: "", text: "", seconds: 0 } }), ("/pin 2 days left", .Do { chore: .Pin { message: "", text: "2 days left", seconds: 1200 } }), ("/pin 2m two days", .Do { chore: .Pin { message: "", text: "two days", seconds: 120 } })
+        // As Chatterino has it.
+        ("/pin --id 885196de-cb67", .Do { chore: .Pin { message: "885196de-cb67", text: "", seconds: 1200 } }), ("/pin --id 885196de-cb67 --duration until-end", .Do { chore: .Pin { message: "885196de-cb67", text: "", seconds: 0 } }), ("/pin -d 30s hi", .Do { chore: .Pin { message: "", text: "hi", seconds: 30 } })
+        ("/clip", .Do { chore: .Clip { title: "", seconds: 30 } }), ("/clip 45 what a goal", .Do { chore: .Clip { title: "45 what a goal", seconds: 30 } }), ("/clip 45s what a goal", .Do { chore: .Clip { title: "what a goal", seconds: 45 } }), ("/clip --duration 10 x", .Do { chore: .Clip { title: "x", seconds: 10 } })
+        ("/restrict @Zork", .Do { chore: .Watch { whom: Whom { id: "", login: "zork" }, how: .Restricted } }), ("/unmonitor zork", .Do { chore: .Watch { whom: Whom { id: "", login: "zork" }, how: .Off } })
+        ("/r9kbeta", .Use { tool: .Unique { on: true } }), ("/lockprediction", .Use { tool: .Lock { prediction: "" } })
+    ]
+    for (typed, order) in good { assert read_command(typed) == .Ok(order.clone()) }
+    for bad in ["/banid", "/banid a&b", "/delete a/b", "/pin 31m", "/pin 5s", "/pin --id", "/pin --id a hello", "/clip 2m", "/clip 4s", "/clip ${"x".repeat(141)}", "/restrict"] { assert read_command(bad).is_err() }
+}
+
+test "a message is deleted or pinned by answering it, by our number and by the platform's" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in(["22484632"])?
+        let seq = page(1, 99)?.0[0].seq
+        let _ = heard(mut h, 0)
+        for (typed, reply) in [("/delete", seq), ("/delete $seq", 0), ("/delete m1", 0), ("/pin 5m", seq), ("/pin --id m1", 0)] { h.ask(0, .Send { channel: 1, account: 1, text: typed.clone(), reply }, 20000)? }
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Pin { seq, seconds: 0 } }, 20000)?
+        assert heard(mut h, 0).is_empty() && h.errands.len() == 6
+        for i in 0..3u64 { assert h.errands[i].task is .Delete { room, message } && room == "22484632" && message == "m1" }
+        for i in 3..6u64 { assert h.errands[i].task is .Chore { chore, .. } && chore is .Pin { message, .. } && message == "m1" }
+        h.errands = []
+        // Without a message there is nothing to do, and above all not everything to delete.
+        for typed in ["/delete", "/delete 999", "/pin"] { h.ask(0, .Send { channel: 1, account: 1, text: typed.clone(), reply: 0 }, 20000)? }
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Pin { seq: 999, seconds: 0 } }, 20000)?
+        assert h.errands.is_empty() && heard(mut h, 0).len() == 4
+        // A reason goes with a button, and a number with /banid.
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Ban { user_id: "9", reason: "ads" } }, 20000)?
+        h.ask(0, .Send { channel: 1, account: 1, text: "/banid 77 ads", reply: 0 }, 20000)?
+        assert h.errands[0].task is .Ban { whom, reason, .. } && whom == Whom { id: "9", login: "spam" } && reason == "ads"
+        assert h.errands[1].task is .Ban { whom, seconds, .. } && whom.id == "77" && seconds == 0
+    }
+}
+
+test "how Twitch is asked for clips, a count of chatters, and to end votes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let (clip, a) = try_task(.Chore { room: "22", chore: .Clip { title: "a & b", seconds: 45 } }, ["202 {\"data\":[{\"id\":\"FiveWords-x_1\",\"edit_url\":\"https://www.twitch.tv/zork/clip/FiveWords-x_1\"}]}"])?
+        assert clip[0].starts_with("POST /helix/clips?broadcaster_id=22&duration=45&title=a%20%26%20b ") && a is .Told { text } && text.contains("https://clips.twitch.tv/FiveWords-x_1 ") && text.ends_with("https://www.twitch.tv/zork/clip/FiveWords-x_1")
+        assert try_task(.Chore { room: "22", chore: .Clip { title: "", seconds: 30 } }, ["404 {\"message\":\"offline\"}"])?.1 is .Refused { why } && why.contains("while the channel streams")
+        let (count, b) = try_task(.Chore { room: "22", chore: .Chatters }, ["200 {\"data\":[{\"user_id\":\"1\"}],\"pagination\":{\"cursor\":\"x\"},\"total\":8}"])?
+        assert count[0].starts_with("GET /helix/chat/chatters?broadcaster_id=22&moderator_id=7&first=1 ") && b is .Told { text } && text == "8 people are in the chat."
+        let poll = "\"id\":\"ed961efd\",\"title\":\"Heads?\",\"choices\":[]"
+        let (over, _) = try_task(.Tool { room: "7", tool: .CancelPoll }, ["200 {\"data\":[{$poll,\"status\":\"ACTIVE\"}]}", "200 {\"data\":[{$poll,\"status\":\"ARCHIVED\"}]}"])?
+        assert over[1].contains("\"id\":\"ed961efd\"") && over[1].contains("\"status\":\"ARCHIVED\"")
+        let bet = "\"id\":\"bc63\",\"title\":\"Win?\",\"outcomes\":[]"
+        let (shut, _) = try_task(.Tool { room: "7", tool: .Lock { prediction: "" } }, ["200 {\"data\":[{$bet,\"status\":\"ACTIVE\"}]}", "200 {\"data\":[{$bet,\"status\":\"LOCKED\"}]}"])?
+        assert shut[1].contains("\"id\":\"bc63\"") && shut[1].contains("\"status\":\"LOCKED\"")
+        assert try_task(.Tool { room: "7", tool: .Lock { prediction: "" } }, ["200 {\"data\":[{$bet,\"status\":\"RESOLVED\"}]}"])?.1 is .Refused { why } && why == "No prediction takes bets now."
+    }
+}

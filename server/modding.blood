@@ -1,0 +1,81 @@
+/// The buttons each user put beside messages, and their lengths of a timeout. The server only keeps
+/// them. What a button does comes in like anything typed, and is checked as that.
+namespace coven_server
+
+const MODDING: str = "CREATE TABLE modding(user_id INTEGER PRIMARY KEY, modding TEXT NOT NULL);"
+
+pub fn modding_of(user: i64) -> protocol.Modding needs { sql.Db } fails { sql.Error } {
+    let text = sql"SELECT modding FROM modding WHERE user_id = $user".scalar_opt<str>()? ?? ""
+    let kept: Option<protocol.Modding> = try std.json.decode<protocol.Modding>(text)
+    kept ?? protocol.first_modding()
+}
+
+/// Takes them from the device in seat `at` and tells the user's others.
+fn Hub.set_modding(mut h: Hub, at: u64, user: i64, modding: protocol.Modding) needs { sql.Db } fails { sql.Error } {
+    let why = modding.wrong()
+    if !why.is_empty() {
+        h.seats[at].out.push(.Failed { what: "The server didn't take your buttons. $why" })
+        h.seats[at].out.push(.Modding { modding: modding_of(user)? })
+        return
+    }
+    let text = std.json.encode(modding)
+    let _ = sql"INSERT INTO modding(user_id, modding) VALUES($user, $text) ON CONFLICT(user_id) DO UPDATE SET modding = excluded.modding".exec()?
+    for i in 0..h.seats.len() { if i != at && h.seats[i].session is .Some(s) && s.user_id == user { h.seats[i].out.push(.Modding { modding: modding.clone() }) } }
+}
+
+/// A time at the start of what follows a command, and the rest: `2m some words`, or as Chatterino has it
+/// `--duration 2m some words`. A bare number is only a time when it is all there is, for a text may well
+/// start with one.
+fn timed(rest: str) -> (Option<str>, str) {
+    let (first, more) = cut(rest, " ")
+    if first == "-d" || first == "--duration" { let (time, left) = cut(more.trim().clone(), " "); return (.Some(time), left.trim().clone()) }
+    let bare = made_of(first, 1, 9, { b => is_digit(b) })
+    if protocol.seconds_in(first).is_some() && (!bare || more.trim().is_empty()) { return (.Some(first), more.trim().clone()) }
+    (.None, rest.clone())
+}
+
+/// A platform's number for someone or something, as it can be typed.
+fn is_id(s: str) -> bool { made_of(s, 1, 80, { b => is_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_' }) }
+
+/// The platform's id of the message a command is about: `id` is our number for it or the platform's, and
+/// without one it is the message being answered. "" when there is no such message.
+fn message_meant(channel: i64, id: str, reply: i64) -> str needs { sql.Db } fails { sql.Error } {
+    if id.is_empty() { return if reply == 0 { "" } else { platform_id_of(channel, reply)? } }
+    let ours: Option<i64> = try std.num.parse_i64(id)
+    if ours is .Some(seq) { platform_id_of(channel, seq)? } else { id.clone() }
+}
+
+/// Clips can be 5 seconds to a minute long.
+const CLIP: (u64, u64) = (5, 60)
+const CLIP_TITLE: u64 = 140
+
+fn read_clip(rest: str) -> Result<Chore, str> {
+    let (time, title) = timed(rest)
+    let seconds: u64 = 30
+    if time is .Some(t) { seconds = seconds_of(t, CLIP.1) ?? 0 }
+    if seconds < CLIP.0 { return .Err("A clip lasts from ${CLIP.0} to ${CLIP.1} seconds. Write it like this: /clip 30s title") }
+    if title.char_count() > CLIP_TITLE { return .Err("A clip's title can have $CLIP_TITLE characters.") }
+    .Ok(.Clip { title, seconds })
+}
+
+@derive(std.Json) struct Clipped { id: str, edit_url: str = "" }
+@derive(std.Json) struct ClippedPage { data: Vec<Clipped> }
+
+fn Desk.clip(mut d: Desk, token: str, room: str, title: str, seconds: u64) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let r = d.helix(token, "clips?broadcaster_id=$room&duration=$seconds${if title.is_empty() { "" } else { "&title=${escaped(title)}" }}", "", "POST")?
+    if r.status == 404 { return .Refused { why: "There is only something to clip while the channel streams." } }
+    if r.status != 202 && r.status != 200 { return no(r) }
+    let all = std.json.decode<ClippedPage>(body_of(r))?.data
+    if all.is_empty() || !is_id(all[0].id) { fail wire.Fault.Failed }
+    let edit = all[0].edit_url
+    .Told { text: "The clip will be at https://clips.twitch.tv/${all[0].id} in a moment.${if edit.starts_with("https://") { " You can cut it at $edit" } else { "" }}" }
+}
+
+@derive(std.Json) struct Counted { total: u64 }
+
+fn Desk.chatters(mut d: Desk, e: Errand, room: str) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let r = d.helix(e.token, "chat/chatters?broadcaster_id=$room&moderator_id=${e.me}&first=1", "")?
+    if r.status != 200 { return no(r) }
+    let n = std.json.decode<Counted>(body_of(r))?.total
+    .Told { text: if n == 1 { "One person is in the chat." } else { "$n people are in the chat." } }
+}

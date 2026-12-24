@@ -29,6 +29,9 @@ pub const COMMANDS: Vec<Command> = [
     Command { name: "usercard", how: "<name>", about: "The same as /user", all: true, app: true }
     Command { name: "clearmessages", about: "Empties this chat here, for you alone", all: true, app: true }
     Command { name: "popout", about: "Opens this chat in your browser", all: true, app: true }
+    Command { name: "copy", how: "<text>", about: "Copies text", all: true, app: true }
+    Command { name: "openurl", how: "<address>", about: "Opens a web page in your browser", all: true, app: true }
+    Command { name: "clip", how: "[time] [title]", about: "Makes a clip of the last moments, 30 seconds if you don't say how long" }
     Command { name: "w", how: "<name> <text>", about: "Whispers to someone on Twitch. Nobody else sees it" }
     Command { name: "whisper", how: "<name> <text>", about: "The same as /w" }
     Command { name: "r", how: "<text>", about: "Whispers to whoever whispered to you last", app: true }
@@ -40,6 +43,16 @@ pub const COMMANDS: Vec<Command> = [
     Command { name: "ban", how: "<name> [reason]", about: "Stops someone from chatting for good", who: .Moderator, all: true }
     Command { name: "unban", how: "<name>", about: "Lets someone chat again", who: .Moderator, all: true }
     Command { name: "untimeout", how: "<name>", about: "The same as /unban", who: .Moderator, all: true }
+    Command { name: "banid", how: "<number> [reason]", about: "Bans someone by the platform's number for them", who: .Moderator, all: true }
+    Command { name: "delete", how: "[id]", about: "Deletes the message you are replying to", who: .Moderator, all: true }
+    Command { name: "pin", how: "[time] [text]", about: "Pins the message you are replying to, or says something and pins that. For 20 minutes, or until the stream ends with /pin end", who: .Moderator }
+    Command { name: "unpin", about: "Takes down the pinned message", who: .Moderator }
+    Command { name: "monitor", how: "<name>", about: "Watches someone: their messages are marked as suspicious for the moderators", who: .Moderator }
+    Command { name: "unmonitor", how: "<name>", about: "Ends that", who: .Moderator }
+    Command { name: "restrict", how: "<name>", about: "Keeps what someone writes out of the chat, and shows it only to the moderators", who: .Moderator }
+    Command { name: "unrestrict", how: "<name>", about: "Ends that", who: .Moderator }
+    Command { name: "lowtrust", about: "Opens Twitch's list of suspicious users in your browser", who: .Moderator, app: true }
+    Command { name: "chatters", about: "Says how many people are in the chat", who: .Moderator }
     Command { name: "warn", how: "<name> <reason>", about: "Warns someone, who can't chat until they have read it", who: .Moderator }
     Command { name: "shoutout", how: "<name>", about: "Recommends another channel to everybody here", who: .Moderator }
     Command { name: "announce", how: "<text>", about: "Says something that stands out", who: .Moderator }
@@ -59,6 +72,8 @@ pub const COMMANDS: Vec<Command> = [
     Command { name: "emoteonlyoff", about: "Ends emote-only mode", who: .Moderator }
     Command { name: "uniquechat", about: "Lets nobody repeat a message", who: .Moderator }
     Command { name: "uniquechatoff", about: "Lets messages be repeated again", who: .Moderator }
+    Command { name: "r9kbeta", about: "The same as /uniquechat", who: .Moderator }
+    Command { name: "r9kbetaoff", about: "The same as /uniquechatoff", who: .Moderator }
     Command { name: "shield", about: "Turns on Shield Mode", who: .Moderator }
     Command { name: "shieldoff", about: "Turns off Shield Mode", who: .Moderator }
 
@@ -74,7 +89,11 @@ pub const COMMANDS: Vec<Command> = [
     Command { name: "commercial", how: "[time]", about: "Starts an ad break, 30 seconds if you don't say how long", who: .Owner }
     Command { name: "poll", how: "[time] | <question> | <choice> | <choice>", about: "Starts a poll. Alone it opens a form", who: .Owner }
     Command { name: "endpoll", about: "Ends the poll", who: .Owner }
+    Command { name: "cancelpoll", about: "Ends the poll and hides its result. Coven asks first", who: .Owner, app: true }
     Command { name: "prediction", how: "[time] | <question> | <choice> | <choice>", about: "Starts a prediction. Alone it opens a form", who: .Owner }
+    Command { name: "lockprediction", about: "Takes no more bets", who: .Owner }
+    Command { name: "completeprediction", how: "<choice>", about: "Pays out those who chose this, by its name or number. Coven asks first", who: .Owner, app: true }
+    Command { name: "cancelprediction", about: "Cancels the prediction and gives everybody their points back. Coven asks first", who: .Owner, app: true }
 ]
 
 /// The command that `typed` starts with, if Coven has it.
@@ -90,12 +109,15 @@ pub const MAX_OWN: u64 = 100
 pub const MAX_OWN_NAME: u64 = 30
 pub const MAX_OWN_TEXT: u64 = 500
 
-/// A command a user made. `text` is what is sent for `/name`, with places in it that are filled in.
+/// A command a user made. `text` is what is sent for `/name`, with places in it that are filled in. With
+/// `menu` it is also in the menu of a message.
 @derive(std.Json, std.Eq, std.Show)
-pub struct OwnCommand { name: str, text: str }
+pub struct OwnCommand { name: str, text: str, menu: bool = false }
 
-/// What an own command can be filled in with, besides the words after it.
-pub struct Setting { channel: str, me: str, user: str = "", message: str = "" }
+/// What an own command can be filled in with, besides the words after it. The `login`, `user_id` and `id`
+/// are of the message that `user` wrote, `input` is what stands in the message box, and `game` and `title`
+/// are the stream's, "" while there is none.
+pub struct Setting { channel: str, me: str, user: str = "", message: str = "", login: str = "", user_id: str = "", id: str = "", input: str = "", game: str = "", title: str = "" }
 
 /// Why this can't be an own command, or "".
 pub fn OwnCommand.wrong(c: OwnCommand) -> str {
@@ -146,6 +168,11 @@ fn piece_of(inside: str) -> Option<Piece> {
         "me" | "my.name" => return .Some(.Name { name: "me" })
         "user" | "user.name" => return .Some(.Name { name: "user" })
         "message" | "msg.text" => return .Some(.Name { name: "message" })
+        "user.id" => return .Some(.Name { name: "user.id" })
+        "msg.id" | "msg-id" => return .Some(.Name { name: "msg.id" })
+        "input" | "input.text" => return .Some(.Name { name: "input" })
+        "stream.game" => return .Some(.Name { name: "stream.game" })
+        "stream.title" => return .Some(.Name { name: "stream.title" })
         _ => {}
     }
     let (word, other): (str, Option<str>) = if (try inside.find(";")) is .Ok(at) { (inside[0..at].clone(), .Some(inside[at + 1..inside.len()].clone())) } else { (inside.clone(), .None) }
@@ -170,9 +197,18 @@ pub fn OwnCommand.fill(c: OwnCommand, rest: str, with: Setting) -> Result<str, s
             .Name { name } => match name {
                 "channel" => out.push(with.channel)
                 "me" => out.push(with.me)
+                "input" => out.push(with.input)
+                "stream.game" => out.push(with.game)
+                "stream.title" => out.push(with.title)
                 _ => {
                     if with.user.is_empty() { return .Err("/${c.name} is for answering a message. Press Reply on one first.") }
-                    out.push(if name == "user" { with.user.clone() } else { with.message.clone() })
+                    out.push(match name {
+                        // A command needs the name to type, not the one that is shown.
+                        "user" => if c.text.trim().starts_with("/") && !c.text.trim().starts_with("/me ") && !with.login.is_empty() { with.login.clone() } else { with.user.clone() }
+                        "user.id" => with.user_id.clone()
+                        "msg.id" => with.id.clone()
+                        _ => with.message.clone()
+                    })
                 }
             }
         }

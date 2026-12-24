@@ -13,13 +13,14 @@ fn switch(name: str) -> Option<protocol.Tool> {
         "/subscribersoff" => .Some(.Subscribers { on: false })
         "/emoteonly" => .Some(.Emotes { on: true })
         "/emoteonlyoff" => .Some(.Emotes { on: false })
-        "/uniquechat" => .Some(.Unique { on: true })
-        "/uniquechatoff" => .Some(.Unique { on: false })
+        "/uniquechat" | "/r9kbeta" => .Some(.Unique { on: true })
+        "/uniquechatoff" | "/r9kbetaoff" => .Some(.Unique { on: false })
         "/shield" => .Some(.Shield { on: true })
         "/shieldoff" => .Some(.Shield { on: false })
         "/clear" => .Some(.Clear)
         "/unraid" => .Some(.StopRaid)
         "/endpoll" => .Some(.EndPoll)
+        "/lockprediction" => .Some(.Lock { prediction: "" })
         _ => .None
     }
 }
@@ -121,6 +122,7 @@ fn tool_done(t: protocol.Tool) -> str {
         .Vip { who, on } => if on { "$who is a VIP now." } else { "$who is no longer a VIP." }
         .Poll { .. } => "The poll has started."
         .EndPoll => "The poll has ended."
+        .CancelPoll => "The poll is cancelled, and its result is hidden."
         .Predict { .. } => "The prediction has started."
         .Lock { .. } => "Betting is closed."
         .Settle { winner, .. } => if winner.is_empty() { "The prediction is cancelled, and everybody gets their points back." } else { "The winners get their points." }
@@ -300,15 +302,23 @@ fn Desk.use_tool(mut d: Desk, e: Errand, room: str, tool: protocol.Tool) -> Answ
         .Mod { on, .. } => d.just(t, "moderation/moderators?broadcaster_id=$room&user_id=$id", "", if on { "POST" } else { "DELETE" })?
         .Vip { on, .. } => d.just(t, "channels/vips?broadcaster_id=$room&user_id=$id", "", if on { "POST" } else { "DELETE" })?
         .Poll { title, choices, seconds } => d.learn(t, .Poll, "polls", std.json.encode(PollBody { broadcaster_id: room.clone(), title: title.clone(), choices: [Titled { title: c.clone() } for c in choices], duration: seconds }), "POST")?
-        .EndPoll => {
+        .EndPoll | .CancelPoll => {
             let now = d.learn(t, .Poll, "polls?broadcaster_id=$room&first=1")?
             let running = ""
             if now is .Found { found } { if found is .Poll { votes } && !votes.is_empty() && votes[0].stage is .Open { running = votes[0].id.clone() } } else { return now }
             if running.is_empty() { return .Refused { why: "No poll is running." } }
-            d.finish(t, .Poll, "polls", room, running, "TERMINATED", "")?
+            d.finish(t, .Poll, "polls", room, running, if tool is .CancelPoll { "ARCHIVED" } else { "TERMINATED" }, "")?
         }
         .Predict { title, choices, seconds } => d.learn(t, .Prediction, "predictions", std.json.encode(PredictionBody { broadcaster_id: room.clone(), title: title.clone(), outcomes: [Titled { title: c.clone() } for c in choices], prediction_window: seconds }), "POST")?
-        .Lock { prediction } => d.finish(t, .Prediction, "predictions", room, prediction, "LOCKED", "")?
+        .Lock { prediction } => {
+            let running = prediction.clone()
+            if running.is_empty() {
+                let now = d.learn(t, .Prediction, "predictions?broadcaster_id=$room&first=1")?
+                if now is .Found { found } { if found is .Prediction { votes } && !votes.is_empty() && votes[0].stage is .Open { running = votes[0].id.clone() } } else { return now }
+                if running.is_empty() { return .Refused { why: "No prediction takes bets now." } }
+            }
+            d.finish(t, .Prediction, "predictions", room, running, "LOCKED", "")?
+        }
         .Settle { prediction, winner } => d.finish(t, .Prediction, "predictions", room, prediction, if winner.is_empty() { "CANCELED" } else { "RESOLVED" }, winner)?
     }
 }

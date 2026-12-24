@@ -1,0 +1,101 @@
+namespace coven_server
+
+fn pin_row(id: str, ends: str) -> str { "200 {\"data\":[{\"broadcaster_user_id\":\"22\",\"message_id\":\"$id\",\"sender_user_id\":\"9\",\"sender_user_login\":\"spam\",\"sender_user_name\":\"Spam\",\"pinned_by_user_id\":\"7\",\"pinned_by_user_login\":\"kaia\",\"pinned_by_user_name\":\"Kaia\",\"message\":{\"text\":\"buy\",\"fragments\":[]},\"starts_at\":\"2022-12-02T15:00:00Z\",\"ends_at\":$ends,\"updated_at\":\"2022-12-02T15:00:00Z\"}]}" }
+
+test "how Twitch is asked to pin" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let pin = Task.Chore { room: "22", chore: .Pin { message: "m-1", text: "", seconds: 300 } }
+        let (asked, a) = try_task(pin, ["204 "])?
+        assert a is .Fine && asked[0].starts_with("PUT /helix/chat/pins?broadcaster_id=22&moderator_id=7&message_id=m-1&duration_seconds=300 ")
+        assert try_task(pin, ["409 {}"])?.1 is .Refused { why } && why.contains("already")
+        assert try_task(.Chore { room: "22", chore: .Pin { message: "m-1", text: "", seconds: 0 } }, ["204 "])?.0[0].contains("&message_id=m-1 ")
+        // What is new is said and pinned at once, and then gets its length.
+        let said = "200 {\"data\":[{\"message_id\":\"n-1\",\"is_sent\":true}]}"
+        let (new, b) = try_task(.Chore { room: "22", chore: .Pin { message: "", text: "rules!", seconds: 0 } }, [said.clone(), "204 "])?
+        assert b is .Fine && new[0].ends_with("{\"broadcaster_id\":\"22\",\"sender_id\":\"7\",\"message\":\"rules!\",\"pin\":true}") && new[1].starts_with("PATCH /helix/chat/pins?broadcaster_id=22&moderator_id=7&message_id=n-1 ")
+        // It was said, so it must not look as if one should try again.
+        assert try_task(.Chore { room: "22", chore: .Pin { message: "", text: "x", seconds: 60 } }, [said.clone(), "500 {}"])?.1 is .Told { .. }
+        assert try_task(.Chore { room: "22", chore: .Pin { message: "", text: "x", seconds: 1200 } }, ["200 {\"data\":[{\"message_id\":\"\",\"is_sent\":false,\"drop_reason\":{\"code\":\"x\",\"message\":\"No.\"}}]}"])?.1 is .Refused { why } && why == "Twitch says: No."
+        let (off, c) = try_task(.Chore { room: "22", chore: .Unpin }, [pin_row("m-2", "null"), "204 "])?
+        assert c is .Fine && off[1].starts_with("DELETE /helix/chat/pins?broadcaster_id=22&moderator_id=7&message_id=m-2 ")
+        assert try_task(.Chore { room: "22", chore: .Unpin }, ["200 {\"data\":[]}"])?.1 is .Refused { why } && why == "Nothing is pinned."
+        let (_, d) = try_task(.Pins { room: "22" }, [pin_row("m-2", "\"2022-12-02T15:20:00Z\"")])?
+        assert d is .Pins { pin } && pin == .Some(protocol.Pinned { id: "m-2", login: "spam", name: "Spam", text: "buy", by: "Kaia", sent_ms: 1669993200000, ends_ms: 1669994400000 })
+    }
+}
+
+fn asked_pins(h: Hub) -> u64 { let n: u64 = 0; for e in h.errands { if e.task is .Pins { .. } { n += 1 } }; n }
+
+test "what is pinned on Twitch is asked while a chat is open, by who moderates there, and told when it changes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in(["22484632"])?
+        h.keys[0].scopes = .Some(set_of([PINS]))
+        h.keys[0].checked = 12000
+        h.tend(12000)?
+        assert asked_pins(h) == 0
+        for at in 0..2u64 { h.ask(at, .Open { channel: 1, after: 0 }, 12000)? }
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        for t in [13000i64, 14000] { h.tend(t)? }
+        assert h.errands.len() == 1 && asked_pins(h) == 1
+        let pin = protocol.Pinned { id: "m1", text: "buy", by: "Kaia", ends_ms: 100000 }
+        done(mut h, .Pins { pin: .Some(pin.clone()) }, 14000)?
+        // Everybody who has it open sees it, with its place in our history.
+        for at in 0..2u64 { let told = heard(mut h, at); assert told.len() == 1 && told[0].starts_with("{\"Pin\":{\"channel\":1,\"pin\":{\"id\":\"m1\",\"seq\":1,\"login\":\"spam\"") }
+        h.tend(13000 + PIN_ROUND_MS)?
+        done(mut h, .Pins { pin: .Some(pin.clone()) }, 74000)?
+        assert heard(mut h, 0).is_empty()
+        h.ask(0, .Open { channel: 1, after: 0 }, 75000)?
+        assert heard(mut h, 0).any({ e => e.starts_with("{\"Pin\"") })
+        // It goes when its time is over, without asking.
+        h.tend(100000)?
+        assert heard(mut h, 1) == ["{\"Pin\":{\"channel\":1,\"pin\":null}}"]
+        // A refusal gives Twitch a rest, and after pinning we look at once.
+        h.errands = [e.clone() for e in h.errands if e.task is .Pins { .. }]
+        done(mut h, .Refused { why: "no" }, 100000)?
+        h.tend(200000)?
+        assert asked_pins(h) == 0
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Unpin }, 200000)?
+        done(mut h, .Fine, 200000)?
+        h.tend(200001)?
+        assert asked_pins(h) == 1
+        h.errands = []
+        h.pinned(1, .Some(pin))
+        // Without a moderator nobody can say whether it still is.
+        h.keys[0].mods = Set.new()
+        h.tend(900000)?
+        assert h.pins.now.is_empty() && asked_pins(h) == 0
+    }
+}
+
+/// As Kick sent them, with other names.
+const KICK_PINNED: str = "{\"message\":{\"id\":\"a12a389e-d0d8\",\"chatroom_id\":11,\"content\":\"hi [emote:39:Pog]\",\"type\":\"message\",\"created_at\":\"2026-12-24T17:49:34+00:00\",\"sender\":{\"id\":77,\"username\":\"Ada_B\",\"slug\":\"ada-b\",\"identity\":{\"color\":\"#FFFFFF\",\"badges\":[],\"badges_v2\":[]}}},\"duration\":1200,\"pinnedBy\":{\"id\":78,\"username\":\"Mo\",\"slug\":\"mo\",\"identity\":{\"color\":\"#E26EFF\",\"badges\":[{\"type\":\"moderator\",\"text\":\"Moderator\",\"sort_order\":12}],\"badges_v2\":[]}}}"
+const KICK_SITE_PIN: str = "{\"data\":{\"messages\":[],\"cursor\":\"1\",\"pinned_message\":{\"message\":{\"id\":\"01a2a81f\",\"chat_id\":12,\"user_id\":77,\"content\":\"rules\\r here\",\"type\":\"message\",\"metadata\":null,\"sender\":{\"id\":77,\"slug\":\"ada-b\",\"username\":\"Ada_B\",\"identity\":{\"color\":\"#F2708A\",\"badges\":[{\"type\":\"broadcaster\",\"text\":\"Broadcaster\"}]}},\"created_at\":\"2026-12-24T12:55:44.815641709Z\"},\"duration\":0,\"pinned_by\":{\"id\":77,\"slug\":\"ada-b\",\"username\":\"Ada_B\",\"identity\":{\"color\":\"#F2708A\",\"badges\":[]}}}}}"
+
+test "Kick's pins, from its chat and from its website" {
+    assert kick_pin("App\\Events\\PinnedMessageCreatedEvent", KICK_PINNED, 5000)? is .Some(.Some(p)) && p == protocol.Pinned { id: "a12a389e-d0d8", login: "ada-b", name: "Ada_B", text: "hi Pog", by: "Mo", sent_ms: 1798134574000, ends_ms: 1205000 }
+    assert kick_pin("App\\Events\\PinnedMessageDeletedEvent", "{}", 5000)? is .Some(.None)
+    assert kick_pin("App\\Events\\ChatMessageEvent", "{}", 5000)?.is_none()
+    let found = std.json.decode<KickRecents>(KICK_SITE_PIN)?.data.pinned_message
+    assert found.is_some()
+    let p = (found ?? KickPin { message: std.json.decode<KickMessage>("{}")? }).read(5000)
+    assert p.text == "rules  here" && p.by == "Ada_B" && p.ends_ms == 0
+    assert std.json.decode<KickRecents>("{\"data\":{\"messages\":[],\"cursor\":\"\",\"pinned_message\":null}}")?.data.pinned_message.is_none()
+}
+
+test "a pin on Kick reaches those who have the chat open, and can't be made from here" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        h.ask(0, .Add { platform: "kick", name: "ada" }, 1000)?
+        h.ask(0, .Open { channel: 1, after: 0 }, 1000)?
+        let _ = heard(mut h, 0)
+        h.hear(.Pinned { platform: "kick", name: "ada", pin: .Some(protocol.Pinned { id: "x", text: "hi" }) }, 1000)?
+        h.hear(.Pinned { platform: "kick", name: "gone", pin: .None }, 1000)?
+        h.hear(.Pinned { platform: "kick", name: "ada", pin: .None }, 1000)?
+        let told = heard(mut h, 0)
+        assert told.len() == 2 && told[0].contains("\"text\":\"hi\"") && told[1].contains("null")
+        assert read_command("/pin", "kick") is .Err(why) && why.contains("only works on Twitch")
+    }
+}
