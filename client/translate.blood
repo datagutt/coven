@@ -1,0 +1,367 @@
+/// Translating messages. What to translate, and when, is decided here; macOS does it, on this Mac.
+namespace coven
+
+/// Apple's translation (native/translate_mac.m). Without macOS 26 it never has any languages.
+extern service NativeTranslate {
+    fn start() = "coven_translate_start"
+    /// Lines of a language's id and name, the user's own first; empty until macOS has said.
+    fn languages(mut out: [u8]) -> u64 = "coven_translate_languages"
+    /// Has the language of `clue` found and `text` translated `to` the user's.
+    fn ask(id: i64, clue: [u8], text: [u8], to: [u8], asked: u32) = "coven_translate_ask"
+    /// An answer: the id, what came of it, the language and the translation, with tabs between.
+    fn answer(mut out: [u8]) -> u64 = "coven_translate_answer"
+    /// Opens the page of System Settings where languages are downloaded.
+    fn settings() = "coven_translate_settings"
+}
+
+/// More at once hardly goes faster, and what has scrolled away by then isn't worth it.
+const AT_ONCE: u64 = 2
+/// After this macOS is taken to have forgotten.
+const LOST_NS: u64 = 30000000000
+/// How often to try again when a language wasn't downloaded.
+const AGAIN_NS: u64 = 30000000000
+/// Results kept, twice over, before the oldest go.
+const MAX_DONE: u64 = 3000
+/// The most an answer can take: a message of 500 characters, with room to grow.
+const ANSWER: u64 = 8192
+const WORKING: str = "Translating…"
+
+/// What came of translating a message: what stands under it, or "" when nothing does. `asked` means the
+/// user wanted this one; `again_ns` is when to try again, for want of the language `lacks`.
+pub struct Under { channel: i64, text: str = "", asked: bool = false, lacks: str = "", again_ns: u64 = 0 }
+
+struct Asking { id: i64, channel: i64, seq: i64, asked: bool, since_ns: u64 }
+
+pub struct Tongue {
+    languages: Vec<(str, str)> = []
+    /// By the message's `seq`. When `done` is full it becomes `older`, and what is still on screen comes back.
+    done: Map<i64, Under> = Map.new()
+    older: Map<i64, Under> = Map.new()
+    asking: Vec<Asking> = []
+    /// Messages the user wants translated: channel and `seq`.
+    wanted: Vec<(i64, i64)> = []
+    last: i64 = 0
+    /// The split whose turn it is, so that a busy one leaves something for the others.
+    turn: u64 = 0
+    /// Languages macOS hasn't downloaded, by name.
+    lacking: Vec<str> = []
+    /// The user is choosing their language.
+    choosing: bool = false
+    open_settings: bool = false
+}
+
+pub enum Translating {
+    One { channel: i64, seq: i64 }
+    Hide { channel: i64, seq: i64 }
+    /// Turns a split's switch.
+    Split { channel: i64 }
+    Choose
+    Language { id: str }
+    Settings
+}
+
+/// A message's words without emotes, emoji and links. `clue` is for finding the language: it also has
+/// no names, nor words like monkaS, which are emotes the channel doesn't have.
+pub struct Words { text: str, clue: str }
+
+fn camel(w: view str) -> bool {
+    for i in 1..w.len() { if w.byte(i) >= 'A' && w.byte(i) <= 'Z' && w.byte(i - 1) >= 'a' && w.byte(i - 1) <= 'z' { return true } }
+    false
+}
+
+pub fn words_of(m: protocol.Message) -> Words {
+    let text: Vec<str> = []
+    let clue: Vec<str> = []
+    for p in pieces(m) {
+        let .Text { from, to } = p else { continue }
+        let some = m.text[from..to].clone()
+        for part in std.text.split(some, " ") {
+            let w = part.clone()
+            if w.trim().is_empty() || w.contains("://") || w.starts_with("www.") { continue }
+            if !w.starts_with("@") && !camel(w) { clue.push(w.clone()) }
+            text.push(w)
+        }
+    }
+    Words { text: std.text.join(text, " "), clue: std.text.join(clue, " ") }
+}
+
+/// Whether there is enough to tell a language by: three different words, or as much in a script that
+/// says more with less. "gg wp" and "KEKW KEKW KEKW" pass for all kinds of languages.
+pub fn telling(clue: str) -> bool {
+    let words: Vec<str> = []
+    for w in std.text.split(std.text.lower(clue), " ") { if !words.contains(w.clone()) { words.push(w.clone()) } }
+    let far: u64 = 0
+    for c in clue.chars() { if c >= 0x250 && std.text.is_alphanumeric(std.text.Char(c)) { far += if c < 0x800 { 2 } else { 3 } } }
+    clue.len() >= 10 && (words.len() >= 3 || far >= 9)
+}
+
+pub fn Tongue.at(t: Tongue, seq: i64) -> Option<Under> { let u = t.done.lookup(seq); if u.is_some() { u } else { t.older.lookup(seq) } }
+
+/// What stands under a message.
+pub fn Tongue.under(t: Tongue, seq: i64) -> str { if t.at(seq) is .Some(u) { u.text.clone() } else { "" } }
+
+pub fn Tongue.put(mut t: Tongue, seq: i64, move u: Under) {
+    if t.done.len() >= MAX_DONE { t.older = std.mem.replace(mut t.done, Map.new()) }
+    let _ = t.older.remove(seq)
+    t.done.insert(seq, move u)
+}
+
+fn Tongue.drop(mut t: Tongue, seq: i64) { let _ = t.done.remove(seq); let _ = t.older.remove(seq) }
+
+/// Forgets everything, for another language or another server.
+pub fn Tongue.forget(mut t: Tongue) {
+    t.done = Map.new()
+    t.older = Map.new()
+    t.asking = []
+    t.wanted = []
+    t.lacking = []
+}
+
+/// The language to translate into, as id and name, or none when this Mac can't translate.
+fn App.reads(a: App) -> Option<(str, str)> {
+    for l in a.ink.tongue.languages { if l.0 == a.prefs.language { return .Some(l.clone()) } }
+    if a.ink.tongue.languages.is_empty() { .None } else { .Some(a.ink.tongue.languages[0].clone()) }
+}
+
+/// Whether everything in the split that shows `channel` is translated.
+fn App.translates(a: App, channel: i64) -> bool { a.prefs.translate.contains(a.m.home(channel)) }
+
+pub fn App.translate(mut a: App, what: Translating) {
+    match what {
+        .One { channel, seq } => {
+            a.ink.tongue.put(seq, Under { channel, text: WORKING, asked: true })
+            a.ink.tongue.wanted.push((channel, seq))
+        }
+        // It stays known, so that the split's switch doesn't bring it back.
+        .Hide { channel, seq } => a.ink.tongue.put(seq, Under { channel, asked: true })
+        .Split { channel } => {
+            let on = !a.translates(channel)
+            let all = a.m.mates(channel)
+            let kept = [id for id in a.prefs.translate if !all.contains(id)]
+            if on { for id in all { kept.push(id) } }
+            a.prefs.translate = kept
+            a.save_prefs = true
+            // What the user asked for themselves stays.
+            for seq in a.ink.tongue.done.keys() { if a.ink.tongue.done.lookup(seq) is .Some(u) && all.contains(u.channel) && !u.asked { a.ink.tongue.drop(seq) } }
+            for seq in a.ink.tongue.older.keys() { if a.ink.tongue.older.lookup(seq) is .Some(u) && all.contains(u.channel) && !u.asked { a.ink.tongue.drop(seq) } }
+            a.ink.tongue.asking = [x.clone() for x in a.ink.tongue.asking if x.asked || !all.contains(x.channel)]
+        }
+        .Choose => a.ink.tongue.choosing = !a.ink.tongue.choosing
+        .Language { id } => {
+            a.ink.tongue.choosing = false
+            if a.reads() is .Some((old, _)) && old == id { return }
+            a.prefs.language = id.clone()
+            a.save_prefs = true
+            a.ink.tongue.forget()
+        }
+        .Settings => a.ink.tongue.open_settings = true
+    }
+}
+
+/// What the menu of message `x` offers.
+fn App.translate_choices(a: App, channel: i64, x: protocol.Message, mut out: Vec<Choice>) {
+    if a.reads().is_none() || x.kind is .System || words_of(x).text.is_empty() { return }
+    let u = a.ink.tongue.at(x.seq) ?? Under { channel }
+    if !u.text.is_empty() { out.push(choice("Hide the translation", .Translate { what: .Hide { channel, seq: x.seq } })) }
+    else { out.push(choice("Translate", .Translate { what: .One { channel, seq: x.seq } })) }
+}
+
+/// Takes in one answer.
+pub fn App.take_answer(mut a: App, answer: str, now: u64) {
+    let p = std.text.split(answer, "\t")
+    if p.len() < 4 { return }
+    let id = std.num.parse_i64(p[0]) ?? 0
+    let found: Option<Asking> = .None
+    for x in a.ink.tongue.asking { if x.id == id { found = .Some(x.clone()) } }
+    // Nobody waits for it any more.
+    let x = found ?? return
+    a.ink.tongue.asking = [y.clone() for y in a.ink.tongue.asking if y.id != id]
+    let language = p[2].clone()
+    let text = std.text.join([p[i].clone() for i in 3..p.len()], " ").trim().clone()
+    a.settle(x, p[1], language, text, now)
+}
+
+fn App.settle(mut a: App, x: Asking, what: str, language: str, text: str, now: u64) {
+    // The user hid it meanwhile.
+    if x.asked && a.ink.tongue.under(x.seq) != WORKING { return }
+    let own = if a.reads() is .Some((_, name)) { name } else { "" }
+    let i = a.m.at(x.channel) ?? return
+    let (at, here) = place(a.m.rooms[i].messages, x.seq)
+    let same = here && std.text.lower(words_of(a.m.rooms[i].messages[at]).text) == std.text.lower(text)
+    let u = Under { channel: x.channel, asked: x.asked }
+    let why = ""
+    if what == "1" && !same && !text.is_empty() {
+        u.text = "$language: $text"
+        a.ink.tongue.lacking = [l.clone() for l in a.ink.tongue.lacking if l != language]
+    } else if what == "2" {
+        u.lacks = language.clone()
+        u.again_ns = now + AGAIN_NS
+        let new = !a.ink.tongue.lacking.contains(language)
+        if new { a.ink.tongue.lacking.push(language.clone()) }
+        // Without being asked, once is enough.
+        if new || x.asked { a.m.done = "To translate $language into $own, macOS must download it first. Settings shows where." }
+    } else if what == "5" || what == "1" { why = "That is already in $own." }
+    else if what == "3" { why = "macOS can't translate $language into $own." }
+    else if what == "6" { why = "macOS can't tell what language that is." }
+    else { why = "macOS couldn't translate that." }
+    if x.asked && !why.is_empty() { a.m.done = why }
+    a.ink.tongue.put(x.seq, move u)
+}
+
+/// Sends a message off to be translated; false when there was no need.
+fn App.send_off(mut a: App, channel: i64, seq: i64, asked: bool, now: u64) -> bool needs { NativeTranslate } {
+    let (to, _) = a.reads() ?? return false
+    let i = a.m.at(channel) ?? return false
+    let (at, here) = place(a.m.rooms[i].messages, seq)
+    if !here { a.ink.tongue.drop(seq); return false }
+    let w = words_of(a.m.rooms[i].messages[at])
+    if !asked && !telling(w.clue) { a.ink.tongue.put(seq, Under { channel }); return false }
+    a.ink.tongue.last += 1
+    let id = a.ink.tongue.last
+    a.ink.tongue.asking.push(Asking { id, channel, seq, asked, since_ns: now })
+    NativeTranslate.ask(id, std.bytes.of_str(if w.clue.is_empty() { w.text } else { w.clue }), std.bytes.of_str(w.text), std.bytes.of_str(to), if asked { 1 } else { 0 })
+    true
+}
+
+/// The newest message on screen that waits for its split's switch, if any. The splits take turns.
+fn App.next_up(mut a: App, now: u64) -> Option<(i64, i64)> {
+    for k in 0..a.panes.len() {
+        let turn = (a.ink.tongue.turn + k) % a.panes.len()
+        let p = a.panes[turn]
+        if !a.prefs.translate.contains(p.frame.channel) || p.rows.rows.is_empty() || a.finds_in(p.frame.channel) { continue }
+        let at = p.rows.list.shown()
+        let n = std.num.min<u64>(at.end, p.rows.rows.len())
+        while n > at.first {
+            n -= 1
+            let r = p.rows.rows[n]
+            if r.user_id.is_empty() || r.deleted { continue }
+            let busy = false
+            for x in a.ink.tongue.asking { if x.seq == r.seq { busy = true } }
+            let due = if a.ink.tongue.at(r.seq) is .Some(u) { u.again_ns != 0 && now > u.again_ns } else { true }
+            if due && !busy { a.ink.tongue.turn = turn + 1; return .Some((if r.from == 0 { p.frame.channel } else { r.from }, r.seq)) }
+        }
+    }
+    .None
+}
+
+/// Puts row `row` in place of the `n`th. Following, the newest stays at the bottom. Otherwise row `still`
+/// stays where it is on screen.
+fn Rows.swap(mut r: Rows, n: u64, move row: Row, still: u64) {
+    let y = r.list.rows.top(still) - r.list.offset()
+    let h = row.h
+    r.rows[n] = move row
+    let _ = r.list.resize(n, h)
+    let _ = r.list.scroll_to(if r.follow && !r.held { BOTTOM } else { r.list.rows.top(still) - y })
+    r.slid = true
+}
+
+/// Shows under the messages on screen in split `n` what belongs there now; false when nothing changed.
+fn App.show_under(mut a: App, sh: ui.Window, n: u64) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    if a.panes[n].rows.rows.is_empty() || a.slide.holds_any(a.panes[n].all()) { return false }
+    let changed = false
+    let at = a.panes[n].rows.list.shown()
+    let len = a.panes[n].rows.rows.len()
+    // What the user reads is about here, and stays: rows above it grow upwards.
+    let l = a.panes[n].rows.list
+    let middle = std.num.min<u64>(l.rows.seek(l.offset() + l.view / 2).row, len - 1)
+    for k in at.first..std.num.min<u64>(at.end, len) {
+        let seq = a.panes[n].rows.rows[k].seq
+        let u = a.ink.tongue.at(seq)
+        // Those still on screen aren't forgotten with the oldest.
+        if u is .Some(x) && !a.ink.tongue.done.contains(seq) { a.ink.tongue.put(seq, x.clone()) }
+        let text = if u is .Some(x) { x.text.clone() } else { "" }
+        if text == a.panes[n].rows.rows[k].under { continue }
+        // Nothing may slide away from under the pointer, unless the user just asked for it.
+        let asked = u is .Some(x) && x.asked
+        if u.is_some() && !asked && (a.panes[n].rows.held || a.panes[n].rows.pull.is_some()) { continue }
+        let from = a.panes[n].rows.rows[k].from
+        let i = a.m.at(if from == 0 { a.panes[n].frame.channel } else { from }) ?? continue
+        let (m, here) = place(a.m.rooms[i].messages, seq)
+        if !here { continue }
+        let wide = a.panes[n].rows.width
+        let row = (if from == 0 { row_for(mut a.ink, sh, a.m, i, m, wide) } else { marked(mut a.ink, sh, a.m, (i, m), wide) }) ?? continue
+        a.panes[n].rows.swap(k, move row, if asked { k } else { middle })
+        changed = true
+    }
+    // One that grew while the chat was held pushed the newest out of view.
+    if a.panes[n].rows.follow && !a.panes[n].rows.held && !a.panes[n].rows.at_end() { a.panes[n].rows.latest(); changed = true }
+    changed
+}
+
+/// Takes in translations, shows them and asks for more; false when nothing on screen changed. Call it
+/// after `arrange`, and only while the window is open.
+pub fn App.interpret(mut a: App, sh: ui.Window) -> bool needs { NativeTranslate, ui.WindowHost, std.sys.Clock } {
+    let changed = false
+    if a.ink.tongue.open_settings { a.ink.tongue.open_settings = false; NativeTranslate.settings() }
+    if a.ink.tongue.languages.is_empty() {
+        let all = std.buf.filled<u8>(ANSWER, 0)
+        let n = { let into: [u8] = std.buf.slice_mut(mut all, 0, ANSWER); NativeTranslate.languages(mut into) }
+        if n == 0 { return false }
+        for line in std.text.split(std.text.from_utf8_lossy(std.buf.slice(all, 0, n)), "\n") {
+            let p = std.text.split(line, "\t")
+            if p.len() == 2 { a.ink.tongue.languages.push((p[0].clone(), p[1].clone())) }
+        }
+        changed = true
+    }
+    let now = std.sys.Clock.now()
+    while !a.ink.tongue.asking.is_empty() {
+        let out = std.buf.filled<u8>(ANSWER, 0)
+        let n = { let into: [u8] = std.buf.slice_mut(mut out, 0, ANSWER); NativeTranslate.answer(mut into) }
+        if n == 0 { break }
+        a.take_answer(std.text.from_utf8_lossy(std.buf.slice(out, 0, n)), now)
+        changed = true
+    }
+    for x in a.ink.tongue.asking.clone() { if now > x.since_ns + LOST_NS { a.take_answer("${x.id}\t4\t\t", now); changed = true } }
+    while a.ink.tongue.asking.len() < AT_ONCE && !a.ink.tongue.wanted.is_empty() {
+        let (channel, seq) = a.ink.tongue.wanted[0]
+        a.ink.tongue.wanted = a.ink.tongue.wanted.slice(1, a.ink.tongue.wanted.len())
+        let _ = a.send_off(channel, seq, true, now)
+    }
+    if !(a.screen is .Chat) { return changed }
+    while a.ink.tongue.asking.len() < AT_ONCE && a.next_up(now) is .Some((channel, seq)) { let _ = a.send_off(channel, seq, false, now) }
+    for n in 0..a.panes.len() { if a.show_under(sh, n) { changed = true } }
+    changed
+}
+
+/// The switch at the top of a split.
+fn draw_translates(a: App, mut v: ui.View<Msg>, i: u64) {
+    if a.reads().is_none() { return }
+    let l = a.look
+    let channel = a.panes[i].frame.channel
+    let on = a.translates(channel)
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 4.0), font: ui.Font.sized(12.0, ui.FACE_MEDIUM), focus_for: v.scope_id().child("translates")
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(l.line), color: .Some(if on { l.accent } else { l.muted }), hover_color: .Some(if on { l.accent } else { l.text })
+    })
+    v.button_styled("translates", if a.panes[i].frame.w >= 260.0 { "Translate" } else { "A文" }, st, .Translate { what: .Split { channel } })
+}
+
+/// The part of the settings about translation.
+fn draw_translation(a: App, mut v: ui.View<Msg>) {
+    let (own, name) = a.reads() ?? return
+    let l = a.look
+    let t = a.ink.tongue
+    say(mut v, "translation", "Translation", 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "translation_how", "Right-click a message to translate it, or turn on Translate at the top of a split for everything in it. macOS does it on this Mac, and the text goes nowhere else.", 13.0, ui.FACE_REGULAR, l.muted)
+    v.row("translation_into", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        say(mut v, "label", "Into $name", 13.0, ui.FACE_REGULAR, l.text)
+        button(a, mut v, "change", if t.choosing { "Cancel" } else { "Change" }, false, .Translate { what: .Choose })
+    }
+    if t.choosing {
+        // The library doesn't wrap rows, so guess how many names fit in one.
+        let room = a.window_w - 48.0
+        let n: u64 = 0
+        while n < t.languages.len() {
+            let first = n
+            let used: f32 = 0.0
+            while n < t.languages.len() && (n == first || used + t.languages[n].1.char_count().to_f32() * 8.0 + 22.0 <= room) { used += t.languages[n].1.char_count().to_f32() * 8.0 + 22.0; n += 1 }
+            v.row_at("languages", first, ui.Box { gap: 4.0 }) { mut v =>
+                for k in first..n { chip(a, mut v, "l$k", t.languages[k].1, if t.languages[k].0 == own { l.accent } else { l.text }, .Translate { what: .Language { id: t.languages[k].0.clone() } }) }
+                v.space()
+            }
+        }
+    }
+    if t.lacking.is_empty() { return }
+    say(mut v, "translation_lacks", "macOS must download ${listed(t.lacking)} first. Do that in System Settings, under General, Language & Region, Translation Languages.", 13.0, ui.FACE_REGULAR, l.warn)
+    v.row("translation_get", ui.Box {}) { mut v => button(a, mut v, "open", "Open System Settings", false, .Translate { what: .Settings }) }
+}

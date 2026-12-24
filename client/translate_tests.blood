@@ -1,0 +1,115 @@
+namespace coven
+
+/// An app on a Mac that translates into English, with `n` messages in Spanish in channel 1.
+fn abroad(n: i64) -> App {
+    let a = talking()
+    a.screen = .Chat
+    a.ink.tongue.languages = [("en", "English"), ("nb", "Norwegian Bokmål")]
+    a.m.hear(.Messages { channel: 1, rev: 100, fresh: true, messages: [said(i, "a", "esto es el mensaje $i") for i in 1..n + 1] })
+    a
+}
+
+test "what is translated has no emotes or links, and the language is told from less" {
+    let m = said(1, "a", "@Pepe esto KEKW 👍 mira monkaS https://x.com/a es bueno")
+    m.emotes = [emote("kekw", 4, [11], false)]
+    let w = words_of(m)
+    assert w.text == "@Pepe esto mira monkaS es bueno" && w.clue == "esto mira es bueno"
+}
+
+test "too little to tell a language by" {
+    for few in ["", "gg wp", "KEKW KEKW KEKW KEKW", "hola amigos", "草草", "a b c d"] { assert !telling(few) }
+    for enough in ["ça va vite", "eso fue muy bueno", "今日も配信", "спасибо большое"] { assert telling(enough) }
+}
+
+test "answers go under their message, once and only while wanted" {
+    let a = abroad(5)
+    a.translate(.One { channel: 1, seq: 2 })
+    assert a.ink.tongue.under(2) == WORKING && a.ink.tongue.wanted == [(1, 2)]
+    a.ink.tongue.asking = [Asking { id: 7, channel: 1, seq: 2, asked: true, since_ns: 0 }, Asking { id: 8, channel: 1, seq: 3, asked: false, since_ns: 0 }, Asking { id: 9, channel: 1, seq: 4, asked: false, since_ns: 0 }]
+    a.take_answer("6\t1\tSpanish\told", 0)
+    a.take_answer("7\t1\tSpanish\tthis is it", 0)
+    assert a.ink.tongue.under(2) == "Spanish: this is it" && a.ink.tongue.asking.len() == 2
+    // The same words again say nothing, and neither does a language macOS doesn't have.
+    a.take_answer("8\t1\tItalian\tEsto es el mensaje 3", 0)
+    a.take_answer("9\t3\tBulgarian\t", 0)
+    assert a.ink.tongue.under(3).is_empty() && a.ink.tongue.at(3).is_some() && a.m.done.is_empty()
+    a.translate(.One { channel: 1, seq: 5 })
+    a.ink.tongue.asking = [Asking { id: 10, channel: 1, seq: 5, asked: true, since_ns: 0 }]
+    a.translate(.Hide { channel: 1, seq: 5 })
+    a.take_answer("10\t1\tSpanish\ttoo late", 0)
+    assert a.ink.tongue.under(5).is_empty()
+}
+
+test "a language that isn't downloaded is told of once, and tried again later" {
+    let a = abroad(5)
+    a.ink.tongue.asking = [Asking { id: i, channel: 1, seq: i, asked: i == 3, since_ns: 0 } for i in 1..4i64]
+    a.translate(.One { channel: 1, seq: 3 })
+    a.take_answer("1\t2\tSpanish\t", 5)
+    assert a.m.done.starts_with("To translate Spanish into English, macOS must download it first.") && a.ink.tongue.lacking == ["Spanish"]
+    a.m.done = ""
+    a.take_answer("2\t2\tSpanish\t", 5)
+    assert a.m.done.is_empty() && (a.ink.tongue.at(2) ?? Under { channel: 0 }).again_ns == 5 + AGAIN_NS
+    a.take_answer("3\t2\tSpanish\t", 5)
+    assert !a.m.done.is_empty() && a.ink.tongue.under(3).is_empty()
+    a.ink.tongue.asking = [Asking { id: 4, channel: 1, seq: 1, asked: false, since_ns: 0 }]
+    a.take_answer("4\t1\tSpanish\tthere", 5)
+    assert a.ink.tongue.lacking.is_empty()
+}
+
+test "turning a split's switch off takes away its translations but not those asked for" {
+    let a = abroad(5)
+    a.translate(.Split { channel: 1 })
+    assert a.translates(1) && a.prefs.translate == [1] && a.save_prefs
+    a.ink.tongue.put(1, Under { channel: 1, text: "x" })
+    a.ink.tongue.put(2, Under { channel: 1, text: "y", asked: true })
+    a.ink.tongue.put(3, Under { channel: 2, text: "z" })
+    a.translate(.Split { channel: 1 })
+    assert !a.translates(1) && a.ink.tongue.under(1).is_empty() && a.ink.tongue.under(2) == "y" && a.ink.tongue.under(3) == "z"
+    a.translate(.Language { id: "nb" })
+    assert a.ink.tongue.at(2).is_none() && a.reads() == .Some(("nb", "Norwegian Bokmål"))
+}
+
+test "a translation that comes late doesn't move what is being read" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = abroad(100)
+        let _ = a.arrange(sh, 500.0, 300.0)
+        a.translate(.Split { channel: 1 })
+        // Following, the newest stays at the bottom. The newest on screen goes first.
+        assert a.next_up(1) == .Some((1, 100))
+        a.ink.tongue.put(100, Under { channel: 1, text: "Spanish: x" })
+        assert a.next_up(1) == .Some((1, 99))
+        let tall = a.panes[0].rows.rows[99].h
+        assert a.show_under(sh, 0) && a.panes[0].rows.rows[99].h > tall && a.panes[0].rows.at_end() && !a.show_under(sh, 0)
+        a.panes[0].rows.scroll(-600.0)
+        let r = a.panes[0].rows.list
+        let n = r.rows.seek(r.offset() + r.view / 2).row
+        let y = r.rows.top(n) - r.offset()
+        for i in n - 3..n + 4 { a.ink.tongue.put(i.to_i64() + 1, Under { channel: 1, text: "Spanish: x" }) }
+        // With the pointer on a message it has to wait.
+        a.panes[0].rows.held = true
+        assert !a.show_under(sh, 0)
+        a.panes[0].rows.held = false
+        assert a.show_under(sh, 0)
+        let after = a.panes[0].rows.list
+        assert after.rows.top(n) - after.offset() == y && a.panes[0].rows.rows[n].under == "Spanish: x" && a.panes[0].rows.rows[n - 3].under == "Spanish: x"
+        // Nor does taking them away again.
+        a.translate(.Split { channel: 1 })
+        assert a.show_under(sh, 0)
+        let bare = a.panes[0].rows.list
+        assert bare.rows.top(n) - bare.offset() == y && a.panes[0].rows.rows[n - 3].under.is_empty()
+    }
+}
+
+test "two splits take turns, so a busy one doesn't get it all" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = merged()
+        a.m.tabs = [protocol.Tab { id: 1, columns: [one(1), one(2)] }]
+        let _ = a.arrange(sh, 500.0, 300.0)
+        a.prefs.translate = [1, 2]
+        assert a.next_up(1) == .Some((1, 299)) && a.next_up(1) == .Some((2, 310)) && a.next_up(1) == .Some((1, 299))
+    }
+}

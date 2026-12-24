@@ -6,6 +6,16 @@ for a,b in [('needs { NativeAlerts,','needs { std.sys.Stdio, NativeAlerts,'),
             ('        a.bell.number = number\n','        a.bell.number = number\n        std.sys.Stdio.eprintln("dock $number")\n')]:
     assert a in s,a; s=s.replace(a,b,1)
 open(p,'w').write(s)
+# Never opens System Settings.
+p='client/translate.blood'; s=open(p).read()
+for a,b in [('NativeTranslate.settings() }','std.sys.Stdio.eprintln("system settings") }'),('-> bool needs { NativeTranslate, ui.WindowHost,','-> bool needs { std.sys.Stdio, NativeTranslate, ui.WindowHost,')]:
+    assert a in s,a; s=s.replace(a,b,1)
+open(p,'w').write(s)
+# Without a window nothing runs the main thread's queue, which macOS's translation needs.
+p='client/native/translate_mac.m'; s=open(p).read()
+for a in ['    if (known == nil) return 0;\n','    if (answers == nil) return 0;\n']:
+    assert a in s,a; s=s.replace(a,a+'    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, false);\n',1)
+open(p,'w').write(s)
 p='client/main.blood'; s=open(p).read()
 def r(a,b):
     global s

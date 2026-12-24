@@ -237,6 +237,22 @@ Run on 24 December 2026 with `tools/try`, at 1000x720, 340x400 and 320x240, with
 
 Not covered: a real trackpad or mouse, how the fade looks in a real window, and the wheel over real emotes and badges, which the made-up Twitch doesn't send.
 
+## Translation: passed in the scripted app, with macOS's own translation
+
+Run on 24 December 2026 with `tools/try` on an M3 Pro with macOS 27.2 and Apple Intelligence, at 1000x720 and 340x400, into Norwegian. The chat was made up; the translations were real.
+
+- With a split's switch on, messages in Spanish, German, French, Russian, Japanese and English got a translation under them. Norwegian, "gg wp ez" and unclear slang got none. The switch was remembered after a restart, and turning it off took the translations away. It also worked in a merged split.
+- "Translate" in the menu showed "Translating…" and then the result, and "Hide the translation" took it away. A Norwegian message was answered with "That is already in Norwegian Bokmål."
+- At the bottom, the newest message stayed in view as translations came. Scrolled up, the message in the middle stayed exactly where it was, also when the switch was turned off. While the pointer held a moderated chat, translations waited.
+- With 20 foreign messages a second in two splits, both stayed at the newest and took turns. macOS manages two or three a second, so most were gone before their turn.
+- With the switch off, that flood cost the same as commit 4f2becf: 103 million instructions a second against 102, and the same memory. With it on in both splits it was 830 million, and 9% of a core.
+- A translation took 0.5 to 0.9 seconds, and the first in a language up to 2.5. macOS itself holds the main thread for 10 to 25 ms the first time a language comes up.
+- In 1,607 public messages from English Twitch channels, 7 different ones were taken for another language, and 2 of those were.
+- A build that asks for macOS's older translation, for which nothing was downloaded, said that macOS must download Spanish first. Settings then named the languages, with a button. Nothing was downloaded.
+- A clean checkout built with only the command line tools. Apple's Translation library is linked so that the app starts without it.
+
+Not covered: starting on macOS older than 26, where nothing should be offered; an Intel Mac; a Mac without Apple Intelligence, apart from the build above; downloading a language and using it afterwards; whether the button opens the right page of System Settings; a real window and mouse; watching the network while translating. That the text stays on the Mac is what Apple's documentation says.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.

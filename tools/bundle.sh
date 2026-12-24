@@ -16,6 +16,7 @@ build=$(git -C "$root" rev-list --count HEAD)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 app=$work/Coven.app; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$work/icon.iconset"
 
+"$root/tools/translate.sh" check
 (cd "$root" && PATH=/usr/bin:$PATH blood build coven.main --release -o "$app/Contents/MacOS/Coven")
 least=$(vtool -show-build "$app/Contents/MacOS/Coven" | awk '$1 == "minos" { print $2 }')
 for size in 16 32 128 256 512; do
