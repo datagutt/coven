@@ -63,7 +63,7 @@ export function Night() {
   }, [])
   const through = (minute - START) / (END - START), dawn = clamp((through - 0.7) / 0.3)
   return (
-    <section className="night" ref={box} style={{ "--dawn": dawn, "--through": through } as React.CSSProperties}>
+    <section className="night" id="night" ref={box} style={{ "--dawn": dawn, "--through": through } as React.CSSProperties}>
       <div className="dawn" aria-hidden="true" /><div className="stars" aria-hidden="true" />
       <canvas className="sun" ref={sun} aria-hidden="true" /><canvas className="moon" ref={moon} aria-hidden="true" />
       <svg className="town" viewBox="0 0 1440 260" preserveAspectRatio="xMidYMax slice" aria-hidden="true">

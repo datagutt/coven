@@ -73,6 +73,7 @@ export function Hero() {
             <a className="plain" href="#adopt">Get Coven</a>
           </form>
         </div>
+        <a className="deeper" href="#night"><span>Scroll into its eyes</span><svg viewBox="0 0 28 30" aria-hidden="true"><path d="M4 4L14 13L24 4" /><path d="M4 16L14 25L24 16" /></svg></a>
       </div>
     </header>
   )
