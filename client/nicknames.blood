@@ -1,0 +1,107 @@
+/// Other names for chatters. They are only shown: mentions, commands and the server know the real ones.
+namespace coven
+
+/// A nickname ready to be compared: `low` is the name it is for, or `finder` finds it.
+struct Nick { it: protocol.Nickname, finder: Option<finder.Finder>, low: str }
+
+/// What a pattern makes of a name, or none when it finds nothing there.
+fn Nick.within(n: Nick, f: finder.Finder, name: str) -> Option<str> {
+    let out = ""
+    let from: u64 = 0
+    let next = f.next(name, 0)
+    while next is .Some((lo, hi)) {
+        if hi == lo { break }
+        out.push(name[from..lo])
+        out.push(finder.filled(n.it.shown, name, f.groups(name, lo) ?? []))
+        from = hi
+        next = f.next(name, hi)
+    }
+    out.push(name[from..name.len()])
+    let short = out.trim().clone()
+    if short == name || short.is_empty() { .None } else { .Some(short) }
+}
+
+/// What the user calls a chatter, if anything. The first that fits counts.
+fn Veil.nick(v: Veil, login: str, name: str) -> Option<str> {
+    if v.nicks.is_empty() { return .None }
+    let (l, n) = (std.text.lower(login), std.text.lower(name))
+    for x in v.nicks {
+        if x.finder is .Some(f) {
+            if !name.is_empty() && x.within(f, name) is .Some(s) { return .Some(s) }
+            if l != n && !login.is_empty() && x.within(f, login) is .Some(s) { return .Some(s) }
+            continue
+        }
+        if if x.it.exact { x.low == login || x.low == name } else { x.low == l || x.low == n } { return .Some(x.it.shown.clone()) }
+    }
+    .None
+}
+
+/// What to call somebody: what the user does, or their name, or their login.
+fn Model.called(m: Model, login: str, name: str) -> str { m.veil.nick(login, name) ?? if name.is_empty() { login.clone() } else { name.clone() } }
+
+/// A message with the names the user has for its chatter, for whom it answers or is whispered to and
+/// for those it mentions, and whether the chatter has one. None when there are none.
+fn Veil.renamed(v: Veil, x: protocol.Message) -> Option<(protocol.Message, bool)> {
+    if v.nicks.is_empty() || x.kind is .System { return .None }
+    let own = v.nick(x.login, x.name)
+    let answered = if x.reply is .Some(r) && !r.name.is_empty() { v.nick("", r.name) } else { Option<str>.None }
+    let whispered = if x.to is .Some(p) { v.nick(p.login, p.name) } else { Option<str>.None }
+    let c = Changing { text: "", stands: [], emotes: [] }
+    let words = false
+    let from: u64 = 0
+    while true {
+        let (lo, hi) = (if words { mention_in(c.text, from) } else { mention_in(x.text, from) }) ?? break
+        from = hi
+        let who = if words { c.text[lo + 1..hi].clone() } else { x.text[lo + 1..hi].clone() }
+        let nick = v.nick(who, "") ?? continue
+        if !words { c = Changing.of(x.text, x.emotes); words = true }
+        c.put(lo + 1, hi, nick, .None)
+        from = lo + 1 + nick.len()
+    }
+    if own.is_none() && answered.is_none() && whispered.is_none() && !words { return .None }
+    let y = x.clone()
+    let called = false
+    if own is .Some(n) { y.name = n.clone(); called = true }
+    if answered is .Some(n) && x.reply is .Some(r) { y.reply = .Some(protocol.Reply { name: n.clone(), text: r.text.clone() }) }
+    if whispered is .Some(n) && x.to is .Some(p) { y.to = .Some(protocol.Peer { name: n.clone(), ..p.clone() }) }
+    if words { y.text = c.text.clone(); y.emotes = c.placed() }
+    .Some((y, called))
+}
+
+/// The message in the user's words: what they ignore is put, and their nicknames.
+fn Model.wording(m: Model, i: u64, x: protocol.Message) -> protocol.Message { let y = m.reworded(i, x); if m.veil.renamed(y) is .Some((z, _)) { z.clone() } else { y } }
+
+/// The first @name at or after `from`, with its sign.
+fn mention_in(text: str, from: u64) -> Option<(u64, u64)> {
+    let at = from
+    while (try text.find_from("@", at)) is .Ok(i) {
+        at = i + 1
+        while at < text.len() {
+            let c = std.text.decode_char(text, at)
+            if c.c != '_' && !std.text.is_alphanumeric(c.c) { break }
+            at += c.len
+        }
+        if at > i + 1 { return .Some((i, at)) }
+    }
+    .None
+}
+
+/// Puts `new` where `old` was, or after the others, or takes `old` away. False when that can't be, and
+/// `failed` says why.
+fn Model.put_nickname(mut m: Model, old: Option<protocol.Nickname>, new: Option<protocol.Nickname>) -> bool {
+    if new is .Some(n) {
+        m.failed = n.wrong()
+        if m.failed.is_empty() && n.pattern && finder.Finder.of(n.name, .Regex, n.exact) is .Err(why) { m.failed = why }
+        if !m.failed.is_empty() { return false }
+    }
+    m.put_nicknames(swapped(m.nicknames, old, new))
+}
+
+fn Model.put_nicknames(mut m: Model, next: Vec<protocol.Nickname>) -> bool {
+    m.failed = if m.online { protocol.wrong_nicknames(next) } else { "Nicknames can't be changed while the server is out of reach." }
+    if !m.failed.is_empty() { return false }
+    m.nicknames = next.clone()
+    m.ask(.SetNicknames { nicknames: next.clone() })
+    m.veil_anew()
+    true
+}

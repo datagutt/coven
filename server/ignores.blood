@@ -1,0 +1,141 @@
+/// What each user ignores, what they call people, and whom they have blocked on Twitch. The server only
+/// keeps it, and reads the block lists from Twitch; the app follows it.
+namespace coven_server
+
+const IGNORES: str = """
+CREATE TABLE ignores(user_id INTEGER PRIMARY KEY, ignores TEXT NOT NULL DEFAULT '', nicknames TEXT NOT NULL DEFAULT '');
+CREATE TABLE blocks(account INTEGER PRIMARY KEY, people TEXT NOT NULL);
+"""
+
+/// Twitch gives 100 at a time. Nobody should need more pages than this.
+const BLOCK_PAGES: u64 = 100
+
+pub fn ignores_of(user: i64) -> protocol.Ignores needs { sql.Db } fails { sql.Error } {
+    let text = sql"SELECT ignores FROM ignores WHERE user_id = $user".scalar_opt<str>()? ?? ""
+    let all: Option<protocol.Ignores> = try std.json.decode<protocol.Ignores>(text)
+    all ?? protocol.Ignores {}
+}
+
+pub fn nicknames_of(user: i64) -> Vec<protocol.Nickname> needs { sql.Db } fails { sql.Error } {
+    unpack<protocol.Nickname>(sql"SELECT nicknames FROM ignores WHERE user_id = $user".scalar_opt<str>()? ?? "")
+}
+
+fn store_ignores(user: i64, ignores: protocol.Ignores) needs { sql.Db } fails { sql.Error } {
+    let text = std.json.encode(ignores)
+    let _ = sql"INSERT INTO ignores(user_id, ignores) VALUES($user, $text) ON CONFLICT(user_id) DO UPDATE SET ignores = excluded.ignores".exec()?
+}
+
+@derive(sql.Row) struct RuleUser { user_id: i64 }
+
+/// Before protocol 8 a rule could hide messages. Such rules become ignored phrases, once.
+fn move_hiding() needs { sql.Db } fails { sql.Error } {
+    for row in sql"SELECT user_id FROM rules ORDER BY user_id".query_as<RuleUser>()? {
+        let user = row.user_id
+        let rules = rules_of(user)?
+        let kept: Vec<protocol.Rule> = [r.clone() for r in rules if !r.hide]
+        if kept.len() == rules.len() { continue }
+        let mine = ignores_of(user)?
+        for r in rules {
+            let p = protocol.Ignore { text: r.text.clone(), chatter: r.chatter, channel: r.channel }
+            if r.hide && !mine.phrases.contains(p) { mine.phrases.push(move p) }
+        }
+        store_ignores(user, mine)?
+        let text = pack(kept)
+        let _ = sql"UPDATE rules SET rules = $text WHERE user_id = $user".exec()?
+    }
+}
+
+/// Tells a user's devices, but not the one in seat `at`.
+fn Hub.tell_others(mut h: Hub, at: u64, user: i64, e: protocol.Event) {
+    for i in 0..h.seats.len() { if i != at && h.seats[i].session is .Some(s) && s.user_id == user { h.seats[i].out.push(e.clone()) } }
+}
+
+/// Takes what a user ignores from the device in seat `at` and tells their others.
+fn Hub.set_ignores(mut h: Hub, at: u64, user: i64, ignores: protocol.Ignores) needs { sql.Db } fails { sql.Error } {
+    let why = ignores.wrong()
+    if !why.is_empty() {
+        h.seats[at].out.push(.Failed { what: "The server didn't take what you ignore. $why" })
+        h.seats[at].out.push(.Ignores { ignores: ignores_of(user)? })
+        return
+    }
+    store_ignores(user, ignores)?
+    h.tell_others(at, user, .Ignores { ignores: ignores.clone() })
+}
+
+fn Hub.set_nicknames(mut h: Hub, at: u64, user: i64, nicknames: Vec<protocol.Nickname>) needs { sql.Db } fails { sql.Error } {
+    let why = protocol.wrong_nicknames(nicknames)
+    if !why.is_empty() {
+        h.seats[at].out.push(.Failed { what: "The server didn't take your nicknames. $why" })
+        h.seats[at].out.push(.Nicknames { nicknames: nicknames_of(user)? })
+        return
+    }
+    let text = pack(nicknames)
+    let _ = sql"INSERT INTO ignores(user_id, nicknames) VALUES($user, $text) ON CONFLICT(user_id) DO UPDATE SET nicknames = excluded.nicknames".exec()?
+    h.tell_others(at, user, .Nicknames { nicknames: nicknames.clone() })
+}
+
+// ---- Twitch's block lists
+
+/// Everybody the accounts of a user have blocked, as far as we know.
+fn Hub.blocks_of(h: Hub, user: i64) -> Vec<protocol.Blocked> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<protocol.Blocked> = []
+    for k in h.keys { if k.user == user && k.platform == "twitch" { for b in blocks_by(k.account)? { out.push(b.clone()) } } }
+    out
+}
+
+fn blocks_by(account: i64) -> Vec<protocol.Blocked> needs { sql.Db } fails { sql.Error } {
+    unpack<protocol.Blocked>(sql"SELECT people FROM blocks WHERE account = $account".scalar_opt<str>()? ?? "")
+}
+
+fn forget_blocks(account: i64) needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM blocks WHERE account = $account".exec()? }
+
+/// Has Twitch asked whom an account has blocked, when it may.
+fn Hub.read_blocks(mut h: Hub, k: u64, now_ms: i64) {
+    if h.keys[k].allows(READ_BLOCKS) { h.run(k, Errand { task: .Blocks, user: h.keys[k].user, seat: 0, born: now_ms }) }
+}
+
+/// Keeps an account's block list, and tells its user when it changed.
+fn Hub.keep_blocks(mut h: Hub, account: i64, user: i64, people: Vec<protocol.Blocked>) needs { sql.Db } fails { sql.Error } {
+    let all: Vec<protocol.Blocked> = [protocol.Blocked { account, user_id: b.user_id.clone(), login: b.login.clone(), name: b.name.clone() } for b in people]
+    if all == blocks_by(account)? { return }
+    let text = pack(all)
+    let _ = sql"INSERT INTO blocks(account, people) VALUES($account, $text) ON CONFLICT(account) DO UPDATE SET people = excluded.people".exec()?
+    let blocked = h.blocks_of(user)?
+    h.tell_user(user, .Blocks { blocked })
+}
+
+/// Notes that an account blocked someone, or ended that.
+fn Hub.shunned(mut h: Hub, account: i64, user: i64, who: Person, on: bool) needs { sql.Db } fails { sql.Error } {
+    let all: Vec<protocol.Blocked> = [b.clone() for b in blocks_by(account)? if b.user_id != who.id]
+    if on { all.push(protocol.Blocked { account, user_id: who.id.clone(), login: who.login.clone(), name: who.display_name.clone() }) }
+    h.keep_blocks(account, user, all)?
+}
+
+/// Blocks someone from a button in the app.
+fn Hub.block(mut h: Hub, at: u64, user: i64, account: i64, user_id: str, login: str, on: bool, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let seat = h.seats[at].id
+    let k = h.key(account) ?? return
+    if h.keys[k].user != user || h.keys[k].platform != "twitch" || !safe(user_id) { return }
+    if h.keys[k].refresh.is_empty() { h.tell_seat(seat, .Failed { what: "Twitch no longer accepts this login. Log in again in Settings." }); return }
+    if h.keys[k].id == user_id { h.tell_seat(seat, .Failed { what: "You can't block yourself." }); return }
+    let who = protocol.twitch_name(login) ?? return
+    h.run(k, Errand { task: .Chore { room: "", chore: .Shun { who, on, id: user_id.clone() } }, user, seat, born: now_ms })
+}
+
+@derive(std.Json) struct BlockRow { user_id: str, user_login: str, display_name: str }
+@derive(std.Json) struct BlockPage { data: Vec<BlockRow>, pagination: Page = Page {} }
+
+/// Everybody an account has blocked.
+fn Desk.blocks(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let people: Vec<protocol.Blocked> = []
+    let after = ""
+    for _ in 0..BLOCK_PAGES {
+        let r = d.helix(e.token, "users/blocks?broadcaster_id=${e.me}&first=100${if after.is_empty() { "" } else { "&after=${escaped(after)}" }}", "")?
+        if r.status != 200 { return no(r) }
+        let p = std.json.decode<BlockPage>(body_of(r))?
+        for b in p.data { people.push(protocol.Blocked { account: e.account, user_id: b.user_id.clone(), login: b.user_login.clone(), name: b.display_name.clone() }) }
+        after = if p.data.is_empty() { "" } else { p.pagination.cursor.clone() }
+        if after.is_empty() { break }
+    }
+    .Blocks { people }
+}

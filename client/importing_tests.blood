@@ -4,7 +4,7 @@ const TOKEN: str = "s3cr3tt0ken"
 
 /// What `settings.json` looks like, with logins of both platforms and an uploader's key. None is real.
 fn old_settings() -> str {
-    r##"{"accounts":{"uid1":{"username":"ada","userID":"1","clientID":"s3cr3tt0ken-c","oauthToken":"s3cr3tt0ken-a"},"current":"ada"},"kickAccounts":{"uid2":{"username":"ada","authToken":"s3cr3tt0ken-k","refreshToken":"s3cr3tt0ken-r"}},"external":{"imageUploader":{"headers":"Authorization: s3cr3tt0ken-u"}},"appearance":{"tabDirection":3},"highlighting":{"highlights":[{"pattern":"coven","showInMentions":true,"alert":true,"sound":true,"regex":false,"case":false,"soundUrl":"","color":"#4b282828"},{"pattern":"^x$","regex":true,"case":false}],"users":[]},"ignore":{"phrases":[{"pattern":"!drop!","regex":false,"isBlock":true,"replaceWith":"***","caseSensitive":false}]}}"##
+    r##"{"accounts":{"uid1":{"username":"ada","userID":"1","clientID":"s3cr3tt0ken-c","oauthToken":"s3cr3tt0ken-a"},"current":"ada"},"kickAccounts":{"uid2":{"username":"ada","authToken":"s3cr3tt0ken-k","refreshToken":"s3cr3tt0ken-r"}},"external":{"imageUploader":{"headers":"Authorization: s3cr3tt0ken-u"}},"appearance":{"tabDirection":3},"highlighting":{"highlights":[{"pattern":"coven","showInMentions":true,"alert":true,"sound":true,"regex":false,"case":false,"soundUrl":"","color":"#4b282828"},{"pattern":"^x$","regex":true,"case":false}],"users":[]},"ignore":{"phrases":[{"pattern":"!drop!","regex":false,"isBlock":true,"replaceWith":"***","caseSensitive":false}]},"nicknames":[{"name":"zork","replace":"Boss","isRegex":false,"isCaseSensitive":false}]}"##
 }
 
 const OLD_COMMANDS: str = r#"{"commands":[{"name":"/hug","func":"/me hugs {1}","showInMsgContextMenu":false},{"name":"/w2","func":"/w {1} hi","showInMsgContextMenu":false}]}"#
@@ -79,14 +79,31 @@ test "everything comes over beside what was there, and a second time nothing doe
     assert tab_names(a.m) == ["one", "two", "one | red", "red", "green / blue / red"]
     assert [r.clone() for r in sent if r is .Add { .. }].len() == 3
     assert sent.contains(.Arrange { tabs: a.m.tabs.clone() })
-    assert a.m.rules == [protocol.Rule { text: "coven" }, protocol.Rule { text: "!drop!", hide: true }]
+    assert a.m.rules == [protocol.Rule { text: "coven" }] && a.m.ignores.phrases == [protocol.Ignore { text: "!drop!", how: .Within }] && a.m.nicknames == [protocol.Nickname { name: "zork", shown: "Boss" }]
+    assert sent.contains(.SetIgnores { ignores: a.m.ignores.clone() }) && sent.contains(.SetNicknames { nicknames: a.m.nicknames.clone() })
     assert sent.contains(.SetRules { rules: a.m.rules.clone() }) && sent.contains(.SetCommands { commands: a.m.own.clone() })
-    assert a.import.came == "New in Coven: 3 tabs, 3 channels, 1 highlight, 1 ignored phrase and 1 command."
-    assert a.import.stayed == ["Highlights with a pattern (regex), which Coven doesn't have: 1 (^x$)", "Commands with /w, which Coven doesn't have: 1 (/w2)"]
+    assert a.import.came == "New in Coven: 3 tabs, 3 channels, 1 highlight, 1 ignored phrase, 1 nickname and 2 commands."
+    assert a.import.stayed == ["Highlights with a pattern (regex), which Coven doesn't have: 1 (^x$)"]
     let tabs = a.m.tabs.clone()
     do_import(mut a, .Again)
     do_import(mut a, .Start)
     assert go_through(mut a, []).is_empty() && a.m.tabs == tabs && a.import.came.starts_with("There was nothing new")
+}
+
+test "a split with whispers comes over, and waits for a login" {
+    let old = laid(old_layout([old_window("main", [old_tab("", old_box("horizontal", "1", [old_split("one"), old_special("whispers")]))])]))
+    let a = on_page()
+    a.import.brought = old.clone()
+    do_import(mut a, .Start)
+    let sent = go_through(mut a, [])
+    assert tab_names(a.m) == ["one", "two"] && a.import.stayed == ["Whispers: Log in to Twitch first, and import again."]
+    for r in sent { assert !(r is .Add { .. }) }
+    let b = on_page()
+    b.m.hear(.Channels { channels: [channel(1, "one", 0), channel(2, "two", 0), channel(protocol.WHISPERS, "Whispers", 0)] })
+    b.import.brought = old
+    do_import(mut b, .Start)
+    let _ = go_through(mut b, [])
+    assert b.m.tabs.len() == 3 && channels_in(b.m.tabs[2]) == [1, protocol.WHISPERS] && b.import.stayed.is_empty()
 }
 
 test "what the server refuses is told, and the rest goes on" {
@@ -134,11 +151,13 @@ test "when the server is lost midway it goes on afterwards, and nothing comes tw
         a.m.hear(.Welcome { user: "me", host: false, channels, tabs: kept, images: "" })
         a.m.hear(.Rules { rules: [] })
         a.m.hear(.Commands { commands: [] })
+        a.m.hear(.Ignores { ignores: protocol.Ignores {} })
+        a.m.hear(.Nicknames { nicknames: [] })
         let _ = go_through(mut a, [])
         let names = tab_names(a.m)
         names.sort()
         assert names == ["green / blue / red", "one", "one | red", "red", "two"]
-        assert a.m.rules.len() == 2 && a.m.own.len() == 1
+        assert a.m.rules.len() == 1 && a.m.ignores.phrases.len() == 1 && a.m.nicknames.len() == 1 && a.m.own.len() == 2
     }
 }
 
@@ -160,21 +179,25 @@ test "only what is wanted, and never more than fits" {
     let a = on_page()
     do_import(mut a, .Switch { what: .Tabs })
     do_import(mut a, .Switch { what: .Commands })
-    a.m.rules = [protocol.Rule { text: "r$i" } for i in 0..149u64]
+    do_import(mut a, .Switch { what: .Nicknames })
+    a.m.rules = [protocol.Rule { text: "r$i" } for i in 0..150u64]
+    a.m.ignores.phrases = [protocol.Ignore { text: "p$i" } for i in 0..299u64]
+    a.import.brought.ignores.push(protocol.Ignore { text: "over" })
+    a.import.brought.people = .Some((false, .Nowhere))
     do_import(mut a, .Start)
     let sent = go_through(mut a, [])
-    assert sent.len() == 1 && a.m.rules.len() == 150 && a.m.tabs.len() == 2 && a.m.own.is_empty()
-    assert a.import.came == "New in Coven: 1 highlight."
-    assert a.import.stayed[0] == "Ignored phrases over the 150 rules Coven has room for: 1 (!drop!)"
+    assert sent.len() == 1 && a.m.rules.len() == 150 && a.m.ignores.phrases.len() == 300 && !a.m.ignores.blocked && a.m.tabs.len() == 2 && a.m.own.is_empty() && a.m.nicknames.is_empty()
+    assert a.import.came == "New in Coven: 1 ignored phrase and what happens to people you blocked."
+    assert a.import.stayed[0..2] == ["Highlights over the 150 rules Coven has room for: 1 (coven)", "Ignored phrases that there was no more room for: 1 (over)"]
     // One with the same name is kept, and the texts of all of them must fit in one request.
     let b = on_page()
     b.m.own = [protocol.OwnCommand { name: "hug", text: "mine" }]
     for i in 0..60u64 { b.import.brought.commands.push(protocol.OwnCommand { name: "c$i", text: "草".repeat(500) }) }
     do_import(mut b, .Start)
     for r in go_through(mut b, []) { assert std.json.encode(r).len() < 65536 }
-    assert b.m.own[0].text == "mine" && b.m.own.len() > 30 && b.m.own.len() < 61 && b.import.stayed.len() == 4
+    assert b.m.own[0].text == "mine" && b.m.own.len() > 30 && b.m.own.len() < 61 && b.import.stayed.len() == 3
     do_import(mut b, .Again)
-    for k in [Bring.Tabs, Bring.Highlights, Bring.Ignores, Bring.Commands] { do_import(mut b, .Switch { what: k }) }
+    for k in [Bring.Tabs, Bring.Highlights, Bring.Ignores, Bring.Nicknames, Bring.Commands] { do_import(mut b, .Switch { what: k }) }
     do_import(mut b, .Start)
     assert b.import.run.is_none() && !b.m.failed.is_empty()
 }

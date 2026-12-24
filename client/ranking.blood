@@ -12,7 +12,8 @@ const MOST: u64 = 100
 pub struct Suggestion { put: str, label: str, how: str = "", image: str = "", from: str = "", about: str = "" }
 
 /// A suggestion ready to be compared: its names in small letters, and how much it is used.
-pub struct Candidate { low: str, other: str = "", s: Suggestion, used: u64 = 0 }
+/// `nick` is what the user calls a chatter.
+pub struct Candidate { low: str, other: str = "", nick: str = "", s: Suggestion, used: u64 = 0 }
 
 /// What a word can become.
 @derive(std.Eq, std.Show, Copy)
@@ -35,6 +36,7 @@ fn rank(all: Vec<Candidate>, typed: str) -> Vec<(u64, Suggestion)> {
     for i in 0..all.len() {
         let best = fits(all[i].low, typed)
         if best != .Some(0) && !all[i].other.is_empty() && fits(all[i].other, typed) is .Some(b) && b < (best ?? 9) { best = .Some(b) }
+        if best != .Some(0) && !all[i].nick.is_empty() && fits(all[i].nick, typed) is .Some(b) && b < (best ?? 9) { best = .Some(b) }
         if best is .Some(n) { found.push((n, std.u64.MAX - all[i].used, i)) }
     }
     found.sort()
@@ -102,13 +104,16 @@ fn Model.people_candidates(m: Model, channel: i64) -> Vec<Candidate> {
         let low = std.text.lower(login)
         if m.sieve.own(info.platform, low) {
             if m.rooms[i].messages[n].reply is .Some(r) { person(mut out, mut seen, info.platform, "", r.name) }
+            if m.rooms[i].messages[n].to is .Some(t) { person(mut out, mut seen, info.platform, t.login, t.name) }
             continue
         }
         person(mut out, mut seen, info.platform, login, name)
     }
+    if channel == protocol.WHISPERS { return out }
     // A YouTube channel's name can be its id, which nobody goes by.
     let owner = if info.name.starts_with("@") { info.name[1..info.name.len()].clone() } else { info.name.clone() }
     if info.platform != "youtube" || info.name.starts_with("@") { if !m.sieve.own(info.platform, std.text.lower(owner)) { person(mut out, mut seen, info.platform, owner, "") } }
+    for k in 0..out.len() { if m.veil.nick(out[k].s.put, out[k].s.from) is .Some(n) { out[k].nick = std.text.lower(n); out[k].s.from = n } }
     out
 }
 
@@ -138,11 +143,12 @@ fn App.commands(a: App, channel: i64) -> Vec<Known> {
     let owner = twitch && a.m.accounts[who].login == a.m.rooms[i].info.name
     for c in protocol.COMMANDS {
         if (!c.all && !twitch) || (c.who is .Moderator && !mod) || (c.who is .Owner && !owner) || out.any({ k => k.name == c.name }) { continue }
+        if channel == protocol.WHISPERS && !["w", "whisper", "r", "clearmessages"].any({ n => c.name == n }) { continue }
         // YouTube takes no reasons.
         out.push(Known { name: c.name.clone(), how: if a.m.rooms[i].info.platform == "youtube" { c.how.replace(" [reason]", "") } else { c.how.clone() }, about: c.about.clone() })
     }
     for p in a.m.plugins {
-        if !p.on { continue }
+        if channel == protocol.WHISPERS || !p.on { continue }
         for r in p.rights { if r is .Command { name, about } && !out.any({ k => k.name == name }) { out.push(Known { name: name.clone(), about: if about.is_empty() { "A command of ${p.name}" } else { about.clone() }, by: p.name.clone() }) } }
     }
     out

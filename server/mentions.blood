@@ -90,9 +90,23 @@ fn Hub.look_out(mut h: Hub, at: u64, user: i64, id: u64, before: i64) needs { sq
     h.lookouts.push(Lookout { seat, user, id, channels: move channels, wants: Wants.of(rules_of(user)?, names), before: if before == 0 { std.i64.MAX } else { before } })
 }
 
-/// Looks through the next few messages; false when there is more to do.
+/// Looks through the next few messages, and the user's whispers from the same time; false when there is
+/// more to do.
 fn Lookout.step(mut l: Lookout) -> bool needs { sql.Db } fails { sql.Error } {
     if l.wants.is_empty() || l.channels.is_empty() { l.before = 0; return true }
+    let from = l.before
+    let over = l.look()?
+    for r in sql"SELECT seq, message FROM whispers WHERE user_id = ${l.user} AND seq >= ${l.before} AND seq < $from".query_as<WhisperRow>()? {
+        let x = whisper_of(r) ?? continue
+        if l.wants.fits("twitch", Overlooked { seq: x.seq, channel_id: protocol.WHISPERS, kind: 0, login: x.login.clone(), name: x.name.clone(), text: x.text.clone(), notice: "", reply: "" }) {
+            let at = std.slice.partition_point(l.hits.view_of()) { h => h.message.seq > x.seq }
+            let _ = try l.hits.insert(at, protocol.Hit { channel: protocol.WHISPERS, message: x })
+        }
+    }
+    over
+}
+
+fn Lookout.look(mut l: Lookout) -> bool needs { sql.Db } fails { sql.Error } {
     let some = sql"SELECT seq, channel_id, kind, login, name, text, notice, reply FROM messages WHERE seq < ${l.before} ORDER BY seq DESC LIMIT $LOOK_STEP".query_as<Overlooked>()?
     for x in some {
         l.before = x.seq

@@ -32,7 +32,7 @@ const words='this chat is moving along quite nicely today and nobody has asked f
 let granted=[], wants=[], once='', old=!!process.env.OLD_LOGIN; const NEEDS='moderator:manage:automod';
 // Who says a message that a moderator let through.
 export const hooks={say};
-export const events=eventsub({port:+process.env.API_PORT,home:()=>byRoom[2000],find,users,say:(...a)=>hooks.say(...a),allowed:()=>granted.includes(NEEDS)});
+export const events=eventsub({port:+process.env.API_PORT,home:()=>byRoom[2000],find,users,say:(...a)=>hooks.say(...a),allowed:type=>granted.includes(type==='user.whisper.message'?'user:manage:whispers':NEEDS)});
 let n=0; if(rate) setInterval(()=>{const r=n%3?'modded':'other', u=users[names[n%6]]; n++; const k=2+n%23; const ids=[...msgs.keys()].filter(i=>msgs.get(i).room===r); say(r,u,(process.env.EMOTE_WORDS?`${emotes.name(n*5%1200)} ${emotes.name(n*3%700)} `:'')+words.slice(n%5,n%5+k).join(' ')+` ${n}`, n%9===0?ids.at(-2):undefined)},rate);
 const stream=(user_login,ago,title,followed)=>({user_login,user_name:user_login[0].toUpperCase()+user_login.slice(1),game_name:'Just Chatting',title,viewer_count:1234,started_at:new Date(Date.now()-ago*60000).toISOString(),followed});
 // Who streams now. `/live?who=other&title=Hi` starts one and `/live?who=other&off=1` ends it; the user follows those that aren't in `rooms`.
