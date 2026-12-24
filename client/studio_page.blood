@@ -36,7 +36,7 @@ fn choices(a: App, mut v: ui.View<Msg>, key: str, room: f32, all: Vec<(str, bool
 /// A setting with its name before it.
 fn labelled(a: App, mut v: ui.View<Msg>, key: str, label: str, all: Vec<(str, bool, Msg)>) {
     v.row(key, ui.Box { gap: 4.0, align: .Center }) { mut v =>
-        v.text_box("label", label, .Fixed(SETTING_LABEL), .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.text) }))
+        v.text_box("label", label, .Fixed(SETTING_LABEL * a.widen), .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.text) }))
         for (name, on, msg) in all { setting(a, mut v, name, name, on, msg.clone()) }
         v.space()
     }
@@ -45,7 +45,7 @@ fn labelled(a: App, mut v: ui.View<Msg>, key: str, label: str, all: Vec<(str, bo
 /// A number with a button on either side.
 fn stepper(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, less: protocol.Theme, more: protocol.Theme) {
     v.row(key, ui.Box { gap: 4.0, align: .Center }) { mut v =>
-        v.text_box("label", label, .Fixed(SETTING_LABEL), .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.text) }))
+        v.text_box("label", label, .Fixed(SETTING_LABEL * a.widen), .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.text) }))
         setting(a, mut v, "less", "−", false, theming(.Set { theme: less.clone() }))
         v.row("value", ui.Box { w: .Fixed(44.0), justify: .Center }) { mut v => v.text("number", value, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(a.look.text) })) }
         setting(a, mut v, "more", "+", false, theming(.Set { theme: more.clone() }))
@@ -97,7 +97,7 @@ fn draw_studio_foot(a: App, mut v: ui.View<Msg>, s: Studio) {
     let st = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.xy(16.0, 5.0) })
     v.col("studio_foot", ui.Box { h: .Fixed(STUDIO_FOOT), gap: 4.0, style: st }) { mut v =>
         let what = if s.target == 0 { a.theme_name() } else { a.m.channel_name(s.target) }
-        let (words, color) = if !a.m.failed.is_empty() { (a.m.failed.clone(), l.warn) } else if !s.note.is_empty() { (s.note.clone(), l.text) } else if s.changed() { (if s.target == 0 { "Changed. Give it a name and save it, or it is gone when you leave." } else { "Changed for $what. Save it, or it is gone when you leave." }, l.text) } else { (if s.target == 0 { "Nothing changed in $what." } else { "The look of $what alone." }, l.muted) }
+        let (words, color) = if !a.m.failed.is_empty() { (a.m.failed.clone(), l.warn) } else if !s.note.is_empty() { (s.note.clone(), l.text) } else if s.changed() && !(s.sheet is .Colors) && look_of(a.whole(s)).hard() { ("Changed, and some text is hard to read. Save it, or it is gone when you leave.", l.warn) } else if s.changed() { (if s.target == 0 { "Changed. Give it a name and save it, or it is gone when you leave." } else { "Changed for $what. Save it, or it is gone when you leave." }, l.text) } else { (if s.target == 0 { "Nothing changed in $what." } else { "The look of $what alone." }, l.muted) }
         let line = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(color) })
         v.row("line", ui.Box { h: .Fixed(16.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text_box("words", words, .Fill, .Fixed(16.0), line) }
         v.row("buttons", ui.Box { h: .Fixed(32.0), gap: 6.0, align: .Center }) { mut v =>
@@ -140,7 +140,7 @@ fn draw_themes(a: App, mut v: ui.View<Msg>, s: Studio, room: f32) {
         if a.m.themes.find(now).is_some() { v.row("remove_row", ui.Box {}) { mut v => chip(a, mut v, "remove", "Remove $now", l.warn, theming(.Remove { name: now.clone() })); v.space() } }
     }
     switch(a, mut v, "follow", "Follow the Mac's light or dark setting", p.follow, theming(.Follow { on: !p.follow }))
-    if p.follow { say(mut v, "follow_how", "Light uses ${p.light}, dark uses ${p.theme}. The Mac is set to ${if a.mac_dark { "dark" } else { "light" }} now, so that is the one you choose here.", 12.0, ui.FACE_REGULAR, l.muted) }
+    if p.follow { say(mut v, "follow_how", "${p.light} while the Mac is light, ${p.theme} while it is dark. It is ${if a.mac_dark { "dark" } else { "light" }} now, so you choose the theme for that here.", 12.0, ui.FACE_REGULAR, l.muted) }
     switch(a, mut v, "here", "Choose for this Mac only", a.prefs.look.is_some(), theming(.Here { on: a.prefs.look.is_none() }))
     say(mut v, "whose", "Your themes are on all your devices. Nobody else sees them unless you share them.", 12.0, ui.FACE_REGULAR, l.muted)
 }
@@ -175,6 +175,9 @@ fn draw_level(a: App, mut v: ui.View<Msg>, which: u64, label: str, s: Studio, wi
 /// The colour as it is, also while a new one is half typed.
 fn Studio.hex_shown(s: Studio) -> str { code_at(s.levels) }
 
+/// Some of its text can hardly be read.
+fn Look.hard(l: Look) -> bool { contrast(l.text, l.bg) < 4.5 || contrast(l.muted, l.bg) < 3.0 || contrast(l.on_accent, l.accent) < 3.0 }
+
 fn draw_colors(a: App, mut v: ui.View<Msg>, s: Studio, room: f32) {
     let l = a.look
     let shown = look_of(a.whole(s))
@@ -187,7 +190,7 @@ fn draw_colors(a: App, mut v: ui.View<Msg>, s: Studio, room: f32) {
             pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(12.5, ui.FACE_MONO), focus_for: v.scope_id().child("hex")
             bg: .Some(l.bg), color: .Some(l.text), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
         })
-        v.field("hex", "#rrggbb", s.hex, ui.FieldSpec { w: .Fixed(84.0), h: .Fixed(26.0), style: box }) { move text => theming(.Hex { text }) }
+        v.field("hex", "#rrggbb", s.hex, ui.FieldSpec { w: .Fixed(92.0), h: .Fixed(26.0), style: box }) { move text => theming(.Hex { text }) }
         let plain = s.draft.clone()
         let _ = plain.colors.remove(s.key)
         chip(a, mut v, "reset", "Reset", l.text, theming(.Set { theme: plain }))
@@ -197,8 +200,7 @@ fn draw_colors(a: App, mut v: ui.View<Msg>, s: Studio, room: f32) {
     draw_level(a, mut v, 1, "Strength", s, wide)
     draw_level(a, mut v, 2, "Light", s, wide)
     v.row("reads", ui.Box { h: .Fixed(16.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        let hard = contrast(shown.text, shown.bg) < 4.5 || contrast(shown.muted, shown.bg) < 3.0 || contrast(shown.on_accent, shown.accent) < 3.0
-        say(mut v, "hard", if hard { "Some text is hard to read on its background now." } else { "" }, 12.0, ui.FACE_REGULAR, l.warn)
+        say(mut v, "hard", if shown.hard() { "Some text is hard to read on its background now." } else { "" }, 12.0, ui.FACE_REGULAR, l.warn)
     }
     let across = std.f32.max(1.0, std.f32.floor(room / 160.0)).to_u64()
     let count = if s.more { COLOR_NAMES.len() } else { FEW_COLORS }
