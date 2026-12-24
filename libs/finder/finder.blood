@@ -1,0 +1,69 @@
+/// Finds what users look for in messages: words, parts of words and patterns (regex). Highlights,
+/// ignored phrases, nicknames and filters all go through here, so that they agree.
+///
+/// Patterns are the kind Chatterino has: Perl's, with lookaround and backreferences. One that needs too
+/// many steps for a text is not found there, and `Finder.slow` says so.
+namespace finder
+
+/// The most characters a pattern may have.
+pub const MAX_PATTERN: u64 = 1000
+
+pub struct Finder {
+    priv inner: regex.PcreMatcher
+    priv whole: bool
+    /// The first and last letter of a word, which decide what may stand next to it.
+    priv first: u32 = ' '
+    priv last: u32 = ' '
+}
+
+/// `exact` tells capital letters from small ones. The error is for the user.
+pub fn Finder.of(text: str, how: protocol.How, exact: bool) -> Result<Finder, str> {
+    if text.is_empty() { return .Err("There is nothing to look for.") }
+    if text.char_count() > MAX_PATTERN { return .Err("It can have $MAX_PATTERN characters.") }
+    let source = if how == .Regex { text.clone() } else { literal(text) }
+    match (try regex.compile_pcre_with(source, regex.PcreOptions { case_insensitive: !exact })) {
+        .Ok(inner) => .Ok(Finder { inner: move inner, whole: how == .Word, first: after(text, 0), last: before(text, text.len()) })
+        .Err(e) => .Err("This pattern doesn't work: ${e.why}.")
+    }
+}
+
+/// `text` as a pattern that finds just that.
+pub fn literal(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c < 128 && !std.text.is_alphanumeric(std.text.Char(c)) && c > ' ' && c != '_' { out.push("\\") }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+/// Whether a letter next to a word makes it another word. Not in scripts written without spaces,
+/// or whose words get endings, because there a word would hardly ever stand alone.
+pub fn joins(c: u32) -> bool {
+    c == '_' || (std.text.is_alphanumeric(std.text.Char(c)) && !((c >= 0xe00 && c < 0xe80) || (c >= 0x3040 && c < 0x3100) || (c >= 0x3400 && c < 0xa000) || (c >= 0xac00 && c < 0xd7b0)))
+}
+
+/// The characters before and after byte `at`, or a space at the ends.
+pub fn before(s: str, at: u64) -> u32 { if at == 0 { ' ' } else { std.text.decode_char(s, s.floor_char_boundary(at - 1)).c } }
+pub fn after(s: str, at: u64) -> u32 { if at >= s.len() { ' ' } else { std.text.decode_char(s, at).c } }
+
+/// The first place at or after byte `from`, as where it starts and ends.
+pub fn Finder.next(f: Finder, text: str, from: u64) -> Option<(u64, u64)> {
+    let at = from
+    while f.inner.find_at(std.bytes.of_str(text), at) is .Some(s) {
+        if !f.whole || (!(joins(f.first) && joins(before(text, s.lo))) && !(joins(f.last) && joins(after(text, s.hi)))) { return .Some((s.lo, s.hi)) }
+        at = s.lo + std.text.decode_char(text, s.lo).len
+    }
+    .None
+}
+
+pub fn Finder.found_in(f: Finder, text: str) -> bool { f.next(text, 0).is_some() }
+
+/// Where the groups of a pattern are for the first place at or after byte `from`; group 0 is all of it.
+pub fn Finder.groups(f: Finder, text: str, from: u64) -> Option<Vec<Option<(u64, u64)>>> {
+    let all = f.inner.captures_at(std.bytes.of_str(text), from) ?? return .None
+    .Some([if g is .Some(s) { .Some((s.lo, s.hi)) } else { Option<(u64, u64)>.None } for g in all])
+}
+
+/// Whether looking through `text` took too many steps, so that "not found" says nothing.
+pub fn Finder.slow(f: Finder, text: str) -> bool { (try f.inner.try_is_match(std.bytes.of_str(text))).is_err() }
