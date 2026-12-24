@@ -102,10 +102,12 @@ fn Model.people_candidates(m: Model, channel: i64) -> Vec<Candidate> {
         let low = std.text.lower(login)
         if m.sieve.own(info.platform, low) {
             if m.rooms[i].messages[n].reply is .Some(r) { person(mut out, mut seen, info.platform, "", r.name) }
+            if m.rooms[i].messages[n].to is .Some(t) { person(mut out, mut seen, info.platform, t.login, t.name) }
             continue
         }
         person(mut out, mut seen, info.platform, login, name)
     }
+    if channel == protocol.WHISPERS { return out }
     // A YouTube channel's name can be its id, which nobody goes by.
     let owner = if info.name.starts_with("@") { info.name[1..info.name.len()].clone() } else { info.name.clone() }
     if info.platform != "youtube" || info.name.starts_with("@") { if !m.sieve.own(info.platform, std.text.lower(owner)) { person(mut out, mut seen, info.platform, owner, "") } }
@@ -138,11 +140,12 @@ fn App.commands(a: App, channel: i64) -> Vec<Known> {
     let owner = twitch && a.m.accounts[who].login == a.m.rooms[i].info.name
     for c in protocol.COMMANDS {
         if (!c.all && !twitch) || (c.who is .Moderator && !mod) || (c.who is .Owner && !owner) || out.any({ k => k.name == c.name }) { continue }
+        if channel == protocol.WHISPERS && !["w", "whisper", "r", "clearmessages"].any({ n => c.name == n }) { continue }
         // YouTube takes no reasons.
         out.push(Known { name: c.name.clone(), how: if a.m.rooms[i].info.platform == "youtube" { c.how.replace(" [reason]", "") } else { c.how.clone() }, about: c.about.clone() })
     }
     for p in a.m.plugins {
-        if !p.on { continue }
+        if channel == protocol.WHISPERS || !p.on { continue }
         for r in p.rights { if r is .Command { name, about } && !out.any({ k => k.name == name }) { out.push(Known { name: name.clone(), about: if about.is_empty() { "A command of ${p.name}" } else { about.clone() }, by: p.name.clone() }) } }
     }
     out

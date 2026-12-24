@@ -1,0 +1,216 @@
+namespace coven
+
+const MINE: i64 = protocol.WHISPERS
+
+/// A whisper from `from` to `to`; the user is me2 and me3.
+fn whisper(seq: i64, from: str, to: str, text: str) -> protocol.Message { protocol.Message { to: .Some(protocol.Peer { login: to.clone(), name: to.clone() }), ..said(seq, from, text) } }
+
+fn came(mut m: Model, all: Vec<protocol.Message>) { m.hear(.Messages { channel: MINE, rev: all[all.len() - 1].seq, fresh: false, messages: all.clone() }) }
+
+/// As `talking`, with a login that has whispers. Channel 1 is on screen, and 2 in another tab.
+fn whispers_on() -> App {
+    let a = talking()
+    a.screen = .Chat
+    a.m.hear(.Channels { channels: [channel(1, "one", 5), channel(2, "two", 0), protocol.Channel { newest: 0, ..channel(MINE, "Whispers", 0) }] })
+    a.m.hear(.Messages { channel: MINE, rev: 0, fresh: true, messages: [] })
+    a.panes = [Pane { frame: Frame { channel: 1, column: 0, row: 0, x: 0.0, y: 0.0, w: 100.0, h: 100.0 } }]
+    a.m.out = []
+    a
+}
+
+fn does_whisper(mut a: App, what: Whispering) { let _ = on(mut a, whispering(what.clone()), ui.Cmds.new<Msg>()) }
+
+test "whispers have a tab only when it was asked for, and closing it keeps them" {
+    let a = whispers_on()
+    assert drawn(a.m.tabs) == "1:1 2:2"
+    does_whisper(mut a, .Open)
+    assert drawn(a.m.tabs) == "1:1 2:2 3:-2" && a.m.current == MINE && a.to_box == MINE
+    a.m.choose(1)
+    does_whisper(mut a, .Open)
+    assert a.m.tabs.len() == 3 && a.m.tab == 3
+    a.m.out = []
+    a.m.close(MINE)
+    assert drawn(a.m.tabs) == "1:1 2:2" && a.m.out == [.Arrange { tabs: a.m.tabs.clone() }] && a.whispers()
+    // As in Chatterino, beside a chat.
+    a.m.choose(1)
+    a.m.add("/whispers", .Beside)
+    assert drawn(a.m.tabs) == "1:1|-2 2:2"
+    // They go with the login.
+    a.m.hear(.Channels { channels: [channel(1, "one", 5), channel(2, "two", 0)] })
+    assert drawn(a.m.tabs) == "1:1 2:2" && !a.whispers()
+}
+
+test "a whisper is told of, and lights the envelope until it is read; one's own does neither" {
+    let a = whispers_on()
+    came(mut a.m, [whisper(10, "me2", "zork", "hi")])
+    assert !a.new_whispers() && a.m.alerts.is_empty()
+    a.m.hear(.Read { channel: MINE, seq: 10 })
+    let _ = a.hear(.Heard { event: .Messages { channel: MINE, rev: 11, fresh: false, messages: [whisper(11, "zork", "me2", "psst")] } })
+    assert a.new_whispers() && a.alerts.len() == 1 && a.alerts[0].title == "zork whispers" && a.alerts[0].text == "psst"
+    let _ = a.hush(true)
+    assert next(mut a, 100 * S) == "$MINE:psst+0"
+    does_whisper(mut a, .Alerts { on: false })
+    let _ = a.hear(.Heard { event: .Messages { channel: MINE, rev: 12, fresh: false, messages: [whisper(12, "zork", "me2", "again")] } })
+    let _ = a.hush(true)
+    assert next(mut a, 200 * S) == "" && unread(a) == 2
+    a.m.hear(.Read { channel: MINE, seq: 12 })
+    assert !a.new_whispers() && a.hush(true) == [MINE]
+    // In the split of whispers they have been seen.
+    does_whisper(mut a, .Open)
+    a.panes = [Pane { frame: Frame { channel: MINE, column: 0, row: 0, x: 0.0, y: 0.0, w: 100.0, h: 100.0 } }]
+    came(mut a.m, [whisper(13, "zork", "me2", "x")])
+    assert !a.new_whispers() && a.sees(MINE, true)
+}
+
+test "answering goes to the other side, as the login that was whispered to" {
+    let a = whispers_on()
+    came(mut a.m, [whisper(10, "zork", "me3", "psst"), whisper(11, "me2", "ada", "hey")])
+    does_whisper(mut a, .Open)
+    a.typed.insert(MINE, "so")
+    let _ = on(mut a, .ReplyTo { channel: MINE, seq: 10 }, ui.Cmds.new<Msg>())
+    assert written(a, MINE) == "/w zork so" && a.whisper_as == 3 && a.prefs.account == 0
+    // The next name takes the place of that one.
+    let _ = on(mut a, .Mention { channel: MINE, seq: 11 }, ui.Cmds.new<Msg>())
+    assert written(a, MINE) == "/w ada so" && a.whisper_as == 2
+    a.m.out = []
+    a.say(MINE)
+    assert a.m.out == [.Send { channel: MINE, account: 2, text: "/w ada so", reply: 0 }] && written(a, MINE).is_empty()
+    a.answer_last()
+    assert written(a, MINE) == "/w zork "
+    a.next_account(MINE)
+    assert a.whisper_as == 2 && a.prefs.account == 0
+}
+
+test "from a user card, and beside a chat's own message box" {
+    let a = whispers_on()
+    a.typed.insert(1, "hello")
+    a.quote(1, 4)
+    does_whisper(mut a, .To { channel: 1, login: "zork" })
+    assert written(a) == "/w zork hello" && a.to_box == 1 && !a.quotes.contains(1)
+    // A whisper shown in this chat is answered here, and says so when that is as somebody else.
+    came(mut a.m, [whisper(10, "ada", "me3", "psst")])
+    a.panes[0].inline = true
+    a.over = 1
+    let _ = on(mut a, .ReplyTo { channel: MINE, seq: 10 }, ui.Cmds.new<Msg>())
+    assert written(a) == "/w ada hello" && a.m.current == 1 && a.m.done.contains("me3") && a.m.done.contains("Me2")
+    let _ = on(mut a, .OpenMenu { menu: Menu { channel: MINE, seq: 10, x: 0.0, y: 0.0 } }, ui.Cmds.new<Msg>())
+    assert a.m.tab == 1 && a.menu is .Some(o) && [c.label.clone() for c in a.choices(o)] == ["Whisper to ada", "Copy message", "Copy name", "Open on Twitch"]
+}
+
+test "/r answers the last whisper to the account that writes" {
+    let a = whispers_on()
+    writes(mut a, "/r ")
+    assert written(a) == "/r "
+    a.say(1)
+    assert a.m.out.is_empty() && a.note(1).contains("Nobody has whispered to Me2 yet")
+    came(mut a.m, [whisper(10, "zork", "me2", "psst"), whisper(11, "ada", "me3", "x"), whisper(12, "me2", "bob", "x")])
+    a.typed.insert(1, "/r hi")
+    a.say(1)
+    assert a.m.out == [.Send { channel: 1, account: 2, text: "/w zork hi", reply: 0 }]
+    for c in ["/", "r", " "] { writes(mut a, c) }
+    assert written(a) == "/w zork "
+}
+
+test "what is typed among whispers is never said by mistake, and only the text counts" {
+    let a = whispers_on()
+    for text in ["hello", "/me waves", "/popout", "/ban ada"] {
+        a.typed.insert(MINE, text.clone())
+        a.say(MINE)
+        assert a.m.out.is_empty() && written(a, MINE) == text && a.browse.is_empty() && a.note(MINE).contains("/w name text")
+    }
+    a.typed.insert(1, "/w zork ${"a".repeat(500)}")
+    a.say(1)
+    assert a.m.out.len() == 1
+    a.typed.insert(1, "/w zork ${"a".repeat(501)}")
+    a.say(1)
+    assert a.m.out.len() == 1 && a.note(1).contains("500")
+    // Plugins aren't asked to complete it.
+    a.m.plugins = [protocol.Plugin { id: 1, name: "P", about: "", on: true, rights: [.Complete] }]
+    a.m.out = []
+    for (channel, text) in [(1i64, "/w zork he"), (MINE, "/w zork he"), (MINE, "he")] { a.typed.insert(channel, text.clone()); a.press_tab(channel) }
+    for r in a.m.out { assert !(r is .Complete { .. }) }
+    a.typed.insert(1, "he")
+    a.press_tab(1)
+    assert a.m.out.any({ r => r is .Complete { .. } })
+}
+
+test "slow mode doesn't count a whisper" {
+    let a = whispers_on()
+    a.m.modes.insert(1, modes(30, .None))
+    a.now = 100 * SECOND_NS
+    a.typed.insert(1, "/w zork hi")
+    a.say(1)
+    assert a.m.out.len() == 1 && a.slow_left(1) == 0
+    a.typed.insert(1, "hi")
+    a.say(1)
+    assert a.slow_left(1) == 30
+}
+
+test "shown in every chat, they stand among the messages and stay out of the way" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = whispers_on()
+        a.m.hear(.Messages { channel: 1, rev: 310, fresh: true, messages: heard(100, 300) })
+        came(mut a.m, [whisper(50, "zork", "me2", "old"), whisper(305, "zork", "me2", "new")])
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert !row_of(a, 305) && a.panes[0].rows.rows.len() == 200
+        does_whisper(mut a, .Inline { on: true })
+        assert a.arrange(sh, 500.0, 400.0) && row_of(a, 305) && a.save_prefs
+        let last = a.panes[0].rows.rows.len() - 1
+        assert a.panes[0].rows.rows[last].from == MINE && a.panes[0].rows.rows[last].notice && a.panes[0].rows.rows[last].left == 0.0 && a.panes[0].rows.rows[last - 1].from == 0
+        // Nothing more happens without news, and what comes next goes behind.
+        assert !a.arrange(sh, 500.0, 400.0) && a.pane(MINE) == .Some(0)
+        came(mut a.m, [whisper(306, "zork", "me2", "x")])
+        a.m.hear(heard_now(1, [307]))
+        assert a.arrange(sh, 500.0, 400.0) && [r.seq for r in a.panes[0].rows.rows.slice(last, last + 3)] == [305, 306, 307]
+        // Seen here they are read, and reading back isn't held up by them.
+        a.m.out = []
+        a.attend(true)
+        assert a.m.out.contains(.Read { channel: MINE, seq: 306 })
+        a.panes[0].rows.scroll(-1000.0)
+        came(mut a.m, [whisper(308, "zork", "me2", "y")])
+        assert a.arrange(sh, 500.0, 400.0) && a.panes[0].rows.below == 1 && !a.panes[0].rows.follow
+        // Beside their own split they aren't there twice.
+        a.m.add("/whispers", .Beside)
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert a.panes.len() == 2 && !row_of(a, 305) && a.panes[1].rows.rows.len() == 4
+        assert a.panes[1].rows.rows[0].doc.text.contains("zork → me2: old")
+        // Gone with the login, from every chat too.
+        a.m.close(MINE)
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert row_of(a, 308)
+        a.m.hear(.Messages { channel: MINE, rev: 0, fresh: true, messages: [] })
+        assert a.arrange(sh, 500.0, 400.0) && !row_of(a, 308) && row_of(a, 307)
+    }
+}
+
+test "in a merged split they have no mark, but room for one" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = whispers_on()
+        a.prefs.inline_whispers = true
+        a.m.add("two", .Merge)
+        a.m.hear(.Messages { channel: 1, rev: 310, fresh: true, messages: heard(100, 110) })
+        a.m.hear(.Messages { channel: 2, rev: 310, fresh: true, messages: heard(110, 120) })
+        came(mut a.m, [whisper(105, "zork", "me2", "x"), whisper(130, "zork", "me2", "y")])
+        let _ = a.arrange(sh, 500.0, 400.0)
+        let rows = [(r.seq, r.from) for r in a.panes[0].rows.rows if r.from != 1 && r.from != 2]
+        assert rows == [(105, MINE), (130, MINE)] && a.panes[0].rows.rows[0].left > 0.0 && a.panes[0].rows.rows[a.panes[0].rows.find(130)].left > 0.0
+        // On other platforms there are none.
+        for i in 0..2u64 { a.m.rooms[i].info.platform = "kick" }
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert !row_of(a, 130)
+    }
+}
+
+test "Twitch's emotes are found among the words, where nothing else is" {
+    let words: Map<str, protocol.Word> = Map.new()
+    words.insert("Kappa", protocol.Word { name: "Kappa", image: "twitch/25", w: 28, h: 28 })
+    words.insert("hi", protocol.Word { name: "hi", image: "twitch/1", w: 28, h: 28 })
+    let x = whisper(1, "zork", "me2", "hi Kappa å Kappa Kappas")
+    x.emotes = [protocol.Emote { image: "7tv/a", w: 1, h: 1, len: 2, at: [0] }]
+    let found = emotes_among(x, words)
+    assert found.len() == 1 && found[0].image == "twitch/25" && found[0].at == [3, 12] && found[0].len == 5
+}

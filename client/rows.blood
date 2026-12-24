@@ -40,6 +40,8 @@ pub struct Row {
     mixed: bool
     /// In a merged split, the channel it came from; else 0.
     from: i64 = 0
+    /// The room for that channel's mark.
+    left: f32 = 0.0
     /// One of every other row, for stripes.
     odd: bool = false
     /// How much further in the lines after the first start.
@@ -77,6 +79,7 @@ pub struct Rows {
     /// In a merged split, the `seq` before which nothing is shown, and the one after which nothing is.
     floor: i64 = 0
     top: i64 = std.i64.MAX
+    woven: Woven = Woven {}
     /// There are older messages to load.
     more: bool = false
     /// The scrollbar: whether it shows and until when, whether the chat was just scrolled, and a drag.
@@ -287,7 +290,9 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
             let side = std.f32.round(k.size * 1.15)
             if s.badges { for b in m.badges { d.mark(Mark { layers: [Layer { key: b.image.clone(), w: side, h: side }], w: side, h: side }, 3.0) } }
             let who = if m.name.is_empty() { m.login.clone() } else if plain(m.name) { m.name.clone() } else { "${m.name} (${m.login})" }
-            d.text(mut k, sh, if m.kind is .Action || !s.colon { "$who " } else { "$who: " }, NAME)
+            let end = if m.kind is .Action || !s.colon { " " } else { ": " }
+            d.text(mut k, sh, if m.to.is_some() { "$who " } else { "$who$end" }, NAME)
+            if m.to is .Some(to) { d.to(mut k, sh, to, end) }
             d.said(mut k, sh, m, if m.kind is .Action { TINTED } else { BODY })
             if !under.is_empty() { d.text(mut k, sh, "\n$under", QUIET) }
         }
@@ -302,13 +307,15 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
     Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + s.gap, indent: if wrapped { indent } else { 0.0 }, doc: move doc, lay: move lay, marks: move marks, tints: move tints, links: move links, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) || right_to_left(under) || right_to_left(protocol.plain_text(notes)), under }
 }
 
-/// The row for a message, or none when the user's rules or theme hide it.
-fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+/// The row for a message, or none when the user's rules or theme hide it. A whisper among the messages
+/// of channel `among` is as that channel's are, and stands out as the platform's own words do.
+fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32, among: i64 = 0) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
     let v = m.judge(i, m.rooms[i].messages[n])
     if v.hidden || (m.rooms[i].messages[n].deleted && k.shape.gone is .Hidden) { return .None }
-    k.color_for(m.rooms[i].info.id, v.marked, m.rooms[i].messages[n].kind is .Notice)
+    k.color_for(if among != 0 { among } else { m.rooms[i].info.id }, v.marked, among != 0 || m.rooms[i].messages[n].kind is .Notice)
     let row = build(mut k, sh, m.rooms[i].messages[n], width, m.notes_on(m.rooms[i].info.id, m.rooms[i].messages[n].seq))
     row.marked = v.marked
+    if among != 0 { row.notice = true }
     .Some(move row)
 }
 
