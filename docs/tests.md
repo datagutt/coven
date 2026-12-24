@@ -198,6 +198,24 @@ Run on 24 December 2026 with the app driven by a script and the pretend Twitch i
 
 Not covered: a real account; whether Twitch words a missing permission as its documentation does; subscribers-only, emotes-only and no-repeats in the real app; adding a VIP and removing a moderator, which take the same path as what was tried; votes that end by themselves; and changes another moderator makes while the panel is open, which show only when the page is opened again.
 
+## More mod tools: passed against a made-up Twitch only
+
+Run on 24 December 2026 with `tools/try`, mostly at 1000x720. The made-up private API is `tools/try/private.mjs`. No real account was used.
+
+Asked of the real Twitch, without a login: it accepted the names of all fields we read for a user's history, the log and predictions, and refused a wrong one. It answered that history and the log need a login.
+
+- Settings explained the login before anything was asked of Twitch. Logging in as somebody else was refused, revoked at Twitch and not kept. The database held only the encrypted login, and neither the logs of the server nor of the app held a token.
+- The user card showed comments and history, and a comment was added. The log showed the last actions, also in the user's own channel.
+- A bet was sent once, and only after the question with the amount was answered. No amount, or more points than the account has, was refused without asking Twitch. A moderator's bet, and missing terms, gave a sentence and spent nothing.
+- The page with bets asked Twitch 2 times in 33 seconds while a prediction ran. After a refusal it didn't ask again by itself.
+- An integrity check, a changed answer, a 503 and a 429 each gave one sentence. After the 429 nothing was sent for a while. With the private API silent, a chat message still went out after 0.13 seconds.
+- When Twitch refused the token and wouldn't renew it, only the second login ended, and the account still sent a message. The same happened after the server got another secret.
+- After the server started again the second login worked, with no new login. **Turn off** removed and revoked only the second login; logging out of the account removed and revoked both.
+- With `COVEN_TWITCH_PRIVATE=off` Settings and the user card looked as without it, and nothing was asked. Turned on again, the login was still there.
+- The card, bets and log fitted a window of 340 by 400. In your own channel two of the six page names are cut short there.
+
+Not covered: whether Twitch gives this login to Coven at all, how long it lasts and whether it can be renewed; whether any of it is answered without an integrity check; the requests that add a comment and place a bet, which the real Twitch has never seen from us; its real words in history and the log; and a bet that wins or loses.
+
 ## Search: passed against a made-up Twitch
 
 Run on 24 December 2026 with the app driven by a script and made-up chat.

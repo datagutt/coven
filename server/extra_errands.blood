@@ -1,0 +1,311 @@
+/// Asks Twitch's private API (gql.twitch.tv) for the mod tools the official one lacks, with a
+/// user's second login. It is undocumented and may change any day, so this is a task of its own:
+/// chat never waits for it, and whatever it can't read becomes a sentence for the user.
+///
+/// Twitch guards some of that API with a check that only its own apps pass. We never try to pass
+/// it: what is behind it can't be done here.
+namespace coven_server
+
+/// Twitch's Android TV app, which logs in with a code and needs no secret.
+const TV_ID: str = "ue6666qo983tsx6so1t0vnawi233wa"
+/// Nobody asks for this long after Twitch said "too many".
+const TV_REST_MS: i64 = 60000
+/// The website's own request for a bet, which Twitch knows by this number.
+const BET_HASH: str = "b44682ecc88358817009f20e69d75081b1e58825bb40aa53d5dbadcc17c881d8"
+
+const TV_BUSY: str = "Twitch wants fewer requests for now. Try again in a minute."
+const TV_GUARDED: str = "Twitch lets only its own apps do this."
+const TV_CHANGED: str = "Twitch has changed how this works, so Coven can't use it for now."
+const TV_QUIET: str = "Twitch didn't answer. Try again."
+
+/// Mod actions come as pieces of text, some of them names.
+const PIECES: str = "localizedStringFragments { token { __typename ... on ModActionsLocalizedTextToken { text } ... on User { login displayName } } }"
+const PREDICTION: str = "id title status outcomes { id title totalUsers totalPoints } winningOutcome { id } self { prediction { points outcome { id } } }"
+
+@derive(std.Json) struct ExtraAsk { query: str, variables: Map<str, str> }
+@derive(std.Json) struct BetInput { eventID: str, outcomeID: str, points: u64, transactionID: str }
+@derive(std.Json) struct BetVariables { input: BetInput }
+@derive(std.Json) struct Persisted { version: u64 = 1, sha256Hash: str }
+@derive(std.Json) struct BetExtensions { persistedQuery: Persisted }
+@derive(std.Json) struct BetAsk { operationName: str = "MakePrediction", variables: BetVariables, extensions: BetExtensions }
+
+@derive(std.Json) struct TvToken { access_token: str, refresh_token: str = "" }
+@derive(std.Json) struct TvError { message: str = "" }
+@derive(std.Json) struct TvUser { id: str = "", login: str = "", displayName: str = "" }
+@derive(std.Json) struct PieceToken { text: str = "", login: str = "", displayName: str = "" }
+@derive(std.Json) struct Piece { token: Option<PieceToken> = .None }
+@derive(std.Json) struct Pieces { fallbackString: Option<str> = .None, localizedStringFragments: Option<Vec<Piece>> = .None }
+@derive(std.Json) struct DeedNode { timestamp: str, type: str = "", localizedLabel: Option<Pieces> = .None }
+@derive(std.Json) struct DeedEdge { node: DeedNode }
+@derive(std.Json) struct Deeds { edges: Option<Vec<DeedEdge>> = .None }
+@derive(std.Json) struct CommentNode { text: str, timestamp: str, author: Option<TvUser> = .None }
+@derive(std.Json) struct CommentEdge { node: CommentNode }
+@derive(std.Json) struct Comments { edges: Option<Vec<CommentEdge>> = .None }
+@derive(std.Json) struct ModLogs { targetedActions: Option<Deeds> = .None, comments: Option<Comments> = .None }
+@derive(std.Json) struct LogNode { createdAt: str, title: Option<Pieces> = .None, content: Option<Pieces> = .None, contentBody: Option<Pieces> = .None }
+@derive(std.Json) struct LogEdge { node: LogNode }
+@derive(std.Json) struct ModLog { edges: Option<Vec<LogEdge>> = .None }
+@derive(std.Json) struct Named { id: str }
+@derive(std.Json) struct TvOutcome { id: str, title: str, totalUsers: u64 = 0, totalPoints: u64 = 0 }
+@derive(std.Json) struct OwnBet { points: u64, outcome: Option<Named> = .None }
+@derive(std.Json) struct OwnEvent { prediction: Option<OwnBet> = .None }
+@derive(std.Json) struct TvEvent { id: str, title: str, status: str, outcomes: Vec<TvOutcome>, winningOutcome: Option<Named> = .None, r#self: Option<OwnEvent> = .None }
+@derive(std.Json) struct Purse { balance: u64 }
+@derive(std.Json) struct OwnRoom { communityPoints: Option<Purse> = .None }
+@derive(std.Json) struct TvChannel { moderationActionLogs: Option<ModLog> = .None, r#self: Option<OwnRoom> = .None, activePredictionEvents: Option<Vec<TvEvent>> = .None, lockedPredictionEvents: Option<Vec<TvEvent>> = .None }
+@derive(std.Json) struct NewComment { comment: Option<Named> = .None }
+@derive(std.Json) struct BetTrouble { code: str = "" }
+@derive(std.Json) struct NewBet { error: Option<BetTrouble> = .None }
+@derive(std.Json) struct TvData { currentUser: Option<TvUser> = .None, viewerCardModLogs: Option<ModLogs> = .None, channel: Option<TvChannel> = .None, createModeratorComment: Option<NewComment> = .None, makePrediction: Option<NewBet> = .None }
+@derive(std.Json) struct TvAnswer { data: Option<TvData> = .None, errors: Option<Vec<TvError>> = .None, message: str = "" }
+
+/// A second login's tokens as the hub and the database have them: sealed with the secret of the
+/// host's Twitch app, which is in neither. These tokens would work without that secret, so in the
+/// open a leaked database could be used to act as somebody.
+fn seal(app_secret: str, access: str, refresh: str) -> str needs { std.sys.Random } fails { std.os.Errno, std.crypto.AeadError } {
+    let nonce = std.sys.Random.bytes(12)?
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(nonce.view_of())
+    let shut = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_seal(std.crypto.sha256("$TV $app_secret"), nonce.view_of(), "", "$access $refresh", mut shut)?
+    out.push_bytes(shut.view_of())
+    std.enc.base64_str(out.view_of(), .UrlNoPad)
+}
+
+/// The access and refresh token, or none when they were sealed with another secret.
+fn unseal(app_secret: str, sealed: str) -> Option<(str, str)> {
+    let all: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(sealed), .UrlNoPad)
+    let bytes = all ?? return .None
+    if bytes.len() < 28 { return .None }
+    let out = std.bytes.Bytes.new()
+    if (try std.crypto.aes_gcm_open(std.crypto.sha256("$TV $app_secret"), bytes.view_of()[0..12], "", bytes.view_of()[12..bytes.len()], mut out)).is_err() { return .None }
+    .Some(cut(out.to_str() ?? return .None, " "))
+}
+
+/// Pieces of text as one line, with people by the name they show.
+fn Pieces.line(p: Pieces) -> str {
+    let out = ""
+    for x in p.localizedStringFragments ?? [] { if x.token is .Some(t) { out.push(if !t.text.is_empty() { t.text.clone() } else if !t.displayName.is_empty() { t.displayName.clone() } else { t.login.clone() }) } }
+    if out.trim().is_empty() { (p.fallbackString ?? "").trim().clone() } else { out.trim().clone() }
+}
+
+fn line_of(p: Option<Pieces>) -> str { if p is .Some(x) { x.line() } else { "" } }
+
+fn read_deeds(all: Vec<DeedEdge>) -> Vec<protocol.Deed> {
+    let out: Vec<protocol.Deed> = []
+    for e in all {
+        let what = line_of(e.node.localizedLabel)
+        if what.is_empty() { what = match e.node.type { "BAN" => "Banned", "UNBAN" => "Unbanned", "TIMEOUT" => "Timed out", "UNTIMEOUT" => "Timeout ended", "WARN" => "Warned", x => x.clone() } }
+        if !what.is_empty() { out.push(protocol.Deed { what, at_ms: millis_of(e.node.timestamp) }) }
+    }
+    out
+}
+
+fn read_bet(e: TvEvent) -> protocol.Bet {
+    let vote = protocol.Vote {
+        id: e.id.clone(), title: e.title.clone(), choices: [protocol.Choice { id: o.id.clone(), title: o.title.clone(), votes: o.totalUsers, points: o.totalPoints } for o in e.outcomes]
+        stage: match e.status { "ACTIVE" => .Open, "LOCKED" => .Locked, _ => .Over }, winner: if e.winningOutcome is .Some(w) { w.id.clone() } else { "" }
+    }
+    if e.r#self is .Some(s) && s.prediction is .Some(p) && p.outcome is .Some(o) { return protocol.Bet { vote, choice: o.id.clone(), points: p.points } }
+    protocol.Bet { vote }
+}
+
+/// Why Twitch didn't take a bet, or "" when it did.
+fn bet_problem(code: str) -> str {
+    match code {
+        "" | "DUPLICATE_TRANSACTION" => ""
+        "NOT_ENOUGH_POINTS" => "You don't have that many points."
+        "MAX_POINTS_PER_EVENT" => "Twitch takes at most ${protocol.MAX_BET} points from you on one prediction."
+        "MULTIPLE_OUTCOMES" => "You already bet on another choice."
+        "EVENT_NOT_ACTIVE" | "NOT_FOUND" => "Betting is closed."
+        "MUST_ACCEPT_TOS" => "Twitch wants you to accept its terms for predictions first. Bet once on Twitch's own page to do that."
+        "REGION_LOCKED" | "CATEGORY_REGION_LOCKED" => "Twitch doesn't allow bets where you are."
+        "EVENT_MANAGER" => "Twitch doesn't let those who can run a prediction bet on it."
+        "RATE_LIMITED" => TV_BUSY.clone()
+        "TRANSACTION_IN_PROGRESS" => "Twitch is still busy with your bet. Look at it before you bet again."
+        _ => "Twitch didn't take the bet."
+    }
+}
+
+/// What an answer without what we asked for means.
+fn TvAnswer.problem(a: TvAnswer) -> Answer {
+    let said = a.message.clone()
+    for e in a.errors ?? [] { said.push(" "); said.push(e.message) }
+    if said.contains("ntegrity") { return .Refused { why: TV_GUARDED.clone() } }
+    if said.contains("unauthenticated") { return .Denied }
+    for x in ["service error", "service timeout", "service unavailable"] { if said.contains(x) { return .Refused { why: TV_QUIET.clone() } } }
+    .Refused { why: TV_CHANGED.clone() }
+}
+
+fn told(move extra: protocol.Extra) -> Answer { .Extra { extra } }
+
+const NOT_SHOWN: str = "Twitch doesn't show this to your account."
+
+/// What Twitch answered to a wish.
+fn read_extra(wish: protocol.Wish, a: TvAnswer) -> Answer {
+    let d = a.data ?? return a.problem()
+    match wish {
+        .History { user_id } => {
+            let all = d.viewerCardModLogs ?? return a.problem()
+            let deeds: Option<Vec<DeedEdge>> = if all.targetedActions is .Some(x) { x.edges } else { .None }
+            let comments: Option<Vec<CommentEdge>> = if all.comments is .Some(x) { x.edges } else { .None }
+            if deeds.is_none() && comments.is_none() { return if a.errors.is_some() { a.problem() } else { .Refused { why: NOT_SHOWN.clone() } } }
+            let why = if deeds.is_some() && comments.is_some() { "" } else { "Twitch showed only a part of this." }
+            told(.History { user_id: user_id.clone(), deeds: read_deeds(deeds ?? []), comments: [protocol.Comment { by: if e.node.author is .Some(u) { u.displayName.clone() } else { "" }, text: e.node.text.clone(), at_ms: millis_of(e.node.timestamp) } for e in comments ?? []], why })
+        }
+        .Comment { user_id, .. } => {
+            let made = d.createModeratorComment ?? return a.problem()
+            if made.comment.is_none() { return if a.errors.is_some() { a.problem() } else { .Refused { why: "Twitch didn't take the comment." } } }
+            told(.Commented { user_id: user_id.clone(), why: "" })
+        }
+        .Log => {
+            let log = (d.channel ?? return a.problem()).moderationActionLogs ?? return a.problem()
+            let edges = log.edges ?? return .Refused { why: NOT_SHOWN.clone() }
+            told(.Log { deeds: [protocol.Deed { about: line_of(e.node.title), what: line_of(e.node.content), note: line_of(e.node.contentBody), at_ms: millis_of(e.node.createdAt) } for e in edges], why: "" })
+        }
+        .Bets => {
+            let c = d.channel ?? return a.problem()
+            if c.activePredictionEvents.is_none() && c.lockedPredictionEvents.is_none() { return a.problem() }
+            let bets: Vec<protocol.Bet> = [read_bet(e) for e in c.activePredictionEvents ?? []]
+            for e in c.lockedPredictionEvents ?? [] { bets.push(read_bet(e)) }
+            let points: Option<u64> = if c.r#self is .Some(s) && s.communityPoints is .Some(p) { .Some(p.balance) } else { .None }
+            told(.Bets { bets, points, why: "" })
+        }
+        .Bet { .. } => {
+            let made = d.makePrediction ?? return a.problem()
+            let why = bet_problem(if made.error is .Some(e) { if e.code.is_empty() { "UNKNOWN" } else { e.code.clone() } } else { "" })
+            // Without a word about it, a bet may not have been taken.
+            if why.is_empty() && a.errors.is_some() { return a.problem() }
+            told(.Placed { why })
+        }
+        _ => .Refused { why: TV_CHANGED.clone() }
+    }
+}
+
+/// The body of the request for a wish in a room.
+fn question_for(wish: protocol.Wish, room: str, once: str) -> str {
+    let m: Map<str, str> = Map.new()
+    m.insert("room", room.clone())
+    let query = match wish {
+        .History { user_id } => {
+            m.insert("user", user_id.clone())
+            "query($$room: ID!, $$user: ID!) { viewerCardModLogs(channelID: $$room, targetID: $$user) { targetedActions(first: 50) { ... on ModLogsTargetedActionsConnection { edges { node { timestamp type localizedLabel { fallbackString $PIECES } } } } } comments(first: 50) { ... on ModLogsCommentConnection { edges { node { text timestamp author { login displayName } } } } } } }"
+        }
+        .Comment { user_id, text } => {
+            m.insert("user", user_id.clone())
+            m.insert("text", text.trim().clone())
+            "mutation($$room: ID!, $$user: ID!, $$text: String!) { createModeratorComment(input: {channelID: $$room, targetID: $$user, text: $$text, isShareable: false}) { comment { id } } }"
+        }
+        .Log => "query($$room: ID!) { channel(id: $$room) { moderationActionLogs(first: 50) { ... on ModerationActionLogsConnection { edges { node { createdAt title { $PIECES } content { $PIECES } contentBody { $PIECES } } } } } } }"
+        .Bets => "query($$room: ID!) { channel(id: $$room) { self { communityPoints { balance } } activePredictionEvents { $PREDICTION } lockedPredictionEvents { $PREDICTION } } }"
+        .Bet { prediction, choice, points } => return std.json.encode(BetAsk { variables: BetVariables { input: BetInput { eventID: prediction.clone(), outcomeID: choice.clone(), points, transactionID: once.clone() } }, extensions: BetExtensions { persistedQuery: Persisted { sha256Hash: BET_HASH.clone() } } })
+        _ => ""
+    }
+    std.json.encode(ExtraAsk { query, variables: move m })
+}
+
+linear struct TvDesk { secret: str, auth: fetch.Site, gql: fetch.Site, rest_until: i64 }
+
+fn TvDesk.new(app: TwitchApp) -> TvDesk { TvDesk { secret: app.secret.clone(), auth: fetch.Site.new(app.auth, app.port, app.tls), gql: fetch.Site.new(app.gql, app.port, app.tls), rest_until: 0 } }
+
+fn TvDesk.close(move d: TvDesk) needs { wire.NativeWire } {
+    let TvDesk { auth, gql, .. } = move d
+    fetch.Site.close(move auth)
+    fetch.Site.close(move gql)
+}
+
+fn TvDesk.sign_in(mut d: TvDesk, path: str, pairs: Vec<(str, str)>) -> fetch.Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    d.auth.ask(path, "Content-Type: application/x-www-form-urlencoded\r\n", form(pairs), MAX_ANSWER)?
+}
+
+/// Asks the private API, saying who we are and nothing more.
+fn TvDesk.query(mut d: TvDesk, access: str, body: str) -> Result<TvAnswer, Answer> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    let r = d.gql.ask("/gql", "Client-Id: $TV_ID\r\nAuthorization: OAuth $access\r\nContent-Type: application/json\r\n", body, MAX_ANSWER)?
+    if r.status == 401 { return .Err(.Denied) }
+    if r.status == 429 { d.rest_until = now_ms() + TV_REST_MS; return .Err(.Refused { why: TV_BUSY.clone() }) }
+    if r.status >= 500 { return .Err(.Unreached) }
+    let a: Option<TvAnswer> = try std.json.decode<TvAnswer>(body_of(r))
+    let read = a ?? return .Err(.Refused { why: TV_CHANGED.clone() })
+    if r.status == 200 { .Ok(read) } else { .Err(read.problem()) }
+}
+
+/// Whose token this is.
+fn TvDesk.owner(mut d: TvDesk, access: str) -> Result<TvUser, Answer> needs { wire.NativeWire, std.sys.Clock } {
+    let got: Result<TvAnswer, Answer> = try { d.query(access, "{\"query\":\"{ currentUser { id login displayName } }\"}")? } catch { _ => .Err(.Unreached) }
+    let a = match got { .Ok(a) => a, .Err(x) => return .Err(if x is .Unreached { .Refused { why: TV_QUIET.clone() } } else { x }) }
+    let me = (a.data ?? return .Err(a.problem())).currentUser ?? return .Err(a.problem())
+    if numeric(me.id) { .Ok(me.clone()) } else { .Err(.Refused { why: TV_CHANGED.clone() }) }
+}
+
+/// Reads new tokens: the one to use, and both sealed.
+fn TvDesk.tokens(d: TvDesk, r: fetch.Reply) -> (str, str) needs { std.sys.Random } fails { wire.Fault, std.json.Bad, std.os.Errno, std.crypto.AeadError } {
+    let t = std.json.decode<TvToken>(body_of(r))?
+    if !safe(t.access_token) || !(t.refresh_token.is_empty() || safe(t.refresh_token)) { fail wire.Fault.Failed }
+    (t.access_token.clone(), seal(d.secret, t.access_token, t.refresh_token)?)
+}
+
+fn TvDesk.run(mut d: TvDesk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.Clock, std.sys.Random } fails { wire.Fault, std.json.Bad, std.os.Errno, std.crypto.AeadError } {
+    match e.task {
+        .Begin => {
+            // It needs no permissions for what we do, so it asks for none.
+            let r = d.sign_in("/oauth2/device", [("client_id", TV_ID.clone()), ("scopes", "")])?
+            if r.status != 200 { return if r.status >= 500 { .Unreached } else { .Refused { why: TV_CHANGED.clone() } } }
+            let c = std.json.decode<CodeBody>(body_of(r))?
+            if !c.verification_uri.starts_with("https://www.twitch.tv/") { fail wire.Fault.Failed }
+            .Code { device: c.device_code.clone(), code: c.user_code.clone(), url: c.verification_uri.clone(), seconds: c.expires_in, every: c.interval }
+        }
+        .Poll { device } => {
+            let r = d.sign_in("/oauth2/token", [("client_id", TV_ID.clone()), ("scopes", ""), ("device_code", device.clone()), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")])?
+            if r.status >= 500 || r.status == 429 { return .Unreached }
+            if r.status != 200 { return if body_of(r).contains("authorization_pending") || body_of(r).contains("slow_down") { .Pending } else { .Denied } }
+            let (access, sealed) = d.tokens(r)?
+            let me = match d.owner(access) {
+                .Ok(u) => u
+                .Err(x) => { let _ = d.sign_in("/oauth2/revoke", [("client_id", TV_ID.clone()), ("token", access)])?; return x }
+            }
+            .Granted { grant: Grant { access: sealed.clone(), refresh: sealed, seconds: TV_SECONDS, id: me.id.clone(), login: me.login.clone(), name: me.displayName.clone(), mods: .None } }
+        }
+        .Refresh { refresh } => {
+            // Only asked once Twitch has refused the token. It may refuse to renew it as well.
+            let (_, old) = unseal(d.secret, refresh) ?? return .Denied
+            if old.is_empty() { return .Denied }
+            let r = d.sign_in("/oauth2/token", [("client_id", TV_ID.clone()), ("refresh_token", old), ("grant_type", "refresh_token")])?
+            if r.status >= 500 || r.status == 429 { return .Unreached }
+            if r.status != 200 { return .Denied }
+            let (_, sealed) = d.tokens(r)?
+            .Fresh { access: sealed.clone(), refresh: sealed, seconds: TV_SECONDS }
+        }
+        .Revoke => {
+            let (access, _) = unseal(d.secret, e.token) ?? return .Fine
+            let _ = d.sign_in("/oauth2/revoke", [("client_id", TV_ID.clone()), ("token", access)])?
+            .Fine
+        }
+        .Extra { room, wish, once } => {
+            if now_ms() < d.rest_until { return .Refused { why: TV_BUSY.clone() } }
+            let (access, _) = unseal(d.secret, e.token) ?? return .Denied
+            match d.query(access, question_for(wish, room, once))? { .Ok(a) => read_extra(wish, a), .Err(x) => x }
+        }
+        _ => .Unreached
+    }
+}
+
+/// What to say when Twitch didn't answer: something may have been done.
+fn unanswered(wish: protocol.Wish) -> str {
+    match wish {
+        .Comment { .. } => "Twitch didn't answer. Look whether the comment is there before you add it again."
+        .Bet { .. } => "Twitch didn't answer. Look at your bet before you bet again."
+        _ => TV_QUIET.clone()
+    }
+}
+
+/// Runs until `todo` closes.
+pub fn run_extra_errands(todo: std.sync.Channel<Errand>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, app: TwitchApp) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let d = TvDesk.new(app)
+    while (try todo.recv()) is .Ok(e) {
+        let answer: Answer = if e.task is .Extra { .. } && now_ms() - e.born > PROMPT_MS { .Refused { why: "Twitch is slow right now. Nothing was done." } } else { try { d.run(e)? } catch { _ => .Unreached } }
+        if e.task is .Extra { wish, .. } && answer is .Unreached { answer = .Refused { why: unanswered(wish) } }
+        if hub.send(.Ran(Ran { errand: e.clone(), answer })) is .Err(x) { discard(move x) }
+        wake.wake()
+    }
+    TvDesk.close(move d)
+}

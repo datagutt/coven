@@ -1,0 +1,96 @@
+/// The second login that gives an account the mod tools Twitch keeps to its own apps. It is a `Key`
+/// like any other, on a platform of its own, so nothing that writes or moderates ever uses it. What
+/// is done with it is in `extra_errands.blood`.
+namespace coven_server
+
+/// The platform of a second login in `accounts`.
+pub const TV: str = "twitch-tv"
+/// Twitch doesn't say how long these tokens last, so each is used until Twitch refuses it.
+const TV_SECONDS: i64 = 315360000
+
+/// Stored second logins need no new token first.
+fn Hub.ready_extras(mut h: Hub) { for i in 0..h.keys.len() { if h.keys[i].platform == TV { h.keys[i].token = h.keys[i].refresh.clone(); h.keys[i].ends = std.i64.MAX } } }
+
+/// The second login of an account.
+fn Hub.second(h: Hub, k: Key) -> Option<u64> {
+    if k.platform != "twitch" { return .None }
+    for i in 0..h.keys.len() { if h.keys[i].platform == TV && h.keys[i].user == k.user && h.keys[i].id == k.id { return .Some(i) } }
+    .None
+}
+
+fn Hub.extras_of(h: Hub, k: Key) -> protocol.Extras {
+    if !h.extras || k.platform != "twitch" { return .Off }
+    match h.second(k) { .None => .Offered, .Some(i) => if h.keys[i].refresh.is_empty() { .Ended } else { .On } }
+}
+
+/// Ends the second login of an account, if it has one.
+fn Hub.log_out_second(mut h: Hub, user: i64, account: i64, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let k = h.key(account) ?? return
+    let i = h.second(h.keys[k]) ?? return
+    if h.keys[i].user != user { return }
+    let second = h.keys[i].account
+    h.log_out(user, second, now_ms)?
+}
+
+fn Hub.log_in_second(mut h: Hub, at: u64, k: u64, now_ms: i64) {
+    let seat = h.seats[at].id
+    let user = h.keys[k].user
+    if !h.extras { h.tell_seat(seat, .LoginOver { problem: "The host has turned this off." }); return }
+    h.stop_login(user)
+    h.logins.push(Login { platform: TV, user, seat, account: h.keys[k].account, ends: now_ms + 60000 })
+    h.errands.push(Errand { task: .Begin, platform: TV, user, seat, born: now_ms })
+}
+
+/// Keeps a second login if it is the same person's as the first. If not, says why, and Twitch is
+/// told to forget it.
+fn Hub.keep_second(mut h: Hub, l: Login, g: Grant, now_ms: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let k = h.key(l.account)
+    if k is .Some(i) && h.keys[i].user == l.user && h.keys[i].id == g.id { h.keep(l.user, TV, g, now_ms)?; return "" }
+    h.errands.push(Errand { task: .Revoke, platform: TV, token: g.access.clone(), user: l.user, seat: 0, born: now_ms })
+    if k is .Some(i) { "You logged in as ${g.name}. It has to be ${h.keys[i].name}. Nothing was kept." } else { "This account is no longer logged in." }
+}
+
+fn Hub.wish(mut h: Hub, at: u64, user: i64, channel: i64, account: i64, wish: protocol.Wish, now_ms: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let k = h.key(account) ?? return
+    if h.keys[k].user != user || h.keys[k].platform != "twitch" { return }
+    match wish {
+        .Login => { h.log_in_second(at, k, now_ms); return }
+        .Logout => { h.log_out_second(user, account, now_ms)?; return }
+        _ => {}
+    }
+    let why = h.try_wish(at, k, channel, wish, now_ms)?
+    if !why.is_empty() && wish.failed(why) is .Some(extra) { h.seats[at].out.push(.Extra { channel, extra }) }
+}
+
+/// Has something asked or done; if it can't be, says why.
+fn Hub.try_wish(mut h: Hub, at: u64, k: u64, channel: i64, wish: protocol.Wish, now_ms: i64) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let user = h.keys[k].user
+    let second = h.second(h.keys[k]) ?? return "This account isn't logged in for more mod tools."
+    if !h.extras { return "The host has turned this off." }
+    if h.keys[second].refresh.is_empty() { return "Twitch ended the login for more mod tools. Log in again in Settings." }
+    if h.place(channel).0 != "twitch" || !has_channel(user, channel)? { return "That only works in your channels on Twitch." }
+    let room = h.room(channel)
+    if room.is_empty() { return "Coven is still joining this channel." }
+    let once = ""
+    let mods = true
+    match wish {
+        .History { user_id } => if !numeric(user_id) { return "Coven doesn't know this user." }
+        .Comment { user_id, text } => {
+            if !numeric(user_id) { return "Coven doesn't know this user." }
+            if text.trim().is_empty() || text.char_count() > protocol.MAX_COMMENT { return "A comment has 1 to ${protocol.MAX_COMMENT} characters." }
+        }
+        .Bets => mods = false
+        .Bet { points, .. } => {
+            mods = false
+            if points == 0 || points > protocol.MAX_BET { return "A bet is 1 to ${protocol.MAX_BET} points." }
+            // Twitch takes a bet once for each of these, however often it is sent.
+            once = hash(secret(24)?)[0..32].clone()
+        }
+        _ => {}
+    }
+    if mods && !h.keys[k].can_moderate(room) { return "This account isn't a moderator here." }
+    h.run(second, Errand { task: .Extra { room, wish: wish.clone(), once }, user, seat: h.seats[at].id, born: now_ms, channel })
+    ""
+}
+
+fn numeric(id: str) -> bool { made_of(id, 1, 20, { b => is_digit(b) }) }

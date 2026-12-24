@@ -51,6 +51,12 @@ On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and com
 
 Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, Shield Mode, announcements, shoutouts, clearing the chat, unban requests and blocked terms. In your own channel it also has polls, predictions, raids, ad breaks, moderators and VIPs. Twitch's commands for these work too, such as `/slow 30`, `/followers 10m`, `/shield`, `/announce TEXT`, `/warn NAME REASON` and `/raid NAME`. Polls and predictions are written `/poll 2m | Question | yes | no`. Someone who logged in before Coven had these tools has to log in again in Settings.
 
+### More mod tools
+
+Twitch keeps some things to its own apps: comments on a user, a user's past bans, timeouts and warnings, the log of who moderated what, and betting on a prediction. Under your account in Settings, **More mod tools** adds them. For that Coven logs in a second time, as Twitch's own TV app. Twitch doesn't offer this to others. It could act against your account for it, and it can stop working any day.
+
+The rest of Coven doesn't need it, and **Turn off** ends only this login. The server encrypts it with `COVEN_TWITCH_SECRET`, so with a new secret everybody has to log in to it again. To turn all of it off for everybody, the host starts the server with `COVEN_TWITCH_PRIVATE=off`.
+
 ## Hosting
 
 To host it for other devices, use `compose.yaml`, which puts Caddy in front for HTTPS.

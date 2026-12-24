@@ -19,7 +19,8 @@
 # `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log` has the requests,
 # and `DIR/kick.log` those to a pretend Kick, which has an API but no chat.
 # CHANNELS='modded coventester' up shows those channels instead; the user owns `coventester`.
-# tools.mjs has the mod tools.
+# tools.mjs has the mod tools, and private.mjs what needs the second login: `twitch '/tv/predict?room=other'`
+# starts a prediction, and `twitch '/tv/say?how=integrity'` makes it refuse.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)
@@ -32,7 +33,7 @@ build)
   python3 -c "p='workspace.blood'; s=open(p).read(); open(p,'w').write(s.replace(', \"spikes/*\"',''))"
   python3 tools/try/app.py || exit 1
   sed -i.bak "s/\"irc.chat.twitch.tv\"/\"localhost\"/; s/TWITCH_PORT: u64 = 6697/TWITCH_PORT: u64 = $irc/; s/TWITCH_PORT, true, 10000/TWITCH_PORT, false, 10000/" server/reader.blood
-  sed -i.bak "s/secret: env(\"COVEN_TWITCH_SECRET\", \"\") }/secret: env(\"COVEN_TWITCH_SECRET\", \"\"), api: \"localhost\", auth: \"localhost\", events: \"localhost\", port: $api, tls: false }/" server/main.blood
+  sed -i.bak "s/secret: env(\"COVEN_TWITCH_SECRET\", \"\") }/secret: env(\"COVEN_TWITCH_SECRET\", \"\"), api: \"localhost\", auth: \"localhost\", events: \"localhost\", gql: \"localhost\", port: $api, tls: false }/" server/main.blood
   sed -i.bak "s/back: \"\$url\$KICK_BACK\" }/back: \"\$url\$KICK_BACK\", api: \"localhost\", auth: \"localhost\", port: $kick, tls: false }/" server/main.blood
   rm -f server/*.bak; blood pkg lock > /dev/null 2>&1
   blood build coven_server.main --release -o "$dir/server" 2>&1 | grep -v '^  '
@@ -56,6 +57,6 @@ browse)
 twitch) ports; curl -s "http://localhost:$api$3" ;;
 down)
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,24p' "$0" ;;
+*) sed -n '2,26p' "$0" ;;
 esac
 exit 0

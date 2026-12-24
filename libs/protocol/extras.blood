@@ -1,0 +1,67 @@
+/// Mod tools Twitch keeps to its own apps. An account has them after a second login, which the user
+/// makes knowing that Twitch doesn't offer this.
+namespace protocol
+
+pub const MAX_COMMENT: u64 = 500
+/// The most points Twitch takes from one person on one prediction.
+pub const MAX_BET: u64 = 250000
+
+/// Whether an account has them: the host may have turned them `Off`, and Twitch may have `Ended`
+/// the second login.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Extras { Off, Offered, On, Ended }
+
+/// Something a user wants from them.
+@derive(std.Json, std.Eq, std.Show)
+pub enum Wish {
+    /// Starts the second login; `LoginCode` answers, as for the first.
+    Login
+    /// Ends only the second login.
+    Logout
+    /// What moderators did to a chatter, and wrote about them. `History` answers.
+    History { user_id: str }
+    /// Writes a comment other moderators can see. `Commented` answers.
+    Comment { user_id: str, text: str }
+    /// What was moderated lately. `Log` answers.
+    Log
+    /// The predictions that are running, for someone who may bet. `Bets` answers.
+    Bets
+    /// Bets the user's own channel points. `Placed` answers.
+    Bet { prediction: str, choice: str, points: u64 }
+}
+
+/// Something a moderator did, in Twitch's words. `about` is whom or what it was done to, or "".
+@derive(std.Json, std.Eq, std.Show)
+pub struct Deed { about: str = "", what: str, note: str = "", at_ms: i64 }
+
+/// A moderator's comment about a chatter.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Comment { by: str, text: str, at_ms: i64 }
+
+/// A prediction, with the `points` the user bet on `choice`, which is "" when they haven't.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Bet { vote: Vote, choice: str = "", points: u64 = 0 }
+
+/// What came of a wish. `why` says in words for the user why it can't be shown or wasn't done, or
+/// is "". Lists have the newest first.
+@derive(std.Json, std.Eq, std.Show)
+pub enum Extra {
+    History { user_id: str, deeds: Vec<Deed>, comments: Vec<Comment>, why: str }
+    Commented { user_id: str, why: str }
+    Log { deeds: Vec<Deed>, why: str }
+    /// `points` is what the user has, or none when Twitch didn't say.
+    Bets { bets: Vec<Bet>, points: Option<u64>, why: str }
+    Placed { why: str }
+}
+
+/// The answer to a wish that failed; none for the logins, which have their own.
+pub fn Wish.failed(w: Wish, why: str) -> Option<Extra> {
+    match w {
+        .Login | .Logout => .None
+        .History { user_id } => .Some(.History { user_id: user_id.clone(), deeds: [], comments: [], why: why.clone() })
+        .Comment { user_id, .. } => .Some(.Commented { user_id: user_id.clone(), why: why.clone() })
+        .Log => .Some(.Log { deeds: [], why: why.clone() })
+        .Bets => .Some(.Bets { bets: [], points: .None, why: why.clone() })
+        .Bet { .. } => .Some(.Placed { why: why.clone() })
+    }
+}
