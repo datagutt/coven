@@ -29,6 +29,8 @@ pub struct Search {
     seat: u64
     id: u64
     channels: Vec<i64>
+    /// Whose whispers it is in, instead of in channels.
+    whispers: Option<i64> = .None
     wanted: Sought
     sieve: Option<filter.Filter> = .None
     /// Its patterns were tried, and don't take too long.
@@ -224,10 +226,7 @@ fn Hub.search(mut h: Hub, at: u64, user: i64, id: u64, text: str, only: Vec<i64>
     // Nothing to look for: the user closed the search.
     if text.trim().is_empty() { return }
     let wanted = sought(text)
-    let words: u64 = 0
-    for n in wanted.from { if !words_of(n).is_empty() { words += 1 } }
-    for p in wanted.phrases { words += p.len() }
-    let note = if !wanted.wrong.is_empty() { wanted.wrong.clone() } else if words == 0 && (!wanted.asks_more() || !wanted.from.is_empty()) { "Type a word, a \"phrase\" or from:name." } else if words > MOST_WORDS || text.len() > MOST_TEXT { "That is too much to look for at once. Use fewer words." } else { "" }
+    let note = wanted.refusal(text)
     if !note.is_empty() { h.seats[at].out.push(.Hits { id, hits: [], before: 0, note }); return }
     let channels = sql.column<i64>(sql"SELECT channel_id FROM user_channels WHERE user_id = $user")?
     if !only.is_empty() { channels.retain { c => only.contains(c) } }
@@ -247,6 +246,7 @@ pub fn Hub.tend_searches(mut h: Hub, now_ms: i64) -> u64 needs { sql.Db, std.sys
             if if s.sieve is .Some(f) { f.heavy() } else { false } { h.seats[at].out.push(.Hits { id: s.id, hits: [], before: 0, note: "This pattern takes too long. Use a simpler one." }); continue }
             s.tried = true
         }
+        if s.whispers is .Some(user) { h.seats[at].out.push(look_in_whispers(s, user)?); continue }
         if !look(mut s)? { h.searches.push(move s); continue }
         let waits = s.before == 0 && sql"SELECT low FROM indexed".scalar<i64>()? > 0
         let Search { id, hits, before, seen, .. } = move s

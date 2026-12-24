@@ -1,7 +1,10 @@
 // The pretend Twitch's mod tools. The user moderates `modded` and owns `coventester`. OLD_LOGIN=1
 // makes the first login lack the permissions they need, as one from before Coven asked for them.
+// A whisper is refused as Twitch does when its text begins with `phone`, `settings`, `suspended`,
+// `gone`, `busy` or `rude`.
 // BLOCKED='5003 5004' starts with those users blocked.
 import crypto from 'crypto';
+const NO_WHISPER={phone:[401,'The sender must have a verified phone number.'],settings:[403,"The recipient's settings prevent this sender from whispering them."],suspended:[403,'Suspended users may not send whispers.'],gone:[404,'The user specified in to_user_id was not found.'],busy:[429,'Too Many Requests'],rude:[400,'The message was blocked by our spam filter.']};
 export const OLD='user:write:chat user:read:moderated_channels moderator:manage:banned_users moderator:manage:chat_messages moderator:read:followers'.split(' ');
 const blocked=new Set((process.env.BLOCKED||'').split(' ').filter(Boolean));
 const modes={}, shield={}, terms={}, polls={}, predictions={}, raids={}, shouted={};
@@ -37,6 +40,7 @@ export function answer(p,method,P,b,{all,find,say,me,granted}){
   'GET users/blocks':['user:read:blocked_users','me',()=>[200,page([...blocked].map(id=>({user_id:id,user_login:find(id)?.login??id,display_name:find(id)?.display_name??id})),P)]],
   'PUT users/blocks':['user:manage:blocked_users','me',()=>{blocked.add(P.get('target_user_id')); return [204]}],
   'DELETE users/blocks':['user:manage:blocked_users','me',()=>{blocked.delete(P.get('target_user_id')); return [204]}],
+  'POST whispers':['user:manage:whispers','me',()=>{const no=NO_WHISPER[b.message.split(' ')[0]]; if(P.get('to_user_id')===P.get('from_user_id')) return [400,{message:'A user cannot whisper to themself.'}]; return no?[no[0],{message:no[1]}]:[204]}],
   'PUT chat/color':['user:manage:chat_color','me',()=>P.get('color').startsWith('#')?[400,{message:'The color in the color query parameter is not valid. Only Turbo and Prime users can use hex.'}]:[204]],
   'POST streams/markers':['channel:manage:broadcast','own',()=>[200,{data:[{id:'m1',created_at:new Date().toISOString(),description:b.description||'',position_seconds:3725}]}]],
   'POST moderation/moderators':['channel:manage:moderators','own',()=>[204]], 'DELETE moderation/moderators':['channel:manage:moderators','own',()=>[204]],

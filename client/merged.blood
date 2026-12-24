@@ -60,7 +60,7 @@ fn Model.leave(mut m: Model, ids: Vec<i64>) {
     for id in ids {
         let elsewhere = false
         for t in m.tabs { if channels_in(t).contains(id) { elsewhere = true } }
-        if !elsewhere { m.ask(.Remove { channel: id }) }
+        if !elsewhere && id > 0 { m.ask(.Remove { channel: id }) }
     }
 }
 
@@ -120,16 +120,20 @@ fn weave(m: Model, spans: Vec<Span>) -> Vec<(u64, u64)> {
 fn mark_size(size: f32) -> f32 { std.f32.round(size * 0.95) }
 fn gutter(size: f32) -> f32 { mark_size(size) + 5.0 }
 
-/// Like `row_for`, with room for the mark that says which channel it is from.
-fn marked(mut k: Ink, sh: ui.Window, m: Model, at: (u64, u64), width: f32) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
-    let row = row_for(mut k, sh, m, at.0, at.1, width - gutter(k.size)) ?? return .None
-    row.from = m.rooms[at.0].info.id
+/// Like `row_for`, with room for the mark that says which channel it is from. `all` are the split's.
+fn marked(mut k: Ink, sh: ui.Window, m: Model, at: (u64, u64), width: f32, all: Vec<i64>) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+    let id = m.rooms[at.0].info.id
+    let left = if all.len() > 1 { gutter(k.size) } else { 0.0 }
+    let row = row_for(mut k, sh, m, at.0, at.1, width - left, if all.contains(id) { 0 } else { all[0] }) ?? return .None
+    row.from = if all == [id] { 0 } else { id }
+    row.left = left
     .Some(move row)
 }
 
 /// `Rows.sync` for a merged split. A channel can catch up later than the others, so here new
-/// messages may belong anywhere.
-pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels: Vec<i64>, width: f32, height: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
+/// messages may belong anywhere. With `inline` the whispers that are here stand among the messages. No
+/// message waits for them, and as every split has them, none takes their `Change`.
+pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels: Vec<i64>, width: f32, height: f32, inline: bool = false) -> bool needs { ui.WindowHost, std.sys.Clock } {
     k.wear(channels[0])
     k.filters = r.filters.clone()
     // What is here now doesn't fit together until all answers have come.
@@ -161,6 +165,19 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
         if from < low { missing.push(Span { room: i, at: from, end: low }) }
         if high < end { missing.push(Span { room: i, at: high, end }) }
     }
+    if inline && m.at(protocol.WHISPERS) is .Some(i) {
+        let now = m.woven()
+        if !now.goes_on(r.woven) { sifted = true }
+        let (from, _) = place(m.rooms[i].messages, floor)
+        let end = std.num.max<u64>(from, m.rooms[i].upto(top))
+        every.push(Span { room: i, at: from, end })
+        let came = if r.woven.many == 0 { from } else { m.rooms[i].upto(std.num.min<i64>(r.woven.last, r.top)) }
+        let low = std.num.min<u64>(std.num.max<u64>(place(m.rooms[i].messages, r.floor).0, from), end)
+        let high = std.num.min<u64>(std.num.max<u64>(came, low), end)
+        if from < low { missing.push(Span { room: i, at: from, end: low }) }
+        if high < end { missing.push(Span { room: i, at: high, end }) }
+        r.woven = now
+    }
     r.floor = floor
     r.top = top
     let anew = reset || sifted || width != r.width || k.size != r.size || k.rev != r.rev
@@ -183,7 +200,7 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     let under: u64 = 0
     if anew {
         r.rows = []
-        for at in weave(m, every) { if marked(mut k, sh, m, at, width) is .Some(row) { r.rows.push(move row) } }
+        for at in weave(m, every) { if marked(mut k, sh, m, at, width, channels) is .Some(row) { r.rows.push(move row) } }
         r.renew(keep, within, odd)
         for at in news {
             let seq = m.rooms[at.0].messages[at.1].seq
@@ -193,7 +210,7 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
         if sifted && r.below > 0 { r.below = r.rows.len() - r.find(unseen); under = 0 }
     } else {
         let fresh: Vec<Row> = []
-        for at in news { if marked(mut k, sh, m, at, width) is .Some(row) { came += 1; if row.seq > keep { under += 1 }; fresh.push(move row) } }
+        for at in news { if marked(mut k, sh, m, at, width, channels) is .Some(row) { came += 1; if row.seq > keep { under += 1 }; fresh.push(move row) } }
         let after = r.rows.is_empty() || fresh.is_empty() || fresh[0].seq > r.rows[r.rows.len() - 1].seq
         if after {
             if taller { r.relist(r.find(keep), within) }
@@ -212,7 +229,7 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
             let n = r.find(seq)
             let (at, here) = place(m.rooms[i].messages, seq)
             if !here || n >= r.rows.len() || r.rows[n].seq != seq { continue }
-            let row = marked(mut k, sh, m, (i, at), width)
+            let row = marked(mut k, sh, m, (i, at), width, channels)
             if row.is_none() && m.rooms[i].messages[at].deleted { hidden.push(seq) } else { r.redo(n, move row) }
         }
         r.drop(hidden)

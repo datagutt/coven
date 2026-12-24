@@ -127,3 +127,24 @@ test "a pattern is tried before it is used, and one that takes too long never is
         assert a.m.put_filter(strainer(3, "author.subbed")) && !a.tend_filters() && a.m.filters.ready[1].slow
     }
 }
+
+test "whispers among a chat's messages go through its filters, as messages of that chat" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(400.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = whispers_on()
+        a.prefs.inline_whispers = true
+        a.m.hear(.Messages { channel: 1, rev: 9, fresh: true, messages: [said(8, "a", "x"), said(9, "b", "y")] })
+        came(mut a.m, [whisper(10, "zork", "me2", "psst")])
+        a.m.take_filters(protocol.Filters { list: [strainer(1, "flags.whisper"), strainer(2, "!flags.whisper"), strainer(3, "channel.name == \"one\"")] })
+        for (id, want) in [(1i64, "10"), (2, "8 9"), (3, "8 9 10")] {
+            put_on(mut a, sh, 1, [id])
+            assert rows_of(a.panes[0].rows) == want
+        }
+        // And in their own split.
+        a.m.add("/whispers", .Beside)
+        a.m.put_strain(MINE, [2])
+        let _ = a.arrange(sh, 400.0, 300.0)
+        assert a.panes.len() == 2 && rows_of(a.panes[1].rows) == ""
+    }
+}

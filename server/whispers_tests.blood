@@ -1,0 +1,174 @@
+namespace coven_server
+
+/// Twitch's own example of a whisper, with other people in it.
+fn whispered(account: i64, id: str, to: str, text: str) -> Overheard {
+    .Event { account, kind: WHISPER_EVENT, body: "{\"metadata\":{\"message_id\":\"n\",\"message_type\":\"notification\",\"message_timestamp\":\"2023-07-19T14:56:51.634234626Z\",\"subscription_type\":\"$WHISPER_EVENT\",\"subscription_version\":\"1\"},\"payload\":{\"subscription\":{\"id\":\"s\"},\"event\":{\"from_user_id\":\"9\",\"from_user_login\":\"glowillig\",\"from_user_name\":\"glowillig\",\"to_user_id\":\"$to\",\"to_user_login\":\"kaia\",\"to_user_name\":\"Kaia\",\"whisper_id\":\"$id\",\"whisper\":{\"text\":\"$text\"}}}}" }
+}
+
+/// As `logged_in`, with a login of Kaia's that may whisper. Both users follow their whispers.
+fn whispering() -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let h = logged_in([])?
+    h.keys[0].scopes = .Some(set_of([WHISPER]))
+    for at in 0..2u64 { h.ask(at, .Open { channel: protocol.WHISPERS, after: 0 }, 12000)?; let _ = heard(mut h, at) }
+    h
+}
+
+fn whispers_of(user: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let (all, _) = whisper_page(user, std.i64.MAX)?
+    ["${m.name} -> ${match m.to { .Some(p) => p.name.clone(), _ => "?" }}: ${m.text}" for m in all]
+}
+
+test "a whisper reaches only the user it is for, once, and is nowhere among the messages" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = whispering()?
+        for _ in 0..2u64 { h.overheard(whispered(1, "w1", "7", "secret plan"), 20000)? }
+        let told = heard(mut h, 0)
+        assert told.len() == 1 && told[0].contains("\"channel\":-2") && told[0].contains("\"text\":\"secret plan\"") && told[0].contains("\"to\":{\"login\":\"kaia\",\"name\":\"Kaia\"")
+        assert whispers_of(1)? == ["glowillig -> Kaia: secret plan"] && whispers_of(2)?.is_empty()
+        // One for somebody else, or over a connection that isn't theirs, is nobody's.
+        h.overheard(whispered(1, "w2", "8", "x"), 20000)?
+        h.overheard(whispered(5, "w3", "7", "x"), 20000)?
+        assert heard(mut h, 0).is_empty() && whispers_of(1)?.len() == 1
+        // Whatever Zork asks for, there is nothing of it.
+        for r in [protocol.Request.Open { channel: -2, after: 0 }, .Older { channel: -2, before: 999 }, .Newer { channel: -2, after: 1 }, .Around { channel: -2, seq: 3 }, .Search { id: 1, text: "secret", channels: [-2], before: 0 }, .Search { id: 2, text: "secret", channels: [], before: 0 }, .Open { channel: 1, after: 0 }] { h.ask(1, r.clone(), 21000)?; let _ = h.tend_searches(1)? }
+        let others = std.text.join(heard(mut h, 1), "")
+        assert others.contains("\"channel\":-2") && !others.contains("secret") && !others.contains("glowillig")
+        assert sql"SELECT count(*) FROM messages WHERE text LIKE '%secret%'".scalar<i64>()? == 0
+        // Zork's list of channels has none, for want of a login on Twitch.
+        assert whisper_channel(2)?.is_none() && whisper_channel(1)? is .Some(c) && c.newest > c.read
+        // Reading is the user's own too.
+        let seq = whisper_page(1, 999)?.0[0].seq
+        h.ask(1, .Read { channel: -2, seq }, 21000)?
+        assert whisper_channel(1)? is .Some(c) && c.read == 0
+        h.ask(0, .Read { channel: -2, seq }, 21000)?
+        assert whisper_channel(1)? is .Some(c) && c.read == seq && heard(mut h, 0) == ["{\"Read\":{\"channel\":-2,\"seq\":$seq}}"]
+        h.ask(0, .Search { id: 3, text: "from:glowillig \"secret plan\"", channels: [-2], before: 0 }, 21000)?
+        let _ = h.tend_searches(1)?
+        assert heard(mut h, 0)[0].contains("secret plan")
+        // The other terms work here too.
+        for (text, finds) in [("has:link", false), ("!has:link", true), ("secret -from:glowillig", false), ("regex:pl.n", true)] {
+            h.ask(0, .Search { id: 4, text: text.clone(), channels: [-2], before: 0 }, 21000)?
+            let _ = h.tend_searches(1)?
+            assert heard(mut h, 0)[0].contains("secret plan") == finds
+        }
+    }
+}
+
+test "a device that was away gets the whispers it missed" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = whispering()?
+        h.overheard(whispered(1, "w1", "7", "one"), 20000)?
+        let seen = whisper_page(1, 999)?.0[0].seq
+        h.seats[0].opened = Set.new()
+        h.overheard(whispered(1, "w2", "7", "two"), 20000)?
+        let _ = heard(mut h, 0)
+        h.ask(0, .Open { channel: -2, after: seen }, 21000)?
+        let told = heard(mut h, 0)
+        assert told.len() == 1 && told[0].contains("\"fresh\":false") && told[0].contains("two") && !told[0].contains("one")
+    }
+}
+
+test "a whisper is sent from any box, kept when Twitch took it, and is never said aloud" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = whispering()?
+        h.ask(0, .Send { channel: 1, account: 1, text: "/w @Zork hi  you", reply: 0 }, 20000)?
+        assert h.errands.len() == 1 && h.errands[0].task is .Whisper { login, text } && login == "zork" && text == "hi  you"
+        done(mut h, .Whispered { to: Person { id: "8", login: "zork", display_name: "Zork" } }, 20100)?
+        let told = heard(mut h, 0)
+        assert told.len() == 3 && told[0].contains("hi  you") && told[1].contains("\"Read\"") && told[2] == "{\"Done\":{\"what\":\"Whispered to Zork.\"}}" && heard(mut h, 1).is_empty()
+        assert whispers_of(1)? == ["Kaia -> Zork: hi  you"]
+        h.ask(0, .Send { channel: -2, account: 1, text: "/w zork again", reply: 0 }, 20200)?
+        done(mut h, .Refused { why: "no" }, 20300)?
+        assert heard(mut h, 0) == ["{\"Unsent\":{\"channel\":-2,\"text\":\"/w zork again\",\"reply\":0,\"why\":\"no\"}}"] && whispers_of(1)?.len() == 1
+        // None of these gets as far as Twitch.
+        for (at, channel, text, why) in [(0u64, -2i64, "hello", "Write it like this"), (0, -2, "/me waves", "Write it like this"), (0, 1, "/w", "/w name text"), (0, 1, "/w zork", "/w name text"), (0, 1, "/w kaia hi", "yourself"), (0, 1, "/w zork ${"a".repeat(501)}", "500"), (1, 1, "/w kaia hi", "no longer logged in")] {
+            h.ask(at, .Send { channel, account: 1, text: text.clone(), reply: 0 }, 30000)?
+            let said = heard(mut h, at)
+            assert said.len() == 1 && said[0].contains(why)
+        }
+        assert h.errands.is_empty()
+    }
+}
+
+test "plugins neither whisper nor see whispers" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin()?
+        h.can_log_in = true
+        h.keep(1, "twitch", Grant { access: "t1", refresh: "r1", seconds: 14000, id: "7", login: "kaia", name: "Kaia", mods: .Some([]), scopes: [WHISPER] }, 1000)?
+        h.ask(0, .Open { channel: -2, after: 0 }, 1000)?
+        h.overheard(whispered(h.keys[0].account, "w1", "7", "secret"), 2000)?
+        h.ask(0, .Complete { channel: 1, text: "/w zork sec" }, 2000)?
+        h.ask(0, .Send { channel: 1, account: 1, text: "/w zork secret", reply: 0 }, 2000)?
+        assert h.tend_plugins(2000)?.is_empty() && whispers_of(1)?.len() == 1
+        h.errands = []
+        assert h.try_send(0, 1, 1, h.keys[0].account, "/w zork hi", 0, 3000, .Some(ForPlugin { plugin: 1 }))?.contains("not a plugin") && h.errands.is_empty()
+    }
+}
+
+test "whispers leave with their login, or when they are too old, and only those" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = whispering()?
+        h.keep(2, "twitch", Grant { access: "t2", refresh: "r2", seconds: 14000, id: "7", login: "kaia", name: "Kaia", mods: .Some([]), scopes: [WHISPER] }, 1000)?
+        // Both are the same person on Twitch, and each has their own copy.
+        h.overheard(whispered(1, "w1", "7", "one"), 20000)?
+        h.overheard(whispered(2, "w1", "7", "one"), 20000)?
+        assert whispers_of(1)?.len() == 1 && whispers_of(2)?.len() == 1
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(1, .Logout { account: 1 }, 30000)?
+        assert whispers_of(1)?.len() == 1
+        h.ask(0, .Logout { account: 1 }, 30000)?
+        assert whispers_of(1)?.is_empty() && whispers_of(2)?.len() == 1 && whisper_channel(1)?.is_none()
+        let told = heard(mut h, 0)
+        assert told[0].contains("\"fresh\":true,\"messages\":[]") && !told[1].contains("Whispers")
+        let sent = whisper_page(2, 999)?.0[0].sent_ms
+        let _ = expire(sent + 5 * DAY, .Some(5))?
+        assert whispers_of(2)?.len() == 1
+        let _ = expire(sent + 7 * DAY, .Some(5))?
+        assert whispers_of(2)?.is_empty()
+    }
+}
+
+test "only a login that may whisper listens for whispers, and one from before says so" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = whispering()?
+        h.tend(12000)?
+        assert h.ears == [1]
+        h.overheard(.Ready { account: 1, session: "s1", kept: false }, 12000)?
+        h.tend(12000)?
+        assert h.errands.len() == 1 && h.errands[0].task is .Subscribe { kind, version, .. } && kind == WHISPER_EVENT && version == "1"
+        h.errands = []
+        h.overheard(.Revoked { account: 1, kind: WHISPER_EVENT, room: "" }, 14000)?
+        h.tend(14000)?
+        done(mut h, .Checked { mods: .Some([]), scopes: [] }, 14000)?
+        h.tend(15000 + RESUBSCRIBE_MS)?
+        assert h.errands.is_empty() && h.ears.is_empty()
+        let _ = heard(mut h, 0)
+        h.ask(0, .Send { channel: 1, account: 1, text: "/w zork hi", reply: 0 }, 120000)?
+        assert h.errands.is_empty() && heard(mut h, 0)[0].contains("Log in to Twitch again")
+        h.ask(0, .Send { channel: 1, account: 1, text: "hi", reply: 0 }, 120000)?
+        assert h.errands.len() == 1
+    }
+}
+
+test "whispering, and what Twitch may answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let zork = "200 {\"data\":[{\"id\":\"8\",\"login\":\"zork\",\"display_name\":\"Zork\"}]}"
+        let whisper = Task.Whisper { login: "zork", text: "hé \"you\"" }
+        let (asked, sent) = try_task(whisper, [zork.clone(), "204 "])?
+        assert sent is .Whispered { to } && to.id == "8"
+        assert asked[1].starts_with("POST /helix/whispers?from_user_id=7&to_user_id=8 HTTP/1.1\r\n") && asked[1].ends_with("{\"message\":\"hé \\\"you\\\"\"}")
+        assert try_task(whisper, ["200 {\"data\":[]}"])?.1 is .Refused { why } && why == "Twitch has no user called zork."
+        for (answer, words) in [("401 {\"message\":\"the user in from_user_id must have a verified phone number\"}", "verified phone"), ("400 {\"message\":\"A user cannot whisper to themself\"}", "yourself"), ("403 {\"message\":\"The recipient's settings prevent this sender from whispering them\"}", "Zork doesn't take whispers"), ("403 {\"message\":\"suspended\"}", "this account"), ("404 {\"message\":\"not found\"}", "Zork can't be"), ("429 {\"message\":\"slow\"}", "40 different people")] {
+            let (_, a) = try_task(whisper, [zork.clone(), answer.clone()])?
+            assert a is .Refused { why } && why.contains(words)
+        }
+        assert try_task(whisper, [zork.clone(), "401 {\"message\":\"Invalid OAuth token\"}"])?.1 is .Denied
+        let (told, b) = try_task(.Subscribe { kind: WHISPER_EVENT, version: "1", room: "", session: "s1" }, ["202 {}"])?
+        assert b is .Fine && told[0].ends_with("{\"type\":\"user.whisper.message\",\"version\":\"1\",\"condition\":{\"user_id\":\"7\"},\"transport\":{\"method\":\"websocket\",\"session_id\":\"s1\"}}")
+    }
+}

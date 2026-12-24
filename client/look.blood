@@ -136,6 +136,7 @@ fn draw_strip(a: App, mut v: ui.View<Msg>) {
             if n == 0 {
                 draw_login_button(a, mut v)
                 draw_add_button(a, mut v)
+                draw_envelope(a, mut v)
                 draw_gear(a, mut v)
             }
             draw_strip_bar(a, mut v, n)
@@ -295,7 +296,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
             let own = a.look_at(f.channel)
             v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(PAD_X), style: v.style(ui.Style { bg: .Some(own.sheet(own.bg)) }) }) { mut v =>
                 let st = v.style(ui.Style { font: ui.Font.sized(13.0, 0), color: .Some(own.muted) })
-                v.text("hint", if a.m.rooms[r].info.offline { "Not streaming now. Its chat appears here when it does." } else if a.m.rooms[r].messages.is_empty() && a.m.rooms[r].wiped != 0 { "You emptied this chat. New messages appear here." } else if a.m.rooms[r].messages.is_empty() { "Nothing said here since Coven joined." } else { a.why_empty(f.channel) }, st)
+                v.text("hint", if a.m.rooms[r].info.offline { "Not streaming now. Its chat appears here when it does." } else if a.m.rooms[r].messages.is_empty() && a.m.rooms[r].wiped != 0 { "You emptied this chat. New messages appear here." } else if f.channel == protocol.WHISPERS && a.m.rooms[r].messages.is_empty() { a.no_whispers() } else if a.m.rooms[r].messages.is_empty() { "Nothing said here since Coven joined." } else { a.why_empty(f.channel) }, st)
             }
             // Scrolling up looks for older messages that aren't hidden.
             v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(Msg.Wheel { channel: f.channel, dy }), _ => .Pass } }
@@ -363,7 +364,10 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
         for i2 in at.first..at.end {
             let row = a.panes[i].rows.rows[i2]
             let channel = if row.from == 0 { a.panes[i].frame.channel } else { row.from }
-            let l = if row.from == 0 { split } else { a.look_at(channel) }
+            // A whisper among the messages of a chat is as they are, and a press on it stays there.
+            let whisper = row.from == protocol.WHISPERS && a.panes[i].inline
+            let at_home = if whisper { a.panes[i].frame.channel } else { channel }
+            let l = if row.from == 0 || whisper { split } else { a.look_at(channel) }
             let speaks = a.speaks(channel)
             let replies = has_replies(a.m.platform(channel))
             let found = row.seq == a.panes[i].rows.mark
@@ -373,9 +377,9 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
             let slides = a.prefs.slide && !row.notice && !row.user_id.is_empty() && a.m.moderator(a.liked(channel), channel).is_some()
             let off = a.slide.offset(channel, row.seq)
             v.stack_ix(row.seq.to_u64(), ui.Box { h: .Hug }) { mut v =>
-              if speaks { v.on_click(.Choose { id: channel }) }
+              if speaks { v.on_click(.Choose { id: at_home }) }
               if slides { drags(a, mut v, channel, row, .Choose { id: channel }) }
-              v.col("lines", ui.Box { h: .Hug, pad: ui.Insets { left: s.margin + off + (if row.from == 0 { 0.0 } else { gutter(size) }), top: s.gap / 2.0, right: s.margin, bottom: s.gap / 2.0, specified: true }, style: st }) { mut v =>
+              v.col("lines", ui.Box { h: .Hug, pad: ui.Insets { left: s.margin + off + row.left, top: s.gap / 2.0, right: s.margin, bottom: s.gap / 2.0, specified: true }, style: st }) { mut v =>
                 for n in 0..row.lay.lines.len() {
                     let line = row.lay.lines[n]
                     v.row_ix(n, ui.Box { h: .Fixed(line.height.to_f32() / 64.0), align: .Center }) { mut v =>
@@ -391,6 +395,7 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                                 TIME => (time_size(size), ui.FACE_REGULAR, l.muted)
                                 TINTED => (size, ui.FACE_REGULAR, row.color)
                                 QUIET => (size, ui.FACE_REGULAR, l.muted)
+                                NAMED if channel == protocol.WHISPERS => (size, ui.FACE_SEMIBOLD, row.tints[0])
                                 x if x >= NAMED => (size, ui.FACE_REGULAR, row.tints[(x - NAMED).to_u64()])
                                 _ => (size, ui.FACE_REGULAR, l.text)
                             }
@@ -410,7 +415,11 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                                 if slides { drags(a, mut v, channel, row, .Follow { url: url.clone() }) }
                                 v.on_input() { move e => on_link(channel, row.seq, url, e) }
                             }
-                            if run.style_ix == NAME && !row.user_id.is_empty() {
+                            if channel == protocol.WHISPERS && (run.style_ix == NAME || run.style_ix == NAMED) {
+                                v.on_click(.ReplyTo { channel, seq: row.seq })
+                                v.on_input() { move e => on_name(channel, row.seq, speaks, replies, e) }
+                            }
+                            else if run.style_ix == NAME && !row.user_id.is_empty() {
                                 v.on_click(.Look { channel, user_id: row.user_id.clone() })
                                 if slides { drags(a, mut v, channel, row, .Look { channel, user_id: row.user_id.clone() }) }
                                 v.on_input() { move e => on_name(channel, row.seq, speaks, replies, e) }
@@ -419,7 +428,7 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                     }
                 }
               }
-              if row.deleted && s.gone is .Struck { draw_struck(mut v, l, s, row, s.margin + off + (if row.from == 0 { 0.0 } else { gutter(size) })) }
+              if row.deleted && s.gone is .Struck { draw_struck(mut v, l, s, row, s.margin + off + row.left) }
               if s.dividers { v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.divider) }) }) }
               if row.from != 0 { draw_from(a, mut v, origins, row, s) }
               if row.marked { v.rect("edge", ui.Box { w: .Fixed(3.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.highlight) }) }) }
