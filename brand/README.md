@@ -11,6 +11,7 @@ Please do, under a name of your own. Replace:
 
 - `brand/`
 - `client/icon.svg`
+- the drawings and the name in `server/pages.blood`, the pages the server shows in a browser
 - the name in `client/package.blood`, and the name and `id` in `tools/bundle.sh`
 - the name where the app and the server show it: search for `Coven` in `client/` and `server/`
 - `site/`, or leave it out

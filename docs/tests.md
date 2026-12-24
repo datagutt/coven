@@ -441,6 +441,12 @@ After merging, a plugin also noted and marked messages in a made-up Kick channel
 
 Not covered: writing and moderating with real accounts, writing on Kick and YouTube, the real clipboard and file dialog, many users with plugins at once, and a sandbox that is itself broken into: it is a process of its own without secrets, but runs as the same system user as the server.
 
+## The server's pages: passed in Chrome without a window
+
+All nine at 1440x900 and 390x844: the front page, both kinds of invite, a login's question, its two ends and a wrong address there, an address with no page, and the app's own. Nothing was cut or scrolled that needn't, the button worked, and Chrome loaded nothing but the page. Logging in to Kick in the scripted app still worked.
+
+Not covered: other browsers, and a very long name.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.

@@ -1,4 +1,4 @@
-/// The HTTP side: a health check, a page for people who open an invite in a browser, and the
+/// The HTTP side: a health check, the pages for people who come with a browser, and the
 /// WebSocket handshake, after which the connection belongs to the hub.
 namespace coven_server
 
@@ -15,12 +15,6 @@ const GOOGLE_YES: u32 = 9
 /// Pictures are served by the workers in `pictures.blood`.
 pub const IMAGES: str = "/v1/image"
 
-const LINK_PAGE: str = """
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Coven</title>
-<style>body{font:16px/1.5 system-ui;max-width:32rem;margin:20vh auto;padding:0 1rem}</style>
-<h1>This link opens in Coven</h1><p>Copy this page's address and paste it into the Coven app. It works once.</p></html>
-"""
-
 pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker): http.Exchange needs { std.sys.Net } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", HOME)?
@@ -35,13 +29,14 @@ pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker): http.Exchange 
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if http.unmatched_response(req) is .Some(r) { return .Reply(r) }
+        if http.unmatched_response(req) is .Some(r) { return .Reply(if r.status == 404 { plain_page(404, lost_poster(), LOST_WORDS) } else { r }) }
         match req.route_id {
-            HOME => .Reply(http.Response.text(200, "Coven is running.\n"))
-            INVITE_LINK | DEVICE_LINK => .Reply(http.Response.html(200, http.SafeHtml.raw_trusted(LINK_PAGE.clone())))
+            HOME => .Reply(plain_page(200, home_poster(), HOME_WORDS))
+            INVITE_LINK => .Reply(plain_page(200, invite_poster(), INVITE_WORDS))
+            DEVICE_LINK => .Reply(plain_page(200, device_poster(), DEVICE_WORDS))
             KICK | KICK_YES => .Reply(login_page(req, "kick", KICK_BACK, hub, wake))
             GOOGLE | GOOGLE_YES => .Reply(login_page(req, "youtube", TUBE_BACK, hub, wake))
-            _ => upgrade(req) ?? .Reply(http.Response.text(426, "This address is for the Coven app.\n"))
+            _ => upgrade(req) ?? .Reply(plain_page(426, bones_poster(), APP_WORDS))
         }
     }
 

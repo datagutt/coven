@@ -97,18 +97,18 @@ fn login_page(req: http.Request, platform: str, back: str, hub: std.sync.Channel
     let code = http.Form.get_cloned(fields, "code") ?? ""
     let name: Option<str> = try { std.text.from_utf8(std.enc.base64_decode_vec(std.bytes.of_str(cut(state, ".").1), .UrlNoPad)?)? }
     let on = protocol.platform_name(platform)
-    let page = http.HtmlBuf.new()
-    page.raw(KICK_TOP)
-    let status: u16 = 200
-    if !url_safe(state, 45, 128) || name.is_none() || !(code.is_empty() || url_safe(code.replace("/", ""), 1, 1024)) {
-        status = 400
-        page.raw("<h1>Nothing to do here</h1><p>This page opens when you log in to ")
+    let nothing = !url_safe(state, 45, 128) || name.is_none() || !(code.is_empty() || url_safe(code.replace("/", ""), 1, 1024))
+    let ends = req.method() == .Post || code.is_empty()
+    let poster = if nothing { lost_poster() } else if !ends { asking_poster() } else if code.is_empty() { sad_poster() } else { invite_poster() }
+    let page = start_page(poster)
+    if nothing {
+        page.raw("<h1>Nothing to do here.</h1><p>This page opens when you log in to ")
         page.text(on)
         page.raw(" from the Coven app. Start there.</p>")
-    } else if req.method() == .Post || code.is_empty() {
+    } else if ends {
         if hub.send(.CameBack { state, code: code.clone() }) is .Err(e) { discard(move e) }
         wake.wake()
-        page.raw(if code.is_empty() { "<h1>Not logged in</h1><p>Coven didn't get your permission. You can close this page.</p>" } else { "<h1>Go back to Coven</h1><p>The app says whether the login worked. You can close this page.</p>" })
+        page.raw(if code.is_empty() { "<h1>Not logged in.</h1><p>Coven didn't get your permission. You can close this page.</p>" } else { "<h1>Go back to Coven.</h1><p>The app says whether the login worked. You can close this page.</p>" })
     } else {
         page.raw("<h1>Let ")
         page.text(name ?? "")
@@ -120,17 +120,7 @@ fn login_page(req: http.Request, platform: str, back: str, hub: std.sync.Channel
         page.text(on)
         page.raw(" as you. Go on only if that is you, and you pressed the login button in Coven yourself. If someone sent you here, close this page.</p><form method=\"post\" action=\"")
         page.text("$back?state=$state&code=$code")
-        page.raw("\"><button>Yes, that's me</button></form>")
+        page.raw("\"><button class=\"pill\">Yes, that's me</button></form>")
     }
-    page.raw("</html>")
-    // The address holds the code, so it goes nowhere else; and no other site may show the button.
-    http.Response.html(status, page.finish())
-        .with_header("Cache-Control", "no-store")
-        .with_header("Referrer-Policy", "no-referrer")
-        .with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+    end_page(if nothing { 400 } else { 200 }, page, poster)
 }
-
-const KICK_TOP: str = """
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Coven</title>
-<style>body{font:16px/1.5 system-ui;max-width:32rem;margin:20vh auto;padding:0 1rem;overflow-wrap:anywhere}button{font:inherit;padding:.5rem 1rem}</style>
-"""
