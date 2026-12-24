@@ -1,0 +1,56 @@
+/// Marks on the scrollbar for highlighted messages and for where the user stopped reading. They show
+/// with the bar. Only then, and only after the messages changed, are they looked for, and each stands for all highlights
+/// at its height. So drawing them costs the same however long the chat is.
+namespace coven
+
+const SPOT_H: f32 = 3.0
+
+/// `at` is how many marks fit above it, and `tint` its highlight's colour, see `Verdict`.
+@derive(Copy, std.Eq, std.Show) pub struct Tick { at: u64, tint: u32 = 0, mention: bool = false, stop: bool = false }
+
+/// The marks for rows of these heights, from the top down. In one place a mention goes before other
+/// highlights, and else the newest.
+fn Rows.find_spots(r: Rows) -> Vec<Tick> {
+    let out: Vec<Tick> = []
+    let total = ui.engine.points(r.list.rows.total())
+    if total <= r.height || r.height < SPOT_H { return out }
+    let last = (r.height / SPOT_H).to_u64() - 1
+    let part = r.height / SPOT_H / total
+    let y: f32 = 0.0
+    for i in 0..r.rows.len() {
+        let stop = r.rows[i].seq == r.stop
+        if r.rows[i].marked || r.rows[i].mention || stop {
+            let s = Tick { at: std.num.min<u64>((y * part).to_u64(), last), tint: r.rows[i].tint, mention: r.rows[i].mention, stop: stop && r.stop != 0 }
+            let n = out.len()
+            if n == 0 || out[n - 1].at != s.at { out.push(s) }
+            else if !out[n - 1].stop && (s.stop || s.mention || !out[n - 1].mention) { out[n - 1] = s }
+        }
+        y += r.rows[i].h
+    }
+    out
+}
+
+/// Finds them again when they are to be seen and something changed.
+fn App.tend_spots(mut a: App, n: u64, changed: bool) {
+    if changed { a.panes[n].rows.stale = true }
+    if !a.panes[n].rows.stale || !a.panes[n].rows.bar { return }
+    a.panes[n].rows.stale = false
+    a.panes[n].rows.spots = if a.shows_between(.Spots) { a.panes[n].rows.find_spots() } else { [] }
+}
+
+fn draw_spots(a: App, mut v: ui.View<Msg>, i: u64) {
+    if !a.panes[i].rows.bar || a.panes[i].rows.spots.is_empty() { return }
+    let l = a.look_at(a.panes[i].frame.channel)
+    let fade = v.style(ui.Style { fade_enter: true, fade_exit: true })
+    v.row("spots_place", ui.Box { h: .Fill, justify: .End, style: fade }) { mut v =>
+        v.col("spots", ui.Box { w: .Fixed(BAR), h: .Fill, align: .Center }) { mut v =>
+            let next: u64 = 0
+            for s in a.panes[i].rows.spots {
+                if s.at > next { v.spacer("above${s.at}", .Fixed(1.0), .Fixed((s.at - next).to_f32() * SPOT_H)) }
+                v.rect("spot${s.at}", ui.Box { w: .Fixed(BAR - 2.0), h: .Fixed(SPOT_H - 1.0), style: v.style(ui.Style { bg: .Some(if s.stop { l.accent } else { l.edge(s.tint) }) }) })
+                v.spacer("under${s.at}", .Fixed(1.0), .Fixed(1.0))
+                next = s.at + 1
+            }
+        }
+    }
+}

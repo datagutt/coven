@@ -1,0 +1,87 @@
+namespace coven
+
+fn line_of(seq: i64, what: protocol.Modded, notice: str) -> protocol.Message { protocol.Message { seq, kind: .System, notice: notice.clone(), sent_ms: seq * 1000, modded: .Some(what) } }
+
+fn copy_of(seq: i64, origin: str, source: str) -> protocol.Message {
+    let x = said(seq, "a", origin)
+    x.facts = .Some(protocol.Facts { origin: origin.clone(), source: source.clone(), shared: !source.is_empty() })
+    x
+}
+
+test "what moderators did lights no tab, isn't news and can be left out" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(400.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = talking()
+        a.screen = .Chat
+        let _ = a.arrange(sh, 400.0, 300.0)
+        a.m.seen(1)
+        a.m.hear(.Messages { channel: 1, rev: 7, fresh: false, messages: [line_of(6, .Timeout, "b was timed out."), line_of(7, .Delete, "A message from b was deleted.")] })
+        assert !a.m.rooms[0].unread() && a.m.alerts.is_empty()
+        assert a.arrange(sh, 400.0, 300.0) && rows_of(a.panes[0].rows) == "3 4 5 6 7"
+        a.switch_between(.Deletions)
+        assert a.arrange(sh, 400.0, 300.0) && rows_of(a.panes[0].rows) == "3 4 5 6" && a.save_prefs
+        a.switch_between(.Lines)
+        a.switch_between(.Deletions)
+        assert a.arrange(sh, 400.0, 300.0) && rows_of(a.panes[0].rows) == "3 4 5 7" && !a.arrange(sh, 400.0, 300.0)
+    }
+}
+
+test "special messages say what they are, once" {
+    let facts: Vec<(protocol.Facts, str)> = [
+        (protocol.Facts { first: true, bits: 1 }, "First message, 1 bit"), (protocol.Facts { reward: "a-b" }, "Redeemed a reward"), (protocol.Facts { reward: "a-b", title: "Hydrate" }, "Redeemed Hydrate")
+        (protocol.Facts { what: "highlighted-message" }, "Highlighted"), (protocol.Facts { what: "announcement", shared: true, source: "zork" }, "From zork, Announcement"), (protocol.Facts { badges: ["vip/1"], shared: false }, "")
+    ]
+    for (f, label) in facts { assert label_of(with_facts(f), true) == label }
+    // A notice tells it already, but not from where. That is told in any case.
+    let sub = with_facts(protocol.Facts { what: "resub", bits: 5, shared: true })
+    sub.notice = "ada resubscribed."
+    assert label_of(sub, true) == "From another channel" && label_of(with_facts(protocol.Facts { first: true, shared: true, source: "zork" }), false) == "From zork"
+    let big = with_facts(protocol.Facts { what: "gigantified-emote-message" })
+    assert giant(big, 1, 2) == GIANT && giant(big, 0, 2) == 1.0 && giant(sub, 1, 2) == 1.0
+}
+
+test "a message of a shared chat is in a merged split once, whichever way it comes first" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = merged()
+        let _ = a.arrange(sh, 500.0, 400.0)
+        // The original comes second, then first.
+        a.m.hear(.Messages { channel: 2, rev: 0, fresh: false, messages: [copy_of(320, "x", "one")] })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert !row_of(a, 320)
+        a.m.hear(.Messages { channel: 1, rev: 0, fresh: false, messages: [copy_of(321, "x", ""), copy_of(322, "y", "")] })
+        a.m.hear(.Messages { channel: 2, rev: 0, fresh: false, messages: [copy_of(323, "y", "one")] })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert !row_of(a, 320) && row_of(a, 321) && row_of(a, 322) && !row_of(a, 323)
+        // Both are copies from a third channel: the first stays.
+        a.m.hear(.Messages { channel: 2, rev: 0, fresh: false, messages: [copy_of(324, "z", "zork")] })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert row_of(a, 324)
+        a.m.hear(.Messages { channel: 1, rev: 0, fresh: false, messages: [copy_of(325, "z", "zork")] })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert row_of(a, 324) && !row_of(a, 325)
+        // One whose original was missed is shown.
+        a.m.rooms[0].info.live = false
+        a.m.hear(.Messages { channel: 2, rev: 0, fresh: false, messages: [copy_of(326, "w", "one")] })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert row_of(a, 326)
+        // All of it again, as after a change of size.
+        let _ = a.arrange(sh, 420.0, 400.0)
+        assert [r.seq for r in a.panes[0].rows.rows if r.seq >= 320] == [321, 322, 324, 326]
+        // Apart, each has its own.
+        a.m.part(2, false)
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert [r.seq for r in a.panes[1].rows.rows if r.seq >= 320] == [320, 323, 324, 326]
+    }
+}
+
+test "a highlight in a shared chat tells once" {
+    let a = merged()
+    a.m.hear(.Rules { rules: [protocol.Rule { text: "x" }, protocol.Rule { text: "z" }] })
+    a.m.alerts = []
+    a.m.hear(.Messages { channel: 1, rev: 0, fresh: false, messages: [copy_of(321, "x", "")] })
+    a.m.hear(.Messages { channel: 2, rev: 0, fresh: false, messages: [copy_of(322, "x", "one"), copy_of(323, "z", "zork")] })
+    assert [x.seq for x in a.m.alerts] == [321, 323]
+}

@@ -7,12 +7,14 @@
 // MANY=N has N more channels, `many_0` and so on, as in chatterino.mjs. `/flood?each=200&every=10` has 200 messages said in each of them, one of every 10 ms.
 // `/sub?notice=Ada subscribed&text=hi` is a sub. RATE is how often someone chats by themselves, in ms; 0 is never.
 // What is exported is for film/film.mjs, which puts its own people and channels here.
+// `/shared?from=other&who=ada&text=hi` says something in a chat that `modded` and `other` share, and `&from=zork` in a third one.
 // `/room?room=other&slow=30&followers-only=10` changes who may write there, and
 // `/silence?room=other&seconds=90` times the user out, or without seconds bans them; the next message lifts it.
 import net from 'net'; import http from 'http'; import crypto from 'crypto'; import { eventsub } from './eventsub.mjs'; import * as tools from './tools.mjs'; import { tv } from './private.mjs'; import * as emotes from './emotes.mjs';
 export const users={me:{id:'1000',login:'coventester',display_name:'CovenTester',created_at:'2015-06-01T10:00:00Z'}};
 const names=['ada','bertil','cleo','dorthe','erik','freja'];
 names.forEach((n,i)=>users[n]={id:String(5000+i),login:n,display_name:n[0].toUpperCase()+n.slice(1),created_at:`201${i}-0${i+1}-12T10:00:00Z`});
+users.zork={id:'4000',login:'zork',display_name:'Zork',created_at:'2016-02-03T10:00:00Z'};
 users.other={id:'3000',login:'other',display_name:'Other',created_at:'2016-02-03T10:00:00Z'};
 export const rooms={modded:'2000',other:'3000',coventester:'1000'}, byRoom={2000:'modded',3000:'other',1000:'coventester'};
 const many=Array.from({length:+(process.env.MANY??0)},(_,i)=>`many_${i}`); many.forEach((n,i)=>{rooms[n]=`${5000+i}`; byRoom[5000+i]=n});
@@ -36,7 +38,7 @@ const words='this chat is moving along quite nicely today and nobody has asked f
 let granted=[], wants=[], once='', old=!!process.env.OLD_LOGIN; const NEEDS='moderator:manage:automod';
 // Who says a message that a moderator let through.
 export const hooks={say};
-export const events=eventsub({port:+process.env.API_PORT,home:()=>byRoom[2000],find,users,say:(...a)=>hooks.say(...a),allowed:type=>granted.includes(type==='user.whisper.message'?'user:manage:whispers':NEEDS)});
+export const events=eventsub({port:+process.env.API_PORT,home:()=>byRoom[2000],find,users,say:(...a)=>hooks.say(...a),allowed:type=>granted.includes({'user.whisper.message':'user:manage:whispers','channel.moderate':'moderator:read:vips'}[type]??NEEDS)});
 let n=0; if(rate) setInterval(()=>{const r=n%3?'modded':'other', u=users[names[n%6]]; n++; const k=2+n%23; const ids=[...msgs.keys()].filter(i=>msgs.get(i).room===r); say(r,u,(process.env.EMOTE_WORDS?`${emotes.name(n*5%1200)} ${emotes.name(n*3%700)} `:'')+words.slice(n%5,n%5+k).join(' ')+` ${n}`, n%9===0?ids.at(-2):undefined)},rate);
 const stream=(user_login,ago,title,followed)=>({user_login,user_name:user_login[0].toUpperCase()+user_login.slice(1),game_name:'Just Chatting',title,viewer_count:1234,started_at:new Date(Date.now()-ago*60000).toISOString(),followed});
 // Who streams now. `/live?who=other&title=Hi` starts one and `/live?who=other&off=1` ends it; the user follows those that aren't in `rooms`.
@@ -62,6 +64,11 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(p==='/silence'){const r=P.get('room')||'modded'; all(r,`@${P.get('seconds')?`ban-duration=${P.get('seconds')};`:''}room-id=${rooms[r]};target-user-id=1000;tmi-sent-ts=${Date.now()} :tmi.twitch.tv CLEARCHAT #${r} :coventester`); return out(200,{})}
  if(p==='/live'){const l=P.get('who'); streams=streams.filter(x=>x.user_login!==l); if(!P.has('off')) streams.push(stream(l,0,P.get('title')||'Just started',!rooms[l])); return out(200,{})}
  if(p==='/try/old'){granted=granted.filter(x=>x!==NEEDS); return out(200,{})}
+ if(p==='/shared'){const from=P.get('from')||'other', src=rooms[from]||'4000', w=users[P.get('who')||'ada'], origin=crypto.randomUUID(); for(const r of [...new Set([from,'modded','other'])].filter(r=>rooms[r])) say(r,w,P.get('text'),undefined,'','',`source-id=${origin};source-room-id=${src};source-badges=;${P.get('tags')?P.get('tags')+';':''}`); return out(200,{})}
+ if(p==='/try/mod'){const what=P.get('what')||'timeout', w=users[P.get('who')||'ada'], id=P.get('id')||[...msgs].filter(([,m])=>m.room===byRoom[2000]&&m.u===w).at(-1)?.[0], s=P.get('seconds')||600, m=msgs.get(id), at=`room-id=2000;tmi-sent-ts=${Date.now()} :tmi.twitch.tv`;
+  const chat=()=>all(byRoom[2000],what==='clear'?`@${at} CLEARCHAT #${byRoom[2000]}`:what==='delete'?`@login=${w.login};target-msg-id=${id};${at} CLEARMSG #${byRoom[2000]} :${m.text}`:`@${what==='timeout'?`ban-duration=${s};`:''}target-user-id=${w.id};${at} CLEARCHAT #${byRoom[2000]} :${w.login}`);
+  const event=()=>events.acted(what,what==='clear'?null:w,users.bertil,what==='delete'?{message_id:id,message_body:m.text}:{reason:P.get('why')||''});
+  if(P.has('first')){event(); setTimeout(chat,300)} else {chat(); setTimeout(event,300)} return out(200,{})}
  if(p.startsWith('/try/')){if(!events.answer(p,P,b,out)) out(404); return}
  if(!a.startsWith('Bearer access')) return out(401,{message:'Invalid OAuth token'});
  if(p==='/helix/chat/settings'&&q.method==='GET'&&!P.get('moderator_id')) return out(200,{data:[{slow_mode:false,slow_mode_wait_time:null,follower_mode:true,follower_mode_duration:10,subscriber_mode:false,emote_mode:false,unique_chat_mode:false}]});
@@ -71,6 +78,7 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
   const at=+P.get('after')||0, of=P.get('broadcaster_id'), all=emotes.theirs; return out(200,{data:[...(of&&!at?emotes.followers(of):[]),...all.slice(at,at+100)],template:'x',pagination:at+100<all.length?{cursor:String(at+100)}:{}})}
  if(p==='/helix/users'&&P.getAll('id').length>1) return out(200,{data:[...emotes.streamers,...Object.values(users)].filter(x=>P.getAll('id').includes(x.id))});
  if(p==='/helix/users'){const id=P.get('id'),l=P.get('login'); const h=id?find(id):l?Object.values(users).find(x=>x.login===l):users.me; return out(200,{data:h?[h]:[]})}
+ if(p==='/helix/channel_points/custom_rewards') return P.get('broadcaster_id')==='1000'?out(200,{data:[{id:'r1',title:'Hydrate',cost:300}]}):out(403,{message:'The broadcaster ID must match the user ID.'});
  if(p==='/helix/moderation/channels') return out(200,{data:[{broadcaster_id:'2000',broadcaster_login:byRoom[2000],broadcaster_name:byRoom[2000]}],pagination:{}});
  if(p==='/helix/channels') return out(200,{data:[{broadcaster_id:P.get('broadcaster_id'),title:'Building a chat app',game_name:'Software and Game Development'}]});
  if(p==='/helix/streams/followed') return granted.includes('user:read:follows')?out(200,{data:streams.filter(x=>x.followed),pagination:{}}):out(401,{message:'Missing scope: user:read:follows'});

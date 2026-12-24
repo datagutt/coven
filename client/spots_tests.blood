@@ -1,0 +1,29 @@
+namespace coven
+
+/// A long chat in which these rows are highlighted.
+fn spotted(n: u64, marks: Vec<(u64, u32, bool)>) -> Rows needs { std.sys.Host, std.os.Libc, ui.WindowHost } {
+    let sh = ui.Window.open(400.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+    defer sh.close()
+    let m = Model {}
+    m.hear(.Welcome { user: "me", host: true, channels: [channel(1, "one", n.to_i64())], tabs: [], images: "" })
+    m.hear(.Messages { channel: 1, rev: n.to_i64(), fresh: true, messages: heard(1, n.to_i64() + 1) })
+    let k = Ink { size: 13.0 }
+    let r = Rows { follow: false }
+    let _ = r.sync(mut k, sh, mut m, 1, 400.0, 300.0)
+    for (at, tint, mention) in marks { r.rows[at].marked = true; r.rows[at].tint = tint; r.rows[at].mention = mention }
+    r
+}
+
+test "marks are where their messages are, and those too close together are one" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let r = spotted(1000, [(0, 1, false), (500, 2, true), (501, 3, false), (999, 4, false)])
+        assert r.find_spots() == [Tick { at: 0, tint: 1 }, Tick { at: 50, tint: 2, mention: true }, Tick { at: 99, tint: 4 }]
+        r.stop = 502
+        assert r.find_spots()[1] == Tick { at: 50, tint: 3, stop: true }
+        // However many there are, no more than fit.
+        for i in 0..1000u64 { r.rows[i].marked = true }
+        assert r.find_spots().len() == 100
+        r.height = 100000.0
+        assert r.find_spots().is_empty()
+    }
+}

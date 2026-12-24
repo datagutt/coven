@@ -96,6 +96,11 @@ pub struct Rows {
     filters: Vec<i64> = []
     /// How many times older messages were asked for since the user last scrolled up.
     looked: u64 = 0
+    /// The message that has the line above it where the user stopped reading, or 0, and the scrollbar's
+    /// marks, with whether they are out of date.
+    stop: i64 = 0
+    spots: Vec<Tick> = []
+    stale: bool = true
     /// Messages that changed while the user was reading them, in a way that would move the others.
     late: Vec<i64> = []
 }
@@ -124,6 +129,8 @@ pub struct Ink {
     /// Nicknames of more than one word.
     long: Vec<str> = []
     tongue: Tongue = Tongue {}
+    /// What the user turned off, see between.blood.
+    without: Vec<Between> = []
 }
 
 pub fn Ink.set_size(mut k: Ink, size: f32) {
@@ -213,8 +220,10 @@ fn Draft.mark(mut d: Draft, move m: Mark, gap: f32) {
 /// The message itself, with its emoji and emotes as pictures.
 fn Draft.said(mut d: Draft, mut k: Ink, sh: ui.Window, m: protocol.Message, style: u16) needs { ui.WindowHost } {
     // Emotes are made for text of 14 points.
-    let scale = k.size / 14.0
-    for p in pieces(m) {
+    let all = pieces(m)
+    for n in 0..all.len() {
+        let scale = k.size / 14.0 * giant(m, n, all.len())
+        let p = all[n]
         match p {
             .Text { from, to } => d.linked(mut k, sh, m.text[from..to], style)
             .Emoji { from, to } => d.mark(Mark { emoji: m.text[from..to].clone(), w: k.size * 1.3, h: k.size * 1.3 }, 1.0)
@@ -277,6 +286,7 @@ fn plain(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return fa
 
 fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<protocol.Bit> = [], called: bool = false, from: str = "") -> Row needs { ui.WindowHost, std.sys.Clock } {
     let d = Draft { doc: ui.tokens.RichDoc.new(), marks: [] }
+    let from = k.labelled(from, m)
     let own = own_color(m.color, m.login)
     k.meet(m, own)
     if called && m.name.contains(" ") && !k.long.contains(m.name) { k.long.push(m.name.clone()) }
@@ -330,6 +340,7 @@ fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32, amon
 /// The row for a message as the user sees it. Among the mentions it says that it is `from` a channel, and
 /// has no colour behind it, as all of them would.
 fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, width: f32, among: i64, from: str = "") -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+    if k.skips(x) { return .None }
     let v = m.weigh(i, x)
     if v.hidden || !m.passes(k.filters, if among != 0 { m.at(among) ?? i } else { i }, x, v.marked) || (x.deleted && k.shape.gone is .Hidden) { return .None }
     // Among the mentions, and among whispers in their own split, all are as important.

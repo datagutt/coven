@@ -147,6 +147,7 @@ pub struct App {
     moving: Option<Moving> = .None
     naming: Option<Naming> = .None
     slide: Slide = Slide {}
+    stops: Stops = Stops {}
     /// What AutoMod holds back, by split, and the channel whose strip the pointer is on.
     strips: Vec<Strip> = []
     on_strip: i64 = 0
@@ -176,7 +177,7 @@ pub struct App {
 /// What this device remembers about how it looks.
 /// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], without: Vec<Between> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
 
 /// `also` has the other channels of a merged split, and `inline` says that whispers are among the messages.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, rows: Rows = Rows {} }
@@ -251,6 +252,7 @@ pub enum Msg {
     /// A message is being dragged.
     Slide { channel: i64, seq: i64, user_id: str, e: ui.DragEvent }
     SlideSwitch
+    Between { what: Between }
     PaintSwitch
     /// Allows or denies a message AutoMod holds.
     Review { channel: i64, id: str, allow: bool }
@@ -478,6 +480,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Act { channel, act } => a.moderate(channel, act)
         .Slide { channel, seq, user_id, e } => { a.dragged(channel, seq, user_id, e); if e.kind is .End { a.m.choose(channel); if a.speaks() { cmds.focus(a.box_id(a.m.current)) } } }
         .SlideSwitch => { a.prefs.slide = !a.prefs.slide; a.save_prefs = true }
+        .Between { what } => a.switch_between(what)
         .PaintSwitch => { a.prefs.paints = !a.prefs.paints; a.save_prefs = true }
         .Review { channel, id, allow } => a.review(channel, id, allow)
         .OnStrip { channel } => { a.on_strip = channel; let _ = a.unslide(channel) }
@@ -555,6 +558,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     a.window_w = w
     a.window_h = h
     if !(a.screen is .Chat) { return resized }
+    a.tend_between()
     a.lay_tabs(sh, w, h)
     let (here, grips) = a.frames_now(a.wide, a.tall)
     a.grips = grips
@@ -584,6 +588,8 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         let h = f.h - HEAD - a.foot(f.channel)
         if if all.len() > 1 || inline { a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, h, inline) } else { a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, h) } { changed = true }
         if a.settle_past(n, !known) { changed = true }
+        if a.place_stop(n) { changed = true }
+        a.tend_spots(n, changed)
     }
     if a.tend_panel() { changed = true }
     if a.tend_picker(sh) { changed = true }

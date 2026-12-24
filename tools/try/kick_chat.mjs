@@ -1,6 +1,6 @@
 // A pretend Kick on KICK_PORT: what its website says about a channel, and its chat service.
 // The channel is `kicker`. `curl localhost:KICK_PORT/do/WHAT` makes something happen there:
-// delete, ban, clear, sub, gift, raid, kicks, drop (cuts every connection), refuse (as after a change of key).
+// delete, ban, timeout, unban, reward, clear, sub, gift, raid, kicks, drop (cuts every connection), refuse (as after a change of key).
 import http from 'http'; import crypto from 'crypto';
 const names=['Ada','Bertil_K','Cleo','Dorthe'], conns=new Set(), said=[]; let n=0, refuse=false;
 const user=i=>({id:7000+i,username:names[i],slug:names[i].toLowerCase().replace('_','-')});
@@ -13,7 +13,8 @@ function say(){const i=n%4, u=user(i), id=crypto.randomUUID(), prev=said.at(-1);
  const reply=n%5===0&&prev; said.push({id,u,text});
  tell(v2,app+'ChatMessageEvent',{id,chatroom_id:11,content:text,type:reply?'reply':'message',created_at:new Date().toISOString().replace(/\.\d+Z/,'+00:00'),sender:{...u,identity:{color:['#FF55B3','#6F87FF','#BDFF28','#FFA600'][i],badges,badges_v2:[]}},metadata:reply?{original_sender:{id:prev.u.id,username:prev.u.username},original_message:{id:prev.id,content:prev.text}}:{message_ref:'x'}})}
 const rate=+(process.env.RATE??900); if(rate) setInterval(say,rate);
-const acts={delete:()=>tell(v2,app+'MessageDeletedEvent',{id:'x',message:{id:said.at(-1).id}}), ban:()=>tell(v2,app+'UserBannedEvent',{id:'x',user:said.at(-1).u,permanent:true}), clear:()=>tell(v2,app+'ChatroomClearEvent',{id:'x'}),
+const acts={delete:()=>tell(v2,app+'MessageDeletedEvent',{id:'x',message:{id:said.at(-1).id}}), ban:()=>tell(v2,app+'UserBannedEvent',{id:'x',user:said.at(-1).u,banned_by:{id:0,username:'Cleo',slug:'cleo'},permanent:true}), timeout:()=>tell(v2,app+'UserBannedEvent',{id:'x',user:said.at(-1).u,banned_by:{id:0,username:'Cleo',slug:'cleo'},permanent:false,duration:5,expires_at:new Date(Date.now()+3e5).toISOString()}),
+ unban:()=>tell(v2,app+'UserUnbannedEvent',{id:'x',user:said.at(-1).u,unbanned_by:{id:0,username:'Cleo',slug:'cleo'},permanent:true}), reward:()=>tell('chatroom_11','RewardRedeemedEvent',{reward_title:'Hydrate',user_id:7000,channel_id:12,username:'Ada',user_input:'a big glass',reward_background_color:'#75FD46'}), clear:()=>tell(v2,app+'ChatroomClearEvent',{id:'x'}),
  sub:()=>tell(v2,app+'SubscriptionEvent',{chatroom_id:11,username:'Cleo',months:8}), gift:()=>tell('chatroom_11','GiftedSubscriptionsEvent',{chatroom_id:11,gifted_usernames:['Cleo','Dorthe'],gifter_username:'Ada',gifted_total:2,chunk_details:null}),
  raid:()=>tell(v2,app+'StreamHostEvent',{chatroom_id:11,number_viewers:87,host_username:'Dorthe'}), kicks:()=>tell('channel_12','KicksGifted',{gift_transaction_id:crypto.randomUUID(),message:'for you',sender:{...user(0),username_color:'#FF9D00'},gift:{name:'Rage Quit',amount:500}}),
  drop:()=>conns.forEach(c=>c.sock.destroy()), refuse:()=>{refuse=true; acts.drop()}};

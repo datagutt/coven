@@ -1,0 +1,92 @@
+/// What a chat says besides the messages: what moderators did, what a special message is and which
+/// channel of a shared chat it comes from. Also the switches for that, for the line where reading stopped
+/// (stops.blood) and for the marks on the scrollbar (spots.blood).
+namespace coven
+
+/// What can be turned off.
+@derive(std.Json, std.Eq, std.Show, Copy) pub enum Between { Lines, Deletions, Labels, Stops, Spots }
+
+/// How far from a message its copy in another channel is looked for.
+const COPIES: u64 = 50
+/// How much bigger Twitch makes an emote for those who pay for it.
+const GIANT: f32 = 3.0
+
+fn App.shows_between(a: App, what: Between) -> bool { !a.prefs.without.contains(what) }
+
+fn App.switch_between(mut a: App, what: Between) {
+    if a.shows_between(what) { a.prefs.without.push(what) } else { a.prefs.without = [x for x in a.prefs.without if x != what] }
+    a.save_prefs = true
+}
+
+/// Has the messages laid out again when a switch changed what is in them.
+fn App.tend_between(mut a: App) { if a.ink.without != a.prefs.without { a.ink.without = a.prefs.without.clone(); a.ink.rev += 1 } }
+
+/// Whether the user doesn't want this line.
+fn Ink.skips(k: Ink, x: protocol.Message) -> bool {
+    let what = x.modded ?? return false
+    k.without.contains(if what is .Delete { Between.Deletions } else { Between.Lines })
+}
+
+/// What stands before a message to say what it is, or "". What the platform says in words of its own needs none.
+fn label_of(x: protocol.Message, special: bool) -> str {
+    let f = match x.facts { .Some(f) => f, .None => return "" }
+    let out: Vec<str> = []
+    if f.shared { out.push(if f.source.is_empty() { "From another channel" } else { "From ${f.source}" }) }
+    if special && x.notice.is_empty() {
+        if f.first { out.push("First message") }
+        if f.bits > 0 { out.push(if f.bits == 1 { "1 bit" } else { "${f.bits} bits" }) }
+        if !f.title.is_empty() { out.push("Redeemed ${f.title}") } else if !f.reward.is_empty() { out.push("Redeemed a reward") }
+        if f.what == "highlighted-message" { out.push("Highlighted") }
+        if f.what == "announcement" { out.push("Announcement") }
+        if f.what == "animated-message" { out.push("Message effect") }
+    }
+    std.text.join(out, ", ")
+}
+
+/// Adds that to the channel that is said to be `from` among the mentions.
+fn Ink.labelled(k: Ink, from: str, x: protocol.Message) -> str {
+    let label = label_of(x, !k.without.contains(.Labels))
+    if label.is_empty() { from.clone() } else if from.is_empty() { label } else { "$from  $label" }
+}
+
+/// How much bigger the pictures of piece `n` of `many` are: the last emote of a message somebody paid for.
+fn giant(x: protocol.Message, n: u64, many: u64) -> f32 { if n + 1 == many && x.facts is .Some(f) && f.what == "gigantified-emote-message" { GIANT } else { 1.0 } }
+
+/// Whether a message of a shared chat, the `n`th of room `i`, is also there from another of the channels
+/// `all` that a split shows. The original stays, or else the first one that came. An original that is
+/// still on its way counts too, because a message that is shown mustn't go away again.
+fn Model.is_copy(m: Model, i: u64, n: u64, all: Vec<i64>) -> bool {
+    let x = m.rooms[i].messages[n]
+    let f = match x.facts { .Some(f) if f.shared && !f.origin.is_empty() => f, _ => return false }
+    for id in all {
+        let k = m.at(id) ?? continue
+        if k == i { continue }
+        let r = m.rooms[k]
+        let home = r.info.platform == m.rooms[i].info.platform && r.info.name == f.source
+        let (at, _) = place(r.messages, x.seq)
+        let from = if at > COPIES { at - COPIES } else { 0 }
+        for o in from..std.num.min<u64>(at + COPIES, r.messages.len()) {
+            if r.messages[o].facts is .Some(g) && g.origin == f.origin && (!g.shared || r.messages[o].seq < x.seq) { return true }
+        }
+        if home && ((at == r.messages.len() && r.info.live && !r.past.newer) || (at == 0 && r.more)) { return true }
+    }
+    false
+}
+
+/// Whether the user hears of a message from the channel it was written in, and needn't be told twice.
+fn Model.echoes(m: Model, i: u64, x: protocol.Message) -> bool {
+    let f = match x.facts { .Some(f) if f.shared && !f.source.is_empty() => f, _ => return false }
+    m.rooms.any({ r => r.info.live && r.info.name == f.source && r.info.platform == m.rooms[i].info.platform })
+}
+
+fn draw_between(a: App, mut v: ui.View<Msg>) {
+    say(mut v, "title", "Between the messages", 15.0, ui.FACE_SEMIBOLD, a.look.text)
+    let all: Vec<(Between, str)> = [
+        (.Lines, "Say who was timed out or banned")
+        (.Deletions, "Say whose message was deleted")
+        (.Labels, "Say what a special message is, such as a first one")
+        (.Stops, "Draw a line where you stopped reading")
+        (.Spots, "Show marks on the scrollbar")
+    ]
+    for (what, words) in all { switch(a, mut v, "$what", words, a.shows_between(what), .Between { what }) }
+}
