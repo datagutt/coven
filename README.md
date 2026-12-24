@@ -66,6 +66,12 @@ On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Translation
 
 A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merged channels it looks through all of them. Click a message to see it in its chat.
 
+## Coming from Chatterino
+
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their splits, highlights, ignored phrases and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice.
+
+What Coven can't do the same way stays behind, and the page says what and why. That goes for names of tabs, patterns (regex) and filters. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
+
 ## Themes
 
 Settings, *Colours and fonts* changes how Coven looks: colours, fonts, spacing and what a message shows, for everything or for one channel. Your themes are on all your devices. You can send one as text, or share it with the others on your server.

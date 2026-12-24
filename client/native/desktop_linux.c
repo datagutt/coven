@@ -135,11 +135,11 @@ static void drop(int64_t channel) {
     *id = 0;
 }
 
-static void pick(void) {
+static void pick(bool json) {
     if (dialog[0] != 0) return;
     DBusMessage *m = dbus_message_new_method_call(PORTAL, PORTAL_AT, "org.freedesktop.portal.FileChooser", "OpenFile");
     if (m == NULL) return;
-    const char *parent = "", *title = "Add a plugin", *name = "JavaScript", *glob = "*.js", *key = "filters";
+    const char *parent = "", *title = json ? "Choose a file from Chatterino" : "Add a plugin", *name = json ? "JSON" : "JavaScript", *glob = json ? "*.json" : "*.js", *key = "filters";
     dbus_uint32_t globs = 0;
     DBusMessageIter i, a, e, v, list, filter, all, one;
     dbus_message_iter_init_append(m, &i);
@@ -313,7 +313,7 @@ static void serve(void) {
         pthread_mutex_unlock(&lock);
         while (j != NULL) {
             struct job *next = j->next;
-            if (j->what == SHOW) show(j); else if (j->what == DROP) drop(j->channel); else pick();
+            if (j->what == SHOW) show(j); else if (j->what == DROP) drop(j->channel); else pick(j->channel == 1);
             free(j->title); free(j->text); free(j);
             j = next;
         }
@@ -405,9 +405,9 @@ uint32_t coven_look_solid(void) { return 0; }
 // 0 when the desktop doesn't say how it is set to look.
 uint32_t coven_look_tells(void) { return atomic_load(&dark) != 2; }
 
-// Opens the desktop's dialog for choosing a plugin's file.
-void coven_file_pick(void) {
-    if (atomic_load(&over)) { take_file(NULL); coven_wake(); } else leave((struct job){ .what = PICK });
+// Opens the desktop's dialog for choosing a file: with 0 a plugin's, with 1 one of Chatterino's.
+void coven_file_pick(uint32_t what) {
+    if (atomic_load(&over)) { take_file(NULL); coven_wake(); } else leave((struct job){ .what = PICK, .channel = what });
 }
 
 // Writes the path of the file chosen since the last call and returns its length, or 0. The path is

@@ -1,0 +1,177 @@
+namespace coven
+
+// The files have the shapes that Chatterino's source writes, of 23 December 2026 and before. No real
+// person's files were used.
+
+fn old_split(name: str, more: str = "") -> str { "{\"type\":\"split\",\"moderationMode\":false,\"data\":{\"type\":\"twitch\",\"name\":\"$name\"},\"filters\":[],\"flexh\":1,\"flexv\":1$more}" }
+
+fn old_box(kind: str, flex: str, items: Vec<str>) -> str { "{\"type\":\"$kind\",\"flexh\":$flex,\"flexv\":$flex,\"items\":[${std.text.join(items, ",")}]}" }
+
+fn old_tab(title: str, root: str) -> str { "{${if title.is_empty() { "" } else { "\"title\":\"$title\"," }}\"highlightsEnabled\":true,\"splits2\":$root}" }
+
+fn old_window(kind: str, tabs: Vec<str>) -> str { "{\"type\":\"$kind\",\"x\":0,\"y\":0,\"width\":800,\"height\":600,\"emotePopup\":{\"x\":0,\"y\":0},\"tabs\":[${std.text.join(tabs, ",")}]}" }
+
+fn old_layout(windows: Vec<str>) -> str { "{\"windows\":[${std.text.join(windows, ",")}]}" }
+
+fn laid(text: str) -> Brought { let b = Brought {}; assert b.take_layout(std.bytes.of_str(text)); b }
+
+/// Such as `one | two / three`: columns, and splits below each other. `+` merges.
+fn shape(t: Vec<OldColumn>) -> str {
+    std.text.join([std.text.join([std.text.join([x.name.clone() for x in s.channels], "+") for s in c.splits], " / ") for c in t], " | ")
+}
+
+fn shapes(b: Brought) -> Vec<str> { [shape(t) for t in b.tabs] }
+
+test "tabs of all windows come over in order, the main one's first" {
+    let b = laid(old_layout([
+        old_window("popup", [old_tab("", old_box("horizontal", "1", [old_split("three")]))])
+        old_window("main", [
+            old_tab("Friends", old_box("horizontal", "1", [old_split("One"), old_split("two")]))
+            old_tab("", old_box("horizontal", "1", []))
+            old_tab("", old_box("vertical", "1", [old_split("one"), old_split("four")]))
+        ])
+    ]))
+    assert shapes(b) == ["one | two", "one / four", "three"]
+    assert b.named == 1 && b.bent == 0 && b.filtered == 0 && b.behind.is_empty() && b.channels().len() == 4
+}
+
+test "sizes, and rows in columns in rows" {
+    let half = old_box("horizontal", "0.5", [old_split("a"), old_split("b")])
+    let b = laid(old_layout([old_window("main", [
+        old_tab("", "{\"type\":\"horizontal\",\"items\":[${old_split("x").replace("\"flexh\":1", "\"flexh\":3")},${old_box("vertical", "1", [old_split("y"), old_split("z")])}]}")
+        old_tab("", old_box("vertical", "1", [half, half.replace("\"a\"", "\"c\"").replace("\"b\"", "\"d\"")]))
+        old_tab("", old_box("vertical", "1", [old_split("top"), old_box("horizontal", "3", [old_split("left"), old_split("right")])]))
+    ])]))
+    assert shapes(b) == ["x | y / z", "a / c | b / d", "top / left | right"]
+    assert b.tabs[0][0].share == 0.75 && b.tabs[0][1].splits[0].share == 0.5
+    // Only in the last does something change place.
+    assert b.bent == 1 && b.tabs[2][0].splits[1].share == 0.75
+}
+
+fn old_special(kind: str) -> str { "{\"type\":\"split\",\"data\":{\"type\":\"$kind\"}}" }
+
+test "what isn't a channel is counted, and so is a second time in a tab" {
+    let b = laid(old_layout([old_window("main", [
+        old_tab("Mentions", old_box("horizontal", "1", [old_special("mentions"), old_special("whispers"), old_special("live"), old_special("automod"), old_special("watching")]))
+        old_tab("", old_box("horizontal", "1", [old_split("one"), old_split("ONE"), old_split("not a name"), old_special("hologram"), old_split("")]))
+        old_tab("", old_split("two").replace("\"filters\":[]", "\"filters\":[\"{1b1f0d3e-0000-0000-0000-000000000000}\"]"))
+    ])]))
+    assert shapes(b) == ["one", "two"] && b.filtered == 1 && b.named == 0
+    assert b.lines() == [
+        "Splits with mentions, whispers and the like, and not a channel: 5"
+        "Channels with a name that Twitch and Kick don't have: 1 (not a name)"
+        "Splits of a kind that Coven doesn't know: 1"
+        "Channels that a tab had twice: 1 (one)"
+    ]
+}
+
+test "the fork's Kick channels and merged splits" {
+    let kick = "{\"type\":\"split\",\"moderationMode\":false,\"data\":{\"type\":\"kick\",\"name\":\"Kick_er\",\"roomID\":5,\"userID\":6,\"channelID\":7},\"filters\":[],\"flexh\":1,\"flexv\":1}"
+    let multi = "{\"type\":\"split\",\"moderationMode\":false,\"data\":{\"type\":\"multi\",\"children\":[{\"platform\":\"Twitch\",\"channel\":\"one\"},{\"platform\":\"Kick\",\"channel\":\"one\"},{\"platform\":\"Trovo\",\"channel\":\"x\"}],\"indicatorMode\":1,\"activeIndex\":0},\"filters\":[],\"flexh\":1,\"flexv\":1}"
+    let b = laid(old_layout([old_window("main", [old_tab("", old_box("horizontal", "1", [kick, multi]))])]))
+    assert shapes(b) == ["kick_er | one+one"]
+    assert b.tabs[0][1].splits[0].channels == [Address { platform: "twitch", name: "one" }, Address { platform: "kick", name: "one" }]
+    assert b.behind.len() == 1
+}
+
+test "broken and strange files are refused or give nothing, and never stop the app" {
+    let none = Brought {}
+    for text in ["", "[]", "nonsense", "{\"windows\":[", "{} {}", "null", "[".repeat(100000), "{\"windows\":" .repeat(5000)] {
+        let b = Brought {}
+        assert !b.take_layout(std.bytes.of_str(text)) && !b.take_settings(std.bytes.of_str(text)) && !b.take_commands(std.bytes.of_str(text)) && b == none
+    }
+    for text in ["{}", "{\"windows\":5}", "{\"windows\":[5,null,{\"tabs\":[7,{\"splits2\":[]},{\"splits2\":{\"type\":5,\"items\":{}}},{\"splits\":[[]]}]}]}", "{\"commands\":[1,{\"name\":2}],\"ignore\":[],\"highlighting\":{\"highlights\":[3,{\"pattern\":[]}],\"highlights2\":\"x\"}}"] {
+        let b = Brought {}
+        assert b.take_layout(std.bytes.of_str(text)) && b.take_settings(std.bytes.of_str(text)) && b.take_commands(std.bytes.of_str(text)) && b == none
+    }
+    // Sizes that make no sense count as 1, and what nests deeper than anyone's is left.
+    let b = laid(old_layout([old_window("main", [old_tab("", old_box("horizontal", "1", [old_split("a").replace("\"flexh\":1", "\"flexh\":-7"), old_split("b").replace("\"flexh\":1", "\"flexh\":1e300")]))])]))
+    assert b.tabs[0][0].share == 0.5 && b.tabs[0][1].share == 0.5
+    let deep = old_split("a")
+    for _ in 0..30u64 { deep = "{\"type\":\"vertical\",\"items\":[$deep]}" }
+    assert laid(old_layout([old_window("main", [old_tab("", deep)])])).tabs.is_empty()
+    // A mark at the start that some editors leave.
+    let marked = std.bytes.Bytes.new()
+    for x in [0xefu8, 0xbb, 0xbf, 0x7b, 0x7d] { marked.push_byte(x) }
+    let m = Brought {}
+    assert m.take_layout(marked.view_of())
+}
+
+test "no more channels than the server can take in a while" {
+    let tabs: Vec<str> = [old_tab("", old_split("c$i")) for i in 0..310u64]
+    let b = laid(old_layout([old_window("main", tabs)]))
+    assert b.tabs.len() == 300 && b.behind.len() == 1 && b.behind[0].names.len() == 10
+}
+
+/// `on` is a name whose value is true.
+fn old_mark(text: str, on: str = "nothing") -> str { "{\"pattern\":\"$text\",\"showInMentions\":true,\"alert\":false,\"sound\":false,\"regex\":false,\"case\":false,\"soundUrl\":\"\",\"color\":\"#4b282828\"}".replace("\"$on\":false", "\"$on\":true") }
+
+fn set(text: str) -> Brought { let b = Brought {}; assert b.take_settings(std.bytes.of_str(text)); b }
+
+test "highlights come over only when Coven finds the same" {
+    let marks: Vec<str> = [old_mark("coven"), old_mark("Good Game", "alert"), old_mark("^gg$", "regex"), old_mark("GG", "case"), old_mark("123", "case"), old_mark("@me"), old_mark("x".repeat(61)), old_mark("coven")]
+    let users: Vec<str> = [old_mark("Friend_1", "sound"), old_mark("a.*", "regex")]
+    let b = set("{\"appearance\":{\"tabDirection\":1},\"highlighting\":{\"highlights\":[${std.text.join(marks, ",")}],\"users\":[${std.text.join(users, ",")}],\"badges\":[{\"name\":\"broadcaster\",\"displayName\":\"Broadcaster\",\"alert\":false}],\"blacklist\":[{\"pattern\":\"nightbot\",\"regex\":false}]}}")
+    assert b.highlights == [
+        protocol.Rule { text: "coven", notify: false }
+        protocol.Rule { text: "Good Game" }
+        protocol.Rule { text: "123", notify: false }
+        protocol.Rule { text: "Friend_1", chatter: true }
+    ]
+    assert b.side == "left" && b.ignores.is_empty()
+    assert [x.names.len() for x in b.behind] == [2, 1, 1, 1, 1, 1]
+    assert b.lines()[0] == "Highlights with a pattern (regex), which Coven doesn't have: 2 (^gg$ and a.*)"
+}
+
+test "the newer list of highlights is used instead of the old ones" {
+    let b = set(r##"{"highlighting":{"highlights":[{"pattern":"old"}],"highlights2":[{"id":"firstmessage"},{"id":"yourusername","enabled":false},{"alert":true,"backgroundColor":"#11111111","caseSensitive":false,"id":"1","pattern":"my phrase","regex":false,"showInMentions":true,"sound":"","type":"message"},{"alert":false,"id":"2","pattern":"quiet","type":"message"},{"enabled":false,"id":"3","pattern":"off","type":"message"},{"id":"4","type":"user","username":"friend"},{"id":"5","type":"badge","name":"Mods"},{"id":"6","type":"filter","name":"Mine"}]},"misc":{"settingsVersion":1}}"##)
+    assert b.highlights == [protocol.Rule { text: "my phrase" }, protocol.Rule { text: "quiet", notify: false }, protocol.Rule { text: "friend", chatter: true }]
+    assert b.behind.len() == 3 && b.side.is_empty()
+}
+
+fn old_ignore(text: str) -> str { "{\"pattern\":\"$text\",\"regex\":false,\"isBlock\":true,\"replaceWith\":\"***\",\"caseSensitive\":false}" }
+
+test "ignored phrases come over only when Coven hides the same" {
+    let b = set("{\"ignore\":{\"phrases\":[${old_ignore("!drop!")},${old_ignore("spoiler")},${old_ignore("草")},${old_ignore("x").replace("\"isBlock\":true", "\"isBlock\":false")},${old_ignore(".*").replace("\"regex\":false", "\"regex\":true")},{\"pattern\":\"(Ad)\",\"isBlock\":true},{\"pattern\":\"(!)\",\"isBlock\":true}]}}")
+    assert b.ignores == [protocol.Rule { text: "!drop!", hide: true }, protocol.Rule { text: "草", hide: true }, protocol.Rule { text: "(!)", hide: true }]
+    assert [x.names[0].clone() for x in b.behind] == ["spoiler", "x", ".*", "(Ad)"]
+}
+
+test "what is brought over matches as in Chatterino" {
+    // By its source: a highlight stands between word borders, spaces or ends, and an ignored phrase is anywhere.
+    let b = set("{\"highlighting\":{\"highlights\":[${old_mark("good game")}]},\"ignore\":{\"phrases\":[{\"pattern\":\"!drop!\",\"isBlock\":true,\"caseSensitive\":false}]}}")
+    let rules = b.highlights.clone()
+    for x in b.ignores { rules.push(x.clone()) }
+    let s = Sieve.of(rules, [])
+    for (text, marked, hidden) in [("Good Game all", true, false), ("a good game!", true, false), ("good games", false, false), ("agood game", false, false), ("x!DROP!y", false, true), ("!drop", false, false)] {
+        let v = s.judge(channel(1, "one", 0), said(1, "a", text))
+        assert v.marked == marked && v.hidden == hidden
+    }
+}
+
+fn old_command(text: str) -> str { match own_from("/x", text) { .Ok(c) => c.text.clone(), .Err(why) => "! $why" } }
+
+test "commands say the same in Coven" {
+    for (old, new) in [
+        ("hello", "hello"), ("hugs {1}!", "hugs {1;}!"), ("{1+}", "{1+}"), ("a {2;you} b {3+;all}", "a {2;you} b {3+;all}")
+        ("hi {channel.name} {channel} {my.name}", "hi {channel} {channel} {me}"), ("@{user.name} {msg.text}", "@{user} {message}")
+        ("/timeout {1} 600 {2+}", "/timeout {1;} 600 {2+}"), ("a {{1} b", "a {{1} b"), ("a {me} {0} { 1 } {", "a {{me} {{0} {{ 1 } {{"), ("at 10:30:45", "at 10:30:45")
+    ] { assert old_command(old) == new }
+    for old in ["/w {1} hi", "/poll", "is {stream.game} on", "{channel.id}", "a {{{1}", "{1;}", "{ hi", "a\nb", "{user.name;you}", "hi :joy:", "/{1}", "{100}", "x".repeat(501)] { assert old_command(old).starts_with("! ") }
+    assert old_command("{1} {input.text}") == "! with {input.text}, which Coven doesn't have"
+}
+
+test "filled in, a command is what Chatterino would send" {
+    let with = protocol.Setting { channel: "one", me: "Me", user: "ada", message: "hey" }
+    for (old, rest, sent) in [("hugs {1}!", "", "hugs !"), ("hugs {1}!", "bo", "hugs bo!"), ("{2;you} {1+}", "a", "you a"), ("a {{1} {b} {1}", "c", "a {1} {b} c"), ("{user.name}: {msg.text} in {channel}", "", "ada: hey in one")] {
+        let c = match own_from("/x", old) { .Ok(c) => c.clone(), .Err(_) => protocol.OwnCommand { name: "", text: "" } }
+        assert c.fill(rest, with) == .Ok(sent.clone())
+    }
+}
+
+test "commands by name" {
+    let b = Brought {}
+    assert b.take_commands(std.bytes.of_str(r#"{"commands":[{"name":"/hug","func":"/me hugs {1}","showInMsgContextMenu":false},{"name":"/hug","func":"again"},{"name":"hi","func":"hello"},{"name":"/two words","func":"x"},{"name":"/w2","func":"/w {1} hi"},{"name":"/empty","func":""}]}"#))
+    assert b.commands == [protocol.OwnCommand { name: "hug", text: "/me hugs {1;}" }]
+    assert b.lines() == ["Commands that don't start with /, as Coven's do: 1 (hi)", "Commands with a name or text that Coven's can't have: 1 (/two words)", "Commands with /w, which Coven doesn't have: 1 (/w2)"]
+}
