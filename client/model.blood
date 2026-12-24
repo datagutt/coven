@@ -24,6 +24,7 @@ pub struct Room {
     marked: i64 = 0
     /// The threads the user takes part in, each from the message on with which they joined.
     threads: Vec<(i64, i64)> = []
+    follows: Vec<protocol.Followed> = []
     past: Past = Past {}
     /// Kept only while the channel is on screen.
     change: Change = Change {}
@@ -128,6 +129,11 @@ pub struct Model {
     held: Vec<protocol.Held> = []
     held_rev: u64 = 0
     feed: Feed = Feed {}
+    talk: Talk = Talk {}
+    /// The threads the user follows, or wants to hear nothing of.
+    follows: Vec<protocol.Followed> = []
+    /// What the server said last of what is under the pointer.
+    about: Option<protocol.About> = .None
     streams: Streams = Streams {}
     /// What is on, by channel, and the channels that just went live (on_air.blood).
     airs: Map<i64, protocol.OnAir> = Map.new()
@@ -376,7 +382,7 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
     let added: i64 = 0
     m.feed.due = true
     for info in channels {
-        let room = Room { info: info.clone(), shown: info.newest }
+        let room = Room { info: info.clone(), shown: info.newest, follows: m.followed_in(info.id) }
         for i in 0..old.len() { if old[i].info.id == info.id {
             room.messages = std.mem.replace(mut old[i].messages, [])
             room.rev = old[i].rev
@@ -412,7 +418,7 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
     if added != 0 { m.choose(added) }
 }
 
-fn Model.edited(mut m: Model, i: u64, seq: i64) { if m.shows(m.rooms[i].info.id) && !m.rooms[i].change.reset { m.rooms[i].change.edited.push(seq) } }
+fn Model.edited(mut m: Model, i: u64, seq: i64) { if m.talk.channel == m.rooms[i].info.id { m.talk.stale = true }; if m.shows(m.rooms[i].info.id) && !m.rooms[i].change.reset { m.rooms[i].change.edited.push(seq) } }
 
 fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Vec<protocol.Message>) {
     let id = m.rooms[i].info.id
@@ -436,6 +442,7 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
         let seq = x.seq
         if m.rooms[i].wiped != 0 && seq <= m.rooms[i].wiped { continue }
         m.said(id, x)
+        m.talked(id, x)
         if m.rooms[i].messages.is_empty() || m.rooms[i].messages[m.rooms[i].messages.len() - 1].seq < seq {
             m.rooms[i].info.newest = std.num.max<i64>(m.rooms[i].info.newest, seq)
             m.join_thread(i, x)
@@ -468,6 +475,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
             // Before the channels, which make the tabs fit them.
             if !tabs.is_empty() { m.tabs = tabs }
             m.set_channels(move channels, true)
+            m.renew_talk()
         }
         .Arranged { tabs } => m.arrange(tabs)
         .Channels { channels } => { m.set_channels(move channels, false); m.lists.keep([r.info.id for r in m.rooms]) }
@@ -489,6 +497,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         }
         .Cleared { channel, rev, user_id, since_ms, until_ms } => {
             m.feed.clear(channel, user_id, since_ms, until_ms)
+            m.talk.clear(channel, user_id, since_ms, until_ms)
             let i = m.at(channel) ?? return
             m.rooms[i].rev = std.num.max<i64>(m.rooms[i].rev, rev)
             for k in 0..m.rooms[i].messages.len() {
@@ -539,6 +548,9 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Streams { platform, all } => m.take_streams(platform, all)
         .OnAir { all } => { let _ = m.take_airs(all) }
         .Mentions { id, hits, before, read } => m.take_mentions(id, hits, before, read)
+        .Thread { channel, seq, thread, first, messages, note } => m.take_talk(channel, seq, thread, first, move messages, note)
+        .Threads { threads } => m.take_follows(threads)
+        .About { about } => m.about = .Some(about)
         .Around { channel, seq, messages, more, newer } => m.turn_back(channel, seq, move messages, more, newer)
         .Newer { channel, messages, more } => m.come_forward(channel, move messages, more)
         .Card { card } => if m.person is .Some(p) && p.channel == card.channel && p.user_id == card.user_id {

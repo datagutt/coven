@@ -1,0 +1,128 @@
+namespace coven
+
+/// The answer `seq` to message `first`, which `who` wrote to `to`.
+fn answer_in(seq: i64, who: str, to: str, first: i64) -> protocol.Message {
+    let x = in_thread(seq, who, to, 70)
+    x.reply = .Some(protocol.Reply { name: to.clone(), text: "ok?", thread: 70, first })
+    x
+}
+
+fn come(mut a: App, all: Vec<protocol.Message>) { a.m.hear(.Messages { channel: 1, rev: 50, fresh: false, messages: all.clone() }) }
+
+/// Has the server send a thread that began with message 1, long before what is loaded.
+fn told_thread(mut a: App, seq: i64, first: i64 = 1) {
+    a.m.hear(.Thread { channel: 1, seq, thread: 70, first, messages: [said(1, "bo", "first"), answer_in(2, "cy", "bo", 1), answer_in(6, "ada", "bo", 1), answer_in(7, "cy", "ada", 1)], note: "" })
+}
+
+fn does_so(mut a: App, move msg: Msg) { let cmds = ui.Cmds.new<Msg>(); let _ = on(mut a, move msg, move cmds) }
+
+test "a thread opens over its chat with all of it, and the box answers its first message" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = talking()
+        a.screen = .Chat
+        come(mut a, [answer_in(6, "ada", "bo", 1), answer_in(7, "cy", "ada", 1), said(8, "dee", "else")])
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert a.talk.frame.channel == 0 && a.panes[0].rows.rows[3].quote != 0 && a.panes[0].rows.rows[5].quote == 0
+        a.m.out = []
+        does_so(mut a, threading(.Open { channel: 1, seq: 7 }))
+        assert a.m.out == [.Thread { channel: 1, seq: 7 }]
+        let _ = a.arrange(sh, 500.0, 400.0)
+        // What is loaded shows at once, and nothing is answered until the rest is here.
+        assert rows_of(a.talk.rows) == "6 7" && a.quotes.is_empty()
+        told_thread(mut a, 7)
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert rows_of(a.talk.rows) == "1 2 6 7" && a.quotes.lookup(1) is .Some(q) && q.seq == 1
+        // Only who answers somebody else says so.
+        assert [r.quote != 0 for r in a.talk.rows.rows] == [false, false, false, true]
+        assert a.talk.frame.h > 0.0 && a.talk.frame.h < 240.0 && !a.arrange(sh, 500.0, 400.0)
+        a.typed.insert(1, "sure")
+        a.say(1)
+        assert a.m.out.contains(.Send { channel: 1, account: 2, text: "sure", reply: 1 })
+        come(mut a, [answer_in(9, "me2", "bo", 1), answer_in(10, "eve", "x", 3)])
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert rows_of(a.talk.rows).starts_with("1 2 6 7 9") && a.quotes.contains(1)
+        // The user can also write to the chat, or answer one of them.
+        does_so(mut a, .StopReply { channel: 1 })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert a.quotes.is_empty()
+        does_so(mut a, .ReplyTo { channel: 1, seq: 2 })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert a.quotes.lookup(1) is .Some(q) && q.seq == 2
+        does_so(mut a, .Latest { channel: 0 })
+        assert a.m.talk.channel == 0 && a.quotes.is_empty() && a.talk.frame.channel == 0
+    }
+}
+
+test "what is hidden stays hidden in a thread, and isn't answered" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = talking()
+        a.screen = .Chat
+        a.m.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "bo", chatter: true }, protocol.Ignore { text: "ada", chatter: true }] } })
+        come(mut a, [answer_in(7, "cy", "ada", 1)])
+        a.m.open_talk(1, 7)
+        told_thread(mut a, 7)
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert rows_of(a.talk.rows) == "2 7" && a.quotes.lookup(1) is .Some(q) && q.seq == 7
+        for r in a.talk.rows.rows { assert !r.doc.text.contains("ok?") && !r.doc.text.contains("first") }
+        // One that goes while it is open goes here too.
+        a.m.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "cy", chatter: true }] } })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert rows_of(a.talk.rows) == "1 6"
+        a.m.hear(.Cleared { channel: 1, rev: 60, user_id: "bo", since_ms: 0, until_ms: 0 })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert a.talk.rows.rows[0].deleted
+        // Its channel can go away.
+        a.m.hear(.Channels { channels: [channel(2, "two", 0)] })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert a.m.talk.channel == 0 && a.talk.frame.channel == 0
+    }
+}
+
+test "a thread that is followed is highlighted from then on, and one that isn't no more" {
+    let a = talking()
+    come(mut a, [answer_in(10, "ada", "bo", 1)])
+    assert a.m.alerts.is_empty()
+    a.m.talk = Talk { channel: 1, seq: 10, thread: 70 }
+    assert a.m.heeds_talk() == .Some(false)
+    a.m.hear(.Threads { threads: [protocol.Followed { channel: 1, thread: 70, on: true, since: 10 }] })
+    assert a.m.heeds_talk() == .Some(true)
+    come(mut a, [answer_in(11, "ada", "bo", 1)])
+    assert [x.seq for x in a.m.alerts] == [11] && !a.m.weigh(0, a.m.message(1, 10) ?? said(0, "", "")).marked
+    // Even though the user takes part in it.
+    a.m.hear(.Threads { threads: [protocol.Followed { channel: 1, thread: 70, on: false }] })
+    come(mut a, [answer_in(12, "me2", "bo", 1), answer_in(13, "ada", "bo", 1)])
+    assert [x.seq for x in a.m.alerts] == [11] && a.m.heeds_talk() == .Some(false)
+    // Somebody who answers the user is heard all the same.
+    come(mut a, [answer_in(14, "ada", "me2", 1)])
+    assert [x.seq for x in a.m.alerts] == [11, 14]
+    a.m.hear(.Rules { rules: [protocol.Rule { on: false, ..protocol.special_rule(.Thread) }] })
+    assert a.m.heeds_talk().is_none()
+}
+
+test "/reply answers the last message of somebody that can be seen" {
+    let a = talking()
+    a.m.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "secret" }] } })
+    come(mut a, [said(6, "ada", "one"), said(7, "bo", "two"), said(8, "ada", "secret")])
+    tries(mut a, "/reply @Ada, yes of course")
+    assert a.m.out == [.Send { channel: 1, account: 2, text: "yes of course", reply: 6 }] && !a.typed.contains(1)
+    for bad in ["/reply", "/reply ada", "/reply nobody hello"] { tries(mut a, bad); assert a.m.out.is_empty() && !a.writings[0].why.is_empty() && a.typed.lookup(1) == .Some(bad.clone()) }
+    assert a.writings[0].why.contains("nobody")
+    a.m.rooms[0].info.platform = "youtube"
+    assert a.answers(1, "/reply ada hello") is .Some(.Err(_)) && a.answers(1, "hello").is_none()
+}
+
+fn menu_says(a: App, seq: i64) -> Vec<str> { [c.label.clone() for c in a.choices(Menu { channel: 1, seq, x: 0.0, y: 0.0 })] }
+
+test "the menu shows a thread, and the way back to the chat" {
+    let a = talking()
+    come(mut a, [answer_in(6, "ada", "a", 4)])
+    assert menu_says(a, 6).contains("Show thread") && menu_says(a, 4).contains("Show thread") && !menu_says(a, 5).contains("Show thread")
+    a.m.open_talk(1, 4)
+    assert menu_says(a, 6).contains("Show in chat") && !menu_says(a, 6).contains("Show thread")
+    does_so(mut a, threading(.Show { channel: 1, seq: 6 }))
+    assert a.m.talk.channel == 0
+}

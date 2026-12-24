@@ -864,3 +864,20 @@ Run on 24 December 2026 on an M3 Pro. The app was driven by a script with `tools
 - With 100 messages a second, 41 channels and 159 highlights, the app used 333 million instructions a second and 322 before this. With 41 live channels it used 336, and 325 before. The server used 41 to 45 million, and 42 to 44 before. Here the server asked every 3 seconds, which is normally a minute.
 
 Not covered: `/settitle` and `/setgame` with a real Twitch or Kick account; Kick's official API for what is on, which is used with a registered app; a real notification; real OBS or another real program for streaming; a real person's Chatterino files; the app on Linux and Windows. A YouTube stream with its chat turned off counts as not live, because the server only follows streams with a chat.
+
+
+## Threads, and cards for emotes, badges and links: passed, against made-up platforms
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, mostly at 1000x720 in Dark, with some pictures in Light and at 340x400. No window was opened, and the pretend web got all requests for pages.
+
+- A click on a quoted line showed the conversation from its first message, which was 40 messages up. *Show thread* and *Show in chat* were in the menus. An answer written there went to the first message, `/reply bertil …` to Bertil's last one. After answering, new answers in that thread were highlighted and in *Mentions*, and a click on the quote there opened the thread over its chat.
+- The thread stood still for two seconds while the pointer was on it, and then went on to the newest answer, as the chat does.
+- After *Hide messages from Freja*, the thread had 6 messages left of 25, none of them Freja's.
+- Threads of Twitch and of Kick opened in one merged split.
+- Resting on an emote, two stacked emotes and badges showed the card with a larger picture, the name and where it is from, and for the 7TV emote who made it. A moderator's buttons on a message go before the card.
+- With link previews off, as they are from the start, resting on links asked the web for nothing. Turned on, a short link showed the title, the picture and the address of the page it led to, and a YouTube link its title and channel. Each page was fetched once, with `coven` as its User-Agent. A link that led to 127.0.0.1 and one that led round in circles were refused, and the card said why.
+- 50 messages a second in two splits, against commit 6d6b114 at the same time, three times 10 seconds: the app used 156 to 158 million instructions a second, and 155 to 158 before. The server used 34 to 36, and 33 to 35 before.
+- In a database of 500,000 messages with 50,000 answers from before there were threads, listing them took under 50 seconds with 13% of a core, once. While it did, the thread view said that older answers were still being looked for. After that a thread of 100 answers took 3 to 8 ms.
+- Tests: threads stored by older versions, hidden and ignored messages in a thread, following, `/reply`, what a page's title and picture are, addresses in the home network, and settings from Chatterino.
+
+Not covered: a real account; threads and who made an emote on the real platforms; a short link that leads to a name with an address in the home network, whose parts are only tested apart; the addresses of the larger pictures of 7TV badges, moving FrankerFaceZ emotes and YouTube emotes, which weren't asked of the real sites; Linux and Windows. A page at the server's own public address isn't recognised when the server only knows itself as localhost. *Show thread* and *Show in chat* were seen in the menus but only pressed in tests.

@@ -63,7 +63,7 @@ On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Translation
 | ⌘+, ⌘−, ⌘0 | Text size |
 | Tab, ⇧Tab | Complete an emote, a name or a command, and go to the next or the one before |
 | ↑, ↓, Enter, Esc | In the list above the message box: choose, take, close |
-| Enter, Esc | Send; stop answering, close the search, the user card or the mod tools, or go to the newest message |
+| Enter, Esc | Send; stop answering, close the thread, the search, the user card or the mod tools, or go to the newest message |
 | ⌃Enter | Send, and keep the text in the box |
 | ↑, ↓ in the message box | What you sent before in this channel, and back to what you were writing |
 | ⌘R | Answer the last one who mentioned you; again for the one before |
@@ -116,6 +116,14 @@ If you logged in to Twitch before Coven could do this, log in once more to see w
 Settings, *Ignores* takes a word and Enter, and messages with it are hidden from then on. *More* finds parts of words and patterns (regex) too, or puts other text in place of what it finds: with `(\w+)ing` and `\1in`, "chatting" becomes "chattin". People you blocked on Twitch are hidden while you are logged in there, and you can block somebody from their user card. The server keeps everything as it was, and a search finds it.
 
 Settings, *Nicknames* shows somebody under another name wherever Coven names them. You still mention them by their real one.
+
+## Threads, emotes and links
+
+Click the line above an answer, or right-click a message and choose *Show thread*, to see the whole conversation from its first message, however old. It lies over the upper part of the chat, and what you write there answers the first message. Press *Reply* on another to answer that one, or × beside *Replying to* to write to the chat instead. *Follow* highlights new answers and puts them in *Mentions*; threads you write in are followed by themselves, until you press *Unfollow*. YouTube has no answers. `/reply NAME text` answers the last message of somebody.
+
+Rest the pointer on an emote or badge for a larger picture, its name, where it is from and, for most emotes from 7TV, BetterTTV and FrankerFaceZ, who made it. Right-click an emote to copy its name or address or to open its page.
+
+Resting on a link can show the page's title, where the link really leads and a picture. That is off until you turn it on in Settings, *Link previews* under *Chat*: your server looks at the page and is seen there, and if it runs on your own computer, that is your own internet address. Some people post links just to collect those. A page is only looked at when you rest on its link, never because it was posted, and never at an address in your own network.
 
 ## Themes
 

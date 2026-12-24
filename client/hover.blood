@@ -1,0 +1,274 @@
+/// The card over the emote, badge or link that the pointer rests on. It takes no clicks and moves nothing.
+namespace coven
+
+/// How long the pointer rests on something before its card comes.
+const CARD_NS: u64 = 400000000
+/// How long the chat stays put under a card. Then it goes on, even if the pointer was forgotten there.
+const CARD_HOLD_NS: u64 = 8000000000
+const HOVER_W: f32 = 220.0
+const LINK_W: f32 = 320.0
+/// How much larger than in the chat a picture is, and its most points.
+const LARGER: f32 = 3.0
+const HOVER_PICTURE: f32 = 128.0
+
+/// What a link's card may show. Looking at a page tells it where the look came from.
+@derive(std.Json, std.Eq, std.Show, Copy) pub enum Previews { Off, Title, Picture }
+
+/// What the pointer is on: in which message and where in it, and its place in the window.
+pub struct Pointed {
+    /// The split it is in, and the channel of the message.
+    pane: i64 = 0, channel: i64 = 0, seq: i64 = 0, run: u64 = 0
+    layers: Vec<Layer> = []
+    link: str = ""
+    x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0
+}
+
+pub struct Hover {
+    spot: Option<Pointed> = .None
+    since: u64 = 0
+    shown: bool = false
+    /// No card for this one: it slid under the pointer, or the user did something there.
+    quiet: bool = false
+    /// Where the pointer was.
+    x: f32 = -1.0
+    y: f32 = -1.0
+    /// How many lines the title takes, or 0 before there is one.
+    lines: u64 = 0
+}
+
+/// Whether a card is about to come, so that the window looks again soon.
+pub fn Hover.waiting(h: Hover) -> bool { h.spot.is_some() && !h.shown && !h.quiet }
+
+/// The part of a row at `x` and `y` in it: its line, its run, and where that starts.
+fn Row.run_at(r: Row, s: Shape, x: f32, y: f32) -> Option<(u64, u64, f32, f32)> {
+    let top = s.gap / 2.0
+    for l in 0..r.lay.lines.len() {
+        let line = r.lay.lines[l]
+        let high = line.height.to_f32() / 64.0
+        if y < top || y >= top + high { top += high; continue }
+        let left = s.margin + r.left + (if l > 0 { r.indent } else { 0.0 })
+        for k in line.run_start.to_u64()..(line.run_start + line.run_len).to_u64() {
+            let wide = r.lay.runs[k].width.to_f32() / 64.0
+            if x >= left && x < left + wide { return .Some((l, k, left, top)) }
+            left += wide
+        }
+        return .None
+    }
+    .None
+}
+
+/// What is at `x` and `y` in these messages.
+fn Rows.under(r: Rows, s: Shape, channel: i64, x: f32, y: f32) -> Option<Pointed> {
+    let top = 0.0 - ui.engine.points(r.list.anchor.within)
+    for i in r.list.anchor.row..r.rows.len() {
+        let high = ui.engine.points(ui.engine.height_units(r.rows[i].h))
+        if top > y { return .None }
+        if y >= top + high { top += high; continue }
+        let row = r.rows[i]
+        let (l, k, left, down) = row.run_at(s, x, y - top) ?? return .None
+        let run = row.lay.runs[k]
+        let spot = Pointed { pane: channel, channel: if row.from == 0 { channel } else { row.from }, seq: row.seq, run: k, x: left, y: top + down, w: run.width.to_f32() / 64.0, h: row.lay.lines[l].height.to_f32() / 64.0 }
+        if run.is_atom { spot.layers = row.marks[run.atom_id.to_u64()].layers.clone() } else { spot.link = row.link(run.style_ix) }
+        return if spot.layers.is_empty() && spot.link.is_empty() { .None } else { .Some(spot) }
+    }
+    .None
+}
+
+/// What the pointer is on, in whichever chat.
+fn App.under(a: App) -> Option<Pointed> {
+    if a.on_talk() {
+        let f = a.talk.frame
+        return a.talk.rows.under(a.look_at(f.channel).shape, f.channel, a.mouse_x - f.x, a.mouse_y - f.y).map({ move s => Pointed { x: s.x + f.x, y: s.y + f.y, ..s } })
+    }
+    for p in a.panes {
+        let f = p.frame
+        let left = a.left + f.x
+        let top = a.top + f.y + HEAD
+        if a.mouse_x < left || a.mouse_x >= left + f.w || a.mouse_y < top || a.mouse_y >= top + p.rows.height { continue }
+        if a.finds_in(f.channel) || p.rows.rows.is_empty() { return .None }
+        return p.rows.under(a.look_at(f.channel).shape, f.channel, a.mouse_x - left, a.mouse_y - top).map({ move s => Pointed { x: s.x + left, y: s.y + top, ..s } })
+    }
+    .None
+}
+
+/// Whether something else is open that a card would be in the way of.
+fn App.busy_with(a: App) -> bool { a.menu.is_some() || a.picker.channel != 0 || a.m.person.is_some() || a.m.panel.is_some() || a.moving.is_some() || a.naming.is_some() || !(a.slide.stage is .Idle) }
+
+/// Follows the pointer; false when no card came, changed or went.
+fn App.tend_hover(mut a: App, sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let moved = a.mouse_x != a.hover.x || a.mouse_y != a.hover.y
+    a.hover.x = a.mouse_x
+    a.hover.y = a.mouse_y
+    let spot: Option<Pointed> = if a.mouse_x < 0.0 || a.busy_with() { .None } else { a.under() }
+    if spot is .Some(s) && !s.link.is_empty() && a.prefs.previews == .Off { spot = .None }
+    let same = spot is .Some(s) && a.hover.spot is .Some(o) && s.pane == o.pane && s.channel == o.channel && s.seq == o.seq && s.run == o.run
+    let was = a.hover.shown
+    if was && (!same || a.hover.quiet) { a.held_until = std.num.min<u64>(a.held_until, a.now + HOLD_NS) }
+    if !same {
+        a.hover = Hover { quiet: !moved, since: a.now, x: a.mouse_x, y: a.mouse_y, spot: move spot }
+        return was
+    }
+    if a.hover.quiet { a.hover.shown = false; return was }
+    let o = a.hover.spot ?? return was
+    if !was {
+        if a.now < a.hover.since + CARD_NS { return false }
+        a.hover.shown = true
+        a.held = o.pane
+        a.held_until = a.now + CARD_HOLD_NS
+        a.ask_about(o)
+    }
+    if !was || a.hover.lines == 0 {
+        let title = if o.link.is_empty() { o.named() } else if a.m.about is .Some(x) && x.what == o.link { x.title.clone() } else { "" }
+        a.hover.lines = if title.is_empty() { 0 } else if sh.measure_text(title, 13.0, a.look.shape.app + ui.FACE_SEMIBOLD, "") > a.card_width(o) - 30.0 { 2 } else { 1 }
+    }
+    !was
+}
+
+/// No card for what is under the buttons on a message.
+fn App.uncover(mut a: App, w: ui.Scene<Msg>) {
+    let s = a.hover.spot ?? return
+    let id = split_id(a.m.home(s.pane)).child("messages")
+    if a.on_talk() { id = id.child("talk").child("said") }
+    if w.rect_of(id.child("list").index(s.seq.to_u64()).child("acts").child("bar")) is .Some(r) && a.mouse_x >= r.x && a.mouse_x < r.x + r.w && a.mouse_y >= r.y && a.mouse_y < r.y + r.h { a.hover.quiet = true }
+}
+
+/// Whether a link's card has a picture. Anybody can post a link, so there is none while others watch.
+fn App.pictures_links(a: App) -> bool { a.prefs.previews == .Picture && !a.hidden(.Pictures) }
+
+/// Asks the server what it is, unless that was the last thing it told.
+fn App.ask_about(mut a: App, s: Pointed) {
+    let what = if s.link.is_empty() { s.layers[0].key.clone() } else { s.link.clone() }
+    if a.m.about is .Some(x) && x.what == what && x.problem.is_empty() && (s.link.is_empty() || !a.pictures_links() || !x.picture.is_empty()) { return }
+    a.m.about = .None
+    if !a.m.online || (s.link.is_empty() && emote_page(what).is_empty()) { return }
+    a.m.ask(.About { channel: s.channel, what, name: if s.link.is_empty() { s.layers[0].name.clone() } else { "" }, picture: !s.link.is_empty() && a.pictures_links() })
+}
+
+/// Where an emote has a page of its own, or "".
+fn emote_page(key: str) -> str {
+    let at = key.find("/") ?? return ""
+    let id = key[at + 1..key.len()]
+    match key[0..at].clone() { "7tv" => "https://7tv.app/emotes/$id", "bttv" => "https://betterttv.com/emotes/$id", "ffz" | "ffz-moving" => "https://www.frankerfacez.com/emoticon/$id", _ => "" }
+}
+
+/// The page of an emote, or its picture where there is none.
+fn emote_address(key: str) -> str {
+    let page = emote_page(key)
+    if !page.is_empty() { return page }
+    let at = key.find("/") ?? return ""
+    let id = key[at + 1..key.len()]
+    match key[0..at].clone() { "twitch" => "https://static-cdn.jtvnw.net/emoticons/v2/$id/default/dark/3.0", "kick-emote" => "https://files.kick.com/emotes/$id/fullsize", "youtube" => "https://yt3.ggpht.com/$id", _ => "" }
+}
+
+/// Where a picture is from, in words.
+fn origin_of(key: str) -> str {
+    match key[0..key.find("/") ?? 0].clone() {
+        "7tv" => "7TV emote", "bttv" => "BetterTTV emote", "ffz" | "ffz-moving" => "FrankerFaceZ emote", "twitch" => "Twitch emote", "kick-emote" => "Kick emote"
+        "7tv-badge" => "7TV badge", "badge" => "Twitch badge", "kick-sub" | "kick-badge" | "kick-own" => "Kick badge", "youtube" => "YouTube", _ => ""
+    }
+}
+
+/// What a message's menu offers for the emote it was opened on.
+fn emote_choices(o: Menu, mut out: Vec<MenuLine>) {
+    if o.emote.is_empty() { return }
+    out.push(choice("Copy emote name", .Copy { text: o.word.clone() }))
+    let address = emote_address(o.emote)
+    if !address.is_empty() { out.push(choice("Copy emote address", .Copy { text: address.clone() })) }
+    if !emote_page(o.emote).is_empty() { out.push(choice("Open emote page", .Follow { url: address })) }
+}
+
+/// A menu that was opened on an emote knows which.
+fn App.on_emote(a: App, move o: Menu) -> Menu {
+    if o.seq == 0 { return o }
+    if a.under() is .Some(s) && s.seq == o.seq && !s.layers.is_empty() && !origin_of(s.layers[0].key).ends_with("badge") { o.emote = s.layers[0].key.clone(); o.word = s.layers[0].name.clone() }
+    o
+}
+
+/// The larger pictures of the card, after those of the chat, which must not go without for them.
+fn App.hover_pictures(a: App, mut keys: Vec<str>) {
+    if !a.hover.shown { return }
+    let s = a.hover.spot ?? return
+    for l in s.layers { let key = protocol.large_picture(l.key); if !key.is_empty() { keys.push(key) } }
+    if a.m.about is .Some(x) && x.what == s.link && !x.picture.is_empty() && a.pictures_links() { keys.push(x.picture.clone()) }
+}
+
+fn Pointed.named(s: Pointed) -> str { std.text.join([l.name.clone() for l in s.layers], " + ") }
+
+fn App.card_width(a: App, s: Pointed) -> f32 { std.f32.min((if s.link.is_empty() { HOVER_W } else { LINK_W }) * a.widen, a.window_w - 8.0) }
+
+fn draw_hover(a: App, mut v: ui.View<Msg>) {
+    if !a.hover.shown { return }
+    let s = a.hover.spot ?? return
+    let l = a.look
+    let what = if s.link.is_empty() { s.layers[0].key.clone() } else { s.link.clone() }
+    let about: Option<protocol.About> = match a.m.about { .Some(x) if x.what == what => .Some(x.clone()), _ => .None }
+    let wide = a.card_width(s)
+    // Everything in it has a height that is known, so that it can stand above what it is about.
+    let picture = card_picture(a, s, about, wide - 28.0)
+    let words = if s.link.is_empty() { emote_words(s, about, a.hover.lines) } else { link_words(s, about, a.hover.lines) }
+    let tall: f32 = 18.0 + (if picture is .Some(p) { p.h + 6.0 } else { 0.0 })
+    for w in words { tall += w.lines.to_f32() * 17.0 }
+    let x = std.num.clamp<f32>(s.x + s.w / 2.0 - wide / 2.0, 4.0, std.f32.max(4.0, a.window_w - wide - 4.0))
+    let y = if s.y - tall - 5.0 >= 4.0 { s.y - tall - 5.0 } else { std.f32.min(s.y + s.h + 5.0, a.window_h - tall - 4.0) }
+    v.col("hover_place", ui.Box { h: .Hug, pad: ui.Insets { left: std.f32.round(x), top: std.f32.round(y), right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.raised), radius: 7.0, border_w: 1.0, border: .Some(l.line), overlay: true, blocks_input: false, shadow_blur: 14.0, shadow_dy: 3.0, shadow_alpha: 0.35, clip_children: true })
+        v.col("hover", ui.Box { w: .Fixed(wide), h: .Fixed(tall), pad: ui.Insets.xy(13.0, 8.0), align: if s.link.is_empty() { .Center } else { .Start }, style: st }) { mut v =>
+            if picture is .Some(p) { v.row("picture", ui.Box { w: .Hug, h: .Fixed(p.h + 6.0) }) { mut v => draw_mark(a, mut v, "large", p, p.w, l, l.shape) } }
+            for n in 0..words.len() {
+                let w = words[n]
+                let look = v.style(ui.Style { font: ui.Font.sized(if n == 0 { 13.0 } else { 12.0 }, l.shape.app + (if n == 0 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })), color: .Some(if n == 0 { l.text } else { l.muted }), text_align: if s.link.is_empty() { .Some(.Center) } else { .None } })
+                v.row_ix(n, ui.Box { h: .Fixed(w.lines.to_f32() * 17.0), justify: if s.link.is_empty() { .Center } else { .Start }, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text_box("words", w.text, .Fill, .Hug, look) }
+            }
+        }
+    }
+}
+
+/// A line of the card, or two.
+struct CardLine { text: str, lines: u64 = 1 }
+
+/// The card's picture: the larger one when it is here, else the one the chat has, stretched.
+fn card_picture(a: App, s: Pointed, about: Option<protocol.About>, room: f32) -> Option<Mark> {
+    if !s.link.is_empty() {
+        let x = about ?? return .None
+        if !a.pictures_links() || a.gallery.image(x.picture).is_none() { return .None }
+        let (w, h) = a.gallery.size(x.picture)
+        let by = std.f32.min(1.0, std.f32.min(room / w, HOVER_PICTURE / h))
+        return .Some(Mark { layers: [Layer { key: x.picture.clone(), w: w * by, h: h * by }], w: w * by, h: h * by })
+    }
+    let w: f32 = 1.0
+    let h: f32 = 1.0
+    for l in s.layers { w = std.f32.max(w, l.w); h = std.f32.max(h, l.h) }
+    let by = std.f32.min(LARGER, std.f32.min(room / w, HOVER_PICTURE / h))
+    let layers: Vec<Layer> = []
+    for l in s.layers { let key = protocol.large_picture(l.key); layers.push(Layer { key: if a.gallery.image(key).is_none() { l.key.clone() } else { key }, w: l.w * by, h: l.h * by }) }
+    .Some(Mark { layers, w: w * by, h: h * by, word: s.layers[0].name.clone() })
+}
+
+fn emote_words(s: Pointed, about: Option<protocol.About>, lines: u64) -> Vec<CardLine> {
+    let key = s.layers[0].key
+    let from = origin_of(key)
+    let out = [CardLine { text: s.named(), lines: std.num.max<u64>(lines, 1) }]
+    if !from.is_empty() { out.push(CardLine { text: if about is .Some(x) && x.here { "$from of this channel" } else if about is .Some(x) && x.everywhere { "$from for every channel" } else { from } }) }
+    // Its line is there from the start, so the card doesn't grow.
+    if !emote_page(key).is_empty() { out.push(CardLine { text: match about { .Some(x) if !x.by.is_empty() => "Made by ${x.by}", .Some(_) => "Maker unknown", .None => "" } }) }
+    out
+}
+
+fn link_words(s: Pointed, about: Option<protocol.About>, lines: u64) -> Vec<CardLine> {
+    let x = about ?? return [CardLine { text: "Looking at the page…" }]
+    if !x.problem.is_empty() { return [CardLine { text: "No preview" }, CardLine { text: x.problem.clone() }] }
+    let out = [CardLine { text: if x.title.is_empty() { "A page without a title" } else { x.title.clone() }, lines: std.num.max<u64>(lines, 1) }]
+    if !x.by.is_empty() { out.push(CardLine { text: "By ${x.by}" }) }
+    out.push(CardLine { text: if x.address.is_empty() { s.link.clone() } else { x.address.clone() } })
+    out
+}
+
+fn draw_preview_choice(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "links", "Link previews", 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "links_how", "When the pointer rests on a link, Coven's server can look at the page and show its title and where the link really leads. The page then sees the server's internet address${if a.is_local() { ", and because your server runs on this computer, that is your own address" } else { ". On a server at home, that is your home's address" }}. Some people post links just to collect addresses. Nothing is looked at until you rest on a link.", 13.0, ui.FACE_REGULAR, l.muted)
+    v.row("previews", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        say(mut v, "what", "Show for links", 13.0, ui.FACE_REGULAR, l.text)
+        for (label, what) in [("Nothing", Previews.Off), ("Title", Previews.Title), ("Title and picture", Previews.Picture)] { small(a, mut v, label, label, a.prefs.previews == what, 12.0, .Preview { what }) }
+    }
+}

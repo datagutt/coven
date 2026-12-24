@@ -14,7 +14,8 @@ const TIME: u16 = 2
 const TINTED: u16 = 3
 const QUIET: u16 = 4
 
-pub struct Layer { key: str, w: f32, h: f32 }
+/// `name` is the emote's word, or what a badge is for.
+pub struct Layer { key: str, w: f32, h: f32, name: str = "" }
 
 /// A picture among the words: an emoji, or a badge or emote with what goes on top of it.
 pub struct Mark { emoji: str = "", layers: Vec<Layer> = [], w: f32, h: f32, word: str = "" }
@@ -37,6 +38,8 @@ pub struct Row {
     /// The colours of the names mentioned in it.
     tints: Vec<ui.Color>
     links: Vec<RowLink> = []
+    /// The style of the line that quotes what it answers, or 0.
+    quote: u16 = 0
     /// Who wrote it, or "" when nobody did.
     user_id: str
     /// Has right-to-left letters, so its parts need to be told that the line runs left to right.
@@ -204,7 +207,7 @@ fn Ink.fitting(k: Ink, line: str, room: f32) -> str {
 }
 
 /// A row being put together.
-struct Draft { doc: ui.tokens.RichDoc, marks: Vec<Mark>, tints: Vec<ui.Color> = [], links: Vec<RowLink> = [] }
+struct Draft { doc: ui.tokens.RichDoc, marks: Vec<Mark>, tints: Vec<ui.Color> = [], links: Vec<RowLink> = [], quote: u16 = 0 }
 
 fn Draft.text(mut d: Draft, mut k: Ink, sh: ui.Window, text: str, style: u16) needs { ui.WindowHost } {
     k.learn(sh, text, style)
@@ -232,7 +235,7 @@ fn Draft.said(mut d: Draft, mut k: Ink, sh: ui.Window, m: protocol.Message, styl
                 let w: f32 = 0.0
                 let h: f32 = 0.0
                 for i in which {
-                    let l = Layer { key: m.emotes[i].image.clone(), w: m.emotes[i].w.to_f32() * scale, h: m.emotes[i].h.to_f32() * scale }
+                    let l = Layer { key: m.emotes[i].image.clone(), w: m.emotes[i].w.to_f32() * scale, h: m.emotes[i].h.to_f32() * scale, name: m.text[m.emotes[i].at[0]..m.emotes[i].at[0] + m.emotes[i].len].clone() }
                     w = std.num.max<f32>(w, l.w)
                     h = std.num.max<f32>(h, l.h)
                     layers.push(move l)
@@ -307,11 +310,11 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
             // A point to spare, because the layout rounds its own way.
             let room = width - 2.0 * s.margin - indent - k.width(sh, clock, TIME) - k.width(sh, if from.is_empty() { "" } else { "$from  " }, QUIET) - k.width(sh, "…", QUIET) - 1.0
             let cut = k.fitting(line, room)
-            d.text(mut k, sh, "$cut\n", QUIET)
+            d.quoted(k, cut)
         }
         if m.notice.is_empty() || !m.text.is_empty() {
             let side = std.f32.round(k.size * 1.15)
-            if s.badges { for b in m.badges { d.mark(Mark { layers: [Layer { key: b.image.clone(), w: side, h: side }], w: side, h: side }, 3.0) } }
+            if s.badges { for b in m.badges { d.mark(Mark { layers: [Layer { key: b.image.clone(), w: side, h: side, name: b.title.clone() }], w: side, h: side }, 3.0) } }
             let who = if m.name.is_empty() { m.login.clone() } else if called || plain(m.name) { m.name.clone() } else { "${m.name} (${m.login})" }
             let end = if m.kind is .Action || !s.colon { " " } else { ": " }
             d.text(mut k, sh, if m.to.is_some() { "$who " } else { "$who$end" }, NAME)
@@ -326,8 +329,8 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
     // The library can't indent, so all lines get less room, and the first doesn't use its last bit.
     let wrapped = indent > 0.0 && lay.lines.len() > 1
     if wrapped { let _ = ui.tokens.layout_rich(d.doc, pt64(width - 2.0 * s.margin - indent), k.measurer(), mut lay) }
-    let Draft { doc, marks, tints, links } = move d
-    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + s.gap, indent: if wrapped { indent } else { 0.0 }, doc: move doc, lay: move lay, marks: move marks, tints: move tints, links: move links, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) || right_to_left(under) || right_to_left(protocol.plain_text(notes)), under }
+    let Draft { doc, marks, tints, links, quote } = move d
+    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + s.gap, indent: if wrapped { indent } else { 0.0 }, doc: move doc, lay: move lay, marks: move marks, tints: move tints, links: move links, quote, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) || right_to_left(under) || right_to_left(protocol.plain_text(notes)), under }
 }
 
 /// The row for a message, or none when the user's rules, the split's filters or the theme hide it. A

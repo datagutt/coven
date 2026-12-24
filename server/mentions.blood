@@ -24,6 +24,7 @@ pub struct Wants {
     /// Badges as `Facts.has_badge` takes them, and Coven's own highlights, with the channel each is for or 0.
     badges: Vec<(i64, str)> = []
     own: Vec<(i64, protocol.Special)> = []
+    threads: Vec<protocol.Followed> = []
 }
 
 struct WantedName { platform: str, name: str, finder: finder.Finder }
@@ -70,7 +71,7 @@ pub fn Wants.of(rules: Vec<protocol.Rule>, names: Vec<(str, str)>) -> Wants {
     w
 }
 
-fn Wants.is_empty(w: Wants) -> bool { w.names.is_empty() && w.words.is_empty() && w.badges.is_empty() && !w.reads_tags() && !w.chatters.any({ c => !c.never }) }
+fn Wants.is_empty(w: Wants) -> bool { w.names.is_empty() && !w.threads.any({ f => f.on }) && w.words.is_empty() && w.badges.is_empty() && !w.reads_tags() && !w.chatters.any({ c => !c.never }) }
 
 /// Whether anything depends on what the platform says besides the words.
 fn Wants.reads_tags(w: Wants) -> bool { !w.badges.is_empty() || w.own.any({ o => !(o.1 is .Name | .Thread | .Whisper | .AutoMod | .Own) }) }
@@ -109,7 +110,8 @@ fn Wants.fits(w: Wants, platform: str, x: Overlooked) -> bool {
     }
     if mine { return false }
     if x.channel_id == protocol.WHISPERS && w.has(.Whisper, x.channel_id) { return true }
-    let reply: Option<protocol.Reply> = if x.reply.is_empty() { .None } else { try std.json.decode<protocol.Reply>(x.reply) }
+    let reply = reply_of(x.reply, x.tags)
+    if reply is .Some(r) && w.has(.Thread, x.channel_id) && w.threads.any({ f => f.on && f.channel == x.channel_id && f.thread == r.thread && f.since < x.seq }) { return true }
     // The app also highlights the rest of a thread the user takes part in, but only knows of those it saw.
     if reply is .Some(r) && w.has(.Thread, x.channel_id) && w.names.any({ n => n.platform == platform && same_name(r.name, n.name) }) { return true }
     let said = protocol.Message { seq: x.seq, kind: .Chat, text: x.text.clone(), sent_ms: 0, reply: move reply }.said()
@@ -133,7 +135,7 @@ fn Hub.look_out(mut h: Hub, at: u64, user: i64, id: u64, before: i64) needs { sq
     }
     let channels: Map<i64, str> = Map.new()
     for c in channels_of(user, h.live)? { channels.insert(c.id, c.platform.clone()) }
-    h.lookouts.push(Lookout { seat, user, id, channels: move channels, wants: Wants.of(rules_of(user)?, names), before: if before == 0 { std.i64.MAX } else { before } })
+    h.lookouts.push(Lookout { seat, user, id, channels: move channels, wants: Wants { threads: follows_of(user)?, ..Wants.of(rules_of(user)?, names) }, before: if before == 0 { std.i64.MAX } else { before } })
 }
 
 /// Looks through the next few messages, and the user's whispers from the same time; false when there is

@@ -9,3 +9,85 @@ test "answers in one thread have the same number" {
     let other = thread_in("@id=e;$reply;reply-thread-parent-msg-id=0a1c :zork!k@k PRIVMSG #zork :@Ada no")
     assert one == two && one != other && one > 0 && one < 9007199254740992 && thread_in("@id=c;$reply :kaia!k@k PRIVMSG #zork :@Ada hi") == 0
 }
+
+/// A message on Twitch, perhaps in the thread that `root` started.
+fn threaded_line(id: str, who: str, text: str, root: str = "", to: str = "x") -> str {
+    let answers = if root.is_empty() { "" } else { ";reply-parent-msg-id=$root;reply-parent-display-name=$to;reply-parent-msg-body=y;$ROOT_TAG=$root" }
+    "@id=$id;user-id=$who;tmi-sent-ts=${DAY}$answers :$who!$who@x PRIVMSG #forsen :$text"
+}
+
+fn thread_text(mut h: Hub, at: u64, seq: i64) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    h.seats[at].out = []
+    h.ask(at, .Thread { channel: 1, seq }, DAY)?
+    if h.seats[at].out.is_empty() { return "?" }
+    let .Thread { first, messages, note, .. } = h.seats[at].out[0] else { return "?" }
+    "$first: ${std.text.join([if m.deleted { "(${m.text})" } else { m.text.clone() } for m in messages], " ")}${if note.is_empty() { "" } else { " | $note" }}"
+}
+
+fn in_forsen() -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let _ = sql.migrate(migrations())?
+    let h = Hub.new()?
+    joined(mut h, "kaia", 1000)?
+    joined(mut h, "zork", 1000)?
+    h.ask(0, .Add { platform: "twitch", name: "forsen" }, 1000)?
+    h
+}
+
+test "a thread is found from any message in it, deleted ones marked, and nobody else gets it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = in_forsen()?
+        h.hear(lines([threaded_line("a", "ada", "one"), threaded_line("b", "bo", "other"), threaded_line("c", "bo", "two", "a"), threaded_line("d", "cy", "three", "a"), threaded_line("e", "cy", "elsewhere", "b"), "@target-msg-id=c :x CLEARMSG #forsen :two"]), DAY)?
+        while list_old()? {}
+        for seq in [1i64, 3, 4] { assert thread_text(mut h, 0, seq)? == "1: one (two) three" }
+        assert thread_text(mut h, 0, 5)? == "2: other elsewhere" && thread_text(mut h, 0, 99)?.contains("isn't stored any more") && thread_text(mut h, 1, 1)? == "?"
+        // The answers say where their thread starts. The last one is the line about the deleted message.
+        let (all, _) = page(1, 99)?
+        assert [if m.reply is .Some(r) { r.first } else { 0 } for m in all] == [0, 0, 1, 1, 2, 0]
+        // The first message goes with time, and so do the lists.
+        let _ = sql"DELETE FROM messages WHERE seq = 1".exec()?
+        assert thread_text(mut h, 0, 4)? == "0: (two) three | The first message isn't stored here."
+        let _ = expire(DAY * 100, .Some(1))?
+        assert sql"SELECT count(*) FROM answers".scalar<i64>()? == 0
+    }
+}
+
+test "answers stored before there was a list are listed, also the oldest and Kick's" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = in_forsen()?
+        h.hear(lines([threaded_line("a", "ada", "one"), threaded_line("c", "bo", "two", "a"), threaded_line("d", "cy", "three", "a")]), DAY)?
+        // The first version stored no thread, and on Kick the tags don't have the id.
+        let _ = sql"UPDATE messages SET reply = '{\"name\":\"x\",\"text\":\"y\"}' WHERE seq = 2".exec()?
+        let _ = sql"UPDATE messages SET tags = '' WHERE seq = 3".exec()?
+        let _ = sql"DELETE FROM answers WHERE seq > 0".exec()?
+        let _ = sql"UPDATE threaded SET low = 4".exec()?
+        h.threaded = false
+        assert thread_text(mut h, 0, 2)?.contains("still being looked for")
+        while !h.threaded { h.threaded_ms = 0; let _ = h.tend_threads(DAY)? }
+        for seq in [1i64, 2, 3] { assert thread_text(mut h, 0, seq)? == "1: one two three" }
+        let (all, _) = page(1, 99)?
+        assert all[1].reply is .Some(r) && r.thread == thread_number("a")
+    }
+}
+
+test "a followed thread's answers are mentions from then on, on all devices, until it isn't followed" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = in_forsen()?
+        h.hear(lines([threaded_line("a", "ada", "one"), threaded_line("c", "bo", "two", "a")]), DAY)?
+        let thread = thread_number("a")
+        for at in 0..2u64 { h.seats[at].out = []; h.ask(at, .Follow { channel: 1, thread, on: true }, DAY)? }
+        assert heard(mut h, 0) == ["{\"Threads\":{\"threads\":[{\"channel\":1,\"thread\":$thread,\"on\":true,\"since\":2}]}}"] && heard(mut h, 1).is_empty()
+        h.hear(lines([threaded_line("d", "cy", "three", "a"), threaded_line("e", "cy", "other")]), DAY)?
+        assert mentioned(mut h, 0)? == "1:three"
+        h.ask(0, .Follow { channel: 1, thread, on: false }, DAY)?
+        assert mentioned(mut h, 0)? == "" && follows_of(1)?.len() == 1
+        for i in 0..MOST_FOLLOWS + 5 { h.ask(0, .Follow { channel: 1, thread: i.to_i64() + 1, on: true }, DAY)? }
+        assert follows_of(1)?.len() == MOST_FOLLOWS
+    }
+}
+
+test "Kick's threads say where they start" {
+    let r = kick_happening(kick_room(), "App\\Events\\ChatMessageEvent", r#"{"id":"b","content":"x","sender":{"id":1,"username":"a","slug":"a"},"metadata":{"original_sender":{"id":2,"username":"B"},"original_message":{"content":"y"}},"thread_parent_id":"01a2-ef"}"#, 5)?
+    assert r is .Some(.Said { tags, .. }) && root_of(tags) == "01a2-ef"
+    let sly = kick_happening(kick_room(), "App\\Events\\ChatMessageEvent", r#"{"id":"b","content":"x","sender":{"id":1,"username":"a","slug":"a"},"metadata":{"original_sender":{"id":2,"username":"B"},"original_message":{"content":"y"}},"thread_parent_id":"a;first-msg=1"}"#, 5)?
+    assert sly is .Some(.Said { tags, .. }) && root_of(tags) == ""
+}

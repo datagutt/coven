@@ -1,0 +1,271 @@
+/// Finds out what is under somebody's pointer: who made an emote, and what page a link leads to.
+///
+/// Anybody can post a link, so pages are fetched only when a user rests on one and wants that, and as
+/// plugins fetch theirs: encrypted, from the open internet, at an address that was checked and with each
+/// redirect checked again. The newer kind of address isn't used at all, because with it things at home can
+/// have one that looks like any other.
+namespace coven_server
+
+/// Of a page, which has its title near the start, and of a picture.
+const MOST_PAGE: u64 = 262144
+const MOST_THUMB: u64 = 1048576
+const MOST_TURNS: u64 = 5
+/// Answers that are kept, and for how long: a day, or five minutes when there was no answer.
+const MOST_ABOUTS: u64 = 500
+const ABOUT_NS: u64 = 86400000000000
+const NO_ABOUT_NS: u64 = 300000000000
+
+/// Hub to `find_out`. `room` is the channel's number on Twitch, whose list says who made some emotes.
+pub struct Curious { seat: u64, what: str, here: bool = false, everywhere: bool = false, room: str = "", picture: bool = false }
+/// And back.
+pub struct Learned { seat: u64, about: protocol.About }
+
+/// `image` is where the page's picture is; it is only fetched for those who want it.
+struct Kept { about: protocol.About, image: str, until: u64 }
+
+@derive(std.Json) struct Maker { displayName: str = "", display_name: str = "" }
+@derive(std.Json) struct SevenMade { owner: Option<Maker> = .None }
+@derive(std.Json) struct FfzMade { emote: SevenMade }
+@derive(std.Json) struct BttvShared { id: str, user: Option<Maker> = .None }
+@derive(std.Json) struct BttvMade { sharedEmotes: Vec<BttvShared> = [], channelEmotes: Vec<BttvShared> = [] }
+@derive(std.Json) struct Video { title: str = "", author_name: str = "" }
+
+fn Hub.tell_about(mut h: Hub, at: u64, user: i64, channel: i64, what: str, name: str, picture: bool) needs { sql.Db } fails { sql.Error } {
+    let seat = h.seats[at].id
+    if what.starts_with("https://") || what.starts_with("http://") { h.curious.push(Curious { seat, what: what.clone(), picture }); return }
+    if !has_channel(user, channel)? { return }
+    let q = Curious { seat, what: what.clone() }
+    for (start, source) in [("7tv/", Source.SevenTv), ("bttv/", Source.Bttv), ("ffz/", Source.Ffz), ("ffz-moving/", Source.Ffz)] {
+        if !what.starts_with(start) { continue }
+        if h.offers.find(channel, source, name) is .Some(k) { q.here = k.image == what }
+        if h.offers.find(0, source, name) is .Some(k) { q.everywhere = !q.here && k.image == what }
+    }
+    for r in h.listed { if r.channel == channel && r.platform == "twitch" { q.room = r.id.clone() } }
+    h.curious.push(q)
+}
+
+pub fn Hub.found_out(mut h: Hub, l: Learned) { h.tell_seat(l.seat, .About { about: l.about.clone() }) }
+
+/// Who made an emote, or "" when its site doesn't say.
+fn maker_of(q: Curious) -> str needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let (source, id) = cut(q.what, "/")
+    if picture_url(source, id).is_none() { return "" }
+    let (host, path) = match source {
+        "7tv" => ("7tv.io", "/v3/emotes/$id")
+        "ffz" | "ffz-moving" => ("api.frankerfacez.com", "/v1/emote/$id")
+        "bttv" if q.here && !q.room.is_empty() => ("api.betterttv.net", "/3/cached/users/twitch/${q.room}")
+        _ => return ""
+    }
+    let site = fetch.Site.new(host, 443, true)
+    defer fetch.Site.close(move site)
+    let a = site.ask(path, "", "", MAX_LIST)?
+    if a.status != 200 { fail wire.Fault.Failed }
+    made_by(source, id, a.body.to_str() ?? fail wire.Fault.Failed)?
+}
+
+/// Reads who made an emote from what its site says.
+fn made_by(source: str, id: str, json: str) -> str fails { std.json.Bad } {
+    let who: Option<Maker> = .None
+    match source {
+        "7tv" => who = std.json.decode<SevenMade>(json)?.owner
+        "bttv" => for e in std.json.decode<BttvMade>(json)?.sharedEmotes { if e.id == id { who = e.user.clone() } }
+        _ => who = std.json.decode<FfzMade>(json)?.emote.owner
+    }
+    let m = who ?? return ""
+    tidy(if m.display_name.is_empty() { m.displayName } else { m.display_name }, 60)
+}
+
+/// The page that `to` means on the page at `from`.
+fn led_to(from: str, to: str) -> str {
+    let t = to.trim().clone()
+    if t.starts_with("https://") { return t }
+    if t.starts_with("http://") { return "https://${t[7..t.len()]}" }
+    if t.starts_with("//") { return "https:$t" }
+    let end = from.find_from("/", 8) ?? from.len()
+    if t.starts_with("/") { return "${from[0..end]}$t" }
+    // Whatever else has a colon first isn't on the web, and `read_web_link` refuses it.
+    for i in 0..t.len() { let b = t.byte(i); if b == ':' { return t } else if b == '/' || b == '?' || b == '#' { break } }
+    let last = end
+    for i in end..from.len() { let b = from.byte(i); if b == '?' || b == '#' { break } else if b == '/' { last = i } }
+    "${from[0..last]}/$t"
+}
+
+/// Gets what is at a link, and where that is after all redirects. `own` is this server's own name.
+fn visit(link: str, own: str, most: u64, mut waited: u64) -> (str, fetch.Page) needs { wire.NativeWire, std.sys.Clock, std.sys.Dns } fails { Wrong } {
+    let at = led_to("https://x/", link)
+    for _ in 0..MOST_TURNS + 1 {
+        let (host, path) = read_web_link(at)?
+        let from = std.sys.Clock.now()
+        let address = web_address(host)?
+        if address.contains(":") || host == own || (!own.is_empty() && WEB_AT.is_empty() && ((try web_address(own)).ok() ?? "") == address) { fail Wrong { why: "$host isn't a page to look at" } }
+        waited += std.sys.Clock.now() - from
+        if waited >= WEB_NS { fail Wrong { why: "it took too long" } }
+        from = std.sys.Clock.now()
+        let page = try { fetch.look(host, address, WEB_PORT, WEB_TLS, path, most, (WEB_NS - waited) / 1000000, "GET", "Accept-Language: en\r\n")? }
+        waited += std.sys.Clock.now() - from
+        let .Ok(p) = page else { fail Wrong { why: "$host didn't answer" } }
+        if p.status >= 300 && p.status < 400 && !p.location.is_empty() { at = led_to(at, p.location); continue }
+        if p.status != 200 { fail Wrong { why: if p.status == 404 { "there is no such page" } else { "$host answered with ${p.status}" } } }
+        return (at, p)
+    }
+    fail Wrong { why: "it leads on and on" }
+}
+
+/// Text from a page, with what is written as `&amp;` put back.
+fn unescaped(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    while (try text.find_from("&", from)) is .Ok(at) {
+        out.push(text[from..at])
+        from = at + 1
+        let end = text.find_from(";", at) ?? { out.push("&"); break }
+        if end - at > 10 { out.push("&"); continue }
+        let name = text[at + 1..end].clone()
+        let c: Option<u32> = match name {
+            "amp" => .Some('&'), "lt" => .Some('<'), "gt" => .Some('>'), "quot" => .Some('"'), "apos" => .Some('\''), "nbsp" => .Some(' ')
+            "ndash" => .Some(0x2013), "mdash" => .Some(0x2014), "hellip" => .Some(0x2026), "middot" => .Some(0xb7), "laquo" => .Some(0xab), "raquo" => .Some(0xbb)
+            _ => if name.starts_with("#") { numbered(name[1..name.len()]) } else { .None }
+        }
+        if c is .Some(x) { std.text.push_scalar(mut out, x); from = end + 1 } else { out.push("&") }
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+fn numbered(digits: str) -> Option<u32> {
+    let n: u64 = 0
+    let by: u64 = if digits.starts_with("x") || digits.starts_with("X") { 16 } else { 10 }
+    let from: u64 = if by == 16 { 1 } else { 0 }
+    if digits.len() == from { return .None }
+    for i in from..digits.len() {
+        let b = digits.byte(i)
+        let d = (if is_digit(b) { b - '0' } else if by == 16 && b >= 'a' && b <= 'f' { b - 'a' + 10 } else if by == 16 && b >= 'A' && b <= 'F' { b - 'A' + 10 } else { return .None }).to_u64()
+        n = n * by + d
+    }
+    if n == 0 || n > 0x10ffff || (n >= 0xd800 && n < 0xe000) { .None } else { .Some(n.to_u32()) }
+}
+
+/// The value of a tag's attribute, given the inside of the tag, and the same in small letters.
+fn attribute(tag: str, small: str, name: str) -> str {
+    let from: u64 = 0
+    while (try small.find_from("$name=", from)) is .Ok(at) {
+        from = at + name.len() + 1
+        if at == 0 || small.byte(at - 1) > ' ' || from >= tag.len() { continue }
+        let q = tag.byte(from)
+        if q == '"' || q == '\'' { return tag[from + 1..(tag.find_from(if q == '"' { "\"" } else { "'" }, from + 1) ?? tag.len())].clone() }
+        let end = from
+        while end < tag.len() && tag.byte(end) > ' ' { end += 1 }
+        return tag[from..end].clone()
+    }
+    ""
+}
+
+/// A page's title and the address of its picture, both "" when it has none.
+fn read_page(html: str) -> (str, str) {
+    let small = low(html)
+    let title = ""
+    if (try small.find("<title")) is .Ok(at) {
+        let from = (small.find_from(">", at) ?? small.len() - 1) + 1
+        title = tidy(unescaped(html[from..(small.find_from("</title", from) ?? from)]), 200)
+    }
+    let image = ""
+    let from: u64 = 0
+    while (try small.find_from("<meta", from)) is .Ok(at) {
+        from = at + 5
+        // A `>` may stand in a value.
+        let end = from
+        let quote: u8 = 0
+        while end < html.len() && (quote != 0 || html.byte(end) != '>') {
+            let b = html.byte(end)
+            if quote == b { quote = 0 } else if quote == 0 && (b == '"' || b == '\'') { quote = b }
+            end += 1
+        }
+        let (tag, tiny) = (html[from..end].clone(), small[from..end].clone())
+        from = end
+        let what = attribute(tag, tiny, "property")
+        if what.is_empty() { what = attribute(tag, tiny, "name") }
+        if what == "og:title" && title.is_empty() { title = tidy(unescaped(attribute(tag, tiny, "content")), 200) }
+        if (what == "og:image" || what == "twitter:image") && image.is_empty() { image = unescaped(attribute(tag, tiny, "content")) }
+    }
+    (title, image)
+}
+
+/// What a link leads to, and where its picture is.
+fn page_about(link: str, own: str) -> (protocol.About, str) needs { wire.NativeWire, std.sys.Clock, std.sys.Dns } fails { Wrong } {
+    let waited: u64 = 0
+    // YouTube's pages say it far behind the start, so it has another way to ask.
+    if (link.contains("youtube.com/") || link.contains("youtu.be/")) && protocol.youtube_name(link) is .Some(name) && name.starts_with("watch?v=") {
+        let (_, p) = visit("https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D${name[8..name.len()]}", own, MOST_PAGE, mut waited)?
+        let v = (try std.json.decode<Video>(std.text.from_utf8_lossy(p.body.view_of()))).ok() ?? fail Wrong { why: "YouTube says nothing of it" }
+        return (protocol.About { what: link.clone(), title: tidy(v.title, 200), by: tidy(v.author_name, 60), address: "https://www.youtube.com/$name" }, "https://i.ytimg.com/vi/${name[8..name.len()]}/mqdefault.jpg")
+    }
+    let (at, p) = visit(link, own, MOST_PAGE, mut waited)?
+    let about = protocol.About { what: link.clone(), address: tidy(at, 500) }
+    let kind = p.kind.lower()
+    if kind.starts_with("image/") { about.title = "A picture"; return (about, at) }
+    if !kind.contains("html") { about.title = "A file (${tidy(p.kind, 60)})"; return (about, "") }
+    let (title, image) = read_page(std.text.from_utf8_lossy(p.body.view_of()))
+    about.title = title
+    (about, if image.is_empty() { "" } else { led_to(at, image) })
+}
+
+/// Fetches a page's picture into the pictures' folder; returns what it is called there.
+fn fetch_thumb(url: str, own: str, dir: str) -> str needs { wire.NativeWire, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Random } fails { Wrong, std.sys.IoError, std.os.Errno } {
+    let waited: u64 = 0
+    let (_, p) = visit(url, own, MOST_THUMB, mut waited)?
+    if p.body.len() >= MOST_THUMB || picture_type(p.body.view_of()).is_none() { return "" }
+    let id = hash(url)[0..32].clone()
+    store_picture("$dir/$PAGES-$id", p.body.view_of().to_vec())?
+    "$PAGES/$id"
+}
+
+/// Runs until `asked` closes. Of what a device asked meanwhile only the last matters: its pointer has left
+/// the rest.
+pub fn find_out(asked: std.sync.Channel<Curious>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, pictures: str, url: str)
+    needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Random } {
+    let own = cut(cut(cut(url, "://").1, "/").0, ":").0.lower()
+    if !web_host(own) { own = "" }
+    let kept: Map<str, Kept> = Map.new()
+    let order: Vec<str> = []
+    let waiting: Vec<Curious> = []
+    loop {
+        if waiting.is_empty() { match (try asked.recv()) { .Ok(q) => waiting.push(q), .Err(_) => return } }
+        while true {
+            match asked.try_recv() {
+                .Ok(q) => { let next = q.clone(); waiting.retain { w => w.seat != next.seat }; waiting.push(next) }
+                .Err(.Closed) => return
+                .Err(_) => break
+            }
+        }
+        let .Ok(q) = (try waiting.remove(0)) else { continue }
+        let link = q.what.starts_with("http")
+        // The same emote can be one channel's and another's that has a different list.
+        let key = if link { q.what.clone() } else { "${q.what} ${q.room} ${q.here} ${q.everywhere}" }
+        let now = std.sys.Clock.now()
+        let k = match kept.lookup(key) {
+            .Some(k) if k.until > now => k
+            _ => {
+                let made: Result<(protocol.About, str), Wrong> = if link { (try page_about(q.what, own)) } else {
+                    let by: Option<str> = try maker_of(q)
+                    .Ok((protocol.About { what: q.what.clone(), here: q.here, everywhere: q.everywhere, by: by.clone() ?? "", problem: if by.is_none() { "no answer" } else { "" } }, ""))
+                }
+                match made {
+                    .Ok((about, image)) => Kept { until: now + (if about.problem.is_empty() { ABOUT_NS } else { NO_ABOUT_NS }), about, image }
+                    .Err(e) => Kept { about: protocol.About { what: q.what.clone(), problem: e.why.clone() }, image: "", until: now + NO_ABOUT_NS }
+                }
+            }
+        }
+        if q.picture && !k.image.is_empty() {
+            let name: Option<str> = try fetch_thumb(k.image, own, pictures)
+            k.about.picture = name ?? ""
+            k.image = ""
+        }
+        if !order.contains(key) { order.push(key.clone()) }
+        if order.len() > MOST_ABOUTS { if (try order.remove(0)) is .Ok(old) { let _ = kept.remove(old) } }
+        let about = k.about.clone()
+        if !q.picture { about.picture = "" }
+        kept.insert(key, k)
+        if hub.send(.Learned(Learned { seat: q.seat, about })) is .Err(e) { discard(move e) }
+        wake.wake()
+    }
+}
