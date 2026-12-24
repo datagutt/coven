@@ -39,12 +39,13 @@ fn Veil.nick(v: Veil, login: str, name: str) -> Option<str> {
 /// What to call somebody: what the user does, or their name, or their login.
 fn Model.called(m: Model, login: str, name: str) -> str { m.veil.nick(login, name) ?? if name.is_empty() { login.clone() } else { name.clone() } }
 
-/// A message with the names the user has for its chatter, for whom it answers and for those it
-/// mentions, and whether the chatter has one. None when there are none.
+/// A message with the names the user has for its chatter, for whom it answers or is whispered to and
+/// for those it mentions, and whether the chatter has one. None when there are none.
 fn Veil.renamed(v: Veil, x: protocol.Message) -> Option<(protocol.Message, bool)> {
     if v.nicks.is_empty() || x.kind is .System { return .None }
     let own = v.nick(x.login, x.name)
     let answered = if x.reply is .Some(r) && !r.name.is_empty() { v.nick("", r.name) } else { Option<str>.None }
+    let whispered = if x.to is .Some(p) { v.nick(p.login, p.name) } else { Option<str>.None }
     let c = Changing { text: "", stands: [], emotes: [] }
     let words = false
     let from: u64 = 0
@@ -57,11 +58,12 @@ fn Veil.renamed(v: Veil, x: protocol.Message) -> Option<(protocol.Message, bool)
         c.put(lo + 1, hi, nick, .None)
         from = lo + 1 + nick.len()
     }
-    if own.is_none() && answered.is_none() && !words { return .None }
+    if own.is_none() && answered.is_none() && whispered.is_none() && !words { return .None }
     let y = x.clone()
     let called = false
     if own is .Some(n) { y.name = n.clone(); called = true }
     if answered is .Some(n) && x.reply is .Some(r) { y.reply = .Some(protocol.Reply { name: n.clone(), text: r.text.clone() }) }
+    if whispered is .Some(n) && x.to is .Some(p) { y.to = .Some(protocol.Peer { name: n.clone(), ..p.clone() }) }
     if words { y.text = c.text.clone(); y.emotes = c.placed() }
     .Some((y, called))
 }

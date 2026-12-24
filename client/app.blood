@@ -97,6 +97,8 @@ pub struct App {
     ime_on: bool = false
     /// Where a merged split's message box writes to, by the channel the split goes by.
     aims: Map<i64, i64> = Map.new()
+    /// The account that whispers in their own split, or 0 for the one that writes on Twitch.
+    whisper_as: i64 = 0
     ruling: Option<RuleForm> = .None
     ignoring: IgnorePage = IgnorePage {}
     nicking: NickForm = NickForm {}
@@ -163,10 +165,10 @@ pub struct App {
 /// What this device remembers about how it looks.
 /// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
 
-/// `also` has the other channels of a merged split.
-pub struct Pane { frame: Frame, also: Vec<i64> = [], rows: Rows = Rows {} }
+/// `also` has the other channels of a merged split, and `inline` says that whispers are among the messages.
+pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, rows: Rows = Rows {} }
 
 fn Pane.all(p: Pane) -> Vec<i64> { channels_of(protocol.Split { channel: p.frame.channel, also: p.also.clone() }) }
 
@@ -271,6 +273,7 @@ pub enum Msg {
     Theme { what: Theming }
     Translate { what: Translating }
     Local { what: Locally }
+    Whisper { what: Whispering }
 }
 
 @derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Rule, Find }
@@ -363,7 +366,7 @@ fn App.sign_in(mut a: App) {
 
 fn App.pane(a: App, channel: i64) -> Option<u64> {
     for i in 0..a.panes.len() { if a.panes[i].frame.channel == channel || a.panes[i].also.contains(channel) { return .Some(i) } }
-    .None
+    if channel == protocol.WHISPERS { a.woven_in() } else { .None }
 }
 
 pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -433,7 +436,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .AddDevice => { a.copied = false; a.m.ask(.AddDevice) }
         .Invite => { a.copied = false; a.m.ask(.Invite { user: "" }) }
         .Copy { text } => a.copy = text.clone()
-        .OpenMenu { menu } => { a.m.choose(menu.channel); a.menu = .Some(menu.clone()) }
+        .OpenMenu { menu } => { a.m.choose(if menu.channel == protocol.WHISPERS && a.pane(menu.channel) is .Some(i) { a.panes[i].frame.channel } else { menu.channel }); a.menu = .Some(menu.clone()) }
         .CloseMenu => if a.speaks() { a.to_box = a.m.current }
         .CopyCode => { a.copy = a.code_link(); a.copied = true }
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
@@ -441,6 +444,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Suggest { what } => a.on_suggest(what, mut cmds)
         .Own { what } => a.on_own(what)
         .Emotes { what } => a.pick(what, mut cmds)
+        .ReplyTo { channel, seq } if channel == protocol.WHISPERS => a.mention(channel, seq)
         .ReplyTo { channel, seq } => { a.aim_at(channel); a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
         .StopReply { channel } => { let _ = a.quotes.remove(channel) }
         .AnswerLast => a.answer_last()
@@ -488,6 +492,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Theme { what } => a.theming(what)
         .Translate { what } => a.translate(what)
         .Local { what } => a.on_local(what)
+        .Whisper { what } => a.on_whisper(what)
     }
     move cmds
 }
@@ -528,6 +533,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     a.lay_tabs(sh, w, h)
     let here: Vec<Frame> = if tab_at(a.m.tabs, a.m.tab) is .Some(t) { frames(a.m.tabs[t], a.wide, a.tall, GRIP) } else { [] }
     let changed = a.wait()
+    a.dress_whispers(a.now)
     if a.tell_person() { changed = true }
     if a.tell_more() { changed = true }
     if a.tell_found() { changed = true }
@@ -539,15 +545,16 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         let known = false
         let all = a.m.mates(f.channel)
         let also = all.slice(1, all.len())
-        for i in 0..old.len() { if old[i].frame.channel == f.channel && old[i].also == also { rows = std.mem.replace(mut old[i].rows, Rows {}); known = true } }
+        let inline = a.weaves(all)
+        for i in 0..old.len() { if old[i].frame.channel == f.channel && old[i].also == also && old[i].inline == inline { rows = std.mem.replace(mut old[i].rows, Rows {}); known = true } }
         if !known { changed = true; a.m.held_rev += 1; for id in all { if a.m.at(id) is .Some(i) { a.m.rooms[i].change = Change { reset: true } } } }
-        a.panes.push(Pane { frame: f, also: move also, rows: move rows })
+        a.panes.push(Pane { frame: f, also: move also, inline, rows: move rows })
         let n = a.panes.len() - 1
         if known && a.slide.holds_any(all) { continue }
         if a.update_strip(sh, f) { changed = true }
         if a.lay_box(sh, f) { changed = true }
         let h = f.h - HEAD - a.foot(f.channel)
-        if if all.len() > 1 { a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, h) } else { a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, h) } { changed = true }
+        if if all.len() > 1 || inline { a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, h, inline) } else { a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, h) } { changed = true }
         if a.settle_past(n, !known) { changed = true }
     }
     if a.tend_panel() { changed = true }
@@ -569,7 +576,7 @@ pub fn App.attend(mut a: App, looking: bool) {
         for id in all { if !a.m.few(id) { few = false } }
         if a.panes[i].rows.near_top() || (a.panes[i].rows.short() && few) { a.m.older_of(all) }
         if a.panes[i].rows.past && a.panes[i].rows.near_end() { a.m.newer_of(all) }
-        if looking && a.panes[i].rows.follow && !a.finds_in(all[0]) { for id in all { a.m.seen(id) } }
+        if looking && a.panes[i].rows.follow && !a.finds_in(all[0]) { for id in all { a.m.seen(id) }; if a.panes[i].inline { a.m.seen(protocol.WHISPERS) } }
     }
 }
 
