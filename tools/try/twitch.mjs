@@ -1,5 +1,6 @@
 // A pretend Twitch: chat on IRC_PORT, login and API on API_PORT. Logs every request it gets.
 // `curl 'localhost:API_PORT/say?room=modded&who=ada&text=hi'` has someone say something; `who=me` is the user.
+// `&emotes=25:0-4` is what Twitch says of its own emotes in it.
 // EMOTE_WORDS=1 puts emotes in the chat.
 // `/sub?notice=Ada subscribed&text=hi` is a sub. RATE is how often someone chats by themselves, in ms; 0 is never.
 // What is exported is for film/film.mjs, which puts its own people and channels here.
@@ -13,10 +14,10 @@ export const msgs=new Map(); const find=id=>Object.values(users).find(u=>u.id===
 const conns=new Set(); let polls=0, rate=+(process.env.RATE??800);
 const esc=s=>s.replace(/\\/g,'\\\\').replace(/;/g,'\\:').replace(/ /g,'\\s');
 export function all(room,line){for(const c of conns) if(c.rooms.has(room)) c.sock.write(line+'\r\n')}
-function say(room,u,text,parent){const id=crypto.randomUUID(); msgs.set(id,{room,u,text});
+function say(room,u,text,parent,emotes=''){const id=crypto.randomUUID(); msgs.set(id,{room,u,text});
  const color={ada:'#ff69b4',bertil:'#1e90ff',cleo:'#9acd32',coventester:'#ff8552'}[u.login]||'';
  const p=parent&&msgs.get(parent); const rep=p?`;reply-parent-msg-id=${parent};reply-parent-user-login=${p.u.login};reply-parent-display-name=${p.u.display_name};reply-parent-user-id=${p.u.id};reply-parent-msg-body=${esc(p.text)}`:'';
- all(room,`@badges=;color=${color};display-name=${u.display_name};emotes=;id=${id};room-id=${rooms[room]};tmi-sent-ts=${Date.now()};user-id=${u.id}${rep} :${u.login}!${u.login}@x PRIVMSG #${room} :${p?`@${p.u.display_name} `:''}${text}`); return id}
+ all(room,`@badges=;color=${color};display-name=${u.display_name};emotes=${emotes};id=${id};room-id=${rooms[room]};tmi-sent-ts=${Date.now()};user-id=${u.id}${rep} :${u.login}!${u.login}@x PRIVMSG #${room} :${p?`@${p.u.display_name} `:''}${text}`); return id}
 net.createServer(sock=>{const c={sock,rooms:new Set()}; conns.add(c); let buf='';
  sock.on('data',d=>{buf+=d; let i; while((i=buf.indexOf('\r\n'))>=0){const l=buf.slice(0,i); buf=buf.slice(i+2);
   if(l.startsWith('NICK')) sock.write(':tmi.twitch.tv 001 x :Welcome\r\n');
@@ -42,7 +43,7 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(p==='/oauth2/validate') return out(200,{client_id:'x',login:'coventester',scopes:granted,user_id:'1000',expires_in:1000});
  if(p==='/oauth2/revoke') return out(200);
  if(p==='/sub'){const w=users[P.get('who')||'ada'], r=P.get('room')||'modded'; all(r,`@badges=;color=;display-name=${w.display_name};emotes=;id=${crypto.randomUUID()};login=${w.login};msg-id=resub;room-id=${rooms[r]};system-msg=${esc(P.get('notice'))};tmi-sent-ts=${Date.now()};user-id=${w.id} :tmi.twitch.tv USERNOTICE #${r}${P.get('text')?` :${P.get('text')}`:''}`); return out(200,{})}
- if(p==='/say') return out(200,{id:say(P.get('room')||'modded',users[P.get('who')||'ada'],P.get('text'),P.get('answers')||undefined)});
+ if(p==='/say') return out(200,{id:say(P.get('room')||'modded',users[P.get('who')||'ada'],P.get('text'),P.get('answers')||undefined,P.get('emotes')||'')});
  if(p==='/try/old'){granted=granted.filter(x=>x!==NEEDS); return out(200,{})}
  if(p.startsWith('/try/')){if(!events.answer(p,P,b,out)) out(404); return}
  if(!a.startsWith('Bearer access')) return out(401,{message:'Invalid OAuth token'});

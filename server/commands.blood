@@ -11,6 +11,7 @@ pub enum Command {
     Ban { login: str, reason: str }
     Unban { login: str }
     Use { tool: protocol.Tool }
+    Do { chore: Chore }
 }
 
 /// `90`, `10m`, `1h`, `2d` or `1w` as seconds, at most `most`.
@@ -30,6 +31,9 @@ pub fn read_command(typed: str, platform: str = "twitch") -> Result<Command, str
     if text.char_count() > protocol.max_text(platform) { return .Err("${protocol.platform_name(platform)} allows ${protocol.max_text(platform)} characters in a message.") }
     if !text.starts_with("/") || text.starts_with("/me ") { return .Ok(.Say { text }) }
     let (name, rest) = cut(text, " ")
+    let known = protocol.command_of(name) ?? return .Err("Coven doesn't know $name. Nothing was sent.")
+    if platform != "twitch" && !known.all { return .Err("$name only works on Twitch. Nothing was sent.") }
+    if known.app { return .Err("Only Coven's app can do $name. Nothing was sent.") }
     let (who, after) = cut(rest.trim().clone(), " ")
     let login = if platform == "youtube" { youtube_login(who) } else { protocol.twitch_name(who) }
     let left = after.trim().clone()
@@ -44,12 +48,11 @@ pub fn read_command(typed: str, platform: str = "twitch") -> Result<Command, str
                 .None => if first.is_empty() { .Ok(.Timeout { login: whom, seconds: 600, reason: "" }) } else { .Err("\"$first\" isn't a time up to two weeks, such as 90, 10m or 1d.") }
             }
         }
-        _ => match read_tool(name, rest.trim().clone()) {
-            .Some(_) if platform != "twitch" => .Err("$name only works on Twitch. Nothing was sent.")
+        _ => if read_chore(name, rest.trim().clone()) is .Some(r) { match r { .Ok(chore) => .Ok(.Do { chore }), .Err(why) => .Err(why) } } else { match read_tool(name, rest.trim().clone()) {
             .Some(.Ok(tool)) => .Ok(.Use { tool })
             .Some(.Err(why)) => .Err(why)
-            .None => .Err("Coven doesn't know $name. Nothing was sent.")
-        }
+            .None => .Err("Write it like this: $name ${known.how}")
+        } }
     }
 }
 

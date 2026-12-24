@@ -25,6 +25,8 @@ pub struct Room {
     past: Past = Past {}
     /// Kept only while the channel is on screen.
     change: Change = Change {}
+    /// The user emptied the chat here, up to this message.
+    wiped: i64 = 0
 }
 
 /// What happened to a channel's messages since the window last looked. `sifted` means the rules
@@ -69,6 +71,8 @@ pub struct Model {
     themes: protocol.Themes = protocol.Themes {}
     themes_rev: u64 = 0
     offered: Vec<protocol.Offered> = []
+    /// The commands the user made.
+    own: Vec<protocol.OwnCommand> = []
     sieve: Sieve = Sieve {}
     plugins: Vec<protocol.Plugin> = []
     /// The user just added one, and the one that came of it, or 0.
@@ -358,6 +362,7 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
             room.behind = old[i].behind
             room.shown = old[i].shown
             room.marked = old[i].marked
+            room.wiped = old[i].wiped
             room.info.newest = std.num.max<i64>(info.newest, old[i].info.newest)
         } }
         let known = false
@@ -390,7 +395,7 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
         m.rooms[i].shown = 0
         m.rooms[i].marked = 0
         m.rooms[i].asked = false
-        m.rooms[i].more = messages.len() >= protocol.PAGE
+        m.rooms[i].more = messages.len() >= protocol.PAGE && m.rooms[i].wiped == 0
         let left = m.rooms[i].past.turning
         m.rooms[i].past = Past { turning: if left > 0 { left - 1 } else { 0 }, target: m.rooms[i].past.target }
         if on_screen { m.rooms[i].change = Change { reset: true } }
@@ -398,6 +403,7 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
     m.rooms[i].rev = std.num.max<i64>(m.rooms[i].rev, rev)
     for x in move messages {
         let seq = x.seq
+        if m.rooms[i].wiped != 0 && seq <= m.rooms[i].wiped { continue }
         m.said(id, x)
         if m.rooms[i].messages.is_empty() || m.rooms[i].messages[m.rooms[i].messages.len() - 1].seq < seq {
             m.rooms[i].info.newest = std.num.max<i64>(m.rooms[i].info.newest, seq)
@@ -442,8 +448,8 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
             m.rooms[i].asked = false
             let first = if m.rooms[i].messages.is_empty() { std.i64.MAX } else { m.rooms[i].messages[0].seq }
             let all: Vec<protocol.Message> = []
-            for x in messages { if x.seq < first { all.push(x.clone()) } }
-            m.rooms[i].more = more
+            for x in messages { if x.seq < first && (m.rooms[i].wiped == 0 || x.seq > m.rooms[i].wiped) { all.push(x.clone()) } }
+            m.rooms[i].more = more && m.rooms[i].wiped == 0
             if all.is_empty() { return }
             if m.shows(channel) && !m.rooms[i].change.reset { m.rooms[i].change.older += all.len() }
             for x in move std.mem.replace(mut m.rooms[i].messages, []) { all.push(move x) }
@@ -475,6 +481,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Offered { themes } => m.offered = themes
         .Picks { picks } => { m.lists.picks = picks; m.lists.rev += 1 }
         .Emotes { list } => m.lists.take(list)
+        .Commands { commands } => m.own = commands
         .Plugins { plugins } => m.take_plugins(plugins)
         .Remarks { channel, fresh, remarks } => m.remark(channel, fresh, remarks)
         .Alerted { channel, seq, by, text } => { if m.at(channel) is .Some(i) { m.alerts.push(Alert { channel, seq, title: "$by in ${m.rooms[i].info.name}", text }) } }

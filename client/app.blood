@@ -79,6 +79,8 @@ pub struct App {
     plugging: Option<PlugForm> = .None
     tabbing: Option<Tabbing> = .None
     picker: Picker = Picker {}
+    suggest: Suggesting = Suggesting {}
+    owning: Option<OwnForm> = .None
     /// The user asked to add the plugin on the clipboard, or one from a file.
     paste_plugin: bool = false
     pick_plugin: bool = false
@@ -127,7 +129,7 @@ pub struct App {
 
 /// What this device remembers about how it looks.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, paints: bool = true, alerts: bool = true, alert_sound: bool = true, icons: bool = false, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, paints: bool = true, alerts: bool = true, alert_sound: bool = true, icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
 
 /// `also` has the other channels of a merged split.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], rows: Rows = Rows {} }
@@ -175,9 +177,9 @@ pub enum Msg {
     Write { channel: i64, text: str }
     /// Sends what was written.
     Say { channel: i64 }
-    /// Completes the last word written.
-    Tab { channel: i64 }
     Emotes { what: Picking }
+    Suggest { what: Suggested }
+    Own { what: Owning }
     ReplyTo { channel: i64, seq: i64 }
     StopReply { channel: i64 }
     /// Makes a merged split's message box write to this one of its channels.
@@ -374,9 +376,10 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .CloseMenu => {}
         .CopyCode => { a.copy = a.code_link(); a.copied = true }
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
-        .Write { channel, text } => { a.typed.insert(channel, text.clone()); if channel != a.m.current { a.m.choose(channel) } }
-        .Say { channel } => a.say(channel)
-        .Tab { channel } => { a.press_tab(channel); cmds.focus(a.box_id(channel)) }
+        .Write { channel, text } => { a.wrote(channel, text); if channel != a.m.current { a.m.choose(channel) } }
+        .Say { channel } => if !a.suggesting(channel, .Enter) { a.say(channel) }
+        .Suggest { what } => a.on_suggest(what, mut cmds)
+        .Own { what } => a.on_own(what)
         .Emotes { what } => a.pick(what, mut cmds)
         .ReplyTo { channel, seq } => { a.aim_at(channel); a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
         .StopReply { channel } => { let _ = a.quotes.remove(channel) }
@@ -514,6 +517,6 @@ pub fn App.attend(mut a: App, looking: bool) {
 /// The pictures on screen.
 pub fn App.pictures(a: App) -> Vec<str> {
     let keys: Vec<str> = []
-    if a.screen is .Chat { a.grid_pictures(mut keys); for p in a.panes { p.rows.pictures(mut keys) } }
+    if a.screen is .Chat { a.grid_pictures(mut keys); for p in a.panes { p.rows.pictures(mut keys) }; for s in a.suggested() { if !s.image.is_empty() { keys.push(s.image.clone()) } } }
     keys
 }

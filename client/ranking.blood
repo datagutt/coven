@@ -1,0 +1,207 @@
+/// Which emotes, people and commands fit what is being written, and in what order. Nothing here draws
+/// or knows of windows.
+namespace coven
+
+/// How many of a channel's newest messages say which emotes are used most.
+const LATELY: u64 = 1000
+/// The most suggestions for one word.
+const MOST: u64 = 100
+
+/// Something that can take the place of a word. `put` is what is written, and `about` a line under it.
+@derive(std.Eq, std.Show)
+pub struct Suggestion { put: str, label: str, how: str = "", image: str = "", from: str = "", about: str = "" }
+
+/// A suggestion ready to be compared: its names in small letters, and how much it is used.
+pub struct Candidate { low: str, other: str = "", s: Suggestion, used: u64 = 0 }
+
+/// What a word can become.
+@derive(std.Eq, std.Show, Copy)
+pub enum Sort { Word, Emote, Person, Command, Time, Color }
+
+/// The word that ends at `to`: where it starts, what it asks for, and what was typed of that.
+@derive(std.Eq, std.Show)
+pub struct Asked { from: u64, to: u64, sort: Sort, typed: str, bare: bool = false }
+
+/// 0 for the whole name, 1 for its start, 2 for something inside it, or none.
+fn fits(name: str, typed: str) -> Option<u64> {
+    if name.starts_with(typed) { return .Some(if name.len() == typed.len() { 0 } else { 1 }) }
+    if name.contains(typed) { .Some(2) } else { .None }
+}
+
+/// The candidates that fit `typed`, in small letters, each with how well. The best come first, among
+/// those the most used, and then those that came first.
+fn rank(all: Vec<Candidate>, typed: str) -> Vec<(u64, Suggestion)> {
+    let found: Vec<(u64, u64, u64)> = []
+    for i in 0..all.len() {
+        let best = fits(all[i].low, typed)
+        if best != .Some(0) && !all[i].other.is_empty() && fits(all[i].other, typed) is .Some(b) && b < (best ?? 9) { best = .Some(b) }
+        if best is .Some(n) { found.push((n, std.u64.MAX - all[i].used, i)) }
+    }
+    found.sort()
+    [(f.0, all[f.2].s.clone()) for f in found.slice(0, std.num.min<u64>(found.len(), MOST))]
+}
+
+/// Two ranked lists as one, with the first before the second where they fit equally well.
+fn together(a: Vec<(u64, Suggestion)>, b: Vec<(u64, Suggestion)>) -> Vec<Suggestion> {
+    let out: Vec<Suggestion> = []
+    for n in 0..3u64 {
+        for (t, s) in a { if t == n { out.push(s.clone()) } }
+        for (t, s) in b { if t == n { out.push(s.clone()) } }
+    }
+    out
+}
+
+/// The emotes for a channel, and `emoji` by their names. Those in its newest messages come first, and
+/// the user's own count most.
+fn Model.emote_candidates(m: Model, channel: i64, emoji: bool) -> Vec<Candidate> {
+    let used: Map<str, u64> = Map.new()
+    if m.at(channel) is .Some(i) {
+        let n = m.rooms[i].messages.len()
+        for k in (if n > LATELY { n - LATELY } else { 0 })..n {
+            if m.rooms[i].messages[k].emotes.is_empty() { continue }
+            let own: u64 = if m.sieve.own(m.rooms[i].info.platform, std.text.lower(m.rooms[i].messages[k].login)) { 5 } else { 1 }
+            for e in m.rooms[i].messages[k].emotes {
+                if e.at.is_empty() || e.at[0] + e.len > m.rooms[i].messages[k].text.len() { continue }
+                let name = m.rooms[i].messages[k].text[e.at[0]..e.at[0] + e.len].clone()
+                used.insert(name.clone(), (used.lookup(name) ?? 0) + own)
+            }
+        }
+    }
+    let out: Vec<Candidate> = []
+    for c in m.choices(channel) {
+        if c.shelf is .Emoji {
+            if !emoji { continue }
+            let first = std.text.split(c.short, " ")[0].clone()
+            let more = c.short[std.num.min<u64>(first.len() + 1, c.short.len())..c.short.len()].clone()
+            out.push(Candidate { low: first.clone(), other: more, used: used.lookup(c.name) ?? 0, s: Suggestion { put: c.name.clone(), label: first, from: c.from.clone() } })
+            continue
+        }
+        out.push(Candidate { low: std.text.lower(c.name), used: used.lookup(c.name) ?? 0, s: Suggestion { put: c.name.clone(), label: c.name.clone(), image: c.image.clone(), from: if c.group.is_empty() || c.group == c.from { c.from.clone() } else { "${c.from}, ${c.group}" } } })
+    }
+    out
+}
+
+/// How to write to somebody: by the name everybody sees, unless only their login works.
+fn mention(platform: str, login: str, name: str) -> str {
+    if platform == "youtube" { return if login.is_empty() { name.clone() } else if login.starts_with("@") { login[1..login.len()].clone() } else { login.clone() } }
+    if name.is_empty() || (platform == "twitch" && std.text.lower(name) != std.text.lower(login) && !login.is_empty()) { login.clone() } else { name.clone() }
+}
+
+/// The people for a channel: who wrote there and whom the user answered, the last first, and then its
+/// owner.
+fn Model.people_candidates(m: Model, channel: i64) -> Vec<Candidate> {
+    let out: Vec<Candidate> = []
+    let i = m.at(channel) ?? return out
+    let info = m.rooms[i].info.clone()
+    let seen: Set<str> = Set.new()
+    let n = m.rooms[i].messages.len()
+    while n > 0 {
+        n -= 1
+        if m.rooms[i].messages[n].kind is .System { continue }
+        let (login, name) = (m.rooms[i].messages[n].login.clone(), m.rooms[i].messages[n].name.clone())
+        let low = std.text.lower(login)
+        if m.sieve.own(info.platform, low) {
+            if m.rooms[i].messages[n].reply is .Some(r) { person(mut out, mut seen, info.platform, "", r.name) }
+            continue
+        }
+        person(mut out, mut seen, info.platform, login, name)
+    }
+    // A YouTube channel's name can be its id, which nobody goes by.
+    let owner = if info.name.starts_with("@") { info.name[1..info.name.len()].clone() } else { info.name.clone() }
+    if info.platform != "youtube" || info.name.starts_with("@") { if !m.sieve.own(info.platform, std.text.lower(owner)) { person(mut out, mut seen, info.platform, owner, "") } }
+    out
+}
+
+fn person(mut out: Vec<Candidate>, mut seen: Set<str>, platform: str, login: str, name: str) {
+    let put = mention(platform, login, name)
+    let low = std.text.lower(put)
+    if put.is_empty() || put.contains(" ") || !seen.insert(low.clone()) { return }
+    let other = std.text.lower(name)
+    out.push(Candidate { other: if other == low { "" } else { other }, low, s: Suggestion { put: put.clone(), label: put.clone(), from: if name.is_empty() || std.text.lower(name) == std.text.lower(put) { "" } else { name.clone() } } })
+}
+
+/// A command as it is suggested. `how` is as in `protocol.Command`.
+pub struct Known { name: str, how: str = "", about: str, by: str = "" }
+
+/// The commands that work in a channel as the account written with: the user's own, Coven's and those
+/// of plugins.
+fn App.commands(a: App, channel: i64) -> Vec<Known> {
+    let out: Vec<Known> = []
+    let who = a.speaker(channel) ?? return out
+    let i = a.m.at(channel) ?? return out
+    for c in a.m.own {
+        let (words, more) = c.takes()
+        out.push(Known { name: c.name.clone(), how: "${std.text.join(["<word>" for _ in 0..words], " ")}${if words > 0 && more { " " } else { "" }}${if more { "[words]" } else { "" }}", about: c.text.clone(), by: "yours" })
+    }
+    let twitch = a.m.rooms[i].info.platform == "twitch"
+    let mod = a.m.accounts[who].mods.contains(channel)
+    let owner = twitch && a.m.accounts[who].login == a.m.rooms[i].info.name
+    for c in protocol.COMMANDS {
+        if (!c.all && !twitch) || (c.who is .Moderator && !mod) || (c.who is .Owner && !owner) || out.any({ k => k.name == c.name }) { continue }
+        // YouTube takes no reasons.
+        out.push(Known { name: c.name.clone(), how: if a.m.rooms[i].info.platform == "youtube" { c.how.replace(" [reason]", "") } else { c.how.clone() }, about: c.about.clone() })
+    }
+    for p in a.m.plugins {
+        if !p.on { continue }
+        for r in p.rights { if r is .Command { name, about } && !out.any({ k => k.name == name }) { out.push(Known { name: name.clone(), about: if about.is_empty() { "A command of ${p.name}" } else { about.clone() }, by: p.name.clone() }) } }
+    }
+    out
+}
+
+fn known_of(all: Vec<Known>, text: str) -> Option<Known> {
+    let first = std.text.split(text, " ")[0].clone()
+    if !first.starts_with("/") || first.len() == text.len() { return .None }
+    for k in all { if k.name == first[1..first.len()] { return .Some(k.clone()) } }
+    .None
+}
+
+/// Which part of `how` is written next when `after` stands behind a command: from where to where in
+/// `how`, or none when it takes no more.
+fn part_of(how: str, after: str) -> Option<(u64, u64)> {
+    if how.is_empty() { return .None }
+    let votes = how.contains(" | ")
+    let n: u64 = 0
+    let start = after.trim_start().clone()
+    for k in 0..start.len() { if start.byte(k) == (if votes { '|' } else { ' ' }) && (votes || start.byte(k - 1) != ' ') { n += 1 } }
+    // The time may be left out of a vote.
+    if votes && !start.is_empty() && !(start.byte(0) >= '0' && start.byte(0) <= '9') { n += 1 }
+    let parts = std.text.split(how, if votes { " | " } else { " " })
+    let last = parts.len() - 1
+    if n > last {
+        // Text goes on, and a vote has more choices.
+        if !votes && !["text", "reason", "words"].any({ w => parts[last].contains(w) }) { return .None }
+        n = last
+    }
+    let from: u64 = 0
+    for k in 0..n { from += parts[k].len() + (if votes { 3 } else { 1 }) }
+    .Some((from, from + parts[n].len()))
+}
+
+/// What the text before `to` asks for at its end.
+fn asks_for(text: str, to: u64, commands: Vec<Known>) -> Asked {
+    let from: u64 = 0
+    for i in 0..to { if text.byte(i) == ' ' { from = i + 1 } }
+    let word = std.text.lower(text[from..to])
+    if from == 0 && word.starts_with("/") { return Asked { from, to, sort: .Command, typed: word[1..word.len()].clone() } }
+    let sort: Sort = if word.starts_with(":") { .Emote } else if word.starts_with("@") { .Person } else { .Word }
+    let bare = false
+    if known_of(commands, text[0..to]) is .Some(k) {
+        let part = if part_of(k.how, text[k.name.len() + 1..to]) is .Some(p) { k.how[p.0 + 1..p.1 - 1].clone() } else { "" }
+        match part { "name" => { sort = .Person; bare = true }, "time" if sort is .Word => sort = .Time, "color" if sort is .Word => sort = .Color, _ => {} }
+    }
+    let sign: u64 = if word.starts_with(":") || word.starts_with("@") { 1 } else { 0 }
+    Asked { from, to, sort, typed: word[sign..word.len()].clone(), bare }
+}
+
+/// Times that make sense for a command, the usual ones first.
+fn times_for(command: str, platform: str) -> Vec<(str, str)> {
+    match command {
+        "slow" => [("10s", "10 seconds"), ("30s", "30 seconds"), ("1m", "1 minute"), ("2m", "2 minutes")]
+        "followers" => [("10m", "10 minutes"), ("1h", "1 hour"), ("1d", "1 day"), ("7d", "a week"), ("30d", "30 days")]
+        "commercial" => [("30s", "30 seconds"), ("60s", "a minute"), ("90s", "a minute and a half"), ("120s", "2 minutes"), ("180s", "3 minutes")]
+        "poll" | "prediction" => [("1m", "1 minute"), ("2m", "2 minutes"), ("5m", "5 minutes"), ("10m", "10 minutes")]
+        // YouTube takes no longer ones.
+        _ if platform == "youtube" => [("10m", "10 minutes"), ("1m", "1 minute"), ("1h", "1 hour"), ("1d", "1 day")]
+        _ => [("10m", "10 minutes"), ("1m", "1 minute"), ("1h", "1 hour"), ("1d", "1 day"), ("7d", "a week")]
+    }
+}

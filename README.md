@@ -33,6 +33,8 @@ The server keeps everything in `coven.db` in the folder you start it from, and u
 | ⌘E | Find an emote or emoji to write |
 | ⌘B | Show or hide the channel list |
 | ⌘+, ⌘−, ⌘0 | Text size |
+| Tab, ⇧Tab | Complete an emote, a name or a command, and go to the next or the one before |
+| ↑, ↓, Enter, Esc | In the list above the message box: choose, take, close |
 | Enter, Esc | Send; stop answering, close the search, the user card or the mod tools, or go to the newest message |
 
 A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merged channels it looks through all of them. Click a message to see it in its chat.
@@ -90,7 +92,13 @@ What you accept with that:
 
 Then each person logs in under Settings in the app. The server keeps the login. The app never sees it.
 
-Point at a message for its buttons, right-click it for a menu, or click a name for the user card. The message box also takes `/me`, `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]`, `/unban NAME` and `/untimeout NAME`. Any other command is refused, never said in chat.
+Point at a message for its buttons, right-click it for a menu, or click a name for the user card.
+
+While you write, a list above the message box suggests emotes after `:` and two letters, people after `@`, and commands after `/` at the start, with what each does. It has only the commands that you can use in that chat. **Enter sends what you wrote**, unless you chose something in the list with the arrow keys. Tab takes the first. Tab also completes the start of any word without the list. After a name at the start of a message comes a comma, which you can turn off under Settings, Chat.
+
+Everywhere you have `/user NAME`, `/popout` and `/clearmessages`, which empties the chat for you alone. Moderators have `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]` and `/unban NAME`. Twitch has more, such as `/me`, `/block NAME`, `/color COLOR` and, in your own channel, `/mods`, `/vips` and `/marker`. A command Coven doesn't know is refused, never said in chat.
+
+Under Settings, *Commands* you can make your own: `/hug` with the text `/me hugs {1}` says what you would otherwise type. They are on all your devices.
 
 The face beside the message box, or ⌘E, shows every emote you can write there: the channel's, those of 7TV, BetterTTV and FrankerFaceZ, your own from subscriptions, and emoji. Type to search, choose with a click or with the arrows and Enter, and hold Shift to choose several. Right-click one to make it a favourite; favourites and the last used are on all your devices. Someone who logged in to Twitch before Coven had this has to log in again in Settings to see their own emotes.
 
@@ -100,7 +108,7 @@ On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and com
 
 On YouTube, a message is at most 200 characters, and there are no answers, no `/me` and no reasons. A timeout lasts up to a day and can't be ended early, and Coven can only lift bans that it made. If your Google account has several channels, Google asks which one to log in as. Add each one you want, and the message box says which it writes as. YouTube doesn't say where you are a moderator, so a chat has the buttons until something you wrote there shows that you aren't one.
 
-Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, Shield Mode, announcements, shoutouts, clearing the chat, unban requests and blocked terms. In your own channel it also has polls, predictions, raids, ad breaks, moderators and VIPs. Twitch's commands for these work too, such as `/slow 30`, `/followers 10m`, `/shield`, `/announce TEXT`, `/warn NAME REASON` and `/raid NAME`. Polls and predictions are written `/poll 2m | Question | yes | no`. Someone who logged in before Coven had these tools has to log in again in Settings.
+Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, Shield Mode, announcements, shoutouts, clearing the chat, unban requests and blocked terms. In your own channel it also has polls, predictions, raids, ad breaks, moderators and VIPs. Twitch's commands for these work too, such as `/slow 30`, `/followers 10m`, `/shield`, `/announce TEXT`, `/warn NAME REASON` and `/raid NAME`. Polls and predictions are written `/poll 2m | Question | yes | no`. Someone who logged in before Coven had these tools, or `/block`, `/color` and `/marker`, has to log in again in Settings.
 
 ### More mod tools
 
