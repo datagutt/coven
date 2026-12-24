@@ -1,0 +1,53 @@
+namespace coven
+
+fn tucked(mut m: Model, seqs: Vec<i64>) { m.hear(.Messages { channel: 1, rev: 9, fresh: false, messages: [said(s, "me", "$s") for s in seqs], old: true }) }
+
+test "messages from before go between the others, and are no news" {
+    let m = joined()
+    m.rules = [protocol.Rule { text: "me", chatter: true }]
+    m.sift()
+    m.hear(.Messages { channel: 1, rev: 8, fresh: false, messages: [said(20, "a", "20")] })
+    m.rooms[0].change = Change {}
+    m.rooms[0].info.read = 20
+    tucked(mut m, [10, 11])
+    assert texts(m, 0) == "3 4 5 10 11 20" && m.alerts.is_empty() && !m.rooms[0].unread() && m.rooms[0].change.sifted
+    // With nothing after them they are the newest, and still no news.
+    tucked(mut m, [21])
+    assert texts(m, 0) == "3 4 5 10 11 20 21" && m.alerts.is_empty() && m.rooms[0].change.added == 1
+    m.hear(.Messages { channel: 1, rev: 10, fresh: false, messages: [said(22, "me", "22")] })
+    assert m.alerts.len() == 1
+}
+
+test "messages from before the first come at once only when none are between" {
+    let m = joined()
+    tucked(mut m, [1, 2])
+    assert texts(m, 0) == "1 2 3 4 5"
+    m.rooms[0].more = true
+    tucked(mut m, [0])
+    assert texts(m, 0) == "1 2 3 4 5"
+}
+
+test "a client that was away gets those too, among what it has" {
+    let m = joined()
+    m.hear(.Messages { channel: 1, rev: 8, fresh: false, messages: [said(20, "a", "20")] })
+    m.lost()
+    m.hear(.Welcome { user: "me", host: true, channels: [channel(1, "one", 20), channel(2, "two", 0)], tabs: [], images: "" })
+    m.hear(.Messages { channel: 1, rev: 9, fresh: false, messages: heard(10, 12) })
+    assert texts(m, 0) == "3 4 5 10 11 20"
+}
+
+test "a ban from before spares what was said later" {
+    let m = joined()
+    m.hear(.Cleared { channel: 1, rev: 7, user_id: "a", since_ms: 0, until_ms: 4000 })
+    assert texts(m, 0) == "(3) (4) 5"
+}
+
+test "fetching earlier messages is off until the user turns it on" {
+    let a = at_home()
+    assert !a.local.choice.recent
+    tap(mut a, .Recent { on: true })
+    assert a.local.orders.len() == 1 && a.local.orders[0].choice.recent
+    assert may_open(EARLIER_SITE)
+    // What an older Coven stored doesn't have it.
+    assert !std.json.decode<protocol.LocalChoice>("{\"on\":true,\"stay\":true,\"network\":false,\"days\":90}")?.recent
+}
