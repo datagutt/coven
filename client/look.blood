@@ -1,19 +1,21 @@
 /// Draws the window.
 namespace coven
 
-/// The colours everything is drawn in.
-pub struct Look { bg: ui.Color, side: ui.Color, bar: ui.Color, raised: ui.Color, line: ui.Color, text: ui.Color, muted: ui.Color, accent: ui.Color, on_accent: ui.Color, warn: ui.Color, danger: ui.Color, highlight: ui.Color, origins: [ui.Color; 6] }
-
-pub fn dark() -> Look {
-    Look {
-        bg: ui.Color.from_rgb(0x1a1b1e, 1.0), side: ui.Color.from_rgb(0x141518, 1.0), bar: ui.Color.from_rgb(0x111214, 1.0), raised: ui.Color.from_rgb(0x26282d, 1.0)
-        line: ui.Color.from_rgb(0x3a3c43, 1.0), text: ui.Color.from_rgb(0xececef, 1.0), muted: ui.Color.from_rgb(0xa0a2ab, 1.0)
-        accent: ui.Color.from_rgb(0xff8552, 1.0), on_accent: ui.Color.from_rgb(0x1f0a02, 1.0), warn: ui.Color.from_rgb(0xffb454, 1.0), danger: ui.Color.from_rgb(0xc62828, 1.0)
-        // The channels of a merged split.
-        origins: [ui.Color.from_rgb(0xb08cff, 1.0), ui.Color.from_rgb(0x5fd068, 1.0), ui.Color.from_rgb(0xff7a7a, 1.0), ui.Color.from_rgb(0x59b8ff, 1.0), ui.Color.from_rgb(0xf0c94a, 1.0), ui.Color.from_rgb(0xf58ad0, 1.0)]
-        highlight: ui.Color.from_rgb(0x4da3ff, 1.0)
-    }
+/// The colours everything is drawn in, and how messages are laid out. Themes set them (theme.blood).
+@derive(Copy)
+pub struct Look {
+    bg: ui.Color, side: ui.Color, bar: ui.Color, raised: ui.Color, line: ui.Color, text: ui.Color, muted: ui.Color, accent: ui.Color, on_accent: ui.Color, warn: ui.Color, danger: ui.Color, highlight: ui.Color, origins: [ui.Color; 6]
+    /// Behind messages: highlighted ones, subs and the like, the one a search found, every other one, and the lines between them.
+    marked: ui.Color, event: ui.Color, found: ui.Color, stripe: ui.Color, divider: ui.Color
+    /// Scrollbars, what AutoMod holds, and the line that says the server is gone.
+    thumb: ui.Color, held: ui.Color, banner: ui.Color
+    /// What a dragged message uncovers.
+    delete: ui.Color, timeout: ui.Color, ban: ui.Color
+    twitch: ui.Color, kick: ui.Color, youtube: ui.Color
+    shape: Shape
 }
+
+pub fn dark() -> Look { look_of(protocol.Theme {}) }
 
 fn say(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
     let st = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
@@ -78,6 +80,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
       }
       if a.screen is .Chat { draw_menu(a, mut v) }
     }
+    dress(a.look, mut v)
     if a.screen is .SignIn { return }
     let cmd = ui.Mods { cmd: true }
     let cmd_shift = ui.Mods { cmd: true, shift: true }
@@ -205,7 +208,7 @@ fn draw_sign_in(a: App, mut v: ui.View<Msg>) {
 fn draw_banner(a: App, mut v: ui.View<Msg>) {
     if a.m.online { return }
     let l = a.look
-    let st = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(l.bg, l.warn, 0.18)), pad: ui.Insets.xy(PAD_X, 7.0) })
+    let st = v.style(ui.Style { bg: .Some(l.banner), pad: ui.Insets.xy(PAD_X, 7.0) })
     v.row("banner", ui.Box { h: .Fixed(BANNER), align: .Center, style: st }) { mut v =>
         say(mut v, "why", if a.offline.is_empty() { "Connecting…" } else { "Lost the server: ${a.offline}. Trying again…" }, 12.0, ui.FACE_MEDIUM, l.warn)
     }
@@ -286,8 +289,9 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
         }
         if a.finds_in(f.channel) { draw_find(a, mut v); return }
         if a.panes[i].rows.rows.is_empty() {
-            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(PAD_X) }) { mut v =>
-                let st = v.style(ui.Style { font: ui.Font.sized(13.0, 0), color: .Some(l.muted) })
+            let own = a.look_at(f.channel)
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(PAD_X), style: v.style(ui.Style { bg: .Some(own.bg) }) }) { mut v =>
+                let st = v.style(ui.Style { font: ui.Font.sized(13.0, 0), color: .Some(own.muted) })
                 v.text("hint", if a.m.rooms[r].info.offline { "Not streaming now. Its chat appears here when it does." } else if a.m.rooms[r].messages.is_empty() { "Nothing said here since Coven joined." } else { "Your rules hide everything said here lately." }, st)
             }
             // Scrolling up looks for older messages that aren't hidden.
@@ -295,7 +299,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
             draw_box(a, mut v, to, to_name)
             return
         }
-        v.stack("messages", ui.Box { h: .Fill }) { mut v =>
+        v.stack("messages", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(a.look_at(f.channel).bg) }) }) { mut v =>
             draw_messages(a, mut v, i)
             if !a.panes[i].rows.follow {
                 v.col("float", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(10.0) }) { mut v =>
@@ -318,7 +322,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
 
 /// An emoji, badge or emote; until its picture is here its room is empty, and its word is there
 /// when there is no picture.
-fn draw_mark(a: App, mut v: ui.View<Msg>, key: str, m: Mark, w: f32) {
+fn draw_mark(a: App, mut v: ui.View<Msg>, key: str, m: Mark, w: f32, l: Look, s: Shape) {
     if !m.emoji.is_empty() {
         v.row(key, ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
             v.icon("emoji", m.emoji, ui.Size { w: m.w, h: m.h }, ui.IconSpec { kind: .Emoji, tint: .Native {} })
@@ -336,7 +340,7 @@ fn draw_mark(a: App, mut v: ui.View<Msg>, key: str, m: Mark, w: f32) {
                     }
                 }
                 else if i == 0 && a.gallery.missing(m.layers[i].key) {
-                    let st = v.style(ui.Style { font: ui.Font.sized(time_size(a.prefs.size), 0), color: .Some(a.look.muted) })
+                    let st = v.style(ui.Style { font: chat_font(s, time_size(s.size), 0), color: .Some(l.muted) })
                     v.text_box("word", m.word, .Fill, .Hug, st)
                 }
             }
@@ -345,8 +349,9 @@ fn draw_mark(a: App, mut v: ui.View<Msg>, key: str, m: Mark, w: f32) {
 }
 
 fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
-    let l = a.look
-    let size = a.prefs.size
+    let split = a.look_at(a.panes[i].frame.channel)
+    let s = split.shape
+    let size = s.size
     let at = a.panes[i].rows.list.shown()
     let origins = if a.panes[i].also.is_empty() { [] } else { a.origins(a.panes[i].all()) }
     let slid = a.panes[i].rows.slid
@@ -354,22 +359,25 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
         for i2 in at.first..at.end {
             let row = a.panes[i].rows.rows[i2]
             let channel = if row.from == 0 { a.panes[i].frame.channel } else { row.from }
+            let l = if row.from == 0 { split } else { a.look_at(channel) }
             let speaks = a.speaks(channel)
-            let st = v.style(ui.Style { opacity: if row.deleted { 0.38 } else { 1.0 }, bg: if row.seq == a.panes[i].rows.mark { .Some(l.raised) } else if row.marked { .Some(ui.Color.mix_srgb(l.bg, l.highlight, 0.16)) } else if row.notice { .Some(ui.Color.mix_srgb(l.bg, l.accent, 0.13)) } else { .None } })
+            let found = row.seq == a.panes[i].rows.mark
+            let st = v.style(ui.Style { opacity: if row.deleted { if s.gone is .Struck { 0.75 } else { s.fade } } else { 1.0 }, bg: if found { .Some(l.found) } else if row.marked { .Some(l.marked) } else if row.notice { .Some(l.event) } else if s.stripes && row.odd { .Some(l.stripe) } else if row.from != 0 { .Some(l.bg) } else { .None } })
             let mine = v.scope_id().index(row.seq.to_u64())
             let slides = a.prefs.slide && !row.notice && !row.user_id.is_empty() && a.m.moderator(a.liked(channel), channel).is_some()
             let off = a.slide.offset(channel, row.seq)
             v.stack_ix(row.seq.to_u64(), ui.Box { h: .Hug }) { mut v =>
               if speaks { v.on_click(.Choose { id: channel }) }
               if slides { drags(a, mut v, channel, row, .Choose { id: channel }) }
-              v.col("lines", ui.Box { h: .Hug, pad: ui.Insets { left: PAD_X + off + (if row.from == 0 { 0.0 } else { gutter(size) }), top: PAD_Y / 2.0, right: PAD_X, bottom: PAD_Y / 2.0, specified: true }, style: st }) { mut v =>
+              v.col("lines", ui.Box { h: .Hug, pad: ui.Insets { left: s.margin + off + (if row.from == 0 { 0.0 } else { gutter(size) }), top: s.gap / 2.0, right: s.margin, bottom: s.gap / 2.0, specified: true }, style: st }) { mut v =>
                 for n in 0..row.lay.lines.len() {
                     let line = row.lay.lines[n]
                     v.row_ix(n, ui.Box { h: .Fixed(line.height.to_f32() / 64.0), align: .Center }) { mut v =>
+                        if n > 0 && row.indent > 0.0 { v.spacer("in", .Fixed(row.indent), .Fixed(1.0)) }
                         for k in line.run_start.to_u64()..(line.run_start + line.run_len).to_u64() {
                             let run = row.lay.runs[k]
                             let w = run.width.to_f32() / 64.0
-                            if run.is_atom { draw_mark(a, mut v, "$k", row.marks[run.atom_id.to_u64()], w); continue }
+                            if run.is_atom { draw_mark(a, mut v, "$k", row.marks[run.atom_id.to_u64()], w, l, s); continue }
                             let from = run.byte_start.to_u64()
                             let part: view str = row.doc.text[from..from + run.byte_len.to_u64()]
                             let (pt, face, color) = match run.style_ix {
@@ -380,10 +388,14 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                                 x if x >= NAMED => (size, ui.FACE_REGULAR, row.tints[(x - NAMED).to_u64()])
                                 _ => (size, ui.FACE_REGULAR, l.text)
                             }
+                            if found { color = readable(color, [l.found]) }
                             // Its width is known. Measured again it can come out a hair wider, and wrap.
-                            let look = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color), skip_text_measure: true })
+                            let look = v.style(ui.Style { font: chat_font(s, pt, face), color: .Some(color), skip_text_measure: true })
                             let h: ui.Sizing = .Fixed(std.f32.ceil(pt * 1.2))
-                            if run.style_ix == NAME && a.brush(channel, row.user_id) is .Some(b) { draw_painted(a, mut v, "$k", part, b, ui.Font.sized(pt, face), std.f32.ceil(pt * 1.2), .Some(w)) }
+                            if run.style_ix == NAME && s.name_colors && a.brush(channel, row.user_id) is .Some(b) {
+                                if found { b = [readable(c, [l.found]) for c in b] }
+                                draw_painted(a, mut v, "$k", part, b, l.text, chat_font(s, pt, face), std.f32.ceil(pt * 1.2), .Some(w), s)
+                            }
                             else if row.mixed { v.text_box("$k", "\u{200e}$part", .Fixed(w), h, look) } else { v.text_box("$k", part, .Fixed(w), h, look) }
                             if run.style_ix == NAME && !row.user_id.is_empty() {
                                 v.on_click(.Look { channel, user_id: row.user_id.clone() })
@@ -394,7 +406,9 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                     }
                 }
               }
-              if row.from != 0 { draw_from(a, mut v, origins, row) }
+              if row.deleted && s.gone is .Struck { draw_struck(mut v, l, s, row, s.margin + off + (if row.from == 0 { 0.0 } else { gutter(size) })) }
+              if s.dividers { v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.divider) }) }) }
+              if row.from != 0 { draw_from(a, mut v, origins, row, s) }
               if row.marked { v.rect("edge", ui.Box { w: .Fixed(3.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.highlight) }) }) }
               if off > 0.0 { draw_slide(a, mut v, std.f32.min(off, a.panes[i].frame.w), row.h) }
               if speaks && !slid && !(a.slide.stage is .Sliding) && !row.user_id.is_empty() && v.hover_within(mine) { draw_acts(a, mut v, channel, row) }

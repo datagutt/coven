@@ -44,9 +44,9 @@ fn color_at(p: protocol.Paint, own: ui.Color, t: f32) -> ui.Color {
     stop_color(p.stops[n - 1], own)
 }
 
-/// The colours of letters this wide in a line `high` points high, light enough to read. `own` is
-/// the chatter's own colour. The paint must have stops.
-pub fn letter_colors(p: protocol.Paint, own: ui.Color, widths: Vec<f32>, high: f32) -> Vec<ui.Color> {
+/// The colours of letters this wide in a line `high` points high, made to be read on `backs`. `own`
+/// is the chatter's own colour. The paint must have stops.
+pub fn letter_colors(p: protocol.Paint, own: ui.Color, widths: Vec<f32>, high: f32, backs: [ui.Color]) -> Vec<ui.Color> {
     let wide: f32 = 0.0
     for w in widths { wide += w }
     let turn = p.angle * 0.017453293
@@ -57,7 +57,7 @@ pub fn letter_colors(p: protocol.Paint, own: ui.Color, widths: Vec<f32>, high: f
     let out: Vec<ui.Color> = []
     for w in widths {
         let off = x + w / 2.0
-        out.push(readable(color_at(p, own, if p.radial { std.f32.abs(off) / std.f32.max(std.f32.max(wide, high) / 2.0, 1.0) } else { 0.5 + off * along / length })))
+        out.push(readable(color_at(p, own, if p.radial { std.f32.abs(off) / std.f32.max(std.f32.max(wide, high) / 2.0, 1.0) } else { 0.5 + off * along / length }), backs))
         x += w
     }
     out
@@ -81,26 +81,33 @@ fn bare(s: str) -> str {
 
 fn App.wearer(a: App, channel: i64, user_id: str) -> str { "${a.m.platform(channel)} $user_id" }
 
+/// What `brushes` has someone's colours under. A channel with a look of its own has its own.
+fn App.brush_key(a: App, channel: i64, who: str) -> str { "${if a.ink.special.contains(channel) { channel } else { 0 }} $who" }
+
 /// The colours of someone's letters, or none when their name isn't painted.
 fn App.brush(a: App, channel: i64, user_id: str) -> Option<Vec<ui.Color>> {
-    if !a.prefs.paints || user_id.is_empty() || a.brushes.is_empty() { .None } else { a.brushes.lookup(a.wearer(channel, user_id)) }
+    if !a.prefs.paints || user_id.is_empty() || a.brushes.is_empty() { .None } else { a.brushes.lookup(a.brush_key(channel, a.wearer(channel, user_id))) }
 }
 
-/// Works out the letters' colours for one person, unless that is done; false when nothing changed.
-fn App.mix(mut a: App, who: str, name: str, own: ui.Color) -> bool {
+/// Works out the letters' colours for one person in a channel; false when they have no paint.
+fn App.mix(mut a: App, channel: i64, who: str, name: str, own: ui.Color) -> bool {
     let id = a.m.wardrobe.people.lookup(who) ?? return false
     let paint = a.m.wardrobe.paints.lookup(id) ?? return false
     if paint.stops.is_empty() { return false }
     let at = letters(name)
-    let widths = [a.ink.wide(name[at[i]..at[i + 1]]) for i in 0..at.len() - 1]
-    a.brushes.insert(who.clone(), letter_colors(paint, own, widths, a.ink.size * 1.2))
+    let l = a.look_at(channel)
+    let widths = [a.ink.wide(l.shape, name[at[i]..at[i + 1]]) for i in 0..at.len() - 1]
+    a.brushes.insert(a.brush_key(channel, who), letter_colors(paint, own, widths, l.shape.size * 1.2, [l.bg, if l.shape.stripes { l.stripe } else { l.bg }, l.marked]))
     true
 }
 
 /// Readies the painted names on screen; false when nothing changed there.
 fn App.paint_names(mut a: App) -> bool {
     let changed = false
-    for who in std.mem.replace(mut a.m.wardrobe.changed, []) { if a.brushes.remove(who).is_some() { changed = true } }
+    for who in std.mem.replace(mut a.m.wardrobe.changed, []) {
+        if a.brushes.remove("0 $who").is_some() { changed = true }
+        for channel in a.ink.special.keys() { if a.brushes.remove("$channel $who").is_some() { changed = true } }
+    }
     if !a.prefs.paints || a.m.wardrobe.people.is_empty() { return changed }
     if a.brushes.len() > MAX_NAMES { a.brushes = Map.new() }
     for i in 0..a.panes.len() {
@@ -108,28 +115,33 @@ fn App.paint_names(mut a: App) -> bool {
         for n in at.first..at.end {
             if a.panes[i].rows.rows[n].user_id.is_empty() { continue }
             let from = a.panes[i].rows.rows[n].from
-            let who = a.wearer(if from == 0 { a.panes[i].frame.channel } else { from }, a.panes[i].rows.rows[n].user_id)
-            if a.brushes.contains(who) { continue }
+            let channel = if from == 0 { a.panes[i].frame.channel } else { from }
+            let who = a.wearer(channel, a.panes[i].rows.rows[n].user_id)
+            if a.brushes.contains(a.brush_key(channel, who)) { continue }
             let name = a.panes[i].rows.rows[n].name()
             let own = a.panes[i].rows.rows[n].color
-            if !name.is_empty() && a.mix(who, name, own) { changed = true }
+            if !name.is_empty() && a.mix(channel, who, name, own) { changed = true }
         }
     }
     if a.m.person is .Some(p) && !a.told.name.is_empty() {
         let who = a.wearer(p.channel, p.user_id)
         let name = a.told.name.clone()
         let own = a.told.color
-        if !a.brushes.contains(who) && a.mix(who, name, own) { changed = true }
+        if !a.brushes.contains(a.brush_key(p.channel, who)) && a.mix(p.channel, who, name, own) { changed = true }
     }
     changed
 }
 
-/// How wide a name is in a chat; its letters must be measured already.
-fn Ink.wide(k: Ink, text: str) -> f32 { Advances { map: k.advances, size: k.size }.measure_text(text, styles(k.size)[NAME.to_u64()]).to_f32() / 64.0 }
+/// How wide a name is in a chat laid out like `s`; its letters must be measured already.
+fn Ink.wide(k: Ink, s: Shape, text: str) -> f32 {
+    let kind = k.kind
+    for i in 0..k.kinds.len() { if k.kinds[i].0 == s.size && k.kinds[i].1 == s.chat { kind = i.to_u32(); break } }
+    Advances { map: k.advances, size: s.size, line: s.line, kind }.measure_text(text, styles(s.size)[NAME.to_u64()]).to_f32() / 64.0
+}
 
-/// A name letter by letter, and in `rest` what follows it. In a chat the letters are as wide as the
-/// layout has them; elsewhere, without `wide`, as they are.
-fn draw_painted(a: App, mut v: ui.View<Msg>, key: str, text: str, colors: Vec<ui.Color>, font: ui.Font, h: f32, wide: Option<f32>) {
+/// A name letter by letter, and what follows it in `rest`. In a chat laid out like `s` the letters
+/// are as wide as the layout has them; elsewhere, without `wide`, as they are.
+fn draw_painted(a: App, mut v: ui.View<Msg>, key: str, text: str, colors: Vec<ui.Color>, rest: ui.Color, font: ui.Font, h: f32, wide: Option<f32>, s: Shape) {
     let name = bare(text)
     let at = letters(name)
     v.row(key, ui.Box { w: if wide is .Some(w) { .Fixed(w) } else { .Fill }, h: .Fixed(h) }) { mut v =>
@@ -141,8 +153,8 @@ fn draw_painted(a: App, mut v: ui.View<Msg>, key: str, text: str, colors: Vec<ui
             // Letters of one colour are one piece, which is cheaper.
             while !last && to + 1 < at.len() && (to >= colors.len() || alike(colors[to], colors[to - 1])) { to += 1 }
             let part = if last { text[name.len()..text.len()].clone() } else { name[at[from]..at[to]].clone() }
-            let st = v.style(ui.Style { font, color: .Some(if last { a.look.text } else { colors[std.num.min<u64>(from, colors.len() - 1)] }), skip_text_measure: wide.is_some() })
-            if !part.is_empty() { v.text_box("$from", part, if wide.is_some() { .Fixed(a.ink.wide(part)) } else { .Hug }, .Fixed(h), st) }
+            let st = v.style(ui.Style { font, color: .Some(if last { rest } else { colors[std.num.min<u64>(from, colors.len() - 1)] }), skip_text_measure: wide.is_some() })
+            if !part.is_empty() { v.text_box("$from", part, if wide.is_some() { .Fixed(a.ink.wide(s, part)) } else { .Hug }, .Fixed(h), st) }
             from = to
         }
     }

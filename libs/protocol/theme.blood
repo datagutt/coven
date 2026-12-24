@@ -1,0 +1,202 @@
+/// How a user wants Coven to look. A theme is plain JSON that people pass to each other, so nothing
+/// in one can be trusted: `Theme.cleaned` leaves only what is safe, and the app and the server both
+/// use it. A theme has no addresses or pictures, and nothing is ever fetched for one.
+namespace protocol
+
+/// Raise it when a field changes its meaning. New fields need no new version: whoever doesn't know
+/// them ignores them.
+pub const THEME_VERSION: u64 = 1
+/// The most themes of their own a user may have, and the most channels with a look of their own.
+pub const MAX_THEMES: u64 = 15
+pub const MAX_THEMED: u64 = 30
+/// The most characters in a theme's name and in a font's.
+pub const MAX_THEME_NAME: u64 = 40
+pub const MAX_FONT_NAME: u64 = 60
+/// The most bytes one theme, and all of a user's together, may take as JSON.
+pub const MAX_THEME: u64 = 8192
+pub const MAX_ALL_THEMES: u64 = 60000
+
+/// The themes that come with the app. The first is what everything falls back to.
+pub const BUILT_IN: [str; 3] = ["Dark", "Light", "High contrast"]
+
+/// What a theme may give a colour to.
+pub const THEME_COLORS: [str; 32] = [
+    "background", "panels", "tabs", "buttons", "lines", "text", "faint", "accent", "on_accent", "warning", "danger", "highlight"
+    "highlighted", "event", "found", "stripe", "divider", "scrollbar", "held", "banner", "delete", "timeout", "ban"
+    "channel1", "channel2", "channel3", "channel4", "channel5", "channel6", "twitch", "kick", "youtube"
+]
+
+/// Whatever is missing is as in the built-in dark theme, or, in a channel's own look, as in the
+/// theme in use.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Theme {
+    version: u64 = THEME_VERSION
+    name: str = ""
+    /// `#rrggbb` by the names in `THEME_COLORS`.
+    colors: Map<str, str> = Map.new()
+    /// Font families; one that isn't installed is ignored.
+    chat_font: Option<str> = .None
+    app_font: Option<str> = .None
+    /// In points; `line` is times the size.
+    size: Option<f32> = .None
+    line: Option<f32> = .None
+    /// The room between messages, and beside them.
+    gap: Option<f32> = .None
+    margin: Option<f32> = .None
+    /// How round corners are: 0 is square, 1 as built in.
+    corners: Option<f32> = .None
+    /// "24h", "12h" or "off".
+    time: Option<str> = .None
+    badges: Option<bool> = .None
+    name_colors: Option<bool> = .None
+    /// After a name.
+    colon: Option<bool> = .None
+    /// Wrapped lines start further in.
+    indent: Option<bool> = .None
+    /// Every other message has another background.
+    stripes: Option<bool> = .None
+    /// Lines between messages.
+    dividers: Option<bool> = .None
+    /// "faded", "struck" or "hidden".
+    deleted: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct OwnTheme { theme: Theme, shared: bool = false }
+
+/// The look of one channel, on top of the theme in use.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ChannelTheme { channel: i64, theme: Theme }
+
+/// Which theme is in use, by name; with `follow` it is for when the computer is set to dark, and
+/// `light` for when it is set to light. A name that is gone means the first built-in one.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Picked { theme: str = "Dark", light: str = "Light", follow: bool = false }
+
+/// All of a user's own.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Themes { own: Vec<OwnTheme> = [], channels: Vec<ChannelTheme> = [], picked: Picked = Picked {} }
+
+/// A theme that another user of the server shares.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Offered { by: str, theme: Theme }
+
+/// A colour as `#rrggbb`, in small letters, or none when `s` isn't one.
+pub fn color_code(s: str) -> Option<str> {
+    if s.len() != 7 || s.byte(0) != '#' { return .None }
+    let low = std.text.lower(s)
+    if low.len() != 7 { return .None }
+    for i in 1..7u64 { let b = low.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return .None } }
+    .Some(low)
+}
+
+/// A name without anything but letters and signs one can see, and not too long.
+fn clean_name(s: str, most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in s.trim().chars() {
+        // Controls, and marks that turn the direction of the text around them or show nothing.
+        if c < 32 || (c >= 127 && c < 160) || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff { continue }
+        if n == most { break }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out.trim().clone()
+}
+
+/// A font is only ever a name: the UI library takes one with a slash for a file.
+fn clean_font(f: Option<str>) -> Option<str> {
+    let s = f ?? return .None
+    if s.is_empty() || s.contains("/") || s.contains("\\") || s.starts_with(".") || clean_name(s, MAX_FONT_NAME) != s { .None } else { .Some(s.clone()) }
+}
+
+fn within(x: Option<f32>, low: f32, high: f32) -> Option<f32> {
+    let n = x ?? return .None
+    // False for a number that isn't one, too.
+    if n >= low && n <= high { .Some(n) } else { .None }
+}
+
+fn one_of(x: Option<str>, words: Vec<str>) -> Option<str> { let s = x ?? return .None; if words.contains(s) { .Some(s.clone()) } else { .None } }
+
+/// Only what a theme may have; the rest of it falls back.
+pub fn Theme.cleaned(t: Theme) -> Theme {
+    let colors: Map<str, str> = Map.new()
+    for key in THEME_COLORS { if t.colors.lookup(key) is .Some(c) && color_code(c) is .Some(code) { colors.insert(key.clone(), code) } }
+    Theme {
+        version: THEME_VERSION, name: clean_name(t.name, MAX_THEME_NAME), colors, chat_font: clean_font(t.chat_font), app_font: clean_font(t.app_font)
+        size: within(t.size, 9.0, 28.0), line: within(t.line, 1.2, 2.0), gap: within(t.gap, 0.0, 24.0), margin: within(t.margin, 8.0, 40.0), corners: within(t.corners, 0.0, 2.0)
+        time: one_of(t.time, ["24h", "12h", "off"]), deleted: one_of(t.deleted, ["faded", "struck", "hidden"])
+        badges: t.badges, name_colors: t.name_colors, colon: t.colon, indent: t.indent, stripes: t.stripes, dividers: t.dividers
+    }
+}
+
+/// Whether it changes nothing, whatever it is called.
+pub fn Theme.is_empty(t: Theme) -> bool { t == Theme { version: t.version, name: t.name.clone() } }
+
+/// `top` where it says something, or else `under`.
+pub fn Theme.over(top: Theme, under: Theme) -> Theme {
+    let colors = under.colors.clone()
+    for key in top.colors.keys_view() { if top.colors.lookup(key) is .Some(c) { colors.insert(key.clone(), c.clone()) } }
+    Theme {
+        version: THEME_VERSION, name: under.name.clone(), colors
+        chat_font: if top.chat_font.is_some() { top.chat_font.clone() } else { under.chat_font.clone() }
+        app_font: if top.app_font.is_some() { top.app_font.clone() } else { under.app_font.clone() }
+        time: if top.time.is_some() { top.time.clone() } else { under.time.clone() }
+        deleted: if top.deleted.is_some() { top.deleted.clone() } else { under.deleted.clone() }
+        size: if top.size.is_some() { top.size } else { under.size }
+        line: if top.line.is_some() { top.line } else { under.line }
+        gap: if top.gap.is_some() { top.gap } else { under.gap }
+        margin: if top.margin.is_some() { top.margin } else { under.margin }
+        corners: if top.corners.is_some() { top.corners } else { under.corners }
+        badges: if top.badges.is_some() { top.badges } else { under.badges }
+        name_colors: if top.name_colors.is_some() { top.name_colors } else { under.name_colors }
+        colon: if top.colon.is_some() { top.colon } else { under.colon }
+        indent: if top.indent.is_some() { top.indent } else { under.indent }
+        stripes: if top.stripes.is_some() { top.stripes } else { under.stripes }
+        dividers: if top.dividers.is_some() { top.dividers } else { under.dividers }
+    }
+}
+
+/// The theme as people pass it on: only what it says, one thing on a line.
+pub fn Theme.text(t: Theme) -> str {
+    let full: Option<std.json.Value> = try std.json.Value.parse(std.json.encode(t))
+    let v = full ?? return ""
+    let lines: Vec<str> = []
+    for key in ["version", "name", "colors", "chat_font", "app_font", "size", "line", "gap", "margin", "corners", "time", "badges", "name_colors", "colon", "indent", "stripes", "dividers", "deleted"] {
+        let text = if v.get_view(key) is .Some(x) { x.encode() } else { continue }
+        if text != "null" && text != "{}" && text != "\"\"" { lines.push("  \"$key\": $text") }
+    }
+    "{\n${std.text.join(lines, ",\n")}\n}"
+}
+
+/// Reads what someone pasted, or none when it isn't a theme.
+pub fn read_theme(text: str) -> Option<Theme> {
+    if text.len() > MAX_THEME { return .None }
+    let read: Option<Theme> = try std.json.decode<Theme>(text.trim())
+    let t = read ?? return .None
+    let clean = t.cleaned()
+    if clean.is_empty() { .None } else { .Some(clean) }
+}
+
+pub fn Themes.find(t: Themes, name: str) -> Option<u64> {
+    for i in 0..t.own.len() { if t.own[i].theme.name == name { return .Some(i) } }
+    .None
+}
+
+/// What may be kept of a user's themes: each clean, with a name of its own, and not too many.
+pub fn Themes.cleaned(t: Themes) -> Themes {
+    let out = Themes { picked: Picked { theme: clean_name(t.picked.theme, MAX_THEME_NAME), light: clean_name(t.picked.light, MAX_THEME_NAME), follow: t.picked.follow } }
+    for o in t.own {
+        let theme = o.theme.cleaned()
+        let taken = theme.name.is_empty() || out.find(theme.name).is_some()
+        for b in BUILT_IN { if b == theme.name { taken = true } }
+        if !taken && out.own.len() < MAX_THEMES { out.own.push(OwnTheme { theme, shared: o.shared }) }
+    }
+    for c in t.channels {
+        let theme = c.theme.cleaned()
+        let twice = false
+        for x in out.channels { if x.channel == c.channel { twice = true } }
+        if !twice && !theme.is_empty() && out.channels.len() < MAX_THEMED { out.channels.push(ChannelTheme { channel: c.channel, theme }) }
+    }
+    out
+}

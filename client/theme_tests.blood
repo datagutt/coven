@@ -1,0 +1,167 @@
+namespace coven
+
+fn colored(key: str, code: str) -> protocol.Theme {
+    let t = protocol.Theme {}
+    t.colors.insert(key.clone(), code.clone())
+    t
+}
+
+test "every colour a theme can name is drawn, and the page has a name for each" {
+    for key in protocol.THEME_COLORS {
+        assert code_for(look_of(colored(key, "#0b1c2d")).named(key)) == "#0b1c2d"
+        let known = false
+        for (k, _) in COLOR_NAMES { if k == key { known = true } }
+        assert known
+    }
+    assert COLOR_NAMES.len() == protocol.THEME_COLORS.len()
+}
+
+test "text can be read in all the themes that come with the app" {
+    for name in protocol.BUILT_IN {
+        let l = look_of(built_in(name) ?? fail std.NotFound {})
+        for back in [l.bg, l.side, l.bar, l.raised, l.marked, l.event, l.found, l.stripe, l.held, l.banner] {
+            assert contrast(l.text, back) >= 7.0 && contrast(l.muted, back) >= 4.5
+        }
+        for back in [l.bg, l.side, l.held, l.banner] { assert contrast(l.warn, back) >= 4.5 }
+        assert contrast(l.on_accent, l.accent) >= 4.5
+        for back in [l.delete, l.timeout, l.ban, l.origins[0], l.origins[1], l.origins[2], l.origins[3], l.origins[4], l.origins[5]] { assert contrast(l.ink(back), back) >= 4.5 }
+    }
+    assert built_in("Sea").is_none()
+}
+
+test "names are readable on what is really behind them" {
+    for name in protocol.BUILT_IN {
+        let l = look_of(built_in(name) ?? fail std.NotFound {})
+        l.shape.stripes = true
+        for code in ["#0000ff", "#ffff00", "#000000", "#ffffff", "#808080", "#ff0000"] {
+            for (marked, notice) in [(false, false), (true, false), (false, true)] {
+                let backs = l.grounds(marked, notice)
+                let c = readable(rgb(code), backs)
+                assert contrast(c, backs[0]) >= 4.5 && contrast(c, backs[1]) >= 4.5
+            }
+        }
+    }
+    // One that can be read already stays as its chatter chose it.
+    assert code_for(readable(rgb("#ffe14d"), [dark().bg])) == "#ffe14d"
+}
+
+test "a colour's hue, strength and light come back as the same colour" {
+    let l: [f32; 3] = [0.3, 0.4, 0.5]
+    for code in ["#000000", "#ffffff", "#1a1b1e", "#ff8552", "#4da3ff", "#00ff7f", "#b08cff", "#c62828"] { assert code_at(levels_of(code, l)) == code }
+    // A grey keeps the hue the user chose before.
+    assert levels_of("#808080", l)[0] == 0.3
+}
+
+/// A split with channel 1, whose messages 3 to 40 were said by `a` and `b` in turn.
+fn chatting() -> Model {
+    let m = joined()
+    m.hear(.Messages { channel: 1, rev: 40, fresh: true, messages: [said(i, if i % 2 == 0 { "a" } else { "b" }, "message $i, long enough to take up more than one line in here") for i in 3..41i64] })
+    m
+}
+
+fn worn(t: protocol.Theme) -> Look { look_of(t) }
+
+test "a change of layout keeps the message being read at the top, and the stripes where they are" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(300.0, 200.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = chatting()
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        assert r.sync(mut k, sh, mut m, 1, 300.0, 200.0)
+        r.scroll(-600.0)
+        let reading = top(r)
+        let odd = r.top_odd()
+        let before = r.rows[0].h
+        let kinds: Vec<protocol.Theme> = [protocol.Theme { size: .Some(20.0) }, protocol.Theme { gap: .Some(12.0), stripes: .Some(true) }, protocol.Theme { time: .Some("off"), indent: .Some(true) }, colored("background", "#ffffff")]
+        for t in kinds {
+            k.dress_in(worn(t), Map.new())
+            assert r.sync(mut k, sh, mut m, 1, 300.0, 200.0) && top(r) == reading && r.top_odd() == odd && !r.follow
+            assert !r.sync(mut k, sh, mut m, 1, 300.0, 200.0)
+        }
+        // Older messages above, and new ones below, leave the stripes alone too.
+        m.hear(.Older { channel: 1, messages: [said(2, "a", "2")], more: false })
+        talk_on(mut m, 41, "a")
+        assert r.sync(mut k, sh, mut m, 1, 300.0, 200.0) && top(r) == reading && r.top_odd() == odd
+        for i in 1..r.rows.len() { assert r.rows[i].odd != r.rows[i - 1].odd }
+        k.dress_in(dark(), Map.new())
+        assert r.sync(mut k, sh, mut m, 1, 300.0, 200.0) && r.rows[1].h == before
+    }
+}
+
+test "what a theme leaves out of a message isn't there" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(300.0, 200.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let x = said(1, "ada", "hello")
+        x.color = "#0000ff"
+        x.badges = [protocol.Badge { image: "b", title: "B" }]
+        let k = Ink { size: 13.5 }
+        let full = build(mut k, sh, x, 300.0)
+        assert full.doc.text.contains(":") && full.doc.text.contains("ada: hello") && full.marks.len() == 1 && full.indent == 0.0
+        k.dress_in(look_of(protocol.Theme { time: .Some("off"), badges: .Some(false), colon: .Some(false), name_colors: .Some(false) }), Map.new())
+        let bare = build(mut k, sh, x, 300.0)
+        assert bare.doc.text == "ada hello" && bare.marks.is_empty() && bare.color == dark().text && full.color != dark().text
+        k.dress_in(look_of(protocol.Theme { indent: .Some(true), time: .Some("12h") }), Map.new())
+        assert build(mut k, sh, x, 300.0).indent == 0.0
+        x.text = "a word and ".repeat(20)
+        let long = build(mut k, sh, x, 300.0)
+        assert long.indent > 0.0 && long.doc.text.contains(" AM ")
+        for line in long.lay.lines { assert line.width.to_f32() / 64.0 + long.indent <= 280.0 }
+    }
+}
+
+test "hidden deleted messages leave without moving what is read" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(300.0, 200.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = chatting()
+        let k = Ink { size: 13.5 }
+        k.dress_in(look_of(protocol.Theme { deleted: .Some("hidden") }), Map.new())
+        let r = Rows {}
+        assert r.sync(mut k, sh, mut m, 1, 300.0, 200.0)
+        r.scroll(-600.0)
+        talk_on(mut m, 41, "a")
+        talk_on(mut m, 42, "b")
+        assert r.sync(mut k, sh, mut m, 1, 300.0, 200.0) && r.below == 2
+        let reading = top(r)
+        for seq in [reading - 1, 42] { let gone = said(seq, "b", ""); gone.deleted = true; m.hear(.Messages { channel: 1, rev: 43, fresh: false, messages: [gone] }) }
+        assert r.sync(mut k, sh, mut m, 1, 300.0, 200.0) && top(r) == reading && r.below == 1 && r.rows.len() == 38
+        // Another theme brings them back.
+        k.dress_in(dark(), Map.new())
+        assert r.sync(mut k, sh, mut m, 1, 300.0, 200.0) && top(r) == reading && r.rows.len() == 40
+    }
+}
+
+test "in a merged split a message has its own channel's colours, and the split's layout" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = merged()
+        let special: Map<i64, Look> = Map.new()
+        let bright = colored("background", "#ffffff")
+        bright.size = .Some(24.0)
+        special.insert(2, look_of(bright))
+        a.ink.dress_in(dark(), move special)
+        let _ = a.arrange(sh, 500.0, 400.0)
+        let light: f32 = 21.0
+        let dim: f32 = 0.0
+        let tall: f32 = 0.0
+        for row in a.panes[0].rows.rows {
+            if row.from == 2 { light = std.f32.min(light, contrast(row.color, look_of(bright).bg)) } else { dim = std.f32.max(dim, light_of(row.color)); tall = row.h }
+        }
+        assert light >= 4.5 && dim > 0.2 && a.panes[0].rows.size == 13.5
+        for row in a.panes[0].rows.rows { assert row.h == tall }
+    }
+}
+
+test "a channel's words can be read whichever theme is chosen" {
+    let own = protocol.Theme {}
+    own.colors.insert("background", "#ffe0f0")
+    for name in protocol.BUILT_IN {
+        let l = look_of(own.over(built_in(name) ?? protocol.Theme {})).legible()
+        assert contrast(l.text, l.bg) >= 4.5
+        assert contrast(l.muted, l.marked) >= 4.5
+        assert contrast(l.warn, l.held) >= 4.5
+    }
+}

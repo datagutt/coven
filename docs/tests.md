@@ -343,6 +343,33 @@ A painted name costs more because each letter is a text of its own. Where the re
 
 Not covered: Kick, which 7TV describes the same way but which has no chat here; 7TV's message that someone took something off, which never came in the recordings, so its form is Chatterino's; more than 166 channels, of which only the first 166 get paints; and a real window.
 
+## Themes: passed in the scripted app
+
+Run on 24 December 2026 with the app driven by a script and no window, against the made-up Twitch and Kick.
+
+- Chat, the tabs, the channel list, Settings, the user card, the right-click menu, search, mod tools, held messages and the slider were looked at in Light, and most of them in High contrast and in a theme with Georgia, Verdana and square or normal corners. The default theme looks as before, by eye. A test checks the contrast of text in the three themes that come with the app, and of names on plain, striped, highlighted and event backgrounds.
+- On the page about themes: chose colours by dragging and by typing, chose a font, changed the layout, undid it, saved, and saw it in the made-up chat before it was saved. In windows of 340 by 400 and 340 by 620 nothing overlapped.
+- A theme changed from another connection of the same user showed at once. The app started without the server in the theme it had last. "This Mac only" left the server's choice alone. Following the Mac switched between two themes, with a pretended setting.
+- Scrolled up in a single and in a merged split, then changed to a theme with another font, size, spacing and indent and back: the same message stayed at the top, and going back gave the same picture.
+- One channel had its own background, alone and merged with another. Its text stays readable whichever theme is chosen, after it first didn't.
+- Deleted messages were struck through and hidden, and stripes stayed in step.
+- Copied a theme and pasted it. Pasted text that is no theme, and one with an address as font, an address as colour, a size of 9999 and a name with control characters: only what was right remained. The server has a test for the same.
+- A theme with fonts this Mac doesn't have used the Mac's own, and the page said so.
+- A second user shared a theme; the first saw it, tried it and saved it.
+
+What it costs, with 50 messages a second on screen in two splits, next to commit 89a7b7b at the same time on the same Mac, four times 15 seconds:
+
+| | Before | After |
+|---|---|---|
+| App, million instructions a second | 123 to 129 | 124 to 128 |
+| App, wakeups a second | 17 to 18 | 17 to 18 |
+| Server, million instructions a second | 31 to 38 | 32 to 34 |
+| One step of the text size with 5,000 rows, million instructions | 528 and 616 | 484 and 597 |
+
+Stripes, lines between messages and indent together add about a tenth. Going through ten themes with other fonts and sizes left the app with about 25 MB more memory in use, and going through the same ones again added almost nothing.
+
+Not covered: the app in a real window, so also its title bar's light or dark look and hearing from macOS that its setting changed; two real devices. With a wide font at a large size, three splits in a window of 340 points cut the button "Deny".
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.

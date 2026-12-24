@@ -19,7 +19,16 @@ r('NativeWindow.open() != 0','!((try std.sys.Fs.exists("$dir/gone")) is .Ok(yes)
 r('NativeWindow.full() != 0','((try std.sys.Fs.exists("$dir/full")) is .Ok(yes) && yes)')
 # Pages are written to app.log, never opened.
 r('(try ui.desktop.open_url(a.browse)).is_err()','{ std.sys.Stdio.eprintln("browse ${a.browse}"); false }')
-r('pub fn main()','''fn number(s: str) -> f32 { (std.num.parse_f64(s) ?? 0.0).to_f32() }
+# The clipboard is a file, so the user's own stays as it is.
+r('let _ = sh.clipboard_write(a.copy)','let _ = try std.sys.Fs.write("$dir/clipboard", std.bytes.of_str(a.copy))')
+r('sh.clipboard_read() ?? ""','read_file("$dir/clipboard")')
+# `set light` acts as if the Mac was set to light.
+p2='client/theme.blood'; t=open(p2).read(); assert 'NativeLook.dark() != 0' in t
+open(p2,'w').write(t.replace('a.mac_dark = NativeLook.dark() != 0\n',''))
+r('        if a.restyle(mut sh)','        a.mac_dark = !((try std.sys.Fs.exists("$dir/light")) is .Ok(yes) && yes)\n        if a.restyle(mut sh)')
+r('pub fn main()','''fn read_file(path: str) -> str needs { std.sys.Fs } { let text: Option<str> = try std.sys.Fs.read_text(path); text ?? "" }
+
+fn number(s: str) -> f32 { (std.num.parse_f64(s) ?? 0.0).to_f32() }
 
 fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     // Without a window nothing else moves the clock of what fades.

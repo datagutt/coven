@@ -1,0 +1,48 @@
+namespace protocol
+
+test "a small theme is a few lines, and what it doesn't know is ignored" {
+    let t = read_theme("{\"name\": \"Sea\", \"colors\": {\"background\": \"#0A1020\", \"moon\": \"#ffffff\"}, \"size\": 15, \"sound\": {\"a\": [1]}}")
+    let want = Theme { name: "Sea", size: .Some(15.0) }
+    want.colors.insert("background", "#0a1020")
+    assert t == .Some(want.clone())
+    assert want.text().starts_with("{\n  \"version\": 1,\n  \"name\": \"Sea\",\n  \"colors\": {\"background\":\"#0a1020\"},\n  \"size\": 15") && !want.text().contains("null")
+    assert read_theme(want.text()) == .Some(want.clone())
+    for bad in ["", "hello", "[]", "{}", "{\"name\": \"only a name\"}", "{\"size\": \"big\"}"] { assert read_theme(bad).is_none() }
+    assert read_theme("{\"size\": 12, \"name\": \"${"x".repeat(MAX_THEME)}\"}").is_none()
+}
+
+test "a theme from someone else keeps nothing it may not have" {
+    let t = Theme { name: "  a\n\u{202e}b${"x".repeat(100)}", chat_font: .Some("/tmp/evil.ttf"), app_font: .Some("Good Font"), size: .Some(900.0), line: .Some(0.0 / 0.0), gap: .Some(-4.0), margin: .Some(8.0), corners: .Some(1.0 / 0.0), time: .Some("<b>"), deleted: .Some("struck") }
+    t.colors.insert("text", "url(http://x)")
+    t.colors.insert("accent", "#12345g")
+    t.colors.insert("danger", "#ABCDEF")
+    let c = t.cleaned()
+    assert c.name.char_count() == MAX_THEME_NAME && c.name.starts_with("abxx")
+    assert c.chat_font.is_none() && c.app_font == .Some("Good Font")
+    assert c.size.is_none() && c.line.is_none() && c.gap.is_none() && c.margin == .Some(8.0) && c.corners.is_none()
+    assert c.time.is_none() && c.deleted == .Some("struck")
+    assert c.colors.len() == 1 && c.colors.lookup("danger") == .Some("#abcdef")
+    assert c.cleaned() == c
+    for font in ["", ".SFNS", "a\nb", "../x", "C:\\x", "x".repeat(61)] { assert (Theme { chat_font: .Some(font.clone()) }).cleaned().chat_font.is_none() }
+}
+
+test "a channel's look goes on top of the theme" {
+    let under = Theme { name: "Sea", size: .Some(15.0), badges: .Some(false) }
+    under.colors.insert("text", "#111111")
+    under.colors.insert("faint", "#222222")
+    let top = Theme { badges: .Some(true), time: .Some("off") }
+    top.colors.insert("text", "#333333")
+    let both = top.over(under)
+    assert both.size == .Some(15.0) && both.badges == .Some(true) && both.time == .Some("off") && both.name == "Sea"
+    assert both.colors.lookup("text") == .Some("#333333") && both.colors.lookup("faint") == .Some("#222222")
+}
+
+test "a user's themes have names of their own, and there aren't too many" {
+    let red = Theme { name: "Red", size: .Some(14.0) }
+    let own: Vec<OwnTheme> = [OwnTheme { theme: red.clone(), shared: true }, OwnTheme { theme: red.clone() }, OwnTheme { theme: Theme { name: "Dark" } }, OwnTheme { theme: Theme {} }]
+    let channels: Vec<ChannelTheme> = [ChannelTheme { channel: 1, theme: red.clone() }, ChannelTheme { channel: 1, theme: Theme { size: .Some(20.0) } }, ChannelTheme { channel: 2, theme: Theme {} }]
+    let t = (Themes { own, channels, picked: Picked { theme: "Red" } }).cleaned()
+    assert t.own == [OwnTheme { theme: red.clone(), shared: true }] && t.channels == [ChannelTheme { channel: 1, theme: red }] && t.picked.theme == "Red"
+    let many: Vec<OwnTheme> = [OwnTheme { theme: Theme { name: "t$i" } } for i in 0..100u64]
+    assert (Themes { own: many }).cleaned().own.len() == MAX_THEMES
+}

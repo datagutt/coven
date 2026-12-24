@@ -1,0 +1,338 @@
+/// Turns a theme into what is drawn, once, when it changes. Everything a theme leaves out is as in
+/// the dark look, or follows from the colours it does give.
+namespace coven
+
+@derive(Copy, std.Eq, std.Show) pub enum Clock { Full, Half, Off }
+/// What becomes of deleted messages.
+@derive(Copy, std.Eq, std.Show) pub enum Gone { Faded, Struck, Hidden }
+
+/// How messages are laid out. `chat` and `app` are where four weights of a font begin among the
+/// window's faces; 0 is the system's font.
+@derive(Copy, std.Eq, std.Show)
+pub struct Shape {
+    size: f32 = 13.5
+    line: f32 = LINE
+    gap: f32 = 3.0
+    margin: f32 = PAD_X
+    corners: f32 = 1.0
+    clock: Clock = .Full
+    badges: bool = true
+    name_colors: bool = true
+    colon: bool = true
+    indent: bool = false
+    stripes: bool = false
+    dividers: bool = false
+    gone: Gone = .Faded
+    /// How much is left of a deleted message. The same share is fainter on a light background.
+    fade: f32 = 0.38
+    chat: u8 = 0
+    app: u8 = 0
+}
+
+const LINE: f32 = 1.35
+
+const DARK: Vec<(str, u32)> = [
+    ("background", 0x1a1b1e), ("panels", 0x141518), ("tabs", 0x111214), ("buttons", 0x26282d), ("lines", 0x3a3c43), ("text", 0xececef), ("faint", 0xa0a2ab)
+    ("accent", 0xff8552), ("on_accent", 0x1f0a02), ("warning", 0xffb454), ("danger", 0xc62828), ("highlight", 0x4da3ff)
+    ("channel1", 0xb08cff), ("channel2", 0x5fd068), ("channel3", 0xff7a7a), ("channel4", 0x59b8ff), ("channel5", 0xf0c94a), ("channel6", 0xf58ad0)
+    ("twitch", 0x8a4bf0), ("kick", 0x53fc18), ("youtube", 0xf0202c)
+]
+const LIGHT: Vec<(str, str)> = [
+    ("background", "#ffffff"), ("panels", "#f3f3f6"), ("tabs", "#e6e7eb"), ("buttons", "#e2e3e8"), ("lines", "#c5c7cf"), ("text", "#1b1c20"), ("faint", "#585b66")
+    ("accent", "#b8400f"), ("on_accent", "#ffffff"), ("warning", "#8a4b00"), ("danger", "#c62828"), ("highlight", "#1a6fd4")
+    ("channel1", "#7a4fe0"), ("channel2", "#2a8a35"), ("channel3", "#d03c3c"), ("channel4", "#1a7cc4"), ("channel5", "#a87b00"), ("channel6", "#c43c97")
+]
+const CONTRAST: Vec<(str, str)> = [
+    ("background", "#000000"), ("panels", "#000000"), ("tabs", "#000000"), ("buttons", "#262626"), ("lines", "#8c8c8c"), ("text", "#ffffff"), ("faint", "#d9d9d9")
+    ("accent", "#ffd400"), ("on_accent", "#000000"), ("warning", "#ffb000"), ("danger", "#d00000"), ("highlight", "#00c8ff"), ("stripe", "#1c1c1c"), ("divider", "#5c5c5c")
+]
+
+/// One of the themes that come with the app, or none when `name` isn't one.
+pub fn built_in(name: str) -> Option<protocol.Theme> {
+    let t = protocol.Theme { name: name.clone() }
+    match name {
+        "Dark" => {}
+        "Light" => for (key, code) in LIGHT { t.colors.insert(key.clone(), code.clone()) }
+        "High contrast" => { for (key, code) in CONTRAST { t.colors.insert(key.clone(), code.clone()) }; t.dividers = .Some(true) }
+        _ => return .None
+    }
+    .Some(t)
+}
+
+fn rgb(code: str) -> ui.Color {
+    let n: Option<u64> = if code.len() == 7 { try std.num.parse_u64_radix(code[1..7], 16) } else { .None }
+    ui.Color.from_rgb((n ?? 0).to_u32(), 1.0)
+}
+
+fn tint(t: protocol.Theme, key: str, other: ui.Color) -> ui.Color { if t.colors.lookup(key) is .Some(c) { rgb(c) } else { other } }
+
+fn given(t: protocol.Theme, key: str) -> ui.Color {
+    for (name, code) in DARK { if name == key { return tint(t, key, ui.Color.from_rgb(code, 1.0)) } }
+    tint(t, key, ui.Color.from_rgb(0xffffff, 1.0))
+}
+
+/// What a theme looks like, with the system's font in place of its own ones, which only
+/// `Faces.look` can find.
+pub fn look_of(t: protocol.Theme) -> Look {
+    let bg = given(t, "background")
+    let text = given(t, "text")
+    let line = given(t, "lines")
+    let muted = given(t, "faint")
+    let accent = given(t, "accent")
+    let warn = given(t, "warning")
+    let danger = given(t, "danger")
+    let highlight = given(t, "highlight")
+    let raised = given(t, "buttons")
+    Look {
+        bg, text, line, muted, accent, warn, danger, highlight, raised, side: given(t, "panels"), bar: given(t, "tabs"), on_accent: given(t, "on_accent")
+        origins: [given(t, "channel1"), given(t, "channel2"), given(t, "channel3"), given(t, "channel4"), given(t, "channel5"), given(t, "channel6")]
+        marked: tint(t, "highlighted", ui.Color.mix_srgb(bg, highlight, 0.16)), event: tint(t, "event", ui.Color.mix_srgb(bg, accent, 0.13)), found: tint(t, "found", raised)
+        stripe: tint(t, "stripe", ui.Color.mix_srgb(bg, text, 0.035)), divider: tint(t, "divider", ui.Color.mix_srgb(bg, line, 0.5)), thumb: tint(t, "scrollbar", ui.Color.mix_srgb(line, muted, 0.35))
+        held: tint(t, "held", ui.Color.mix_srgb(bg, warn, 0.08)), banner: tint(t, "banner", ui.Color.mix_srgb(bg, warn, 0.18))
+        delete: tint(t, "delete", muted), timeout: tint(t, "timeout", warn), ban: tint(t, "ban", danger)
+        twitch: given(t, "twitch"), kick: given(t, "kick"), youtube: given(t, "youtube")
+        shape: Shape {
+            size: t.size ?? Shape {}.size, line: t.line ?? LINE, gap: t.gap ?? Shape {}.gap, margin: t.margin ?? PAD_X, corners: t.corners ?? 1.0
+            clock: match t.time ?? "" { "12h" => .Half, "off" => .Off, _ => .Full }, gone: match t.deleted ?? "" { "struck" => .Struck, "hidden" => .Hidden, _ => .Faded }
+            badges: t.badges ?? true, name_colors: t.name_colors ?? true, colon: t.colon ?? true, indent: t.indent ?? false, stripes: t.stripes ?? false, dividers: t.dividers ?? false
+            fade: if light_of(bg) > light_of(text) { 0.5 } else { 0.38 }
+        }
+    }
+}
+
+/// How much light a colour gives, from 0 to 1.
+fn light_of(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+/// How well two colours can be told apart, from 1 to 21. Text needs 4.5.
+pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let x = light_of(a)
+    let y = light_of(b)
+    (std.f32.max(x, y) + 0.05) / (std.f32.min(x, y) + 0.05)
+}
+
+fn least_contrast(c: ui.Color, backs: [ui.Color]) -> f32 {
+    let least: f32 = 21.0
+    for i in 0..backs.len { least = std.f32.min(least, contrast(c, backs[i])) }
+    least
+}
+
+/// `c`, made lighter or darker until it can be read on all of `backs`.
+pub fn readable(c: ui.Color, backs: [ui.Color]) -> ui.Color {
+    if least_contrast(c, backs) >= 4.5 { return c }
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let black = ui.Color.from_rgb(0x000000, 1.0)
+    let end = if least_contrast(white, backs) >= least_contrast(black, backs) { white } else { black }
+    let out = c
+    for _ in 0..12u64 {
+        out = ui.Color.mix_srgb(out, end, 0.12)
+        if least_contrast(out, backs) >= 4.5 { return out }
+    }
+    end
+}
+
+/// What to write in on a coloured patch: the look's own dark or light when that can be read.
+fn Look.ink(l: Look, back: ui.Color) -> ui.Color {
+    let best = if contrast(l.bar, back) > contrast(l.text, back) { l.bar } else { l.text }
+    readable(best, [back])
+}
+
+/// A channel's background meets the words of whichever theme is chosen, so those are made to be read on it.
+fn Look.legible(move l: Look) -> Look {
+    let all = [l.bg, l.marked, l.event, l.held]
+    l.text = readable(l.text, all)
+    l.muted = readable(l.muted, all)
+    l.warn = readable(l.warn, all)
+    l
+}
+
+/// The backgrounds a message's words may end up on. Which of two stripes it gets can change.
+fn Look.grounds(l: Look, marked: bool, notice: bool) -> [ui.Color; 2] {
+    if marked { [l.marked, l.marked] } else if notice { [l.event, l.event] } else { [l.bg, if l.shape.stripes { l.stripe } else { l.bg }] }
+}
+
+fn dark_grounds() -> [ui.Color; 2] { dark().grounds(false, false) }
+
+/// The fonts that themes ask for, among the window's faces.
+pub struct Faces {
+    /// The families this Mac has, once somebody asked.
+    installed: Vec<str> = []
+    /// Those in use: family `n` has the four faces from 16 + 4 n on.
+    used: Vec<str> = []
+}
+
+/// Learns which families there are.
+fn Faces.read(mut f: Faces) needs { NativeLook } {
+    if !f.installed.is_empty() { return }
+    let room = std.buf.filled<u8>(65536, 0)
+    let into: [u8] = std.buf.slice_mut(mut room, 0, 65536)
+    let n = NativeLook.fonts(mut into)
+    let all = std.bytes.Bytes.new()
+    for i in 0..std.num.min<u64>(n, 65536) { all.push_byte(room[i]) }
+    for name in (all.to_str() ?? "").split("\n") { if !name.is_empty() { f.installed.push(name.clone()) } }
+}
+
+/// Where a family's faces begin, or 0 for the system's font when it isn't installed. The window
+/// could also load a file or a font from elsewhere, so it is never asked for anything else.
+fn Faces.base(mut f: Faces, mut sh: ui.Window, name: Option<str>) -> u8 needs { NativeLook, ui.WindowHost } {
+    let family = name ?? return 0
+    f.read()
+    if !f.installed.contains(family) { return 0 }
+    for i in 0..f.used.len() { if f.used[i] == family { return (16 + 4 * i).to_u8() } }
+    if f.used.len() >= 60 { return 0 }
+    let at = (16 + 4 * f.used.len()).to_u8()
+    for w in 0..4u8 { if !sh.font(at + w, family, w) { return 0 } }
+    f.used.push(family.clone())
+    at
+}
+
+fn Faces.look(mut f: Faces, mut sh: ui.Window, t: protocol.Theme) -> Look needs { NativeLook, ui.WindowHost } {
+    let l = look_of(t)
+    l.shape.chat = f.base(mut sh, t.chat_font)
+    l.shape.app = f.base(mut sh, t.app_font)
+    l
+}
+
+/// What the looks were last made from.
+struct Worn { rev: u64 = std.u64.MAX, own: Option<protocol.Picked> = .None, size: f32 = 0.0, dark: bool = true }
+
+/// This device's choice when it has one, else the one for all the user's devices.
+fn App.picked(a: App) -> protocol.Picked { if a.prefs.look is .Some(p) { p.clone() } else { a.m.themes.picked.clone() } }
+
+/// The name of the theme in use.
+fn App.theme_name(a: App) -> str {
+    let p = a.picked()
+    let name = if p.follow && !a.mac_dark { p.light } else { p.theme }
+    if built_in(name).is_some() || a.m.themes.find(name).is_some() { name.clone() } else { "Dark" }
+}
+
+fn Model.theme(m: Model, name: str) -> protocol.Theme {
+    if m.themes.find(name) is .Some(i) { return m.themes.own[i].theme.clone() }
+    built_in(name) ?? protocol.Theme { name: "Dark" }
+}
+
+/// Cmd and + or - change the size on this device only, on top of what a theme says.
+fn App.sized(a: App, move l: Look) -> Look { l.shape.size = std.num.clamp<f32>(l.shape.size + a.prefs.size - Prefs {}.size, 9.0, 32.0); l }
+
+/// Makes the looks anew when what they come from changed; false when it didn't.
+pub fn App.restyle(mut a: App, mut sh: ui.Window) -> bool needs { NativeLook, ui.WindowHost } {
+    a.mac_dark = NativeLook.dark() != 0
+    if a.worn.rev == a.m.themes_rev && a.worn.size == a.prefs.size && a.worn.dark == a.mac_dark && a.worn.own == a.prefs.look { return false }
+    a.worn = Worn { rev: a.m.themes_rev, own: a.prefs.look.clone(), size: a.prefs.size, dark: a.mac_dark }
+    // So the app starts in the right look next time, before it hears from the server.
+    if a.prefs.themes != a.m.themes { a.prefs.themes = a.m.themes.clone(); a.save_prefs = true }
+    if a.faces.used.len() > 40 { a.faces.used = [] }
+    let base = a.m.theme(a.theme_name())
+    a.look = a.sized(a.faces.look(mut sh, base))
+    let special: Map<i64, Look> = Map.new()
+    for c in a.m.themes.channels { special.insert(c.channel, a.sized(a.faces.look(mut sh, c.theme.over(base)).legible())) }
+    a.ink.dress_in(a.look, move special)
+    a.brushes = Map.new()
+    let _ = sh.set_theme(if light_of(a.look.bg) > 0.18 { .Light } else { .Dark })
+    // How much more room words need where it was chosen for the system's font.
+    let words = "Log in Channels Settings"
+    a.widen = std.f32.max(1.0, sh.measure_text(words, 12.0, a.look.shape.app + ui.FACE_MEDIUM, "") / std.f32.max(1.0, sh.measure_text(words, 12.0, ui.FACE_MEDIUM, "")))
+    // What was made with the old colours and sizes.
+    a.m.person_new = a.m.person.is_some()
+    a.m.find.changed = true
+    for i in 0..a.strips.len() { a.strips[i].width = 0.0 }
+    true
+}
+
+/// The look of a channel's messages.
+fn App.look_at(a: App, channel: i64) -> Look { a.ink.look_at(channel) }
+
+fn Ink.look_at(k: Ink, channel: i64) -> Look { if k.special.lookup(channel) is .Some(l) { l } else { k.base } }
+
+/// Takes new looks. All rows are laid out again, and widths measured again, as fonts may have changed.
+pub fn Ink.dress_in(mut k: Ink, base: Look, move special: Map<i64, Look>) {
+    k.base = base
+    k.special = move special
+    k.rev += 1
+    k.advances = Map.new()
+    k.kinds = []
+    k.wear(0)
+}
+
+/// Lays out as in `channel` from now on.
+pub fn Ink.wear(mut k: Ink, channel: i64) {
+    let l = k.look_at(channel)
+    k.look = l
+    k.shape = l.shape
+    k.set_size(l.shape.size)
+}
+
+/// Takes the colours of the channel a message is from; in a merged split the layout stays.
+fn Ink.color_for(mut k: Ink, channel: i64, marked: bool, notice: bool) {
+    let l = k.look_at(channel)
+    l.shape = k.shape
+    k.look = l
+    k.grounds = l.grounds(marked, notice)
+}
+
+/// A chatter's colour as it is drawn here.
+fn Ink.tone(k: Ink, c: ui.Color) -> ui.Color { if k.shape.name_colors { readable(c, k.grounds) } else { k.look.text } }
+
+fn Ink.measurer(k: Ink) -> Advances { Advances { map: k.advances, size: k.size, line: k.shape.line, kind: k.kind } }
+
+/// Takes rows away, such as those of deleted messages when they are hidden; what the user reads stays.
+fn Rows.drop(mut r: Rows, gone: Vec<i64>) {
+    if gone.is_empty() { return }
+    let top = if r.list.anchor.row < r.rows.len() { r.rows[r.list.anchor.row].seq } else { 0 }
+    let within = r.list.anchor.within
+    let first_below = r.rows.len() - std.num.min<u64>(r.below, r.rows.len())
+    let kept: Vec<Row> = []
+    let n: u64 = 0
+    for row in move std.mem.replace(mut r.rows, []) {
+        if gone.contains(row.seq) { if n >= first_below { r.below -= 1 } } else { kept.push(move row) }
+        n += 1
+    }
+    r.rows = move kept
+    r.relist(r.find(top), if gone.contains(top) { 0 } else { within })
+}
+
+/// Whether the row at the top edge is one of every other.
+fn Rows.top_odd(r: Rows) -> bool { r.list.anchor.row < r.rows.len() && r.rows[r.list.anchor.row].odd }
+
+/// Lists rows that were all made anew, with the first one from `seq` on at the top edge.
+fn Rows.renew(mut r: Rows, seq: i64, within: i64, odd: bool) {
+    let n = r.find(seq)
+    if n < r.rows.len() { r.rows[n].odd = odd }
+    r.relist(n, within)
+}
+
+/// Every other row is odd, counted from the one at `n`, so that it keeps its background.
+fn Rows.alternate(mut r: Rows, n: u64) {
+    if n >= r.rows.len() { return }
+    let odd = r.rows[n].odd
+    for i in 0..r.rows.len() { r.rows[i].odd = odd != ((i + n) % 2 == 1) }
+}
+
+/// Lines through a deleted message, which stays readable.
+fn draw_struck(mut v: ui.View<Msg>, l: Look, s: Shape, row: Row, left: f32) {
+    let st = v.style(ui.Style { bg: .Some(l.muted) })
+    v.col("struck", ui.Box { h: .Hug, pad: ui.Insets { left, top: s.gap / 2.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        for n in 0..row.lay.lines.len() {
+            v.row_ix(n, ui.Box { h: .Fixed(row.lay.lines[n].height.to_f32() / 64.0), align: .Center }) { mut v =>
+                if n > 0 && row.indent > 0.0 { v.spacer("in", .Fixed(row.indent), .Fixed(1.0)) }
+                v.rect("line", ui.Box { w: .Fixed(row.lay.lines[n].width.to_f32() / 64.0), h: .Fixed(1.0), style: st })
+            }
+        }
+    }
+}
+
+/// Puts everything but chat, just drawn, in the theme's font and gives it the theme's corners. New
+/// screens follow the theme without knowing of it. Chat's text says its own font, with
+/// `explicit_face` false.
+fn dress(l: Look, mut v: ui.View<Msg>) {
+    let s = l.shape
+    if s.app != 0 {
+        for i in 0..v.decl.font.len() { v.decl.font[i] = faced(v.decl.font[i], s.app) }
+        for i in 0..v.decl.styles.len() { v.decl.styles[i].font = faced(v.decl.styles[i].font, s.app) }
+    }
+    if s.corners != 1.0 { for i in 0..v.decl.styles.len() { v.decl.styles[i].radius = v.decl.styles[i].radius * s.corners } }
+}
+
+fn faced(f: ui.Font, base: u8) -> ui.Font { if f.explicit_face && f.face <= ui.FACE_BOLD { ui.Font { face: f.face + base, ..f } } else { f } }
+
+/// The font of a chat's text.
+fn chat_font(s: Shape, size: f32, face: u8) -> ui.Font { ui.Font { explicit_face: false, ..ui.Font.sized(size, s.chat + face) } }

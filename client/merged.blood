@@ -129,6 +129,7 @@ fn marked(mut k: Ink, sh: ui.Window, m: Model, at: (u64, u64), width: f32) -> Op
 /// `Rows.sync` for a merged split. A channel can catch up later than the others, so here new
 /// messages may belong anywhere.
 pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels: Vec<i64>, width: f32, height: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    k.wear(channels[0])
     // What is here now doesn't fit together until all answers have come.
     if m.turning(channels) && !r.rows.is_empty() { return false }
     let floor = m.floor(channels)
@@ -159,12 +160,14 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     }
     r.floor = floor
     r.top = top
-    let anew = reset || sifted || width != r.width || k.size != r.size
+    let anew = reset || sifted || width != r.width || k.size != r.size || k.rev != r.rev
     let taller = height != r.height
     if !anew && missing.is_empty() && edited.is_empty() && !taller { return false }
     r.width = width
     r.height = height
     r.size = k.size
+    r.rev = k.rev
+    let odd = r.top_odd()
     if reset { r.rows = []; r.follow = true; r.below = 0 }
     // The message at the top edge, which stays there.
     let keep = if r.rows.is_empty() { 0 } else { r.rows[std.num.min<u64>(r.list.anchor.row, r.rows.len() - 1)].seq }
@@ -178,7 +181,7 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     if anew {
         r.rows = []
         for at in weave(m, every) { if marked(mut k, sh, m, at, width) is .Some(row) { r.rows.push(move row) } }
-        r.relist(r.find(keep), within)
+        r.renew(keep, within, odd)
         for at in news {
             let seq = m.rooms[at.0].messages[at.1].seq
             let n = r.find(seq)
@@ -193,6 +196,7 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
             if taller { r.relist(r.find(keep), within) }
             for row in move fresh {
                 let h = row.h
+                row.odd = !r.rows.is_empty() && !r.rows[r.rows.len() - 1].odd
                 r.rows.push(move row)
                 if !r.list.push(h, false) { r.relist(r.list.anchor.row, r.list.anchor.within) }
             }
@@ -200,12 +204,14 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
             r.rows = braid(std.mem.replace(mut r.rows, []), move fresh)
             r.relist(r.find(keep), within)
         }
+        let hidden: Vec<i64> = []
         for (i, seq) in edited {
             let n = r.find(seq)
             let (at, here) = place(m.rooms[i].messages, seq)
             if !here || n >= r.rows.len() || r.rows[n].seq != seq { continue }
-            if marked(mut k, sh, m, (i, at), width) is .Some(row) { r.rows[n] = move row; let _ = r.list.resize(n, r.rows[n].h) }
+            if marked(mut k, sh, m, (i, at), width) is .Some(row) { row.odd = r.rows[n].odd; r.rows[n] = move row; let _ = r.list.resize(n, r.rows[n].h) } else { hidden.push(seq) }
         }
+        r.drop(hidden)
     }
     // More hidden messages change nothing to see.
     let changed = anew || taller || came > 0 || !edited.is_empty() || r.rows.is_empty()
@@ -308,17 +314,17 @@ fn draw_origin(a: App, mut v: ui.View<Msg>, key: str, o: Origin, side: f32) {
     if a.has_icon(o.platform) { draw_icon(a, mut v, o.platform, key, side); return }
     let st = v.style(ui.Style { bg: .Some(o.color), radius: 3.0 })
     v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: st }) { mut v =>
-        v.text("letter", o.letter, v.style(ui.Style { font: ui.Font.sized(std.f32.round(side * 0.75), ui.FACE_BOLD), color: .Some(a.look.bar) }))
+        v.text("letter", o.letter, v.style(ui.Style { font: ui.Font.sized(std.f32.round(side * 0.75), ui.FACE_BOLD), color: .Some(a.look.ink(o.color)) }))
     }
 }
 
 /// Marks a message with its channel, in the room `gutter` keeps free.
-fn draw_from(a: App, mut v: ui.View<Msg>, origins: Vec<Origin>, row: Row) {
+fn draw_from(a: App, mut v: ui.View<Msg>, origins: Vec<Origin>, row: Row, s: Shape) {
     if row.lay.lines.is_empty() { return }
     for o in origins { if o.id == row.from {
-        let side = mark_size(a.prefs.size)
-        let top = (row.lay.lines[0].height.to_f32() / 64.0 - side) / 2.0 + PAD_Y / 2.0
-        v.row("from", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: PAD_X, top: std.f32.max(top, 0.0), right: 0.0, bottom: 0.0, specified: true } }) { mut v => draw_origin(a, mut v, "mark", o, side) }
+        let side = mark_size(s.size)
+        let top = (row.lay.lines[0].height.to_f32() / 64.0 - side) / 2.0 + s.gap / 2.0
+        v.row("from", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: s.margin, top: std.f32.max(top, 0.0), right: 0.0, bottom: 0.0, specified: true } }) { mut v => draw_origin(a, mut v, "mark", o, side) }
     } }
 }
 

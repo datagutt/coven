@@ -1,0 +1,106 @@
+namespace coven
+
+fn deciding() -> App {
+    let a = App { device: "test", m: joined(), screen: .Settings }
+    a.m.out = []
+    a.theming(.Open)
+    a
+}
+
+test "only what is saved is kept, and undo goes back a step at a time" {
+    let a = deciding()
+    a.theming(.Color { key: "text" })
+    assert a.studio.hex == "#ececef"
+    a.theming(.Hex { text: "#ff00" })
+    assert !a.studio.changed()
+    a.theming(.Hex { text: "#FF0000" })
+    // A drag is one change, however far it goes.
+    a.theming(.Level { which: 0, to: 0.1, first: true })
+    a.theming(.Level { which: 0, to: 0.5, first: false })
+    assert a.studio.draft.colors.lookup("text") == .Some("#00ffff") && a.studio.undo.len() == 2
+    a.theming(.Undo)
+    assert a.studio.draft.colors.lookup("text") == .Some("#ff0000") && a.studio.hex == "#ff0000"
+    a.theming(.Undo)
+    assert !a.studio.changed() && a.m.out.is_empty()
+    a.theming(.Hex { text: "#ff0000" })
+    a.theming(.Forget)
+    assert !a.studio.changed() && a.m.themes == protocol.Themes {}
+}
+
+test "a theme is saved under a name of its own and then in use" {
+    let a = deciding()
+    a.theming(.Set { theme: protocol.Theme { name: "Dark", size: .Some(16.0) } })
+    for bad in ["", "Light"] { a.theming(.Name { text: bad.clone() }); a.theming(.Save); assert !a.m.failed.is_empty() && a.m.out.is_empty() }
+    a.theming(.Name { text: " Big " })
+    a.theming(.Save)
+    let big = protocol.Theme { name: "Big", size: .Some(16.0) }
+    let kept = protocol.Themes { own: [protocol.OwnTheme { theme: big.clone() }], picked: protocol.Picked { theme: "Big" } }
+    assert a.m.themes == kept && a.m.out == [.SetThemes { themes: kept.clone() }] && a.theme_name() == "Big" && !a.studio.changed()
+    // Changed and saved under the same name it stays one theme; the built-in one is a click away.
+    a.theming(.Set { theme: protocol.Theme { size: .Some(17.0), ..big.clone() } })
+    a.theming(.Save)
+    assert a.m.themes.own.len() == 1 && a.m.themes.own[0].theme.size == .Some(17.0)
+    a.theming(.Use { name: "Dark" })
+    assert a.theme_name() == "Dark" && a.m.themes.own.len() == 1
+    a.theming(.Set { theme: protocol.Theme { size: .Some(9.0) } })
+    a.theming(.Name { text: "Big" })
+    a.theming(.Save)
+    assert a.m.failed.contains("already") && a.m.themes.own[0].theme.size == .Some(17.0)
+    // One that goes while in use leaves the built-in one.
+    a.theming(.Use { name: "Big" })
+    a.theming(.Remove { name: "Big" })
+    assert a.theme_name() == "Dark" && a.m.themes.own.is_empty()
+}
+
+test "the Mac's setting and this Mac's own choice decide which theme is in use" {
+    let a = deciding()
+    a.theming(.Follow { on: true })
+    assert a.theme_name() == "Dark"
+    a.mac_dark = false
+    assert a.theme_name() == "Light"
+    a.theming(.Use { name: "High contrast" })
+    assert a.m.themes.picked == protocol.Picked { light: "High contrast", follow: true } && a.theme_name() == "High contrast"
+    a.m.out = []
+    a.theming(.Here { on: true })
+    a.theming(.Use { name: "Dark" })
+    assert a.theme_name() == "Dark" && a.m.out.is_empty() && a.m.themes.picked.light == "High contrast"
+    a.theming(.Here { on: false })
+    assert a.theme_name() == "High contrast"
+}
+
+test "one channel's look goes on top of the theme, and goes away when nothing is left of it" {
+    let a = deciding()
+    a.theming(.For { channel: 2 })
+    a.theming(.Set { theme: protocol.Theme { stripes: .Some(true) } })
+    a.theming(.Save)
+    assert a.m.themes.channels == [protocol.ChannelTheme { channel: 2, theme: protocol.Theme { stripes: .Some(true) } }] && a.studio.target == 2
+    a.theming(.Set { theme: protocol.Theme {} })
+    a.theming(.Save)
+    assert a.m.themes.channels.is_empty() && a.m.failed.is_empty()
+}
+
+test "a theme travels as text, and one that is pasted is only a draft" {
+    let a = deciding()
+    a.theming(.Set { theme: protocol.Theme { gap: .Some(8.0) } })
+    a.theming(.Name { text: "Airy" })
+    a.theming(.Copy)
+    assert a.copy.contains("\"gap\": 8") && a.copy.contains("Airy") && !a.copy.contains("null")
+    let text = a.copy.clone()
+    a.theming(.Forget)
+    a.theming(.Pasted { text: "not a theme" })
+    assert !a.studio.changed() && !a.studio.note.is_empty()
+    a.theming(.Pasted { text })
+    assert a.studio.changed() && a.studio.name == "Airy" && a.studio.draft.gap == .Some(8.0) && a.m.out.is_empty()
+    a.theming(.Undo)
+    assert !a.studio.changed()
+    a.m.lost()
+    a.theming(.Try { theme: protocol.Theme { name: "Airy", chat_font: .Some("/x"), gap: .Some(3.0) } })
+    assert a.studio.draft.chat_font.is_none()
+    a.theming(.Save)
+    assert a.m.failed.contains("out of reach") && a.studio.changed()
+}
+
+test "fonts are found by any part of their name" {
+    let all: Vec<str> = ["Avenir", "Avenir Next", "Courier", "Menlo"]
+    assert matching(all, " aven", 9) == ["Avenir", "Avenir Next"] && matching(all, "", 2).len() == 2 && matching(all, "zz", 9).is_empty()
+}
