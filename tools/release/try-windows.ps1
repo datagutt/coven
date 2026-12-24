@@ -76,7 +76,8 @@ Start-Sleep 5; Save-Screen '2-signed-in'
 try {
   $button = Find-Part (Find-Window) 'Descendants' ([Windows.Automation.AutomationElement]::NameProperty) 'Add a channel'
   $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 2
-  [Windows.Forms.SendKeys]::SendWait('monstercat{ENTER}'); Start-Sleep 40; Save-Screen '3-chat'
+  # Its chat goes on when nothing is streamed too.
+  [Windows.Forms.SendKeys]::SendWait('forsen{ENTER}'); Start-Sleep 75; Save-Screen '3-chat'
   $got = @(Get-ChildItem -Recurse -File "$env:LOCALAPPDATA\Coven\server\pictures" -ErrorAction Ignore).Count
   Write-Host "The server fetched $got pictures."
   if (-not $got) { Write-Host '::warning::The server fetched no emotes or badges.' }
