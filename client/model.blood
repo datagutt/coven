@@ -16,14 +16,21 @@ pub struct Room {
     more: bool = false
     /// Older ones have been asked for.
     asked: bool = false
+    /// The next messages are what we asked for in `Open`, not news.
+    behind: bool = false
+    /// The newest message that isn't hidden, and the newest highlighted one. While the messages
+    /// aren't here, the newest the server has.
+    shown: i64 = 0
+    marked: i64 = 0
     /// Kept only while the channel is on screen.
     change: Change = Change {}
 }
 
-/// What happened to a channel's messages since the window last looked.
-pub struct Change { reset: bool = false, older: u64 = 0, added: u64 = 0, edited: Vec<i64> = [] }
+/// What happened to a channel's messages since the window last looked. `sifted` means the rules
+/// changed.
+pub struct Change { reset: bool = false, sifted: bool = false, older: u64 = 0, added: u64 = 0, edited: Vec<i64> = [] }
 
-pub fn Change.is_empty(c: Change) -> bool { !c.reset && c.older == 0 && c.added == 0 && c.edited.is_empty() }
+pub fn Change.is_empty(c: Change) -> bool { !c.reset && !c.sifted && c.older == 0 && c.added == 0 && c.edited.is_empty() }
 
 pub struct Code { text: str, invite: bool, expires_ms: i64 }
 
@@ -56,6 +63,10 @@ pub struct Model {
     done: str = ""
     /// The user's logins on platforms.
     accounts: Vec<protocol.Account> = []
+    rules: Vec<protocol.Rule> = []
+    sieve: Sieve = Sieve {}
+    /// What to tell the user about even when they look elsewhere.
+    alerts: Vec<Alert> = []
     /// Waiting for a login's code, or for the user to use it.
     logging_in: bool = false
     coming: Option<Coming> = .None
@@ -90,14 +101,12 @@ pub fn place(messages: Vec<protocol.Message>, seq: i64) -> (u64, bool) {
 }
 
 /// Whether a channel has messages the user hasn't read.
-pub fn Room.unread(r: Room) -> bool { r.info.newest > r.info.read }
+pub fn Room.unread(r: Room) -> bool { r.shown > r.info.read }
 
-/// Whether `e` would change nothing on screen: more news for a channel already marked unread.
-pub fn Model.unseen(m: Model, e: protocol.Event) -> bool {
-    let id = match e { .Messages { channel, .. } => channel, .Cleared { channel, .. } => channel, _ => return false }
-    if m.shows(id) { return false }
-    let i = m.at(id) ?? return true
-    m.rooms[i].unread()
+/// How a channel's tab is lit, or none when `e` isn't about messages in one.
+pub fn Model.lit_by(m: Model, e: protocol.Event) -> Option<Lit> {
+    let id = match e { .Messages { channel, .. } => channel, .Cleared { channel, .. } => channel, _ => return .None }
+    .Some(if m.at(id) is .Some(i) { m.rooms[i].lit() } else { .Quiet })
 }
 
 /// Queues a request; offline it is dropped, because nothing may be sent late.
@@ -218,6 +227,9 @@ pub fn Model.older(mut m: Model, id: i64) {
     m.ask(.Older { channel: id, before: m.rooms[i].messages[0].seq })
 }
 
+/// Whether a channel has so few messages that loading older ones doesn't get them trimmed again.
+pub fn Model.few(m: Model, id: i64) -> bool { if m.at(id) is .Some(i) { m.rooms[i].messages.len() < KEEP } else { false } }
+
 /// Notes that the user has seen everything in a channel.
 pub fn Model.seen(mut m: Model, id: i64) {
     let i = m.at(id) ?? return
@@ -296,19 +308,22 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
     let old = std.mem.replace(mut m.rooms, [])
     let added: i64 = 0
     for info in channels {
-        let room = Room { info: info.clone() }
+        let room = Room { info: info.clone(), shown: info.newest }
         for i in 0..old.len() { if old[i].info.id == info.id {
             room.messages = std.mem.replace(mut old[i].messages, [])
             room.rev = old[i].rev
             room.more = old[i].more
             room.change = std.mem.replace(mut old[i].change, Change {})
             room.asked = old[i].asked && !fresh_start
+            room.behind = old[i].behind
+            room.shown = old[i].shown
+            room.marked = old[i].marked
             room.info.newest = std.num.max<i64>(info.newest, old[i].info.newest)
         } }
         let known = false
         for r in old { if r.info.id == info.id { known = true } }
         m.rooms.push(move room)
-        if fresh_start || !known { m.ask(.Open { channel: info.id, after: m.rooms[m.rooms.len() - 1].rev }) }
+        if fresh_start || !known { m.rooms[m.rooms.len() - 1].behind = true; m.ask(.Open { channel: info.id, after: m.rooms[m.rooms.len() - 1].rev }) }
         if !m.adding.is_empty() && info.name == m.adding { m.adding = ""; added = info.id }
     }
     if added != 0 && m.adding_to != .Tab && put(mut m.tabs, m.tab, m.current, added, m.adding_to is .Below) {
@@ -325,9 +340,13 @@ fn Model.edited(mut m: Model, i: u64, seq: i64) { if m.shows(m.rooms[i].info.id)
 fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Vec<protocol.Message>) {
     let id = m.rooms[i].info.id
     let on_screen = m.shows(id)
+    let live = !m.rooms[i].behind
+    m.rooms[i].behind = false
     if fresh {
         m.rooms[i].messages = []
         m.rooms[i].rev = 0
+        m.rooms[i].shown = 0
+        m.rooms[i].marked = 0
         m.rooms[i].asked = false
         m.rooms[i].more = messages.len() >= protocol.PAGE
         if on_screen { m.rooms[i].change = Change { reset: true } }
@@ -338,6 +357,7 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
         m.said(id, x)
         if m.rooms[i].messages.is_empty() || m.rooms[i].messages[m.rooms[i].messages.len() - 1].seq < seq {
             m.rooms[i].info.newest = std.num.max<i64>(m.rooms[i].info.newest, seq)
+            m.note(i, x, live)
             m.rooms[i].messages.push(move x)
             if on_screen && !m.rooms[i].change.reset { m.rooms[i].change.added += 1 }
         } else {
@@ -398,7 +418,8 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Code { code, invite, expires_ms } => m.code = .Some(Code { text: code, invite, expires_ms })
         .Devices { devices } => m.devices = devices
         .Failed { what } => { m.failed = what; m.adding = "" }
-        .Accounts { accounts } => m.accounts = accounts
+        .Accounts { accounts } => { m.accounts = accounts; m.sift() }
+        .Rules { rules } => { m.rules = rules; m.sift() }
         .LoginCode { url, code, .. } => if m.logging_in { m.coming = .Some(Coming { url, code }) }
         .LoginOver { problem } => { m.logging_in = false; m.coming = .None; m.login_problem = problem }
         .Unsent { channel, text, reply, why } => { m.failed = why; m.unsent.push(Unsent { channel, text, reply }) }

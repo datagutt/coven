@@ -1,0 +1,32 @@
+namespace coven_server
+
+test "rules reach the user's other devices only, and are there after signing in again" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        joined(mut h, "zork", 1000)?
+        let (code, _) = make_device_code(1, 1000)?
+        let second = sit(mut h, 3)
+        h.ask(second, .Claim { version: protocol.VERSION, code, user: "", device: "phone" }, 1000)?
+        assert heard(mut h, second).contains("{\"Rules\":{\"rules\":[]}}")
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        let rules: Vec<protocol.Rule> = [protocol.Rule { text: "good game", channel: 2 }, protocol.Rule { text: "ada", chatter: true, hide: true }]
+        h.ask(0, .SetRules { rules: rules.clone() }, 1000)?
+        assert heard(mut h, 0).is_empty() && heard(mut h, 1).is_empty()
+        assert heard(mut h, second) == [std.json.encode(protocol.Event.Rules { rules: rules.clone() })]
+        assert rules_of(1)? == rules && rules_of(2)?.is_empty()
+        let (again, _) = make_device_code(1, 1000)?
+        let third = sit(mut h, 4)
+        h.ask(third, .Claim { version: protocol.VERSION, code: again, user: "", device: "phone" }, 1000)?
+        assert heard(mut h, third).contains(std.json.encode(protocol.Event.Rules { rules: rules.clone() }))
+        // Too many, too long or empty: the old ones stay, and the device that asked gets them back.
+        let many: Vec<protocol.Rule> = [rules[0].clone() for _ in 0..protocol.MAX_RULES + 1]
+        for bad in [many, [protocol.Rule { text: "é".repeat(protocol.MAX_RULE + 1) }], [protocol.Rule { text: " " }]] {
+            h.ask(0, .SetRules { rules: bad.clone() }, 1000)?
+            let told = heard(mut h, 0)
+            assert told.len() == 2 && told[0].contains("Failed") && told[1] == std.json.encode(protocol.Event.Rules { rules: rules.clone() })
+        }
+        assert heard(mut h, second).is_empty() && rules_of(1)? == rules
+    }
+}

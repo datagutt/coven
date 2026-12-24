@@ -1,0 +1,135 @@
+/// Which messages are highlighted, hidden or neither: the user's rules and the names of their
+/// accounts. Nothing here draws.
+namespace coven
+
+/// What becomes of a message.
+@derive(std.Eq, std.Show, Copy) pub struct Verdict { hidden: bool = false, marked: bool = false, notify: bool = false }
+
+/// The rules and names in small letters, ready to be compared.
+@derive(std.Eq) pub struct Sieve {
+    rules: Vec<protocol.Rule> = []
+    /// What the user is called, by platform.
+    me: Vec<(str, str)> = []
+}
+
+pub fn Sieve.of(rules: Vec<protocol.Rule>, accounts: Vec<protocol.Account>) -> Sieve {
+    let s = Sieve { rules: rules.clone() }
+    for i in 0..s.rules.len() { s.rules[i].text = std.text.lower(s.rules[i].text) }
+    for c in accounts { for name in [c.login.clone(), c.name.clone()] {
+        let me = (c.platform.clone(), std.text.lower(name))
+        if !name.is_empty() && !s.me.contains(me) { s.me.push(move me) }
+    } }
+    s
+}
+
+/// Whether `login`, in small letters, is one of the user's own accounts.
+fn Sieve.own(s: Sieve, platform: str, login: str) -> bool {
+    for (at, me) in s.me { if at == platform && me == login { return true } }
+    false
+}
+
+/// Whether a letter next to a word makes it another word. Not in scripts written without spaces,
+/// or whose words get endings, because there a word would hardly ever stand alone.
+fn joins(c: u32) -> bool {
+    c == '_' || (std.text.is_alphanumeric(std.text.Char(c)) && !((c >= 0xe00 && c < 0xe80) || (c >= 0x3040 && c < 0x3100) || (c >= 0x3400 && c < 0xa000) || (c >= 0xac00 && c < 0xd7b0)))
+}
+
+fn before(s: str, at: u64) -> u32 { if at == 0 { ' ' } else { std.text.decode_char(s, s.floor_char_boundary(at - 1)).c } }
+fn after(s: str, at: u64) -> u32 { if at >= s.len() { ' ' } else { std.text.decode_char(s, at).c } }
+
+/// Whether `text` has `word` in it as a whole word or phrase.
+fn has(text: str, word: str) -> bool {
+    if word.is_empty() { return false }
+    let from: u64 = 0
+    while std.text.find_sub_in(text, from, text.len(), word) is .Some(at) {
+        let end = at + word.len()
+        if !(joins(after(word, 0)) && joins(before(text, at))) && !(joins(before(word, word.len())) && joins(after(text, end))) { return true }
+        from = end
+    }
+    false
+}
+
+/// Hiding goes before highlighting, mentions too. What the user or Coven itself says is left alone.
+pub fn Sieve.judge(s: Sieve, c: protocol.Channel, x: protocol.Message) -> Verdict {
+    let v = Verdict {}
+    if x.kind is .System || (s.rules.is_empty() && s.me.is_empty()) { return v }
+    let login = std.text.lower(x.login)
+    if s.own(c.platform, login) { return v }
+    let text = std.text.lower(if x.notice.is_empty() { x.text } else { "${x.notice}\n${x.text}" })
+    for (platform, me) in s.me {
+        if platform != c.platform { continue }
+        if has(text, me) || (x.reply is .Some(r) && std.text.lower(r.name) == me) { v.marked = true; v.notify = true }
+    }
+    let name = std.text.lower(x.name)
+    for r in s.rules {
+        if r.channel != 0 && r.channel != c.id { continue }
+        if !(if r.chatter { r.text == login || r.text == name } else { has(text, r.text) }) { continue }
+        if r.hide { return Verdict { hidden: true } }
+        v.marked = true
+        if r.notify { v.notify = true }
+    }
+    v
+}
+
+/// How much a channel or tab the user isn't looking at asks for attention.
+@derive(std.Eq, std.Show, Copy) pub enum Lit { Quiet, Unread, Highlighted }
+
+pub fn Room.lit(r: Room) -> Lit { if r.marked > r.info.read { .Highlighted } else if r.unread() { .Unread } else { .Quiet } }
+
+/// Takes note of a new message, for the tabs and for telling the user.
+fn Model.note(mut m: Model, i: u64, x: protocol.Message, live: bool) {
+    let v = m.sieve.judge(m.rooms[i].info, x)
+    if v.hidden { return }
+    m.rooms[i].shown = x.seq
+    if v.marked { m.rooms[i].marked = x.seq }
+    if live && v.notify && !x.deleted {
+        let who = if x.name.is_empty() { x.login.clone() } else { x.name.clone() }
+        m.alerts.push(Alert { channel: m.rooms[i].info.id, seq: x.seq, title: "$who in ${m.rooms[i].info.name}", text: if x.text.is_empty() { x.notice.clone() } else { x.text.clone() } })
+    }
+}
+
+/// Judges what is here again when the rules or the user's names changed.
+fn Model.sift(mut m: Model) {
+    let next = Sieve.of(m.rules, m.accounts)
+    if next == m.sieve { return }
+    m.sieve = move next
+    for i in 0..m.rooms.len() {
+        // Without its messages all we have is the server's word that there are new ones.
+        if m.rooms[i].messages.is_empty() { continue }
+        m.rooms[i].shown = 0
+        m.rooms[i].marked = 0
+        let n = m.rooms[i].messages.len()
+        while n > 0 && m.rooms[i].marked == 0 && m.rooms[i].messages[n - 1].seq > m.rooms[i].info.read {
+            n -= 1
+            let seq = m.rooms[i].messages[n].seq
+            let v = m.sieve.judge(m.rooms[i].info, m.rooms[i].messages[n])
+            if !v.hidden && m.rooms[i].shown == 0 { m.rooms[i].shown = seq }
+            if v.marked { m.rooms[i].marked = seq }
+        }
+        if m.shows(m.rooms[i].info.id) { m.rooms[i].change.sifted = true }
+    }
+}
+
+/// Puts `new` where `old` was. Without `old` it is added, and without `new` the old one goes.
+/// False when that can't be, and `failed` says why.
+pub fn Model.put_rule(mut m: Model, old: Option<protocol.Rule>, new: Option<protocol.Rule>) -> bool {
+    m.failed = ""
+    if !m.online { m.failed = "Rules can't be changed while the server is out of reach." }
+    else if new is .Some(r) {
+        if r.text.is_empty() { m.failed = if r.chatter { "Type a chatter's name first." } else { "Type a word or phrase first." } }
+        else if r.text.char_count() > protocol.MAX_RULE { m.failed = "That is too long for a rule. It can have ${protocol.MAX_RULE} characters." }
+        else if old.is_none() && m.rules.len() >= protocol.MAX_RULES { m.failed = "There can be ${protocol.MAX_RULES} rules. Remove one first." }
+    }
+    if !m.failed.is_empty() { return false }
+    let next: Vec<protocol.Rule> = []
+    let placed = false
+    for r in m.rules {
+        if !placed && old == .Some(r.clone()) { placed = true; if new is .Some(n) { next.push(n.clone()) } }
+        else if new != .Some(r.clone()) { next.push(r.clone()) }
+    }
+    if !placed && new is .Some(n) { next.push(n.clone()) }
+    m.rules = move next
+    m.ask(.SetRules { rules: m.rules.clone() })
+    m.sift()
+    true
+}
