@@ -1,0 +1,68 @@
+namespace coven
+
+fn at_home() -> App {
+    let a = talking()
+    a.account = .Some(Account { host: "127.0.0.1", port: 5, tls: false, token: "key", local: true })
+    a.local.offered = true
+    a
+}
+
+fn served(port: u64) -> Option<protocol.LocalState> { .Some(protocol.LocalState { port, wanted: 5, key: "key", pid: 7, build: "", choice: protocol.LocalChoice {} }) }
+
+fn tap(mut a: App, what: Locally) { let _ = on(mut a, locally(what.clone()), ui.Cmds.new<Msg>()) }
+
+test "one press signs in to the server on this computer" {
+    let a = App {}
+    tap(mut a, .Use)
+    tap(mut a, .Use)
+    assert a.busy && a.local.orders.len() == 1 && a.local.orders[0].choice.on && a.local.orders[0].asked
+    let _ = a.hear(.Local { state: served(5), problem: "", address: "" })
+    assert a.is_local() && a.save && a.tell.len() == 1
+    assert a.tell[0] is .SignIn { account } && account.token == "key" && account.port == 5
+}
+
+test "a server that stopped is started again, but not one that can't run or that the user stopped" {
+    let a = at_home()
+    let _ = a.hear(.Lost { why: "gone", again: true })
+    assert a.local.orders.len() == 1 && !a.local.orders[0].asked
+    let _ = a.hear(.Local { state: .None, problem: "it keeps stopping", address: "" })
+    assert a.tell[0] is .Leave && a.missing_local().1 == "Try again"
+    let _ = a.hear(.Lost { why: "gone", again: true })
+    assert a.local.orders.len() == 1
+    tap(mut a, .Stop)
+    assert a.local.orders.len() == 2 && !a.local.orders[1].choice.on && a.local.problem.is_empty()
+    let _ = a.hear(.Lost { why: "gone", again: true })
+    assert a.local.orders.len() == 2 && a.missing_local().1 == "Start"
+}
+
+test "another port is followed, and nothing happens while all is well" {
+    let a = at_home()
+    a.m.online = true
+    let _ = a.hear(.Local { state: served(5), problem: "", address: "" })
+    assert a.tell.is_empty()
+    let _ = a.hear(.Local { state: served(6), problem: "", address: "" })
+    assert a.tell.len() == 1 && a.save
+}
+
+test "erasing messages waits for a yes" {
+    let a = at_home()
+    tap(mut a, .Keep { days: 30 })
+    assert a.local.choice.days == 90 && a.local.orders.is_empty()
+    tap(mut a, .Fewer { yes: false })
+    assert a.local.fewer is .None && a.local.choice.days == 90
+    tap(mut a, .Keep { days: 0 })
+    assert a.local.choice.days == 0 && a.local.orders.len() == 1
+    tap(mut a, .Keep { days: 365 })
+    tap(mut a, .Fewer { yes: true })
+    assert a.local.choice.days == 365 && a.local.orders.len() == 2
+}
+
+test "signing out stops the server on this computer, and a link has an address others know" {
+    let a = at_home()
+    a.m.code = .Some(Code { text: "ABCD-EFGH", invite: false, expires_ms: 0 })
+    a.local.address = "kaias-mac.local"
+    assert a.code_link() == "http://kaias-mac.local:5/d/ABCD-EFGH"
+    let _ = a.hear(.Heard { event: .Refused { why: .BadToken } })
+    assert a.screen is .SignIn && a.account is .None && a.problem.is_empty()
+    assert a.local.orders.len() == 1 && !a.local.orders[0].choice.on
+}

@@ -141,6 +141,7 @@ pub struct App {
     /// `account` changed and must be stored or, if it is none, erased.
     save: bool = false
     save_prefs: bool = false
+    local: Local = Local {}
 }
 
 /// What this device remembers about how it looks.
@@ -245,6 +246,7 @@ pub enum Msg {
     Find { what: Finding }
     Theme { what: Theming }
     Translate { what: Translating }
+    Local { what: Locally }
 }
 
 @derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Rule, Find }
@@ -273,12 +275,14 @@ pub fn App.hear(mut a: App, n: FromNet) -> bool {
     }
     match n {
         .Joining => {}
+        .Local { state, problem, address } => a.hear_local(state, problem, address)
         .SignedIn { account } => { a.account = .Some(account.clone()); a.save = true }
         .Lost { why, again } => {
             a.m.lost()
             a.offline = why.clone()
             a.busy = false
             if !again { a.problem = "Could not reach the server: $why." }
+            if a.is_local() { a.keep_local(false) }
         }
         .Heard { event } => match event {
             .Refused { why } => {
@@ -286,6 +290,7 @@ pub fn App.hear(mut a: App, n: FromNet) -> bool {
                 a.busy = false
                 a.problem = refusal(why)
                 a.screen = .SignIn
+                if why is .BadToken && a.is_local() { a.leave_local() }
                 if why is .BadToken { a.account = .None; a.save = true; a.m = Model {}; a.typed = Map.new(); a.quotes = Map.new(); a.writings = []; a.panes = []; a.ink.tongue.forget() }
             }
             .Welcome { .. } => {
@@ -315,8 +320,9 @@ pub fn App.hear(mut a: App, n: FromNet) -> bool {
 fn App.code_link(a: App) -> str {
     let c = match a.m.code { .Some(c) => c, .None => return "" }
     let s = match a.account { .Some(s) => s, .None => return "" }
+    let host = if s.local { a.local.address.clone() } else { s.host.clone() }
     let port = if s.port == (if s.tls { 443 } else { 80 }) { "" } else { ":${s.port}" }
-    "${if s.tls { "https" } else { "http" }}://${s.host}$port/${if c.invite { "i" } else { "d" }}/${c.text}"
+    "${if s.tls { "https" } else { "http" }}://$host$port/${if c.invite { "i" } else { "d" }}/${c.text}"
 }
 
 fn App.sign_in(mut a: App) {
@@ -395,7 +401,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if a.m.failed.is_empty() { a.add = ""; a.adding = .None }
         }
         .SignIn => a.sign_in()
-        .Retry => if a.account is .Some(s) { a.busy = true; a.problem = ""; a.tell.push(.SignIn { account: s.clone() }) }
+        .Retry => if a.is_local() { a.on_local(.Use) } else if a.account is .Some(s) { a.busy = true; a.problem = ""; a.tell.push(.SignIn { account: s.clone() }) }
         .Settings => a.open_settings()
         .Back => if a.studio.open { a.studio.open = false } else { a.screen = .Chat; a.m.code = .None }
         .AddDevice => { a.copied = false; a.m.ask(.AddDevice) }
@@ -451,6 +457,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Find { what } => a.finding(what, mut cmds)
         .Theme { what } => a.theming(what)
         .Translate { what } => a.translate(what)
+        .Local { what } => a.on_local(what)
     }
     move cmds
 }
@@ -493,7 +500,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     for n in 0..a.m.tabs.len() {
         let wide = a.tab_width(sh, n)
         let first = a.strip.len() == 1
-        if (first || used > 0.0) && used + wide > (if first { w - a.lights() - STRIP_ENDS * a.widen } else { w - BAR }) { a.strip.push([]); used = 0.0 }
+        if (first || used > 0.0) && used + wide > (if first { w - a.lights() - STRIP_ENDS * a.widen - (if a.must_log_in() { 40.0 * a.widen } else { 0.0 }) } else { w - BAR }) { a.strip.push([]); used = 0.0 }
         used += wide
         let line = a.strip.len() - 1
         a.strip[line].push(a.m.tabs[n].id)

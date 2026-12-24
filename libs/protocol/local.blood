@@ -1,0 +1,70 @@
+/// The server that the app runs on the computer it is on itself: what the two tell each other in
+/// files and over HTTP. That server has a folder of its own, and only the app starts it.
+namespace protocol
+
+/// The port it asks for the first time.
+pub const LOCAL_PORT: u16 = 26836
+/// Where it answers whoever knows its key: GET tells its `LocalState`, POST stops it.
+pub const LOCAL_PATH: str = "/v1/local"
+/// The threads it needs, for `BLOOD_THREADS`: those of any Coven server and two more.
+pub const LOCAL_THREADS: u64 = 26
+
+/// What the user chose for it. The app writes this to `settings.json`, and the server reads it when
+/// it starts.
+@derive(std.Json, std.Eq, std.Show)
+pub struct LocalChoice {
+    /// It is to run at all.
+    on: bool = true
+    /// It goes on when the app closes.
+    stay: bool = true
+    /// Other devices on the network may join.
+    network: bool = false
+    /// How long messages are kept, or 0 for ever.
+    days: u64 = 90
+}
+
+/// What the server says about itself, in `state.json` and over HTTP.
+@derive(std.Json, std.Eq, std.Show)
+pub struct LocalState {
+    /// 0 until it listens.
+    port: u64
+    /// The port it goes back to when nothing else has it, so that other devices find it again.
+    wanted: u64
+    /// Signs the app in to it, and lets the app stop it. The same as long as the folder lives.
+    key: str
+    pid: i64
+    /// Which build it is: `build_of` its program's file.
+    build: str
+    version: u64 = VERSION
+    choice: LocalChoice
+    /// It also starts when the user logs in to the computer.
+    at_login: bool = false
+}
+
+/// The one line it prints when it is ready, or can't be.
+@derive(std.Json, std.Eq, std.Show)
+pub enum LocalReport {
+    Ready
+    /// Another one has the folder.
+    Busy
+    Failed { why: str }
+}
+
+/// Tells one build of a program from another.
+pub fn build_of(size: u64, changed_ns: i64) -> str { "$size-$changed_ns" }
+
+/// Whether `host` is this computer or one on a network like the one at home. Only there may a link
+/// do without encryption.
+fn near(host: str) -> bool { host == "localhost" || host == "127.0.0.1" || is_private(host) || (host.ends_with(".local") && host.len() > 6) }
+
+/// Whether an IPv4 address is one that networks hand out for themselves.
+pub fn is_private(address: str) -> bool {
+    let parts: Vec<u64> = []
+    for p in address.split(".") {
+        let n = std.num.parse_u64(p) ?? return false
+        if n > 255 { return false }
+        parts.push(n)
+    }
+    if parts.len() != 4 { return false }
+    parts[0] == 10 || (parts[0] == 172 && parts[1] >= 16 && parts[1] < 32) || (parts[0] == 192 && parts[1] == 168) || (parts[0] == 169 && parts[1] == 254)
+}
