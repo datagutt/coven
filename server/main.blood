@@ -18,9 +18,9 @@ fn print_invite(name: str, url: str) needs { sql.Db, std.sys.Clock, std.sys.Rand
 }
 
 /// Runs the hub and says why it ended, or "" when it was told to stop.
-fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, plugged: std.sync.Channel<ToSockets>, earlier: std.sync.Channel<Asked>, can_log_in: bool, extras: bool, kick_page: str, google_app: Google, google_back: str, images: str, keep: Option<i64>, recent: bool) -> str
+fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, plugged: std.sync.Channel<ToSockets>, earlier: std.sync.Channel<Asked>, abouts: std.sync.Channel<Curious>, can_log_in: bool, extras: bool, kick_page: str, google_app: Google, google_back: str, images: str, keep: Option<i64>, recent: bool) -> str
     needs { sql.Db, wire.NativeWire, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    try { run_hub(inbox, wakes, reader, tube, kick_chat, lists, quick, slow, kick, extra, google, ears, halls, plugins, letters, plugged, earlier, can_log_in, extras, kick_page, google_app, google_back, images, keep, recent)?; "" } catch {
+    try { run_hub(inbox, wakes, reader, tube, kick_chat, lists, quick, slow, kick, extra, google, ears, halls, plugins, letters, plugged, earlier, abouts, can_log_in, extras, kick_page, google_app, google_back, images, keep, recent)?; "" } catch {
         std.sys.IoError { kind, .. } => "network: ${kind.message()}"
         std.os.Errno { .. } => "no random numbers from the system"
         sql.Error.Busy => "another program is using the database"
@@ -40,7 +40,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     let program = std.sys.Process.self_path()?
     let words = secret(24)?
     let images = "$IMAGES/$words/"
-    let .Ok(pool) = (try http.WorkerPool.new(http.WorkerConfig { workers: WORKERS, offload: http.OffloadOptions { max_in_flight: 512 } })) else { log("set BLOOD_THREADS to 25 or more"); return 1 }
+    let .Ok(pool) = (try http.WorkerPool.new(http.WorkerConfig { workers: WORKERS, offload: http.OffloadOptions { max_in_flight: 512 } })) else { log("set BLOOD_THREADS to 26 or more"); return 1 }
     defer http.WorkerPool.release(move pool)
     let .Ok((server, handle)) = (try http.BoundServer.bind(move config)) else { log("port $port is taken or not allowed"); return 1 }
     defer handle.release()
@@ -62,12 +62,13 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     let letters = std.sync.Shared.new_mutex<Vec<Letter>>([])
     let plugged = std.sync.Channel.unbounded<ToSockets>()
     let earlier = std.sync.Channel.unbounded<Asked>()
+    let abouts = std.sync.Channel.unbounded<Curious>()
     let can_log_in = !app.id.is_empty()
     let wakes = std.sync.Channel.new<std.sys.Waker>(1)
     log("listening on port ${handle.port()}")
     let failed: str = scope {
         // Without its hub the server is no use, so it stops and Docker starts it again.
-        let hub = fork { let why = hub_task(to_hub, wakes, to_reader, to_tube, to_kick, to_lists, quick, slow, kick, extra, google, ears, halls, plugins, letters, plugged, earlier, can_log_in, private && can_log_in && !app.secret.is_empty(), kick_app.page(), google_app, google_site.back, images, keep, recent); wakes.close(); handle.shutdown(); why }
+        let hub = fork { let why = hub_task(to_hub, wakes, to_reader, to_tube, to_kick, to_lists, quick, slow, kick, extra, google, ears, halls, plugins, letters, plugged, earlier, abouts, can_log_in, private && can_log_in && !app.secret.is_empty(), kick_app.page(), google_app, google_site.back, images, keep, recent); wakes.close(); handle.shutdown(); why }
         match (try wakes.recv()) {
             .Err(_) => { server.close(); hub.join_ok() }
             .Ok(wake) => {
@@ -88,6 +89,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 let player3 = fork { run_plugins(plugins, letters, plugged, to_hub, wake, program) }
                 let socketeer = fork { keep_sockets(plugged, to_hub, wake) }
                 let historian = fork { if recent { ask_earlier(earlier, to_hub, wake) } }
+                let looker = fork { find_out(abouts, to_hub, wake, pictures, url) }
                 let guard = fork { if mine is .Some(l) { l.guard(stops, handle) } }
                 let workers = fork { provide { http.SseHub.None, Pictures(pictures, words) } { pool.run() } }
                 let web = try {
@@ -111,6 +113,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 plugins.close()
                 plugged.close()
                 earlier.close()
+                abouts.close()
                 if to_hub.send(.Stop) is .Err(e) { discard(move e) }
                 wake.wake()
                 reader.join_ok()
@@ -129,6 +132,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 player3.join_ok()
                 socketeer.join_ok()
                 historian.join_ok()
+                looker.join_ok()
                 workers.join_ok()
                 wake.release()
                 let why = hub.join_ok()
@@ -151,6 +155,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     halls.release()
     plugins.release()
     earlier.release()
+    abouts.release()
     std.sync.Shared.release_mutex(move letters)
     plugged.close_drain() { move m => ToSockets.discard(move m) }
     wakes.close_drain() { move w => w.release() }

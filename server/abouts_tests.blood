@@ -1,0 +1,70 @@
+namespace coven_server
+
+test "a page's title and picture, from pages as they are written" {
+    // The start of a real article, and two odd ones.
+    let news = """
+    <!DOCTYPE html><html class="no-js"><head><meta charset="utf-8"><title data-x="a">
+      Cats &amp; dogs &#8211; it&#x27;s &quot;raining&quot; | The Paper</title>
+    <meta property="og:title" content="Another title"/><meta content='https://img.example/a.jpg?w=1200&amp;h=630' property='og:image'></head>
+    """
+    assert read_page(news) == ("Cats & dogs – it's \"raining\" | The Paper", "https://img.example/a.jpg?w=1200&h=630")
+    assert read_page("<META NAME=twitter:image CONTENT=/x.png><meta property=\"og:title\" content=\"5 > 4 ’tis\">") == ("5 > 4 ’tis", "/x.png")
+    for odd in ["", "<title", "<title>", "</title>", "<title></title>", "<meta", "<meta property=", "<meta property=\"og:title", "<meta property=\"og:image\" content="] { let _ = read_page(odd) }
+    // Nothing that turns the writing around, and not without end.
+    assert read_page("<title>a\u{202e}b\n\tc</title>").0 == "a b  c" && read_page("<title>${"x".repeat(5000)}").0.char_count() <= 201
+}
+
+test "text with signs written as names" {
+    for (from, to) in [("a &lt;b&gt; &nope; &", "a <b> &nope; &"), ("&#0;&#xd800;&#x110000;", "&#0;&#xd800;&#x110000;"), ("&amp;amp;", "&amp;"), ("&#128512;", "😀"), ("&;&#;&#x;", "&;&#;&#x;")] { assert unescaped(from) == to }
+}
+
+test "where a redirect leads" {
+    let at = "https://a.example/b/c?d=/e"
+    for (to, page) in [("https://x.example/", "https://x.example/"), ("http://x.example/y", "https://x.example/y"), ("//x.example/y", "https://x.example/y"), ("/y", "https://a.example/y"), ("y?z", "https://a.example/b/y?z"), ("file:///etc/passwd", "file:///etc/passwd")] { assert led_to(at, to) == page }
+    assert led_to("https://a.example", "y") == "https://a.example/y"
+    for bad in ["file:///etc/passwd", "gopher://x.example/", "https://10.0.0.1/", "http://localhost/", "https://router/"] { assert (try read_web_link(led_to(at, bad))).is_err() }
+}
+
+/// Names at home, on the newer kind of address, and this server's own.
+layer SlyHosts: std.sys.Dns {
+    fn resolve(host: str) -> Vec<str> { match host { "home.example" => ["192.168.1.1"], "six.example" => ["2606:4700::1111"], _ => ["1.1.1.1"] } }
+}
+
+test "a page at home, on this server or at a newer address is not looked at" {
+    provide { SlyHosts, std.sys.Clock.Live, wire.NativeWire } {
+        for link in ["https://home.example/", "http://home.example/", "https://six.example/", "https://own.example/", "https://also-own.example/"] {
+            let waited: u64 = 0
+            assert (try visit(link, "own.example", 1000, mut waited)).is_err() && waited < 1000000000
+        }
+    }
+}
+
+test "who made an emote, as each site says it" {
+    assert made_by("7tv", "x", r#"{"id":"x","name":"catJAM","owner":{"id":"y","username":"ada_","display_name":"Ada_"},"host":{"files":[]}}"#)? == "Ada_"
+    assert made_by("7tv", "x", r#"{"id":"x","name":"catJAM"}"#)? == ""
+    assert made_by("ffz", "1", r#"{"emote":{"id":1,"artist":null,"owner":{"_id":2,"display_name":"Bo","name":"bo"},"urls":{"1":"x"}}}"#)? == "Bo"
+    let list = r#"{"id":"r","channelEmotes":[{"id":"a","code":"A","userId":"r"}],"sharedEmotes":[{"id":"b","code":"B","user":{"id":"c","name":"cleo","displayName":"Cleo"}}]}"#
+    assert made_by("bttv", "b", list)? == "Cleo" && made_by("bttv", "a", list)? == ""
+}
+
+test "the largest picture of each source" {
+    for image in ["7tv/01F6MQ33FG000FFJ97ZB8MWV52", "bttv/5f1caf2d713a6144748a2372", "ffz/425196", "ffz-moving/425196", "twitch/25", "badge/3267646d-33f0-4b17-b3df-f923a41db1d0"] {
+        let (source, id) = cut(protocol.large_picture(image), "/")
+        let (host, path) = picture_url(source, id) ?? ("", "")
+        assert !host.is_empty() && (path.contains("4") || path.contains("3"))
+    }
+    assert protocol.large_picture("kick-emote/1") == "" && picture_url("kick-emote-large", "1").is_none() && picture_url("7tv-large", "../x").is_none() && picture_url("page", "x").is_none()
+}
+
+test "an emote is known as the channel's or everybody's, and links are asked without a channel" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = hub_with([(1, 1)])?
+        h.offers.put(Offer { channel: 1, source: .SevenTv, known: [Known { name: "catJAM", image: "7tv/a", w: 28, h: 28 }] })
+        h.offers.put(Offer { channel: 0, source: .SevenTv, known: [Known { name: "Clap", image: "7tv/b", w: 28, h: 28 }] })
+        for (what, name) in [("7tv/a", "catJAM"), ("7tv/b", "Clap"), ("http://a.example/", "")] { h.ask(0, .About { channel: 1, what: what.clone(), name: name.clone() }, 1)? }
+        assert [q.here for q in h.curious] == [true, false, false] && [q.everywhere for q in h.curious] == [false, true, false]
+        // Not in a channel that isn't the user's.
+        h.ask(0, .About { channel: 2, what: "7tv/a", name: "catJAM" }, 1)?
+        assert h.curious.len() == 3
+    }
+}

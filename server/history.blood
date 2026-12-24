@@ -45,7 +45,7 @@ fn to_message(s: Stored) -> protocol.Message {
     protocol.Message {
         seq: s.seq, kind, user_id: s.user_id.clone(), login: s.login.clone(), name: s.name.clone(), color: s.color.clone()
         text: s.text.clone(), notice: s.notice.clone(), sent_ms: s.sent_ms, deleted: s.deleted, badges: unpack<protocol.Badge>(s.badges), emotes: unpack<protocol.Emote>(s.emotes)
-        reply: if s.reply.is_empty() { .None } else { try std.json.decode<protocol.Reply>(s.reply) }, fetched: s.fetched
+        reply: reply_of(s.reply, s.tags), fetched: s.fetched
         facts: facts_of(s.tags)
     }
 }
@@ -63,7 +63,8 @@ pub fn record(batch: Vec<Incoming>, now_ms: i64) -> Vec<protocol.Event> needs { 
             for i in batch {
                 if i.channel != channel { continue }
                 match i.what {
-                    .Said { platform_id, tags, message: m } => {
+                    .Said { platform_id, tags, message } => {
+                        let m = with_root(tx, channel, tags, message)?
                         if insert_message(tx, rev + 1, rev + 1, channel, platform_id, tags, m)? {
                             rev += 1
                             let stored = m.clone()
@@ -156,7 +157,7 @@ pub fn expire(now_ms: i64, keep: Option<i64>) -> i64 needs { sql.Db } fails { sq
             let step = sql"SELECT seq, sent_ms, kind, deleted FROM messages WHERE channel_id = ${c.id} AND seq > $after ORDER BY seq LIMIT ${STEP.to_i64()}".query_as<Place>()?
             let old = [p.seq for p in step if p.sent_ms < before]
             if old.is_empty() { break }
-            sql.tx_write() { mut tx: sql.Tx => for seq in old { let _ = tx.exec(sql"DELETE FROM messages WHERE seq = $seq")? } }?
+            sql.tx_write() { mut tx: sql.Tx => for seq in old { let _ = tx.exec(sql"DELETE FROM messages WHERE seq = $seq")?; let _ = tx.exec(sql"DELETE FROM answers WHERE seq = $seq")? } }?
             gone += old.len().to_i64()
             after = step[step.len() - 1].seq
         }
@@ -172,7 +173,9 @@ pub fn expire(now_ms: i64, keep: Option<i64>) -> i64 needs { sql.Db } fails { sq
 /// Stores a message unless the channel has it already; false when it has.
 fn insert_message(tx: sql.Tx, seq: i64, rev: i64, channel: i64, platform_id: str, tags: str, m: protocol.Message) -> bool needs { sql.Db } fails { sql.Error } {
     let id: Option<str> = if platform_id.is_empty() { .None } else { .Some(platform_id.clone()) }
-    tx.exec(sql"INSERT INTO messages(seq, rev, channel_id, platform_id, kind, user_id, login, name, color, text, notice, tags, sent_ms, deleted, badges, emotes, reply) VALUES($seq, $rev, $channel, $id, ${kind_number(m.kind)}, ${m.user_id}, ${m.login}, ${m.name}, ${m.color}, ${m.text}, ${m.notice}, $tags, ${m.sent_ms}, ${m.deleted}, ${pack(m.badges)}, ${pack(m.emotes)}, ${if m.reply is .Some(r) { std.json.encode(r) } else { "" }}) ON CONFLICT(channel_id, platform_id) DO NOTHING")? > 0
+    let fresh = tx.exec(sql"INSERT INTO messages(seq, rev, channel_id, platform_id, kind, user_id, login, name, color, text, notice, tags, sent_ms, deleted, badges, emotes, reply) VALUES($seq, $rev, $channel, $id, ${kind_number(m.kind)}, ${m.user_id}, ${m.login}, ${m.name}, ${m.color}, ${m.text}, ${m.notice}, $tags, ${m.sent_ms}, ${m.deleted}, ${pack(m.badges)}, ${pack(m.emotes)}, ${if m.reply is .Some(r) { std.json.encode(r) } else { "" }}) ON CONFLICT(channel_id, platform_id) DO NOTHING")? > 0
+    if fresh { list_answer(tx, seq, channel, m)? }
+    fresh
 }
 
 fn mark_deleted(tx: sql.Tx, seq: i64, rev: i64) needs { sql.Db } fails { sql.Error } {

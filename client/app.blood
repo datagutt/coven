@@ -48,6 +48,10 @@ pub struct App {
     brushes: Map<str, Vec<ui.Color>> = Map.new()
     /// The splits on screen, with their rows.
     panes: Vec<Pane> = []
+    /// The open thread, with its rows, and where the pointer is.
+    talk: Pane = Pane { frame: Frame { channel: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    mouse_x: f32 = -1.0
+    mouse_y: f32 = -1.0
     grips: Vec<Grip> = []
     /// The tabs, by line, as they fit the window's width.
     strip: Vec<Vec<i64>> = []
@@ -283,6 +287,7 @@ pub enum Msg {
     Panel { msg: PanelMsg }
     More { msg: MoreMsg }
     Find { what: Finding }
+    Thread { what: Threading }
     Theme { what: Theming }
     Translate { what: Translating }
     Local { what: Locally }
@@ -414,6 +419,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if channel == 0 && a.m.person.is_some() { a.m.person = .None; return move cmds }
             if channel == 0 && a.m.panel.is_some() { a.m.panel = .None; return move cmds }
             if channel == 0 && a.pane(a.m.find.at).is_some() { a.finding(.Close, mut cmds); return move cmds }
+            if channel == 0 && a.talk_in().is_some() { a.close_thread(); return move cmds }
             let to = a.aim(a.m.current)
             if channel == 0 && a.quotes.contains(to) { let _ = a.quotes.remove(to); return move cmds }
             a.newest(if channel == 0 { a.m.current } else { channel })
@@ -464,7 +470,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Emotes { what } => a.pick(what, mut cmds)
         .ReplyTo { channel, seq } if channel == protocol.WHISPERS => a.mention(channel, seq)
         .ReplyTo { channel, seq } => { a.m.choose(channel); a.aim_at(channel); a.quote(channel, seq); cmds.focus(a.box_id(channel)) }
-        .StopReply { channel } => { let _ = a.quotes.remove(channel) }
+        .StopReply { channel } => a.unquote(channel)
         .AnswerLast => a.answer_last()
         .Mention { channel, seq } => a.mention(channel, seq)
         .CopyWord { channel, seq, x, y } => a.copy_word(channel, seq, x, y)
@@ -483,7 +489,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .OnStrip { channel } => { a.on_strip = channel; let _ = a.unslide(channel) }
         .Look { channel, user_id } => a.m.look(channel, user_id)
         .CloseCard => a.m.person = .None
-        .Point { channel } => { a.pointed = channel; a.over = channel }
+        .Point { channel } => { a.pointed = if a.on_talk() { 0 } else { channel }; a.over = channel }
         .Over { channel } => a.over = channel
         .Leave { channel } => if a.over == channel { a.over = 0 }
         .Login { platform } => {
@@ -508,6 +514,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Panel { msg: m } => a.on_panel(m, mut cmds)
         .More { msg: m } => a.on_more(m)
         .Find { what } => a.finding(what, mut cmds)
+        .Thread { what } => a.on_thread(what, mut cmds)
         .Theme { what } => a.theming(what)
         .Translate { what } => a.translate(what)
         .Local { what } => a.on_local(what)
@@ -565,6 +572,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     if a.tell_found() { changed = true }
     if a.bars() { changed = true }
     if here.len() != a.panes.len() { changed = true }
+    if a.tend_talk(sh, here) { changed = true }
     let old = std.mem.replace(mut a.panes, [])
     for f in here {
         let rows = Rows {}
@@ -618,6 +626,7 @@ pub fn App.pictures(a: App) -> Vec<str> {
     if !(a.screen is .Chat) { return keys }
     a.grid_pictures(mut keys)
     for p in a.panes { p.rows.pictures(mut keys) }
+    if a.talk.frame.channel != 0 { a.talk.rows.pictures(mut keys) }
     for s in a.suggested() { let key = s.picture(); if !key.is_empty() { keys.push(key) } }
     for w in a.writings { if a.pane(w.channel).is_some() { for e in w.page.emotes { keys.push(e.key.clone()) } } }
     keys

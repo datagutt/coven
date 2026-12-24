@@ -7,6 +7,7 @@ const THREADS: u64 = 200
 /// Whether a message is from a thread the user was already in.
 fn Room.talks(r: Room, x: protocol.Message) -> bool {
     let to = match x.reply { .Some(to) if to.thread != 0 => to.thread, _ => return false }
+    for f in r.follows { if f.thread == to { return f.on && x.seq > f.since } }
     for (thread, since) in r.threads { if thread == to { return x.seq > since } }
     false
 }
@@ -19,4 +20,96 @@ fn Model.join_thread(mut m: Model, i: u64, x: protocol.Message) {
     for (thread, _) in m.rooms[i].threads { if thread == to { return } }
     if m.rooms[i].threads.len() >= THREADS { let _ = try m.rooms[i].threads.remove(0) }
     m.rooms[i].threads.push((to, x.seq))
+}
+
+/// The thread that is open over a chat, and what is in it.
+pub struct Talk {
+    /// 0 when none is.
+    channel: i64 = 0
+    /// The message it was opened from.
+    seq: i64 = 0
+    thread: i64 = 0
+    /// The first message, or 0 when the server doesn't have it.
+    first: i64 = 0
+    /// Oldest first, by `seq`.
+    messages: Vec<protocol.Message> = []
+    note: str = ""
+    /// The server has answered.
+    ready: bool = false
+    /// What it looks like may have changed.
+    stale: bool = false
+    /// The user took the thread's message from the message box, so what they write goes to the chat.
+    aside: bool = false
+}
+
+/// Opens the thread of a message. Until the server has it, what is loaded is shown.
+fn Model.open_talk(mut m: Model, channel: i64, seq: i64) {
+    let i = m.at(channel) ?? return
+    let x = m.message(channel, seq) ?? return
+    if !m.online { m.failed = "Threads need the server, which is out of reach."; return }
+    let thread: i64 = if x.reply is .Some(r) { r.thread } else { 0 }
+    let first: i64 = if x.reply is .Some(r) { r.first } else { seq }
+    m.talk = Talk { channel, seq, thread, first, messages: [y.clone() for y in m.rooms[i].messages if y.seq == seq || y.seq == first || (y.reply is .Some(r) && ((thread != 0 && r.thread == thread) || (first != 0 && r.first == first)))], stale: true }
+    if m.talk.messages.is_empty() { m.talk.messages.push(x) }
+    m.ask(.Thread { channel, seq })
+}
+
+fn Model.take_talk(mut m: Model, channel: i64, seq: i64, thread: i64, first: i64, move messages: Vec<protocol.Message>, note: str) {
+    if m.talk.channel != channel || m.talk.seq != seq { return }
+    m.talk.thread = thread
+    m.talk.first = first
+    m.talk.messages = move messages
+    m.talk.note = note.clone()
+    m.talk.ready = true
+    m.talk.stale = true
+}
+
+/// Asks again after a lost connection.
+fn Model.renew_talk(mut m: Model) { if m.talk.channel != 0 { let t = m.talk.seq; let channel = m.talk.channel; m.ask(.Thread { channel, seq: t }) } }
+
+/// Keeps the open thread up to date with a message that is new or changed.
+fn Model.talked(mut m: Model, channel: i64, x: protocol.Message) {
+    if m.talk.channel != channel { return }
+    let (at, here) = place(m.talk.messages, x.seq)
+    if here { m.talk.messages[at] = x.clone() }
+    else if m.talk.thread != 0 && x.reply is .Some(r) && r.thread == m.talk.thread { let _ = try m.talk.messages.insert(at, x.clone()) }
+    else { return }
+    m.talk.stale = true
+}
+
+fn Talk.clear(mut t: Talk, channel: i64, user_id: str, since_ms: i64, until_ms: i64) {
+    if t.channel != channel { return }
+    for k in 0..t.messages.len() {
+        let x = t.messages[k]
+        if x.sent_ms < since_ms || (until_ms != 0 && x.sent_ms > until_ms) || !(x.kind is .Chat || x.kind is .Action) || (!user_id.is_empty() && x.user_id != user_id) { continue }
+        t.messages[k].deleted = true
+        t.stale = true
+    }
+}
+
+/// Takes the threads the user follows, or doesn't want to hear of.
+fn Model.take_follows(mut m: Model, move all: Vec<protocol.Followed>) {
+    if all == m.follows { return }
+    m.follows = move all
+    for i in 0..m.rooms.len() { m.rooms[i].follows = m.followed_in(m.rooms[i].info.id) }
+    m.feed.due = true
+    m.resift()
+}
+
+fn Model.followed_in(m: Model, channel: i64) -> Vec<protocol.Followed> { [f.clone() for f in m.follows if f.channel == channel] }
+
+/// Whether answers in the open thread are highlighted for the user, or none when their settings don't
+/// highlight threads at all.
+fn Model.heeds_talk(m: Model) -> Option<bool> {
+    let i = m.at(m.talk.channel) ?? return .None
+    if m.talk.thread == 0 || !protocol.whole_rules(m.rules).any({ r => r.on && r.special == .Some(.Thread) && (r.channel == 0 || r.channel == m.talk.channel) }) { return .None }
+    for f in m.rooms[i].follows { if f.thread == m.talk.thread { return .Some(f.on) } }
+    .Some(m.rooms[i].threads.any({ t => t.0 == m.talk.thread }))
+}
+
+/// Whether a message is in a thread: an answer, or one that was answered as far as the app knows.
+fn Model.in_talk(m: Model, channel: i64, x: protocol.Message) -> bool {
+    if x.reply is .Some(r) { return r.thread != 0 }
+    let i = m.at(channel) ?? return false
+    m.rooms[i].messages.any({ y => y.reply is .Some(r) && r.first == x.seq })
 }

@@ -1,5 +1,28 @@
-/// Which answers belong together.
+/// Which answers belong together, and the threads users follow.
+///
+/// Answers are listed by thread in a table of their own, because our SQLite library can't look into a
+/// message's `reply`. Those stored before there was one are added while the server runs, as with the
+/// search index.
 namespace coven_server
+
+const THREADS: str = """
+CREATE TABLE answers(seq INTEGER PRIMARY KEY, channel_id INTEGER NOT NULL, thread INTEGER NOT NULL);
+CREATE INDEX answers_thread ON answers(channel_id, thread, seq);
+CREATE TABLE threaded(low INTEGER NOT NULL);
+INSERT INTO threaded SELECT rev + 1 FROM counter;
+CREATE TABLE follows(user_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, thread INTEGER NOT NULL, follows INTEGER NOT NULL, since INTEGER NOT NULL, PRIMARY KEY(user_id, channel_id, thread));
+"""
+
+/// The most threads one user follows; the one chosen longest ago goes first.
+const MOST_FOLLOWS: u64 = 200
+/// How far before an answer its thread's first message is looked for, when only the thread's number is known.
+const ROOT_BACK: i64 = 2000
+/// The tag that says which message a thread started with.
+const ROOT_TAG: str = "reply-thread-parent-msg-id"
+
+@derive(sql.Row) struct OldAnswer { seq: i64, channel_id: i64, reply: str, tags: str }
+@derive(sql.Row) struct Numbered { seq: i64, platform_id: Option<str> }
+@derive(sql.Row) struct FollowRow { channel_id: i64, thread: i64, follows: bool, since: i64 }
 
 /// A platform's own id of a thread as a number that JavaScript can hold too; 0 for none.
 fn thread_number(id: str) -> i64 {
@@ -7,4 +30,120 @@ fn thread_number(id: str) -> i64 {
     let n: u64 = 14695981039346656037
     for i in 0..id.len() { n = (n ^ id.byte(i).to_u64()).wrapping_mul(1099511628211) }
     (n >> 12).to_i64() + 1
+}
+
+/// The platform's id of the first message of the thread that a message with these tags answers in, or "".
+fn root_of(tags: str) -> str {
+    for pair in std.text.split_views(tags, ";") { if pair.starts_with("$ROOT_TAG=") { return pair[ROOT_TAG.len() + 1..pair.len()].clone() } }
+    ""
+}
+
+/// A stored answer. Those stored first don't say their thread, but their tags do.
+fn reply_of(reply: str, tags: str) -> Option<protocol.Reply> {
+    if reply.is_empty() { return .None }
+    let r = (try std.json.decode<protocol.Reply>(reply)).ok() ?? return .None
+    if r.thread == 0 { r.thread = thread_number(root_of(tags)) }
+    .Some(r)
+}
+
+/// Says of an answer where its thread starts, if that is stored.
+fn with_root(tx: sql.Tx, channel: i64, tags: str, m: protocol.Message) -> protocol.Message needs { sql.Db } fails { sql.Error } {
+    let out = m.clone()
+    if out.reply is .Some(r) {
+        let root = root_of(tags)
+        if !root.is_empty() && tx.scalar_opt<i64>(sql"SELECT seq FROM messages WHERE channel_id = $channel AND platform_id = $root")? is .Some(seq) { out.reply = .Some(protocol.Reply { first: seq, ..r.clone() }) }
+    }
+    out
+}
+
+/// Lists a message that was just stored with its thread, if it is in one.
+fn list_answer(tx: sql.Tx, seq: i64, channel: i64, m: protocol.Message) needs { sql.Db } fails { sql.Error } {
+    if m.reply is .Some(r) && r.thread != 0 { let _ = tx.exec(sql"INSERT INTO answers(seq, channel_id, thread) VALUES($seq, $channel, ${r.thread})")? }
+}
+
+/// Lists the answers among the next messages that were stored before there was a list; false when there are
+/// no more.
+fn list_old() -> bool needs { sql.Db } fails { sql.Error } {
+    let low = sql"SELECT low FROM threaded".scalar<i64>()?
+    if low == 0 { return false }
+    let some = sql"SELECT seq, channel_id, reply, CASE WHEN reply = '' THEN '' ELSE tags END AS tags FROM messages WHERE seq < $low ORDER BY seq DESC LIMIT $ADD".query_as<OldAnswer>()?
+    let next = if some.len().to_i64() < ADD { 0 } else { some[some.len() - 1].seq }
+    sql.tx_write() { mut tx: sql.Tx =>
+        for a in some {
+            let r = reply_of(a.reply, a.tags) ?? continue
+            if r.thread != 0 { let _ = tx.exec(sql"INSERT INTO answers(seq, channel_id, thread) VALUES(${a.seq}, ${a.channel_id}, ${r.thread}) ON CONFLICT(seq) DO NOTHING")? }
+        }
+        let _ = tx.exec(sql"UPDATE threaded SET low = $next")?
+    }?
+    next != 0
+}
+
+/// Does a little of `list_old` now and then. Returns how many nanoseconds the hub may sleep.
+pub fn Hub.tend_threads(mut h: Hub, now_ms: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    if h.threaded { return 1000000000 }
+    if now_ms - h.threaded_ms >= ADD_EVERY_MS {
+        h.threaded_ms = now_ms
+        h.threaded = !list_old()?
+    }
+    ADD_EVERY_MS.to_u64() * 1000000
+}
+
+fn stored_at(channel: i64, seq: i64) -> Option<Stored> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = $seq AND channel_id = $channel".query_opt<Stored>()?
+}
+
+/// Where a thread starts: by the id in the tags of an answer, or else by comparing the ids of the
+/// messages before its earliest answer.
+fn root_seq(channel: i64, thread: i64, root: str, before: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    if !root.is_empty() { return sql"SELECT seq FROM messages WHERE channel_id = $channel AND platform_id = $root".scalar_opt<i64>()? ?? 0 }
+    for m in sql"SELECT seq, platform_id FROM messages WHERE channel_id = $channel AND seq < $before ORDER BY seq DESC LIMIT $ROOT_BACK".query_as<Numbered>()? {
+        if m.platform_id is .Some(id) && thread_number(id) == thread { return m.seq }
+    }
+    0
+}
+
+/// The conversation that the message `seq` belongs to, or none when that is gone.
+fn thread_with(channel: i64, seq: i64) -> Option<protocol.Event> needs { sql.Db } fails { sql.Error } {
+    let asked = stored_at(channel, seq)? ?? return .None
+    let reply = reply_of(asked.reply, asked.tags)
+    let thread = if reply is .Some(r) { r.thread } else { thread_number(platform_id_of(channel, seq)?) }
+    if thread == 0 { return .Some(.Thread { channel, seq, thread, first: 0, messages: [to_message(asked)], note: "The rest of this conversation isn't known." }) }
+    let most = protocol.MOST_ANSWERS.to_i64()
+    let found = sql.column<i64>(sql"SELECT seq FROM answers WHERE channel_id = $channel AND thread = $thread ORDER BY seq DESC LIMIT ${most + 1}")?
+    let more = found.len().to_i64() > most
+    if more { let _ = try found.pop() }
+    found.reverse()
+    if reply.is_some() && !found.contains(seq) { found.push(seq); found.sort() }
+    let first = if reply.is_none() { seq } else { root_seq(channel, thread, root_of(asked.tags), found[0])? }
+    let messages: Vec<protocol.Message> = []
+    if first != 0 && !found.contains(first) { let _ = try found.insert(0, first) }
+    for n in found { if stored_at(channel, n)? is .Some(s) { messages.push(to_message(s)) } }
+    let waits = sql"SELECT low FROM threaded".scalar<i64>()? > 0
+    let note = if more { "This shows the first message and the newest $most answers." }
+        else if waits { "Older answers are still being looked for. Open this again in a few minutes." }
+        else if first == 0 { "The first message isn't stored here." }
+        else { "" }
+    .Some(.Thread { channel, seq, thread, first, messages, note })
+}
+
+fn Hub.show_thread(mut h: Hub, at: u64, user: i64, channel: i64, seq: i64) needs { sql.Db } fails { sql.Error } {
+    if !has_channel(user, channel)? { return }
+    h.seats[at].out.push(thread_with(channel, seq)? ?? .Thread { channel, seq, thread: 0, first: 0, messages: [], note: "This message isn't stored any more." })
+}
+
+fn follows_of(user: i64) -> Vec<protocol.Followed> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT channel_id, thread, follows, since FROM follows WHERE user_id = $user ORDER BY since".query_as<FollowRow>()?
+    [protocol.Followed { channel: r.channel_id, thread: r.thread, on: r.follows, since: r.since } for r in rows]
+}
+
+fn Hub.follow(mut h: Hub, user: i64, channel: i64, thread: i64, on: bool) needs { sql.Db } fails { sql.Error } {
+    if thread == 0 || !has_channel(user, channel)? { return }
+    let since = sql"SELECT rev FROM counter".scalar<i64>()?
+    let had = follows_of(user)?
+    let known = had.any({ f => f.channel == channel && f.thread == thread })
+    sql.tx_write() { mut tx: sql.Tx =>
+        if !known && had.len() >= MOST_FOLLOWS { let _ = tx.exec(sql"DELETE FROM follows WHERE user_id = $user AND channel_id = ${had[0].channel} AND thread = ${had[0].thread}")? }
+        let _ = tx.exec(sql"INSERT INTO follows(user_id, channel_id, thread, follows, since) VALUES($user, $channel, $thread, $on, $since) ON CONFLICT(user_id, channel_id, thread) DO UPDATE SET follows = excluded.follows, since = excluded.since")?
+    }?
+    h.tell_user(user, .Threads { threads: follows_of(user)? })
 }
