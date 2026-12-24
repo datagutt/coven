@@ -1,25 +1,13 @@
 /// The Coven server. `coven-server` runs it; `coven-server invite [NAME]` prints a new invite, or a
 /// way back in for NAME, for a host who has no signed-in device.
 ///
-/// Settings come from the environment: `COVEN_DB` (default `coven.db`), `COVEN_PORT` (8080),
-/// `COVEN_TWITCH_ID` and `COVEN_TWITCH_SECRET` (the app the host registered with Twitch, without which nobody can log in there),
-/// `COVEN_KICK_ID` and `COVEN_KICK_SECRET` (the same for Kick),
-/// `COVEN_GOOGLE_ID` and `COVEN_GOOGLE_SECRET` (the same for Google, which users can also add for themselves),
-/// `COVEN_KICK_CHAT` (Kick's app at pusher.com as `CLUSTER/KEY`, for when Kick changes it before Coven does),
-/// `COVEN_TWITCH_PRIVATE` (`off` turns off everything that needs a second login on Twitch's private API),
-/// `COVEN_PICTURES` (where emotes are kept, default `pictures` beside the database), `COVEN_BIND` (`127.0.0.1`, or `any` for every address) and `COVEN_URL`, the address people use.
+/// `setup.blood` has the settings.
 namespace coven_server
 
 /// How many pictures are fetched at a time.
 const WORKERS: u64 = 4
 
 fn log(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
-
-/// Docker Compose passes a setting that isn't set as an empty one.
-fn env(name: str, fallback: str) -> str needs { std.sys.Env } {
-    let set = std.sys.Env.var(name) ?? ""
-    if set.is_empty() { fallback.clone() } else { set }
-}
 
 fn print_invite(name: str, url: str) needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.os.Errno } {
     let whom = if name.is_empty() { Option<i64>.None } else { user_named(name)? }
@@ -29,9 +17,9 @@ fn print_invite(name: str, url: str) needs { sql.Db, std.sys.Clock, std.sys.Rand
 }
 
 /// Runs the hub and says why it ended, or "" when it was told to stop.
-fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, plugged: std.sync.Channel<ToSockets>, can_log_in: bool, extras: bool, kick_page: str, google_app: Google, google_back: str, images: str) -> str
+fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, plugged: std.sync.Channel<ToSockets>, can_log_in: bool, extras: bool, kick_page: str, google_app: Google, google_back: str, images: str, keep: Option<i64>) -> str
     needs { sql.Db, wire.NativeWire, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    try { run_hub(inbox, wakes, reader, tube, kick_chat, lists, quick, slow, kick, extra, google, ears, halls, plugins, letters, plugged, can_log_in, extras, kick_page, google_app, google_back, images)?; "" } catch {
+    try { run_hub(inbox, wakes, reader, tube, kick_chat, lists, quick, slow, kick, extra, google, ears, halls, plugins, letters, plugged, can_log_in, extras, kick_page, google_app, google_back, images, keep)?; "" } catch {
         std.sys.IoError { kind, .. } => "network: ${kind.message()}"
         std.os.Errno { .. } => "no random numbers from the system"
         sql.Error.Busy => "another program is using the database"
@@ -40,7 +28,7 @@ fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Wake
     }
 }
 
-fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, kick_app: KickApp, google_app: Google, google_site: GoogleSite, kick_site: KickSite, private: bool) -> u8
+fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, kick_app: KickApp, google_app: Google, google_site: GoogleSite, kick_site: KickSite, private: bool, keep: Option<i64>) -> u8
     needs { sql.Db, wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Dns }
     fails { sql.Error, std.sys.IoError, std.os.Errno, http.RouteConflict } {
     std.sys.Fs.make_dir_all(pictures)?
@@ -75,7 +63,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     log("listening on port $port")
     let failed: str = scope {
         // Without its hub the server is no use, so it stops and Docker starts it again.
-        let hub = fork { let why = hub_task(to_hub, wakes, to_reader, to_tube, to_kick, to_lists, quick, slow, kick, extra, google, ears, halls, plugins, letters, plugged, can_log_in, private && can_log_in, kick_app.page(), google_app, google_site.back, images); wakes.close(); handle.shutdown(); why }
+        let hub = fork { let why = hub_task(to_hub, wakes, to_reader, to_tube, to_kick, to_lists, quick, slow, kick, extra, google, ears, halls, plugins, letters, plugged, can_log_in, private && can_log_in, kick_app.page(), google_app, google_site.back, images, keep); wakes.close(); handle.shutdown(); why }
         match (try wakes.recv()) {
             .Err(_) => { server.close(); hub.join_ok() }
             .Ok(wake) => {
@@ -166,17 +154,21 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, std.os.Errno, http.Route
         let args = std.os.args()
         // The server starts itself this way, to run plugins in.
         if args.len() == 1 && args[0] == "sandbox" { run_sandbox(); return 0 }
-        let url = env("COVEN_URL", "http://localhost:${env("COVEN_PORT", "8080")}")
-        let port = std.num.parse_u64(env("COVEN_PORT", "8080")) ?? 0
-        if port == 0 || port > 65535 { log("COVEN_PORT must be 1 to 65535"); return 2 }
-        let db = env("COVEN_DB", "coven.db")
+        let set = match find_setup() { .Ok(s) => s, .Err(why) => { log(why); return 2 } }
+        let port = match set.port() { .Ok(p) => p, .Err(why) => { log(why); return 2 } }
+        let keep = match set.keep_days() { .Ok(k) => k, .Err(why) => { log(why); return 2 } }
+        let url = set.get("url", "http://localhost:$port")
+        let db = set.get("db", "coven.db")
         let folder = std.path.parent(db) ?? ""
-        let pictures = env("COVEN_PICTURES", if folder.is_empty() { "pictures" } else { "$folder/pictures" })
+        let pictures = set.get("pictures", if folder.is_empty() { "pictures" } else { "$folder/pictures" })
         // Trusted, because only we write this file: checking every page of it takes 2 s per million
         // messages, and nobody gets chat meanwhile.
         provide { sql.sqlite.Open(db, .{ trusted: true }) } {
             let _ = sql.migrate(migrations())?
-            if args.len() == 0 { return serve(port.to_u16(), env("COVEN_BIND", "127.0.0.1") == "any", url, pictures, TwitchApp { id: env("COVEN_TWITCH_ID", ""), secret: env("COVEN_TWITCH_SECRET", "") }, KickApp { id: env("COVEN_KICK_ID", ""), secret: env("COVEN_KICK_SECRET", ""), back: "$url$KICK_BACK" }, Google { id: env("COVEN_GOOGLE_ID", ""), secret: env("COVEN_GOOGLE_SECRET", "") }, GoogleSite { back: "$url$TUBE_BACK" }, KickSite { chat: env("COVEN_KICK_CHAT", KICK_CHAT) }, env("COVEN_TWITCH_PRIVATE", "on") != "off")? }
+            if args.len() == 0 {
+                if !set.from.is_empty() { log("settings from ${set.from}") }
+                return serve(port, set.get("bind", "127.0.0.1") == "any", url, pictures, TwitchApp { id: set.get("twitch.id", ""), secret: set.get("twitch.secret", "") }, KickApp { id: set.get("kick.id", ""), secret: set.get("kick.secret", ""), back: "$url$KICK_BACK" }, Google { id: set.get("google.id", ""), secret: set.get("google.secret", "") }, GoogleSite { back: "$url$TUBE_BACK" }, KickSite { chat: set.get("kick.chat", KICK_CHAT) }, set.get("twitch.private", "true") != "false" && set.get("twitch.private", "true") != "off", keep)?
+            }
             if args[0] != "invite" || args.len() > 2 { log("usage: coven-server [invite [NAME]]"); return 2 }
             print_invite(if args.len() > 1 { args[1] } else { "" }, url)?
             0

@@ -42,11 +42,11 @@ build)
   python3 -c "p='workspace.blood'; s=open(p).read(); open(p,'w').write(s.replace(', \"spikes/*\"',''))"
   python3 tools/try/app.py || exit 1
   sed -i.bak "s/\"irc.chat.twitch.tv\"/\"localhost\"/; s/TWITCH_PORT: u64 = 6697/TWITCH_PORT: u64 = $irc/; s/TWITCH_PORT, true, 10000/TWITCH_PORT, false, 10000/" server/reader.blood
-  sed -i.bak "s/secret: env(\"COVEN_TWITCH_SECRET\", \"\") }/secret: env(\"COVEN_TWITCH_SECRET\", \"\"), api: \"localhost\", auth: \"localhost\", events: \"localhost\", gql: \"localhost\", port: $api, tls: false }/" server/main.blood
+  sed -i.bak "s/secret: set.get(\"twitch.secret\", \"\") }/secret: set.get(\"twitch.secret\", \"\"), api: \"localhost\", auth: \"localhost\", events: \"localhost\", gql: \"localhost\", port: $api, tls: false }/" server/main.blood
   sed -i.bak "s/back: \"\$url\$KICK_BACK\" }/back: \"\$url\$KICK_BACK\", api: \"localhost\", auth: \"localhost\", port: $kick, tls: false }/" server/main.blood
   sed -i.bak "s/back: \"\$url\$TUBE_BACK\" }/back: \"\$url\$TUBE_BACK\", api: \"localhost\", auth: \"localhost\", port: $tube, tls: false }/" server/main.blood
   sed -i.bak "s/Site.new(TUBE_HOST, 443, true)/Site.new(\"localhost\", $tube, false)/" server/youtube_reader.blood
-  sed -i.bak "s/COVEN_KICK_CHAT\", KICK_CHAT) }/COVEN_KICK_CHAT\", KICK_CHAT), site: \"localhost\", pusher: \"localhost\", port: $kick_chat, tls: false }/" server/main.blood
+  sed -i.bak "s/kick.chat\", KICK_CHAT) }/kick.chat\", KICK_CHAT), site: \"localhost\", pusher: \"localhost\", port: $kick_chat, tls: false }/" server/main.blood
   sed -i.bak "s/\"events.7tv.io\"/\"localhost\"/; s/SEVEN_PORT: u64 = 443/SEVEN_PORT: u64 = $seven/; s/SEVEN_TLS: bool = true/SEVEN_TLS: bool = false/" server/seven.blood
   sed -i.bak "s/WEB_PORT: u64 = 443/WEB_PORT: u64 = $web/; s/WEB_TLS: bool = true/WEB_TLS: bool = false/; s/WEB_AT: str = \"\"/WEB_AT: str = \"127.0.0.1\"/" server/plugin_web.blood
   rm -f server/*.bak; [ -z "${FILM:-}" ] || python3 tools/try/film/film.py $((base + 8)) || exit 1

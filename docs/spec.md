@@ -38,7 +38,7 @@ Linux, Windows and web clients follow the Mac app. An IRC gateway may come later
 
 - Platform tokens never leave the server.
 - Public chat is shared between the server's users. Whispers, mod-only events, settings, highlights and logins are private to each user.
-- Messages are kept for 90 days by default, set per channel. A moderator's delete marks a message and doesn't erase it.
+- Messages are kept for 90 days by default. The host can choose another number, or to keep everything. A moderator's delete marks a message and doesn't erase it.
 - A client that loses the server keeps recent chat readable and can't send. Sends are never queued.
 - Every device shows the same tabs unless it is given its own layout. Read position always syncs.
 - Emote and badge images go through the server, which caches them.

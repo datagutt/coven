@@ -447,6 +447,15 @@ All nine at 1440x900 and 390x844: the front page, both kinds of invite, a login'
 
 Not covered: other browsers, and a very long name.
 
+## Settings in coven.toml: passed on a Mac and in Docker
+
+- The server took its port, address and `keep_days` from the file, and a port in the environment won over it. It started without a file too.
+- An unknown setting, a wrong number of days, broken TOML, a file it may not read and a missing file named by `COVEN_CONFIG` each stopped it with the reason. Tests check that what is in the file isn't told.
+- With messages of 200, 91 and 89 days, `keep_days = 0` kept all, 100 erased the first and no setting the second.
+- In Docker it read the file from the folder `compose.yaml` shares with it. `docker compose` itself only checked its own file.
+
+Not covered: Docker on Linux with a file that only its owner may read, which should stop the server with "Permission denied".
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.

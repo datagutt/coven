@@ -145,12 +145,12 @@ pub fn page(channel: i64, before: i64) -> (Vec<protocol.Message>, bool) needs { 
     (move out, more)
 }
 
-/// Erases messages older than their channel keeps them; returns how many. Messages are stored in
+/// Erases messages older than `keep` days; returns how many. Messages are stored in
 /// about the order they were sent, so it stops at the first step that has none to erase.
-pub fn expire(now_ms: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+pub fn expire(now_ms: i64, keep: Option<i64>) -> i64 needs { sql.Db } fails { sql.Error } {
+    let before = now_ms - (keep ?? return 0) * 86400000
     let gone: i64 = 0
-    for c in sql"SELECT id, keep_days FROM channels".query_as<Keep>()? {
-        let before = now_ms - c.keep_days * 86400000
+    for c in sql"SELECT id FROM channels".query_as<Keep>()? {
         let after: i64 = 0
         loop {
             let step = sql"SELECT seq, sent_ms, kind, deleted FROM messages WHERE channel_id = ${c.id} AND seq > $after ORDER BY seq LIMIT ${STEP.to_i64()}".query_as<Place>()?
@@ -165,7 +165,7 @@ pub fn expire(now_ms: i64) -> i64 needs { sql.Db } fails { sql.Error } {
     gone
 }
 
-@derive(sql.Row) struct Keep { id: i64, keep_days: i64 }
+@derive(sql.Row) struct Keep { id: i64 }
 @derive(sql.Row) struct Place { seq: i64, sent_ms: i64, kind: i64, deleted: bool }
 
 fn mark_deleted(tx: sql.Tx, seq: i64, rev: i64) needs { sql.Db } fails { sql.Error } {

@@ -1,0 +1,59 @@
+/// What the host has set: in `coven.toml`, or in the environment, which wins. A setting called
+/// `twitch.id` in the file is `COVEN_TWITCH_ID` there. `config/coven.example.toml` explains them all.
+namespace coven_server
+
+fn setting_names() -> Vec<str> { ["url", "port", "bind", "db", "pictures", "keep_days", "twitch.id", "twitch.secret", "twitch.private", "kick.id", "kick.secret", "kick.chat", "google.id", "google.secret"] }
+/// Where the file is looked for when `COVEN_CONFIG` doesn't say. The second is for Docker.
+fn setup_places() -> Vec<str> { ["coven.toml", "/etc/coven/coven.toml"] }
+const MOST_DAYS: u64 = 36500
+
+pub struct Setup { from: str = "", file: config.Snapshot, vars: Map<str, str> = Map.new() }
+
+fn var_name(key: str) -> str { "COVEN_${std.text.ascii_upper_str(key).replace(".", "_")}" }
+
+/// What `key` is set to, or `fallback`. Docker Compose passes a setting that isn't set as an empty one.
+pub fn Setup.get(s: Setup, key: str, fallback: str) -> str {
+    let set = s.vars.lookup(key) ?? ""
+    if set.is_empty() && s.file.get_str(key) is .Some(v) { set = v.to_owned() }
+    if set.is_empty() { fallback.clone() } else { set }
+}
+
+pub fn Setup.port(s: Setup) -> Result<u16, str> {
+    let port = std.num.parse_u64(s.get("port", "8080")) ?? 0
+    if port == 0 || port > 65535 { .Err("port must be 1 to 65535.") } else { .Ok(port.to_u16()) }
+}
+
+/// How many days messages are kept, or none for ever.
+pub fn Setup.keep_days(s: Setup) -> Result<Option<i64>, str> {
+    match std.num.parse_u64(s.get("keep_days", "90")) ?? MOST_DAYS + 1 {
+        0 => .Ok(.None)
+        days if days <= MOST_DAYS => .Ok(.Some(days.to_i64()))
+        _ => .Err("keep_days must be a number of days up to $MOST_DAYS, or 0 to keep everything.")
+    }
+}
+
+/// Reads the text of a settings file called `from`.
+pub fn read_setup(text: str, from: str) -> Result<Setup, str> {
+    let file = match (try config.parse_toml_config(text, from)) { .Ok(f) => f, .Err(e) => return .Err("$e") }
+    let fine: u64 = 0
+    for key in setting_names() { if file.contains(key) { fine += 1 } }
+    // A setting with a typing error would otherwise do nothing, silently.
+    if fine < file.len() { return .Err("$from has a setting that Coven doesn't know. These are all: ${std.text.join(setting_names(), ", ")}.") }
+    .Ok(Setup { from: from.clone(), file })
+}
+
+pub fn find_setup() -> Result<Setup, str> needs { std.sys.Env, std.sys.Fs } {
+    let named = std.sys.Env.var("COVEN_CONFIG") ?? ""
+    let s = Setup { file: config.Snapshot.new() }
+    let paths: Vec<str> = if named.is_empty() { setup_places() } else { [named.clone()] }
+    for path in paths {
+        let text = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { kind, .. } => { if kind == .NotFound && named.is_empty() { continue }; return .Err("$path can't be read: ${kind.message()}") }
+            _ => return .Err("$path isn't text.")
+        }
+        match read_setup(text, path) { .Ok(read) => { s = read }, .Err(why) => return .Err(why) }
+        break
+    }
+    for key in setting_names() { if std.sys.Env.var(var_name(key)) is .Some(v) { s.vars.insert(key.clone(), v) } }
+    .Ok(s)
+}

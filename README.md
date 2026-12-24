@@ -40,13 +40,22 @@ A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merge
 
 Settings, *Colours and fonts* changes how Coven looks: colours, fonts, spacing and what a message shows, for everything or for one channel. Your themes are on all your devices. You can send one as text, or share it with the others on your server.
 
+## Settings of the server
+
+They are in a file called `coven.toml`. Copy [the example](config/coven.example.toml), which explains them all:
+
+- With Docker: `cp config/coven.example.toml config/coven.toml`, change it, then `docker compose restart coven`.
+- Without: copy it to the folder you start the server in, or anywhere and say where with `COVEN_CONFIG`.
+
+Messages are kept for 90 days. `keep_days = 0` keeps everything anyone said; then watch the disk, because the database only grows. Every setting can also be an environment variable, such as `COVEN_KEEP_DAYS` or `COVEN_TWITCH_ID`, and then that wins.
+
 ## Kick and YouTube
 
 Add a Kick channel by its link, like `kick.com/NAME`. A name alone means Twitch. Reading needs no account. Under Settings you can have each channel's platform shown as an icon instead of its name.
 
 Add a YouTube channel by its link or `@NAME`. Its chat shows while it streams, and only then can you write there.
 
-Kick has no official way to read chat without one, so the server listens to the public service Kick's own site used. If Kick moves it, the server's log says that Kick has probably changed its chat service. Update Coven, or put the new address in `COVEN_KICK_CHAT` as `CLUSTER/KEY`.
+Kick has no official way to read chat without one, so the server listens to the public service Kick's own site used. If Kick moves it, the server's log says that Kick has probably changed its chat service. Update Coven, or put the new address in `coven.toml` as `chat = "CLUSTER/KEY"` under `[kick]`.
 
 ## Sending and moderating
 
@@ -54,21 +63,21 @@ Reading needs no Twitch account. To let people log in, the host registers an app
 
 1. Open [Twitch's developer console](https://dev.twitch.tv/console/apps/create). The account needs two-factor authentication.
 2. Pick any name, `http://localhost` as the OAuth redirect URL (Coven doesn't use it), the category *Chat Bot* and the client type *Confidential*.
-3. Make a client secret, then start the server with the client ID and the secret in `COVEN_TWITCH_ID` and `COVEN_TWITCH_SECRET`. With Docker, put both in a file called `.env` beside `compose.yaml`.
+3. Make a client secret, then put the client ID and the secret under `[twitch]` in `coven.toml`, see [Settings of the server](#settings-of-the-server), and restart the server.
 
 For Kick the host registers an app too:
 
 1. Open [Kick's developer settings](https://kick.com/settings/developer) and make an app. The account needs two-factor authentication.
-2. Set the redirect URL to your server's address and `/v1/kick/callback`, such as `https://chat.example.com/v1/kick/callback`. It must match `COVEN_URL` exactly. On one Mac use `http://localhost:8080/v1/kick/callback`, not `127.0.0.1`.
+2. Set the redirect URL to your server's address and `/v1/kick/callback`, such as `https://chat.example.com/v1/kick/callback`. It must match the `url` setting exactly. On one Mac use `http://localhost:8080/v1/kick/callback`, not `127.0.0.1`.
 3. Let the app read user and channel information, write to chat, and moderate: ban users and delete messages.
-4. Start the server with the client ID and the secret in `COVEN_KICK_ID` and `COVEN_KICK_SECRET`, or put them in `.env` too.
+4. Put the client ID and the secret under `[kick]` in `coven.toml` and restart the server.
 
 For YouTube there are two ways, and both can be used. Either the host makes one Google app for everybody, or each person makes their own, see below. For the host's:
 
 1. Make a project in [Google's console](https://console.cloud.google.com/projectcreate) and turn on the [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com) in it.
 2. Fill in the [consent screen](https://console.cloud.google.com/auth/overview) and choose *External*. Then press *Publish app* under Audience. Until you do, only people you list there can log in, and every login ends after 7 days.
-3. Make a [client](https://console.cloud.google.com/auth/clients) of the type *Web application*. Its authorised redirect URI is your server's address and `/v1/youtube/callback`, such as `https://chat.example.com/v1/youtube/callback`. It must match `COVEN_URL` exactly. Google takes only HTTPS, or `http://localhost:8080/v1/youtube/callback` on one Mac.
-4. Start the server with the client ID and the secret in `COVEN_GOOGLE_ID` and `COVEN_GOOGLE_SECRET`, or put them in `.env` too.
+3. Make a [client](https://console.cloud.google.com/auth/clients) of the type *Web application*. Its authorised redirect URI is your server's address and `/v1/youtube/callback`, such as `https://chat.example.com/v1/youtube/callback`. It must match the `url` setting exactly. Google takes only HTTPS, or `http://localhost:8080/v1/youtube/callback` on one Mac.
+4. Put the client ID and the secret under `[google]` in `coven.toml` and restart the server.
 
 What you accept with that:
 
@@ -92,7 +101,7 @@ Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, 
 
 Twitch keeps some things to its own apps: comments on a user, a user's past bans, timeouts and warnings, the log of who moderated what, and betting on a prediction. Under your account in Settings, **More mod tools** adds them. For that Coven logs in a second time, as Twitch's own TV app. Twitch doesn't offer this to others. It could act against your account for it, and it can stop working any day.
 
-The rest of Coven doesn't need it, and **Turn off** ends only this login. The server encrypts it with `COVEN_TWITCH_SECRET`, so with a new secret everybody has to log in to it again. To turn all of it off for everybody, the host starts the server with `COVEN_TWITCH_PRIVATE=off`.
+The rest of Coven doesn't need it, and **Turn off** ends only this login. The server encrypts it with the Twitch app's secret, so with a new secret everybody has to log in to it again. To turn all of it off for everybody, the host puts `private = false` under `[twitch]` in `coven.toml`.
 
 ## Plugins
 

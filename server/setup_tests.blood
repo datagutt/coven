@@ -1,0 +1,34 @@
+namespace coven_server
+
+fn setup(text: str) -> Setup { match read_setup(text, "coven.toml") { .Ok(s) => s, .Err(_) => Setup { file: config.Snapshot.new() } } }
+
+test "settings come from the file, and the environment wins" {
+    let s = setup("keep_days = 0\nurl = \"https://chat.example.com\"\n[twitch]\nid = \"abc\"\nprivate = false\n")
+    assert s.get("url", "") == "https://chat.example.com" && s.get("twitch.private", "true") == "false" && s.get("kick.id", "none") == "none"
+    s.vars.insert("twitch.id", "def")
+    s.vars.insert("url", "")
+    assert s.get("twitch.id", "") == "def" && s.get("url", "") == "https://chat.example.com"
+    assert var_name("twitch.id") == "COVEN_TWITCH_ID" && var_name("keep_days") == "COVEN_KEEP_DAYS"
+}
+
+test "messages are kept for 90 days, as long as the host says, or for ever" {
+    assert setup("").keep_days() is .Ok(.Some(90))
+    assert setup("keep_days = 7").keep_days() is .Ok(.Some(7))
+    assert setup("keep_days = 0").keep_days() is .Ok(.None)
+    for bad in ["keep_days = -1", "keep_days = \"always\"", "keep_days = 40000"] { assert setup(bad).keep_days().is_err() }
+}
+
+test "a mistake in the file is told, without what is in it" {
+    match read_setup("[twitch]\nsercet = \"hush\"", "coven.toml") { .Err(why) => assert why.contains("doesn't know") && !why.contains("hush"), .Ok(_) => assert false }
+    match read_setup("[twitch]\nsecret = hush", "coven.toml") { .Err(why) => assert why.contains("coven.toml") && !why.contains("hush"), .Ok(_) => assert false }
+}
+
+test "the example has every setting, and nothing else" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("config/coven.example.toml")?
+        let lines: Vec<str> = []
+        for l in text.split("\n") { if !l.starts_with("# ") { lines.push(if l.starts_with("#") { l[1..l.len()].clone() } else { l.clone() }) } }
+        let s = setup(std.text.join(lines, "\n"))
+        for name in setting_names() { assert s.file.contains(name) }
+    }
+}
