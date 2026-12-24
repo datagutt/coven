@@ -33,6 +33,9 @@ The server keeps everything in `coven.db` in the folder you start it from, and u
 | ⌘B | Show or hide the channel list |
 | ⌘+, ⌘−, ⌘0 | Text size |
 | Enter, Esc | Send; stop answering, close the search, the user card or the mod tools, or go to the newest message |
+| ⌃Enter | Send, and keep the text in the box |
+| ↑, ↓ in the message box | What you sent before in this channel, and back to what you were writing |
+| ⌘R | Answer the last one who mentioned you; again for the one before |
 
 A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merged channels it looks through all of them. Click a message to see it in its chat.
 
@@ -81,6 +84,8 @@ What you accept with that:
 Then each person logs in under Settings in the app. The server keeps the login. The app never sees it.
 
 Point at a message for its buttons, right-click it for a menu, or click a name for the user card. The message box also takes `/me`, `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]`, `/unban NAME` and `/untimeout NAME`. Any other command is refused, never said in chat.
+
+Right-click a name to put it in the message box, or with Shift held to answer that message. Double-click a word to copy it. The message box is edited as any text on a Mac, and grows to six lines. What you hadn't sent is there again when the app starts. It says when you are timed out or banned, and on Twitch when only some may write, or how long slow mode makes you wait. Twitch refuses the same message twice within 30 seconds, so Coven adds something nobody sees to the second. Under Settings, *Chat*, you can turn that off, and have emotes shown as pictures and spelling checked while you write.
 
 On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and commands only find people who have written in that chat while Coven kept it. Kick doesn't say where an account is a moderator, so every Kick chat has the buttons, and Kick refuses where it isn't.
 
