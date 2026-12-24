@@ -1,0 +1,47 @@
+namespace coven
+
+/// Channel 1 is on YouTube, where the user has two channels.
+fn tubing() -> App {
+    let a = talking()
+    a.m.rooms[0].info.platform = "youtube"
+    a.m.hear(.Accounts { accounts: [protocol.Account { id: 5, platform: "youtube", login: "kaia", name: "Kaia plays", mods: [1] }, protocol.Account { id: 6, platform: "youtube", login: "kaia2", name: "Kaia sings", mods: [1] }] })
+    a.m.out = []
+    a
+}
+
+test "what YouTube's chat doesn't have isn't offered" {
+    let a = tubing()
+    let labels = [c.label.clone() for c in a.choices(Menu { channel: 1, seq: 4, x: 0.0, y: 0.0 })]
+    assert !labels.contains("Reply") && labels.contains("Delete message") && labels.contains("Unban") && !labels.contains("Unban or end timeout")
+    // The place for a week, which YouTube doesn't allow, gives a day.
+    a.dragged(1, 4, "a", pull(.Start, 0.0))
+    a.dragged(1, 4, "a", pull(.Move, 300.0))
+    a.dragged(1, 4, "a", pull(.End, 300.0))
+    assert asked(mut a) == [.Timeout { user_id: "a", seconds: 86400 }]
+    a.m.out = []
+    a.typed.insert(1, "é".repeat(201))
+    a.say(1)
+    assert a.m.out.is_empty() && a.m.failed.contains("YouTube allows 200")
+    a.next_account(1)
+    a.typed.insert(1, "é".repeat(200))
+    a.say(1)
+    assert a.prefs.tube_account == 6 && a.prefs.account == 0 && a.m.out.len() == 1 && a.m.out[0] is .Send { account, .. } && account == 6
+}
+
+test "the user's own Google app is typed in, and its secret forgotten once the server has it" {
+    let a = tubing()
+    assert !a.offers_login("youtube") && a.offers_login("twitch")
+    a.googling(.Open)
+    a.googling(.Id { text: "1-a.apps.googleusercontent.com " })
+    a.googling(.Save)
+    assert a.m.out.is_empty() && a.m.failed.contains("both")
+    a.googling(.Secret { text: "GOCSPX-x" })
+    a.googling(.Save)
+    assert a.m.out == [.SetGoogle { id: "1-a.apps.googleusercontent.com", secret: "GOCSPX-x" }]
+    // It isn't lost by a reconnect or a refusal.
+    let _ = a.hear(.Heard { event: .Google { host: false, own: false, back: "x" } })
+    let _ = a.hear(.Heard { event: .Failed { what: "no" } })
+    assert a.google is .Some(f) && f.secret == "GOCSPX-x"
+    let _ = a.hear(.Heard { event: .Google { host: false, own: true, back: "x" } })
+    assert a.google.is_none() && a.offers_login("youtube")
+}

@@ -251,6 +251,23 @@ Run on 24 December 2026 without an account, against real live streams and agains
 
 Not covered: a real stream ending, consent pages and region walls, streams for members or adults only, gifted memberships (the test's answers are written after what others describe), and Linux.
 
+## Logging in to YouTube, sending and moderating: passed against a made-up Google
+
+Run on 24 December 2026 with the app driven by a script, against `tools/try/google.mjs`, which answers like Google's login and the YouTube Data API. Nothing was tried with the real ones.
+
+- With the host's app: logged in, and Settings showed the channel and its handle. Without one, there was no login button, only the offer to use an app of your own.
+- With an own app: a wrong ID was refused, the secret wasn't shown, the login and its messages went through that app, and removing it logged out and told Google.
+- Two channels: the message box said which one it wrote as, and a click changed it. Logging one out left the other working.
+- Sent, and the message came back through chat. Deleted, timed out and banned with the buttons, the menu, the slider and `/ban`, and unbanned with `/unban`. There was no Reply, and a week on the slider was a day.
+- Moderating used the channel that is a moderator, also while the other one was chosen. With only the other one logged in, the buttons were gone once a message of its own had come back.
+- A channel that wasn't streaming refused at once, and the text stayed in the box. After the stream ended and another began, the next message went to the new one.
+- When the made-up Google said the units were used up, the app said so and when to go on, and the next try asked nothing. Chat went on.
+- After the server started again, the logins, the own app and the count were still there.
+- The ids Coven works out for chats and messages were the same as the made-up Google's, which works them out separately. The rule for chats also fits three real ones found in public.
+- The logs of the server and the app had no tokens and no client secret. Settings and the refusals fit in a window of 340 by 400.
+
+Not covered: the real Google at all, including its login pages and warnings, what its refusals say, what it really counts, whether it takes the message ids Coven works out (one public example fits, from 2020), and whether a ban's id lifts it; saying no on Google's page; and an own app beside logins made with the host's, which only has a test.
+
 ## Reading Kick: passed
 
 Run on 24 December 2026 against public Kick channels without an account, and against a small program that answers like Kick, with the app driven by a script.

@@ -7,7 +7,7 @@
 /// `Open` after a reconnect, so it gets what it missed, later deletions included.
 namespace protocol
 
-pub const VERSION: u64 = 4
+pub const VERSION: u64 = 5
 /// Where the server accepts WebSockets.
 pub const PATH: str = "/v1/socket"
 /// Messages the server sends for a channel opened fresh, and at most in one `Older`.
@@ -18,6 +18,9 @@ pub const CATCH_UP: u64 = 1000
 pub const HITS: u64 = 50
 /// The most characters a message may have.
 pub const MAX_TEXT: u64 = 500
+
+/// The most characters a message may have on a platform.
+pub fn max_text(platform: str) -> u64 { if platform == "youtube" { 200 } else { MAX_TEXT } }
 
 /// `Notice` is the platform speaking (a sub, a raid); `System` is Coven speaking.
 @derive(std.Json, std.Eq, std.Show, Copy)
@@ -95,8 +98,8 @@ pub struct Account {
     name: str
     /// The platform stopped accepting it, so the user must log in again.
     broken: bool = false
-    /// The user's channels it can moderate. Kick doesn't say which those are, so there it is all of
-    /// them, and trying may fail.
+    /// The user's channels it can moderate. Kick and YouTube don't say which those are, so there it
+    /// is all where it may be so, and trying may fail.
     mods: Vec<i64> = []
     /// What it can be used for only after logging in again, because the login is older than that.
     missing: Vec<str> = []
@@ -188,6 +191,9 @@ pub enum Request {
     /// Starts a login on a platform; `LoginCode` answers.
     Login { platform: str }
     StopLogin
+    /// Gives the server the user's own Google app, for their logins on YouTube from now on. An
+    /// empty `id` makes it forget the app.
+    SetGoogle { id: str, secret: str }
     Logout { account: i64 }
     /// Says `text` as `account`. `reply` is the `seq` of the message it answers, or 0.
     Send { channel: i64, account: i64, text: str, reply: i64 }
@@ -250,8 +256,12 @@ pub enum Event {
     Devices { devices: Vec<Device> }
     /// The user's logins on platforms, which only they hear about.
     Accounts { accounts: Vec<Account> }
-    /// The user must open `url` and check that it shows `code`, which is "" on Kick: it has none.
+    /// The user must open `url` and check that it shows `code`, which is "" on Kick and YouTube: they
+    /// have none.
     LoginCode { url: str, code: str, expires_ms: i64 }
+    /// Whether the host and the user have given the server a Google app, without which nobody can log
+    /// in to YouTube, and the address such an app must send people back to.
+    Google { host: bool, own: bool, back: str }
     /// The login ended. `problem` is "" when it worked.
     LoginOver { problem: str }
     /// A message that was not sent, so the user can try again.

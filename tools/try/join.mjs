@@ -1,5 +1,5 @@
-// join.mjs PORT CODE CHANNEL...: signs in with an invite code, adds channels, by Twitch name or
-// Kick link, in one tab side by side, and writes the token to ./token.
+// join.mjs PORT CODE CHANNEL...: signs in with an invite code, adds channels, by Twitch name,
+// Kick link or YouTube @NAME, in one tab side by side, and writes the token to ./token.
 import fs from 'fs';
 const [port, code, ...names] = process.argv.slice(2);
 const version = +/VERSION: u64 = (\d+)/.exec(fs.readFileSync(new URL('../../libs/protocol/protocol.blood', import.meta.url), 'utf8'))[1];
@@ -9,7 +9,7 @@ ws.onopen = () => say({ Claim: { version, code, user: 'tester', device: 'test' }
 ws.onmessage = e => {
   const m = JSON.parse(e.data), k = typeof m === 'string' ? m : Object.keys(m)[0], v = m[k];
   if (k === 'Claimed') fs.writeFileSync('token', v.token);
-  if (k === 'Welcome') for (const name of names) say({ Add: { platform: name.includes('kick.com/') ? 'kick' : 'twitch', name } });
+  if (k === 'Welcome') for (const name of names) say({ Add: { platform: name.includes('kick.com/') ? 'kick' : name[0] === '@' ? 'youtube' : 'twitch', name } });
   if (k === 'Channels' && v.channels.length === names.length) {
     say({ Arrange: { tabs: [{ id: 1, columns: v.channels.map(c => ({ splits: [{ channel: c.id }] })) }] } });
     setTimeout(() => process.exit(0), 300);

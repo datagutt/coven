@@ -138,7 +138,7 @@ fn keep_up(mut h: Hub, mut l: Link, now: i64) -> bool needs { std.sys.Net } {
 }
 
 /// Runs until `Stop`. Hands out through `wakes` the way to wake it.
-pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, can_log_in: bool, kick_page: str, images: str)
+pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, can_log_in: bool, kick_page: str, google_app: Google, google_back: str, images: str)
     needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.os.Errno } {
     let poller = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poller)?
@@ -154,6 +154,8 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
     h.images = images.clone()
     h.can_log_in = can_log_in
     h.kick_page = kick_page.clone()
+    h.google = google_app.clone()
+    h.google_back = google_back.clone()
     let links = Vec.new_linear<Link>()
     defer { for l in move links { let Link { fd, .. } = move l; std.sys.Net.close_quiet(move fd) } }
     let next_id: u64 = 1
@@ -202,7 +204,7 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
         }
         h.tend(now)?
         let sleep = h.tend_searches(now)?
-        for e in std.mem.replace(mut h.errands, []) { let _ = if e.platform == "kick" { kick.send(e.clone()) } else if e.prompt() { quick.send(e.clone()) } else { slow.send(e.clone()) } }
+        for e in std.mem.replace(mut h.errands, []) { let _ = if e.platform == "kick" { kick.send(e.clone()) } else if e.platform == "youtube" { google.send(h.with_google(e)) } else if e.prompt() { quick.send(e.clone()) } else { slow.send(e.clone()) } }
         if h.rejoin {
             h.rejoin = false
             let _ = reader.send(Wanted { names: h.wanted_on("twitch") })

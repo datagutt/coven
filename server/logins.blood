@@ -1,4 +1,4 @@
-/// Users' logins on Twitch and Kick, and what they do with them. The hub keeps the access tokens, in memory
+/// Users' logins on Twitch, Kick and YouTube, and what they do with them. The hub keeps the access tokens, in memory
 /// only, and hands one to a task in `errands.blood` with everything it wants done.
 namespace coven_server
 
@@ -23,6 +23,8 @@ pub struct Key {
     name: str
     /// "" when Twitch no longer accepts it.
     refresh: str
+    /// The Google app it was made with, which alone can renew it.
+    app: str = ""
     /// "" until there is one.
     token: str = ""
     ends: i64 = 0
@@ -41,15 +43,15 @@ pub struct Key {
     parked: Vec<Errand> = []
 }
 
-/// A login being made. `device` is what the platform calls it: on Kick the `state` we made up, with
+/// A login being made. `device` is what the platform calls it: on Kick and YouTube the `state` we made up, with
 /// the `verifier` that proves it is ours until a browser has come back.
 pub struct Login { platform: str = "twitch", user: i64, seat: u64, device: str = "", verifier: str = "", ends: i64, every: i64 = 5000, next_ask: i64 = 0, asking: bool = true }
 
-@derive(sql.Row) struct AccountRow { id: i64, user_id: i64, platform: str, platform_id: str, login: str, name: str, refresh: str }
+@derive(sql.Row) struct AccountRow { id: i64, user_id: i64, platform: str, platform_id: str, login: str, name: str, refresh: str, app: str }
 
 pub fn stored_keys() -> Vec<Key> needs { sql.Db } fails { sql.Error } {
-    let rows = sql"SELECT id, user_id, platform, platform_id, login, name, refresh FROM accounts ORDER BY id".query_as<AccountRow>()?
-    [Key { account: r.id, user: r.user_id, platform: r.platform.clone(), id: r.platform_id.clone(), login: r.login.clone(), name: r.name.clone(), refresh: r.refresh.clone() } for r in rows]
+    let rows = sql"SELECT id, user_id, platform, platform_id, login, name, refresh, app FROM accounts ORDER BY id".query_as<AccountRow>()?
+    [Key { account: r.id, user: r.user_id, platform: r.platform.clone(), id: r.platform_id.clone(), login: r.login.clone(), name: r.name.clone(), refresh: r.refresh.clone(), app: r.app.clone() } for r in rows]
 }
 
 fn store_refresh(account: i64, refresh: str) needs { sql.Db } fails { sql.Error } { let _ = sql"UPDATE accounts SET refresh = $refresh WHERE id = $account".exec()? }
@@ -67,15 +69,17 @@ fn Hub.place(h: Hub, channel: i64) -> (str, str) {
     ("", "")
 }
 
-/// Twitch's number for a channel, or "" while it isn't known; on Kick its name.
+/// Twitch's number for a channel, or "" while it isn't known; on Kick its name, and on YouTube
+/// `CHANNEL/VIDEO` while it streams.
 fn Hub.room(h: Hub, channel: i64) -> str {
     let (platform, name) = h.place(channel)
     if platform == "kick" { return name }
+    if platform == "youtube" { return h.tubes.lookup(channel) ?? "" }
     for r in h.listed { if r.channel == channel && r.platform == "twitch" { return r.id.clone() } }
     ""
 }
 
-fn Key.can_moderate(k: Key, room: str) -> bool { !room.is_empty() && !k.refresh.is_empty() && (k.platform == "kick" || k.id == room || k.mods.contains(room)) }
+fn Key.can_moderate(k: Key, room: str) -> bool { !room.is_empty() && !k.refresh.is_empty() && (k.platform != "twitch" || k.id == room || k.mods.contains(room)) }
 
 /// The users who have a login.
 fn Hub.key_users(h: Hub) -> Vec<i64> {
@@ -90,6 +94,7 @@ fn Hub.accounts_of(h: Hub, user: i64) -> Vec<protocol.Account> needs { sql.Db } 
         if k.user != user { continue }
         let a = protocol.Account { id: k.account, platform: k.platform.clone(), login: k.login.clone(), name: k.name.clone(), broken: k.refresh.is_empty() }
         if k.platform == "kick" { if !k.refresh.is_empty() { a.mods = h.kick_channels(user)? }; out.push(move a); continue }
+        if k.platform == "youtube" { h.youtube_account(k, mut a)?; out.push(move a); continue }
         a.missing = k.missing()
         for r in h.listed { if r.platform == "twitch" && k.can_moderate(r.id) && has_channel(user, r.channel)? { a.mods.push(r.channel) } }
         out.push(move a)
@@ -107,13 +112,14 @@ fn Hub.tell_accounts(mut h: Hub, user: i64) needs { sql.Db } fails { sql.Error }
 
 fn Hub.tell_seat(mut h: Hub, id: u64, move e: protocol.Event) { if h.seat(id) is .Some(at) { h.seats[at].out.push(move e) } }
 
-/// Whether the host has registered an app with a platform.
-fn Hub.has_app(h: Hub, platform: str) -> bool { if platform == "kick" { !h.kick_page.is_empty() } else { h.can_log_in } }
+/// Whether there still is an app for a login.
+fn Hub.has_app(h: Hub, k: Key) -> bool { match k.platform { "kick" => !h.kick_page.is_empty(), "youtube" => h.google_of(k).is_set(), _ => h.can_log_in } }
 
-fn Hub.log_in(mut h: Hub, at: u64, user: i64, platform: str, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
+fn Hub.log_in(mut h: Hub, at: u64, user: i64, platform: str, now_ms: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let seat = h.seats[at].id
     if platform == "kick" { h.log_in_to_kick(at, user, now_ms)?; return }
-    if platform != "twitch" { h.tell_seat(seat, .LoginOver { problem: "Coven can only log in to Twitch and Kick for now." }); return }
+    if platform == "youtube" { h.log_in_to_youtube(at, user, now_ms)?; return }
+    if platform != "twitch" { h.tell_seat(seat, .LoginOver { problem: "Coven can only log in to Twitch, Kick and YouTube for now." }); return }
     if !h.can_log_in { h.tell_seat(seat, .LoginOver { problem: "The host hasn't given this server a Twitch app yet. The README says how." }); return }
     h.stop_login(user)
     h.logins.push(Login { user, seat, ends: now_ms + 60000 })
@@ -130,9 +136,9 @@ fn Hub.log_out(mut h: Hub, user: i64, account: i64, now_ms: i64) needs { sql.Db 
     let k = h.key(account) ?? return
     if h.keys[k].user != user { return }
     let _ = sql"DELETE FROM accounts WHERE id = $account".exec()?
-    // On Kick either token ends both, and this one is always there.
-    let token = if h.keys[k].platform == "kick" { h.keys[k].refresh.clone() } else { h.keys[k].token.clone() }
-    if !token.is_empty() { h.errands.push(Errand { task: .Revoke, platform: h.keys[k].platform.clone(), token, user, seat: 0, born: now_ms }) }
+    // Except on Twitch either token ends both, and this one is always there.
+    let token = if h.keys[k].platform != "twitch" { h.keys[k].refresh.clone() } else { h.keys[k].token.clone() }
+    if !token.is_empty() && !h.shares_login(user, h.keys[k].platform, h.keys[k].id, h.keys[k].app, account) { h.errands.push(Errand { task: .Revoke, platform: h.keys[k].platform.clone(), token, user, seat: 0, born: now_ms }) }
     let _ = try h.keys.swap_remove(k)
     h.tell_accounts(user)?
 }
@@ -181,17 +187,17 @@ fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, te
     let (platform, _) = h.place(channel)
     if h.keys[k].platform != platform { return "This account can't be used on ${protocol.platform_name(platform)}." }
     if h.keys[k].refresh.is_empty() { return "${protocol.platform_name(platform)} no longer accepts this login. Log in again in Settings." }
-    if !h.has_app(platform) { return "This server no longer has an app for ${protocol.platform_name(platform)}. Tell its host." }
+    if !h.has_app(h.keys[k]) { return "This server no longer has an app for ${protocol.platform_name(platform)}. Tell its host." }
     let room = h.room(channel)
-    if room.is_empty() { return "Coven is still joining this channel." }
+    if room.is_empty() { return h.unjoined(channel) }
     let order = match read_command(text, platform) { .Ok(o) => o, .Err(why) => return why }
     let mod = h.keys[k].can_moderate(room)
     let task: Task = match order {
         .Say { text: said } => {
             let parent = if reply == 0 { "" } else { platform_id_of(channel, reply)? }
             if reply != 0 && parent.is_empty() { return "That message can't be answered." }
-            // Kick keeps its limits to itself, and says when there was too much.
-            let why = if platform == "kick" { "" } else { h.keys[k].quiet(channel, mod, now_ms) }
+            // The others keep their limits to themselves, and say when there was too much.
+            let why = if platform != "twitch" { "" } else { h.keys[k].quiet(channel, mod, now_ms) }
             if !why.is_empty() { return why }
             .Send { room, text: said, reply: parent }
         }
@@ -202,6 +208,7 @@ fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, te
     }
     if !(task is .Send { .. }) && !mod { return "This account isn't a moderator here." }
     if platform == "kick" { task = match kick_task(channel, move task)? { .Ok(t) => t, .Err(why) => return why } }
+    if platform == "youtube" { task = match h.youtube_task(k, channel, move task, now_ms)? { .Ok(t) => t, .Err(why) => return why } }
     h.run(k, Errand { task, user, seat, born: now_ms, typed: text.clone(), channel, reply })
     ""
 }
@@ -217,6 +224,7 @@ fn Hub.try_moderate(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64
     let room = h.room(channel)
     if h.keys[k].user != user || !has_channel(user, channel)? { return "This account is no longer logged in." }
     let (platform, _) = h.place(channel)
+    if platform == "youtube" && room.is_empty() { return h.unjoined(channel) }
     if h.keys[k].platform != platform || !h.keys[k].can_moderate(room) { return "This account isn't a moderator here." }
     let task: Task = match act {
         .Ban { user_id } => .Ban { room, whom: whom_of(channel, user_id)?, seconds: 0, reason: "" }
@@ -242,6 +250,7 @@ fn Hub.try_moderate(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64
     let nobody = match task { .Ban { whom, .. } => whom.id.is_empty(), .Unban { whom, .. } => whom.id.is_empty(), _ => false }
     if nobody { return "Coven doesn't know this user." }
     if platform == "kick" { task = match kick_task(channel, move task)? { .Ok(t) => t, .Err(why) => return why } }
+    if platform == "youtube" { task = match h.youtube_task(k, channel, move task, now_ms)? { .Ok(t) => t, .Err(why) => return why } }
     h.run(k, Errand { task, user, seat, born: now_ms, channel })
     ""
 }
@@ -258,7 +267,7 @@ fn Hub.card(mut h: Hub, at: u64, user: i64, channel: i64, user_id: str, now_ms: 
     let c = card(channel, user_id)? ?? return
     let whom = Whom { id: c.user_id.clone(), login: c.login.clone() }
     h.seats[at].out.push(.Card { card: c })
-    // Kick tells nothing about its users.
+    // Kick tells nothing about its users, and YouTube only for a price.
     if h.place(channel).0 != "twitch" { return }
     let room = h.room(channel)
     // An account that can moderate here is told more.
@@ -283,9 +292,9 @@ pub fn Hub.tend(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
         going.push(move next)
     }
     h.logins = move going
-    for l in over { h.tell_seat(l.seat, .LoginOver { problem: if l.platform == "kick" { "Logging in to Kick took too long. Start again." } else if l.device.is_empty() { "Twitch didn't answer. Try again." } else { "The code has expired. Start again." } }) }
+    for l in over { h.tell_seat(l.seat, .LoginOver { problem: if l.platform != "twitch" { "Logging in to ${protocol.platform_name(l.platform)} took too long. Start again." } else if l.device.is_empty() { "Twitch didn't answer. Try again." } else { "The code has expired. Start again." } }) }
     for i in 0..h.keys.len() {
-        if h.keys[i].refresh.is_empty() || !h.has_app(h.keys[i].platform) { continue }
+        if h.keys[i].refresh.is_empty() || !h.has_app(h.keys[i]) { continue }
         let bare = h.keys[i].token.is_empty()
         if !h.keys[i].asking && now_ms >= h.keys[i].next_try && (bare || now_ms > h.keys[i].ends - EARLY_MS) {
             h.keys[i].asking = true
@@ -306,7 +315,8 @@ pub fn Hub.tend(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
 }
 
 /// Takes the answer to an errand.
-pub fn Hub.ran(mut h: Hub, r: Ran, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let r = if answered.errand.platform == "youtube" { h.youtube_ran(answered, now_ms)? } else { answered.clone() }
     let e = r.errand
     let platform = protocol.platform_name(e.platform)
     match e.task {
@@ -379,7 +389,7 @@ fn Hub.login_answered(mut h: Hub, r: Ran, now_ms: i64) needs { sql.Db } fails { 
         .Some(i) => i
         .None => {
             // They changed their mind while they were let in.
-            if r.answer is .Granted { grant } { h.errands.push(Errand { task: .Revoke, platform: e.platform.clone(), token: grant.access.clone(), user: e.user, seat: 0, born: now_ms }) }
+            if r.answer is .Granted { grant } && !h.shares_login(e.user, e.platform, grant.id, grant.app) { h.errands.push(Errand { task: .Revoke, platform: e.platform.clone(), token: grant.access.clone(), user: e.user, seat: 0, born: now_ms }) }
             return
         }
     }
@@ -405,8 +415,8 @@ fn Hub.login_answered(mut h: Hub, r: Ran, now_ms: i64) needs { sql.Db } fails { 
 
 /// Stores a new login, or the renewal of one the user already had.
 fn Hub.keep(mut h: Hub, user: i64, platform: str, g: Grant, now_ms: i64) needs { sql.Db } fails { sql.Error } {
-    let account = sql"INSERT INTO accounts(user_id, platform, platform_id, login, name, refresh) VALUES($user, $platform, ${g.id}, ${g.login}, ${g.name}, ${g.refresh}) ON CONFLICT(user_id, platform, platform_id) DO UPDATE SET login = excluded.login, name = excluded.name, refresh = excluded.refresh RETURNING id".scalar<i64>()?
-    let key = Key { account, user, platform: platform.clone(), id: g.id.clone(), login: g.login.clone(), name: g.name.clone(), refresh: g.refresh.clone(), token: g.access.clone(), ends: now_ms + g.seconds * 1000, next_try: now_ms + 60000 }
+    let account = sql"INSERT INTO accounts(user_id, platform, platform_id, login, name, refresh, app) VALUES($user, $platform, ${g.id}, ${g.login}, ${g.name}, ${g.refresh}, ${g.app}) ON CONFLICT(user_id, platform, platform_id) DO UPDATE SET login = excluded.login, name = excluded.name, refresh = excluded.refresh, app = excluded.app RETURNING id".scalar<i64>()?
+    let key = Key { account, user, platform: platform.clone(), id: g.id.clone(), login: g.login.clone(), name: g.name.clone(), refresh: g.refresh.clone(), app: g.app.clone(), token: g.access.clone(), ends: now_ms + g.seconds * 1000, next_try: now_ms + 60000 }
     if g.mods is .Some(rooms) { key.checked = now_ms; key.mods = set_of(rooms) }
     key.scopes = .Some(set_of(g.scopes))
     if h.key(account) is .Some(k) { key.subscribed = h.keys[k].subscribed.clone(); h.keys[k] = move key } else { h.keys.push(move key) }

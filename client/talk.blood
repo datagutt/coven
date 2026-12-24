@@ -16,7 +16,7 @@ pub struct Quote { seq: i64, name: str, text: str }
 pub struct Told { name: str = "", color: ui.Color = ui.Color.clear(), login: str = "", facts: Vec<str> = [], lines: Vec<(str, str, bool)> = [] }
 
 /// The account the user last chose on a channel's platform; 0, the default, is the current channel.
-fn App.liked(a: App, channel: i64 = 0) -> i64 { if a.m.platform(if channel == 0 { a.m.current } else { channel }) == "kick" { a.prefs.kick_account } else { a.prefs.account } }
+fn App.liked(a: App, channel: i64 = 0) -> i64 { match a.m.platform(if channel == 0 { a.m.current } else { channel }) { "kick" => a.prefs.kick_account, "youtube" => a.prefs.tube_account, _ => a.prefs.account } }
 
 fn App.speaker(a: App, channel: i64) -> Option<u64> { a.m.speaker(a.liked(channel), channel) }
 
@@ -46,7 +46,8 @@ fn App.say(mut a: App, channel: i64) {
     if a.opens_panel(channel, text) { let _ = a.typed.remove(channel); return }
     let who = a.speaker(channel) ?? return
     if !a.m.online { a.m.failed = "Not sent: the server is out of reach."; return }
-    if text.trim().char_count() > protocol.MAX_TEXT { a.m.failed = "Not sent: ${protocol.platform_name(a.m.platform(channel))} allows ${protocol.MAX_TEXT} characters."; return }
+    let most = protocol.max_text(a.m.platform(channel))
+    if text.trim().char_count() > most { a.m.failed = "Not sent: ${protocol.platform_name(a.m.platform(channel))} allows $most characters."; return }
     let reply = if a.quotes.lookup(channel) is .Some(q) { q.seq } else { 0 }
     a.m.failed = ""
     a.m.ask(.Send { channel, account: a.m.accounts[who].id, text, reply })
@@ -83,7 +84,7 @@ fn App.next_account(mut a: App, channel: i64 = 0) {
         let i = (now + step) % n
         if a.m.accounts[i].broken || a.m.accounts[i].platform != platform { continue }
         let id = a.m.accounts[i].id
-        if platform == "kick" { a.prefs.kick_account = id } else { a.prefs.account = id }
+        match platform { "kick" => a.prefs.kick_account = id, "youtube" => a.prefs.tube_account = id, _ => a.prefs.account = id }
         a.save_prefs = true
         return
     }
@@ -170,9 +171,10 @@ fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64, name: str) {
         v.field("say", "Message $name as ${a.m.accounts[who].name}", text, ui.FieldSpec { h: .Fixed(28.0), style: st }) { move typed => Msg.Write { channel, text: typed } }
         v.on_key(.Enter, .{}, .Say { channel })
         let n = text.char_count()
-        if n > protocol.MAX_TEXT - 100 {
-            let left = v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(if n > protocol.MAX_TEXT { l.warn } else { l.muted }) })
-            v.text("left", "$n/${protocol.MAX_TEXT}", left)
+        let most = protocol.max_text(a.m.platform(channel))
+        if n > most - 100 {
+            let left = v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(if n > most { l.warn } else { l.muted }) })
+            v.text("left", "$n/$most", left)
         }
     }
 }
@@ -192,11 +194,14 @@ pub fn short(text: str, most: u64) -> str {
 /// The buttons on the message under the pointer.
 fn draw_acts(a: App, mut v: ui.View<Msg>, channel: i64, row: Row) {
     let l = a.look
+    let mod = a.m.moderator(a.liked(channel), channel).is_some() && !row.deleted
+    let replies = has_replies(a.m.platform(channel))
+    if !mod && !replies { return }
     v.row("acts", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.xy(BAR, 0.0) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.raised), radius: 4.0, border_w: 1.0, border: .Some(l.line) })
         v.row("bar", ui.Box { w: .Hug, h: .Fixed(21.0), align: .Center, style: st }) { mut v =>
-            tiny(a, mut v, "reply", "Reply", l.text, .ReplyTo { channel, seq: row.seq })
-            if a.m.moderator(a.liked(channel), channel).is_some() && !row.deleted {
+            if replies { tiny(a, mut v, "reply", "Reply", l.text, .ReplyTo { channel, seq: row.seq }) }
+            if mod {
                 tiny(a, mut v, "delete", "Delete", l.text, .Act { channel, act: .Delete { seq: row.seq } })
                 tiny(a, mut v, "timeout", "10 min", l.warn, .Act { channel, act: .Timeout { user_id: row.user_id.clone(), seconds: 600 } })
                 tiny(a, mut v, "ban", "Ban", l.warn, .Act { channel, act: .Ban { user_id: row.user_id.clone() } })
@@ -272,7 +277,7 @@ fn draw_about(a: App, mut v: ui.View<Msg>, p: Person) {
         v.row("ban", ui.Box { gap: 4.0, align: .Center }) { mut v =>
             chip(a, mut v, "ban", "Ban", l.warn, .Act { channel: p.channel, act: .Ban { user_id: p.user_id.clone() } })
             if a.tooled(p.channel).is_some() && !a.told.login.is_empty() { chip(a, mut v, "warn", "Warn…", l.text, .Panel { msg: .Warn { channel: p.channel, login: a.told.login.clone() } }) }
-            chip(a, mut v, "unban", "Unban or end timeout", l.text, .Act { channel: p.channel, act: .Unban { user_id: p.user_id.clone() } })
+            chip(a, mut v, "unban", unban_label(a.m.platform(p.channel)), l.text, .Act { channel: p.channel, act: .Unban { user_id: p.user_id.clone() } })
             v.space()
         }
     }
@@ -308,7 +313,7 @@ fn draw_accounts(a: App, mut v: ui.View<Msg>, platform: str) {
         for c in a.m.accounts {
             if c.platform != platform { continue }
             v.row_at("account", c.id.to_u64(), ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                say(mut v, "name", if c.broken { "${c.name}: $site ended this login. Log in again to use it." } else { c.name.clone() }, 13.0, ui.FACE_REGULAR, if c.broken { l.warn } else { l.text })
+                say(mut v, "name", if c.broken { "${c.name}: $site ended this login. Log in again to use it." } else if platform == "youtube" && !c.login.is_empty() { "${c.name} (@${c.login})" } else { c.name.clone() }, 13.0, ui.FACE_REGULAR, if c.broken { l.warn } else { l.text })
                 button(a, mut v, "out", "Log out", false, .Logout { account: c.id })
             }
             if !c.missing.is_empty() && !a.m.logging_in {
@@ -323,18 +328,20 @@ fn draw_accounts(a: App, mut v: ui.View<Msg>, platform: str) {
             let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
             v.col("login", ui.Box { gap: 10.0, style: card }) { mut v =>
                 if a.m.coming is .Some(c) {
-                    // Kick has no code; the page it goes on to asks instead.
+                    // Only Twitch has a code; the page the others go on to asks instead.
                     say(mut v, "how", if c.code.is_empty() { "Open $site and allow Coven. A page from your Coven server then asks whether it was you. Say yes there and come back here." } else { "Open $site, check that it shows this code, and allow Coven. Then come back here." }, 13.0, ui.FACE_REGULAR, l.muted)
                     if !c.code.is_empty() { say(mut v, "code", c.code, 24.0, ui.FACE_MONO, l.text) }
-                } else { say(mut v, "how", if platform == "kick" { "Asking your Coven server…" } else { "Asking $site for a code…" }, 13.0, ui.FACE_REGULAR, l.muted) }
+                    if platform == "youtube" { say(mut v, "warned", "Google may warn that it hasn't checked this app. If you trust ${if a.m.google.own { "it" } else { "your host" }}, press Advanced there to go on.", 13.0, ui.FACE_REGULAR, l.muted) }
+                } else { say(mut v, "how", if platform != "twitch" { "Asking your Coven server…" } else { "Asking $site for a code…" }, 13.0, ui.FACE_REGULAR, l.muted) }
                 v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
                     if a.m.coming is .Some(c) { button(a, mut v, "open", "Open $site", true, .Browse { url: c.url.clone() }) }
                     button(a, mut v, "cancel", "Cancel", false, .StopLogin)
                 }
             }
-        } else {
+        } else if a.offers_login(platform) {
             v.row("login_row", ui.Box { gap: 8.0 }) { mut v => button(a, mut v, "login", if none { "Log in to $site" } else { "Add another account" }, none, .Login { platform: platform.clone() }) }
             if a.m.login_on == platform && !a.m.login_problem.is_empty() { say(mut v, "problem", a.m.login_problem, 13.0, ui.FACE_REGULAR, l.warn) }
         }
+        if platform == "youtube" && !busy { draw_google(a, mut v) }
     }
 }

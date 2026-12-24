@@ -1,0 +1,80 @@
+/// The settings for logging in to YouTube, which goes through an app registered with Google: the
+/// host's, or the user's own.
+namespace coven
+
+/// What the server knows about such apps. `back` is what one needs to be registered with.
+pub struct Googles { host: bool = false, own: bool = false, back: str = "" }
+
+/// The user's own app while it is typed in.
+pub struct GoogleForm { id: str = "", secret: str = "", copied: bool = false }
+
+pub enum Googling { Open, Close, Id { text: str }, Secret { text: str }, CopyBack, Save, Forget }
+
+/// Whether anybody can log in to a platform. The server says why not for the others.
+fn App.offers_login(a: App, platform: str) -> bool { platform != "youtube" || a.m.google.host || a.m.google.own }
+
+fn App.googling(mut a: App, what: Googling) {
+    let f = a.google.clone() ?? GoogleForm {}
+    a.m.failed = ""
+    match what {
+        .Open => {}
+        .Close => { a.google = .None; return }
+        .Id { text } => f.id = text.clone()
+        .Secret { text } => f.secret = text.clone()
+        .CopyBack => { a.copy = a.m.google.back.clone(); f.copied = true }
+        // The form stays until the server has the app.
+        .Save => if f.id.trim().is_empty() || f.secret.trim().is_empty() { a.m.failed = "Paste both the client ID and the client secret." }
+            else if !a.m.online { a.m.failed = "Nothing was saved: the server is out of reach." }
+            else { a.m.ask(.SetGoogle { id: f.id.trim().clone(), secret: f.secret.trim().clone() }) }
+        .Forget => { a.m.ask(.SetGoogle { id: "", secret: "" }); return }
+    }
+    a.google = .Some(move f)
+}
+
+/// The part of the settings about YouTube, below the logins.
+fn draw_google(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let accounts: u64 = 0
+    for c in a.m.accounts { if c.platform == "youtube" { accounts += 1 } }
+    if accounts == 0 && a.offers_login("youtube") { say(mut v, "first", "Google asks which of your YouTube channels to write as. For another one, log in once more.", 13.0, ui.FACE_REGULAR, l.muted) }
+    if accounts > 0 { say(mut v, "mods", "YouTube doesn't tell Coven where you are a moderator, so a chat has the buttons until something you wrote there shows that you aren't one.", 13.0, ui.FACE_REGULAR, l.muted) }
+    if accounts > 1 { say(mut v, "which", "The message box says which channel it writes as. Click that name to change it.", 13.0, ui.FACE_REGULAR, l.muted) }
+    if a.m.google.own {
+        say(mut v, "own", "Your logins here use your own Google app. Removing it also logs out the channels that use it.", 13.0, ui.FACE_REGULAR, l.muted)
+        v.row("own_row", ui.Box {}) { mut v => button(a, mut v, "forget", "Remove my Google app", false, .Google { what: .Forget }) }
+        return
+    }
+    let f = match a.google {
+        .Some(f) => f
+        .None => {
+            say(mut v, "why_own", if a.m.google.host { "YouTube lets everybody on this server together send about 500 messages or make 50 bans a day. With a Google app of your own you have that many to yourself." } else { "The host hasn't given this server a Google app. You can still write on YouTube with one of your own." }, 13.0, ui.FACE_REGULAR, l.muted)
+            v.row("own_row", ui.Box {}) { mut v => button(a, mut v, "own", "Use my own Google app", false, .Google { what: .Open }) }
+            return
+        }
+    }
+    let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
+    v.col("google", ui.Box { gap: 10.0, style: card }) { mut v =>
+        say(mut v, "how", "Make one at console.cloud.google.com: a project with the YouTube Data API v3 turned on, and in it an OAuth client of the type \"Web application\" with this redirect address. Coven's README has every step.", 13.0, ui.FACE_REGULAR, l.muted)
+        say(mut v, "back", a.m.google.back, 13.0, ui.FACE_MONO, l.text)
+        v.row("copy_row", ui.Box {}) { mut v => button(a, mut v, "copy", if f.copied { "Copied" } else { "Copy address" }, false, .Google { what: .CopyBack }) }
+        google_field(a, mut v, "id", "Client ID", f.id, false)
+        google_field(a, mut v, "secret", "Client secret", f.secret, true)
+        say(mut v, "kept", if f.secret.is_empty() { "The server keeps the secret and shows it to nobody." } else { "The secret isn't shown. It has ${f.secret.trim().char_count()} characters." }, 13.0, ui.FACE_REGULAR, l.muted)
+        if !a.m.failed.is_empty() { say(mut v, "failed", a.m.failed, 13.0, ui.FACE_REGULAR, l.warn) }
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            button(a, mut v, "save", "Save", true, .Google { what: .Save })
+            button(a, mut v, "cancel", "Cancel", false, .Google { what: .Close })
+        }
+    }
+}
+
+/// The UI library has no field for passwords, so a hidden one has text in the colour behind it.
+fn google_field(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, hidden: bool) {
+    let l = a.look
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child(key)
+        bg: .Some(l.bg), color: .Some(if value.is_empty() { l.muted } else if hidden { l.bg } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+    })
+    v.field(key, label, value, ui.FieldSpec { style: st }) { move text => Msg.Google { what: if hidden { .Secret { text } } else { .Id { text } } } }
+    v.on_key(.Enter, .{}, .Google { what: .Save })
+}

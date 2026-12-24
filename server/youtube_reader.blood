@@ -56,16 +56,20 @@ fn quoted(s: str) -> str { std.json.encode(s) }
 
 fn tube_address(name: str) -> str { "https://www.youtube.com/${if name.starts_with("UC") { "channel/" } else { "" }}$name" }
 
+/// The id of the channel a video belongs to.
+fn tube_owner(v: std.json.Value) -> str {
+    for part in dig_list(v, "contents.twoColumnWatchNextResults.results.results.contents") {
+        let id = dig_str(part, "videoSecondaryInfoRenderer.owner.videoOwnerRenderer.navigationEndpoint.browseEndpoint.browseId")
+        if !id.is_empty() { return id }
+    }
+    ""
+}
+
 /// Our name for the channel somebody typed.
 fn find_tube(mut site: fetch.Site, typed: str) -> str needs { wire.NativeWire, std.sys.Clock } fails { Unread } {
     let id = if typed.starts_with("watch?v=") {
         let v = tube_ask(mut site, "next", "\"videoId\":${quoted(typed[8..typed.len()])}", TUBE_OWNER)?
-        let found = ""
-        for part in dig_list(v, "contents.twoColumnWatchNextResults.results.results.contents") {
-            let one = dig_str(part, "videoSecondaryInfoRenderer.owner.videoOwnerRenderer.navigationEndpoint.browseEndpoint.browseId")
-            if !one.is_empty() { found = one }
-        }
-        found
+        tube_owner(v)
     } else { dig_str(tube_ask(mut site, "navigation/resolve_url", "\"url\":${quoted(tube_address(typed))}", "")?, "endpoint.browseEndpoint.browseId") }
     let name = if id.is_empty() { "" } else { tube_name(id, tube_ask(mut site, "browse", "\"browseId\":${quoted(id)}", TUBE_HANDLE)?) }
     if name.is_empty() { fail Unread { why: "", status: 404, all: false } }
@@ -116,7 +120,8 @@ fn Tube.look(mut t: Tube, mut site: fetch.Site, hub: std.sync.Channel<ToHub>, wa
     if video.is_empty() { t.rest(hub, wake); return }
     t.check = std.sys.Clock.now() + spread(TUBE_CHECK_NS)
     if video == t.video { return }
-    match tube_chat(tube_ask(mut site, "next", "\"videoId\":${quoted(video)}", TUBE_CHAT)?) {
+    let page = tube_ask(mut site, "next", "\"videoId\":${quoted(video)}", "$TUBE_CHAT,$TUBE_OWNER")?
+    match tube_chat(page) {
         .Err(why) => { t.complain("can't read the chat of $video: $why"); t.rest(hub, wake) }
         .Ok(top) => {
             let all = tube_everything(tube_ask(mut site, "live_chat/get_live_chat", "\"continuation\":${quoted(top)}", TUBE_KINDS)?)
@@ -125,9 +130,9 @@ fn Tube.look(mut t: Tube, mut site: fetch.Site, hub: std.sync.Channel<ToHub>, wa
             t.due = 0
             t.wait = 0
             t.trouble = ""
-            if t.told is .In { return }
+            // Told of every new stream, because each has a chat of its own to write in.
             t.told = .In
-            tell(hub, wake, .In { platform: "youtube", name: t.name.clone(), id: video })
+            tell(hub, wake, .In { platform: "youtube", name: t.name.clone(), id: tube_place(tube_owner(page), video) })
         }
     }
 }

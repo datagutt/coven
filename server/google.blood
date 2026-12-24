@@ -1,0 +1,109 @@
+/// The app registered with Google that the official YouTube API is used through, what Google lets
+/// it do in a day, and YouTube's own ids for chats and messages. The host registers one app for the
+/// server, and a user may add their own.
+namespace coven_server
+
+/// Of the scopes that write in a chat and moderate it, this one reaches least: the other also covers
+/// comments and captions.
+const GOOGLE_SCOPE: str = "https://www.googleapis.com/auth/youtube"
+/// Where Google sends the browser after a login.
+pub const TUBE_BACK: str = "/v1/youtube/callback"
+/// What Google gives a project a day unless it grants more, and what we ask costs of it.
+const UNITS_A_DAY: i64 = 10000
+const LOGIN_UNITS: i64 = 1
+const MESSAGE_UNITS: i64 = 20
+const BAN_UNITS: i64 = 200
+const HOUR_MS: i64 = 3600000
+
+/// A user's app has its secret here, beside the logins made with it, because without the secret it
+/// is no use. So a leaked database can write as the users who added one.
+/// Bans are kept because YouTube only lifts one by the id it gave it.
+const GOOGLE_TABLES: str = """
+ALTER TABLE accounts ADD COLUMN app TEXT NOT NULL DEFAULT '';
+CREATE TABLE google_apps(user_id INTEGER PRIMARY KEY, id TEXT NOT NULL, secret TEXT NOT NULL);
+CREATE TABLE google_units(project TEXT PRIMARY KEY, day INTEGER NOT NULL, units INTEGER NOT NULL);
+CREATE TABLE youtube_bans(channel_id INTEGER NOT NULL, user_id TEXT NOT NULL, ban TEXT NOT NULL, PRIMARY KEY(channel_id, user_id));
+"""
+
+pub struct Google { id: str = "", secret: str = "" }
+
+fn Google.is_set(g: Google) -> bool { !g.id.is_empty() && !g.secret.is_empty() }
+
+/// The page a user logs in on, to which each login adds its own part. Without asking for consent
+/// again Google gives somebody who logged in before no lasting login.
+fn Google.page(g: Google, back: str) -> str {
+    "https://accounts.google.com/o/oauth2/v2/auth?${form([("response_type", "code"), ("client_id", g.id.clone()), ("redirect_uri", back.clone()), ("scope", GOOGLE_SCOPE.clone()), ("access_type", "offline"), ("prompt", "consent select_account"), ("code_challenge_method", "S256")])}"
+}
+
+/// Google counts by project, whose number an app's id starts with.
+fn Google.project(g: Google) -> str { cut(g.id, "-").0 }
+
+/// Google's day, which starts at midnight in California, and how long it still lasts. Worked out
+/// here because the Docker image has no table of time zones.
+fn google_day(now_ms: i64) -> (i64, i64) {
+    let year = 1970 + now_ms / 31556952000
+    let summer = now_ms >= sunday_from("$year-03-08T10:00:00Z") && now_ms < sunday_from("$year-11-01T09:00:00Z")
+    let here = now_ms - (if summer { 7 } else { 8 }) * HOUR_MS
+    (here / 86400000, 86400000 - here % 86400000)
+}
+
+/// The first Sunday from `time` on, at the same hour. 1 January 1970 was a Thursday.
+fn sunday_from(time: str) -> i64 {
+    let ms = millis_of(time)
+    ms + (7 - (ms / 86400000 + 4) % 7) % 7 * 86400000
+}
+
+fn units_spent(g: Google, now_ms: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT units FROM google_units WHERE project = ${g.project()} AND day = ${google_day(now_ms).0}".scalar_opt<i64>()? ?? 0
+}
+
+fn set_units(g: Google, units: i64, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO google_units(project, day, units) VALUES(${g.project()}, ${google_day(now_ms).0}, $units) ON CONFLICT(project) DO UPDATE SET day = excluded.day, units = excluded.units".exec()?
+}
+
+/// Counts `units`, or says why there aren't enough left today.
+fn spend(g: Google, own: bool, units: i64, now_ms: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let spent = units_spent(g, now_ms)?
+    if spent + units > UNITS_A_DAY { return no_units(own, now_ms) }
+    set_units(g, spent + units, now_ms)?
+    ""
+}
+
+/// The wait is rounded up, so that it is over when it says so.
+fn no_units(own: bool, now_ms: i64) -> str {
+    let left = google_day(now_ms).1
+    "${if own { "Your" } else { "This server's" }} Google app is at YouTube's daily limit. Go on in ${duration(left + (if left > HOUR_MS { HOUR_MS } else { 60000 }) - 1000)}."
+}
+
+/// Where a stream's chat is, or "" when that isn't what we know.
+fn tube_place(channel: str, video: str) -> str { if url_safe(channel, 24, 24) && url_safe(video, 11, 11) { "$channel/$video" } else { "" } }
+
+/// YouTube's id for the chat of a stream, from `CHANNEL/VIDEO`: the same as in its API's answers.
+/// It isn't documented, but asking for it would cost.
+fn chat_bytes(place: str) -> std.bytes.Bytes {
+    let (channel, video) = cut(place, "/")
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([0x0a, 0x0d, 0x0a, 0x0b])
+    out.push_str(video)
+    out.push_bytes([0x2a, 0x27, 0x0a, 0x18])
+    out.push_str(channel)
+    out.push_bytes([0x12, 0x0b])
+    out.push_str(video)
+    out
+}
+
+fn chat_id(place: str) -> str { url64(chat_bytes(place).view_of()) }
+
+/// The official API's id for a message, from the one the website uses for it, or "" when that isn't
+/// what we know. It holds the same, with the chat's id before it.
+fn message_id(place: str, ours: str) -> str {
+    let .Ok(inner) = (try std.enc.base64_decode_vec(std.bytes.of_str(ours.replace("%3D", "").replace("=", "")), .UrlNoPad)) else { return "" }
+    if inner.len() < 3 || inner[0] != 0x0a { return "" }
+    let chat = chat_bytes(place)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([0x0a, chat.len().to_u8()])
+    out.push_bytes(chat.view_of())
+    out.push_byte(0x12)
+    for i in 1..inner.len() { out.push_byte(inner[i]) }
+    "LCC.${url64(out.view_of())}"
+}

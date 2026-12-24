@@ -47,6 +47,12 @@ pub struct Hub {
     can_log_in: bool = false
     /// Where users log in to Kick, or "" when the host has registered no Kick app.
     kick_page: str = ""
+    /// The host's Google app, those users added for themselves, and where Google sends browsers.
+    google: Google = Google {}
+    googles: Map<i64, Google> = Map.new()
+    google_back: str = ""
+    /// YouTube channels that stream now, as `CHANNEL/VIDEO`.
+    tubes: Map<i64, str> = Map.new()
     /// What AutoMod holds back, the oldest first.
     held: Vec<Waiting> = []
     /// Who can hear about what may have changed.
@@ -71,6 +77,7 @@ pub fn Hub.new() -> Hub needs { sql.Db } fails { sql.Error } {
     // Yesterday's lists serve until today's arrive.
     for o in stored_offers()? { h.offers.put(o) }
     h.keys = stored_keys()?
+    h.googles = stored_googles()?
     h
 }
 
@@ -119,6 +126,7 @@ fn Hub.welcome(mut h: Hub, at: u64, token: str, now_ms: i64) needs { sql.Db } fa
         .Some(s) => {
             h.seats[at].out.push(.Welcome { user: s.user.clone(), host: s.host, channels: channels_of(s.user_id, h.live, h.off)?, tabs: tabs_of(s.user_id)?, images: h.images.clone() })
             h.seats[at].out.push(.Accounts { accounts: h.accounts_of(s.user_id)? })
+            h.seats[at].out.push(h.google_event(s.user_id))
             h.seats[at].out.push(.Rules { rules: rules_of(s.user_id)? })
             let held = h.held_for(s.user_id)?
             if !held.is_empty() { h.seats[at].out.push(.Held { held }) }
@@ -191,6 +199,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
             if id != me.device_id { h.seats[at].out.push(.Devices { devices: devices(me)? }) }
         }
         .Login { platform } => h.log_in(at, user, platform, now_ms)?
+        .SetGoogle { id, secret } => h.set_google(at, user, id, secret, now_ms)?
         .StopLogin => h.stop_login(user)
         .Logout { account } => h.log_out(user, account, now_ms)?
         .Send { channel, account, text, reply } => h.send(at, user, channel, account, text, reply, now_ms)?
@@ -300,6 +309,7 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
         }
         .Heard { platform, heard } => for (name, what) in move heard { if h.names.lookup("$platform $name") is .Some(id) { batch.push(Incoming { channel: id, what: if platform == "kick" { h.dress_kick(id, move what) } else { what } }) } }
         .In { platform, name, id: number } => if h.names.lookup("$platform $name") is .Some(id) {
+            if platform == "youtube" { h.tubes.insert(id, number.clone()) }
             let r = Listed { channel: id, id: number, login: name, platform: platform.clone() }
             // Others have no lists.
             if (platform == "twitch" || platform == "kick") && !h.listed.contains(r) && made_of(r.id, 1, 20, { b => is_digit(b) }) { h.listed.push(move r); h.relist = true }
@@ -315,6 +325,7 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
             }
         }
         .Off { platform, name } => if h.names.lookup("$platform $name") is .Some(id) {
+            let _ = h.tubes.remove(id)
             let _ = h.lost.remove(id)
             let _ = h.live.remove(id)
             let _ = h.off.insert(id)
@@ -337,10 +348,12 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
         }
     }
     if batch.is_empty() { return }
+    let writers = h.youtube_writers(batch)
     for e in record(batch, now_ms)? {
         match e {
             .Messages { channel, .. } | .Cleared { channel, .. } => h.tell_channel(channel, e)
             _ => {}
         }
     }
+    for u in writers { h.tell_accounts(u)? }
 }
