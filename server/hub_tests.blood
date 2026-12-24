@@ -21,6 +21,20 @@ fn joined(mut h: Hub, name: str, now: i64) needs { sql.Db, std.sys.Random } fail
     h.ask(at, .Claim { version: protocol.VERSION, code, user: name.clone(), device: "test" }, now)?
 }
 
+test "a channel that comes in before the app has opened it is live there too" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        h.ask(0, .Add { platform: "twitch", name: "forsen" }, 1000)?
+        h.hear(.In { platform: "twitch", name: "forsen", id: "22484632" }, 1000)?
+        let _ = heard(mut h, 0)
+        h.ask(0, .Open { channel: 1, after: 0 }, 1000)?
+        let got = heard(mut h, 0)
+        assert got[got.len() - 1] == "{\"Live\":{\"channel\":1,\"live\":true}}"
+    }
+}
+
 test "two users share a channel, and each hears only what is theirs" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
