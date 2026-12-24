@@ -1,0 +1,144 @@
+/// The emotes and emoji a user can write, and which of them they like.
+namespace coven
+
+/// Where one belongs among the others, and in which order: what a channel has of its platform's
+/// own, what others made for it or for all, what the user's subscriptions give them, what everybody
+/// has on the platform, and emoji.
+@derive(std.Eq, std.Show, Copy) pub enum Shelf { Here, SevenTv, Bttv, Ffz, Subs, Everybody, Emoji }
+
+/// Something a user can write. `name` is what is written: a word, or the emoji itself. `image` is the
+/// picture's key as in `protocol.Emote`, "" for an emoji. `from` is `Twitch`, `7TV`, `BTTV`, `FFZ`,
+/// `Kick`, `YouTube` or `Emoji`. `group` is whose it is, such as a channel's name, "" for
+/// everybody's, and for an emoji its kind.
+@derive(std.Eq, std.Show)
+pub struct Choice {
+    name: str
+    image: str
+    from: str
+    group: str
+    /// The names people type for an emoji, with spaces between.
+    short: str = ""
+    /// The picture's normal size, in points, and whether it goes on top of the emote before it.
+    w: u64 = 28
+    h: u64 = 28
+    over: bool = false
+    shelf: Shelf = .Emoji
+}
+
+/// What the server calls it when the user likes it.
+pub fn Choice.pick(c: Choice) -> str { if c.image.is_empty() { c.name.clone() } else { c.image.clone() } }
+
+/// The lists of emotes the server sent.
+pub struct Lists {
+    all: Vec<protocol.EmoteList> = []
+    picks: protocol.Picks = protocol.Picks {}
+    /// The account that writes in a channel.
+    writers: Map<i64, i64> = Map.new()
+    /// The channels asked for since we connected, and when each account's own were asked for, as
+    /// `ACCOUNT CHANNEL`, with 0 for those it can use everywhere.
+    asked: Set<i64> = Set.new()
+    own: Map<str, u64> = Map.new()
+    /// Changes with them.
+    rev: u64 = 0
+}
+
+/// A user may subscribe to somebody at any time, so an account's own emotes are asked for again when
+/// they are looked for after this.
+const OWN_NS: u64 = 600000000000
+
+/// Takes a list in place of the one from the same place.
+fn Lists.take(mut l: Lists, list: protocol.EmoteList) {
+    l.rev += 1
+    l.all = [x.clone() for x in l.all if x.channel != list.channel || x.account != list.account || x.from != list.from]
+    if !list.emotes.is_empty() { l.all.push(list.clone()) }
+}
+
+/// Drops the lists of channels the user no longer has.
+fn Lists.keep(mut l: Lists, channels: Vec<i64>) { l.all = [x.clone() for x in l.all if x.channel == 0 || channels.contains(x.channel)] }
+
+fn Lists.stale(l: Lists, key: str, look: bool, now_ns: u64) -> bool { if l.own.lookup(key) is .Some(at) { look && now_ns - at > OWN_NS } else { true } }
+
+/// Asks for what `account` can write in a channel, unless it is here. With `look` the user is looking
+/// for something now.
+pub fn Model.want_emotes(mut m: Model, channel: i64, account: i64, look: bool, now_ns: u64) {
+    if !m.online || m.at(channel).is_none() { return }
+    if m.lists.writers.lookup(channel) != .Some(account) { m.lists.writers.insert(channel, account); m.lists.rev += 1 }
+    let platform = m.platform(channel)
+    if platform != "youtube" && m.lists.asked.insert(channel) { m.ask(.Emotes { channel, have: [x.mark for x in m.lists.all if x.account == 0 && (x.channel == 0 || x.channel == channel)] }) }
+    if platform != "twitch" { return }
+    let all = m.lists.stale("$account 0", look, now_ns)
+    if !all && !m.lists.stale("$account $channel", look, now_ns) { return }
+    if all { m.lists.own.insert("$account 0", now_ns) }
+    m.lists.own.insert("$account $channel", now_ns)
+    m.ask(.OwnEmotes { channel, account, all })
+}
+
+/// Forgets what may be different after a login.
+fn Lists.log_in(mut l: Lists, old: Vec<protocol.Account>, new: Vec<protocol.Account>) {
+    for a in new { for b in old { if a.id == b.id && (a.missing != b.missing || a.broken != b.broken) { l.own = Map.new() } } }
+}
+
+/// Everything one can write in a channel, best known first, each name once: the one that others would
+/// see. It goes through thousands of emotes, which takes about a millisecond, so keep what it returns.
+fn Model.usable(m: Model, channel: i64) -> Vec<Choice> {
+    let i = m.at(channel) ?? return []
+    let (platform, login) = (m.rooms[i].info.platform.clone(), m.rooms[i].info.name.clone())
+    let writer = m.lists.writers.lookup(channel) ?? 0
+    let out: Vec<Choice> = []
+    let taken: Set<str> = Set.new()
+    let site = protocol.platform_name(platform)
+    // The platform finds its own emotes first, whoever else has one of that name.
+    let own: Vec<Choice> = []
+    if platform == "twitch" || platform == "kick" { for at in [channel, 0] { for x in m.lists.all {
+        if x.channel != at || x.from != platform || (x.account != 0 && x.account != writer) { continue }
+        for w in protocol.unpack_emotes(x.emotes) {
+            let here = at != 0 || w.owner == login
+            if !taken.insert(w.name.clone()) { continue }
+            own.push(Choice { name: w.name.clone(), image: w.image.clone(), from: site.clone(), group: if here && (platform == "twitch" || w.group.is_empty()) { login.clone() } else if w.owner.is_empty() { "" } else { w.group.clone() }, w: w.w, h: w.h, over: w.over, shelf: if here { .Here } else if w.owner.is_empty() { .Everybody } else { .Subs } })
+        }
+    } } }
+    for c in own { if c.shelf is .Here { out.push(c.clone()) } }
+    let others: Vec<Choice> = []
+    for at in [channel, 0] { for (key, from, shelf) in [("7tv", "7TV", Shelf.SevenTv), ("bttv", "BTTV", Shelf.Bttv), ("ffz", "FFZ", Shelf.Ffz)] {
+        if platform == "youtube" || (platform == "kick" && key != "7tv") { continue }
+        for x in m.lists.all {
+            if x.channel != at || x.from != key { continue }
+            for w in protocol.unpack_emotes(x.emotes) {
+                if !taken.insert(w.name.clone()) { continue }
+                let c = Choice { name: w.name.clone(), image: w.image.clone(), from: from.clone(), group: if at == 0 { "" } else { login.clone() }, w: w.w, h: w.h, over: w.over, shelf }
+                if at == 0 { others.push(move c) } else { out.push(move c) }
+            }
+        }
+    } }
+    for c in own { if c.shelf is .Subs { out.push(c.clone()) } }
+    for c in own { if c.shelf is .Everybody { out.push(c.clone()) } }
+    for c in others { out.push(c.clone()) }
+    let kind = ""
+    for line in EMOJI.split("\n") {
+        if line.starts_with(" ") { kind = line[1..line.len()].clone(); continue }
+        let at = line.find(" ") ?? continue
+        out.push(Choice { name: line[0..at].clone(), image: "", from: "Emoji", group: kind.clone(), short: line[at + 1..line.len()].clone() })
+    }
+    out
+}
+
+/// Where in `all` those are that `picks` names, in its order.
+fn picked_at(all: Vec<Choice>, picks: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if picks.is_empty() { return out }
+    let at: Map<str, u64> = Map.new()
+    for p in picks { at.insert(p.clone(), all.len()) }
+    for i in 0..all.len() { let p = all[i].pick(); if at.lookup(p) == .Some(all.len()) { at.insert(p, i) } }
+    for p in picks { if at.lookup(p) is .Some(i) && i < all.len() { out.push(i) } }
+    out
+}
+
+/// What one can write in a channel, best known first: what the user likes, what they used last, and
+/// then the rest. It takes about a millisecond, so keep what it returns while a word is being written.
+pub fn Model.choices(m: Model, channel: i64) -> Vec<Choice> {
+    let all = m.usable(channel)
+    let out: Vec<Choice> = []
+    let taken: Set<str> = Set.new()
+    for some in [picked_at(all, m.lists.picks.liked), picked_at(all, m.lists.picks.used), [i for i in 0..all.len()]] { for i in some { if taken.insert(all[i].name.clone()) { out.push(all[i].clone()) } } }
+    out
+}

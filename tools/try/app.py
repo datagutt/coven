@@ -1,5 +1,11 @@
 """Changes a copy of the app so that it opens no window and obeys commands from $COVEN_HOME/cmd."""
 p='client/menu.blood'; s=open(p).read(); s=s.replace('.Down { .. } => if e.mods.ctrl','.Down { clicks, .. } => if clicks == 2'); open(p,'w').write(s)
+# The app can't be given a click with a key held, so the emote picker looks here for it.
+p='client/picker.blood'; s=open(p).read()
+for a,b in [('if e.mods.ctrl { .Like','if a.trying.ctrl { .Like'),('keep: e.mods.shift','keep: a.trying.shift')]:
+    assert a in s,a; s=s.replace(a,b,1)
+open(p,'w').write(s)
+p='client/app.blood'; s=open(p).read(); a='    picker: Picker = Picker {}\n'; assert a in s; open(p,'w').write(s.replace(a,a+'    trying: ui.Mods = ui.Mods {}\n',1))
 p='client/alerts.blood'; s=open(p).read()
 for a,b in [('needs { NativeAlerts,','needs { std.sys.Stdio, NativeAlerts,'),
             ('        NativeAlerts.show(','        std.sys.Stdio.eprintln("notification ${x.channel} \'${x.title}\' \'$also\' \'${x.text}\' sound ${a.prefs.alert_sound}")\n        NativeAlerts.show('),
@@ -56,13 +62,18 @@ fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, s
         match p[0] {
             "shot" => return rest
             "quit" => return "quit"
-            "click" => {
+            "click" | "shiftclick" | "rightclick" => {
+                a.trying = ui.Mods { shift: p[0] == "shiftclick", ctrl: p[0] == "rightclick" }
                 let x = std.num.parse_u64(p[1]) ?? 0
                 let y = std.num.parse_u64(p[2]) ?? 0
                 w.input_with(mut a, .Move { x: x.to_f32(), y: y.to_f32() }, draw, on)
                 w.input_with(mut a, .Down { x: x.to_f32(), y: y.to_f32() }, draw, on)
                 w.input_with(mut a, .Up { x: x.to_f32(), y: y.to_f32() }, draw, on)
+                a.trying = ui.Mods {}
             }
+            "shiftenter" => w.input_with(mut a, .Key { key: .Enter, mods: ui.Mods { shift: true } }, draw, on)
+            "arrowleft" => w.input_with(mut a, .Key { key: .Left }, draw, on)
+            "arrowright" => w.input_with(mut a, .Key { key: .Right }, draw, on)
             "move" => w.input_with(mut a, .Move { x: (std.num.parse_u64(p[1]) ?? 0).to_f32(), y: (std.num.parse_u64(p[2]) ?? 0).to_f32() }, draw, on)
             "text" => w.input_with(mut a, .Commit { text: rest }, draw, on)
             "enter" => w.input_with(mut a, .Key { key: .Enter }, draw, on)

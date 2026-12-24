@@ -1,0 +1,586 @@
+/// The emote picker: everything one can write in a channel, in a panel above its message box. Only
+/// the rows on screen are drawn, and only their pictures fetched.
+namespace coven
+
+/// Emotes stand in a grid; a wide one takes several of its places.
+const PLACE_W: f32 = 36.0
+const PLACE_H: f32 = 34.0
+/// As high as an emote is drawn, and the air around it.
+const PICTURE: f32 = 28.0
+const PICTURE_PAD: f32 = 6.0
+const TITLE_H: f32 = 24.0
+const PICKER_W: f32 = 380.0
+const PICKER_H: f32 = 400.0
+const PICKER_PAD: f32 = 6.0
+const PICKER_TOP: f32 = 34.0
+const PICKER_TAB: f32 = 24.0
+const PICKER_FOOT: f32 = 34.0
+/// How long the grid must have stood still before new pictures are fetched, so that scrolling past
+/// thousands doesn't fetch them.
+const REST_NS: u64 = 90000000
+/// How many of its pictures are on their way at a time.
+const FETCHING: u64 = 6
+
+/// One emote in the grid: which of `all`, under which tab, and where in its row.
+@derive(Copy) pub struct Cell { n: u64, tab: u64, col: u64, span: u64 }
+
+/// A row of cells or, with a title, a heading.
+pub struct GridRow { title: str = "", from: u64 = 0, to: u64 = 0 }
+
+/// Goes to the row where its part begins. `tab` is 0 for favourites, 1 for the last used, and then
+/// follows `Shelf`.
+pub struct PickTab { label: str, tab: u64, row: u64, wide: f32 = 0.0, line: u64 = 0 }
+
+pub struct Picker {
+    /// The channel it writes to, or 0 while it is closed.
+    channel: i64 = 0
+    typed: str = ""
+    /// Where in the box the next one goes.
+    at: u64 = 0
+    /// Where the cursor last was in which channel's box, and the channel whose box has the keyboard.
+    caret_in: i64 = 0
+    caret: u64 = 0
+    writing: i64 = 0
+    all: Vec<Choice> = []
+    cells: Vec<Cell> = []
+    rows: Vec<GridRow> = []
+    tabs: Vec<PickTab> = []
+    lines: u64 = 1
+    liked: Set<str> = Set.new()
+    /// What was used last when it opened. It stays like that, so nothing moves while it is open.
+    used: Vec<str> = []
+    list: ui.VList = ui.VList.from(16, 0, [], [], 100.0, 0.0)
+    /// The one under the pointer, and the one the arrow keys went to.
+    over: Option<u64> = .None
+    chosen: Option<u64> = .None
+    /// How far the wheel turned since the last frame, when the grid last moved, and whether it still may.
+    turned: f32 = 0.0
+    moved_ns: u64 = 0
+    offset: i64 = 0
+    moving: bool = false
+    /// How far below its top the scrollbar's thumb is held.
+    pull: Option<f32> = .None
+    /// Just opened, so the keyboard goes to it once it is drawn.
+    opened: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = PICKER_W
+    h: f32 = PICKER_H
+    /// Made for these; a difference makes it anew.
+    rev: u64 = 0
+    made_for: str = ""
+    cols: u64 = 0
+    fresh: bool = true
+}
+
+pub enum Picking {
+    /// Opens or closes it; 0 is the current split.
+    Switch { channel: i64 }
+    Close
+    Type { text: str }
+    Point { n: Option<u64> }
+    /// To the next one, in a direction.
+    Step { right: i64, down: i64 }
+    /// Writes one, and stays open with `keep`.
+    Put { n: u64, keep: bool }
+    /// The same with the one the arrow keys went to.
+    PutChosen { keep: bool }
+    Like { n: u64 }
+    Jump { row: u64 }
+    Wheel { dy: f32 }
+    Bar { kind: ui.DragKind, y: f32 }
+}
+
+fn picking(move what: Picking) -> Msg { .Emotes { what: move what } }
+
+/// Whose an emote is, in words.
+fn Choice.source(c: Choice) -> str {
+    match c.shelf {
+        .SevenTv | .Bttv | .Ffz => if c.group.is_empty() { "${c.from} everywhere" } else { "${c.from} in ${c.group}" }
+        .Here | .Subs => "${c.from}, ${c.group}"
+        _ => c.from.clone()
+    }
+}
+
+fn Choice.title(c: Choice) -> str {
+    match c.shelf { .SevenTv | .Bttv | .Ffz => c.source(), .Everybody => c.from.clone(), _ => c.group.clone() }
+}
+
+/// How large an emote is drawn in `room` points of width, never larger than it is.
+fn Choice.size(c: Choice, room: f32) -> ui.Size {
+    let w = std.f32.max(c.w.to_f32(), 1.0)
+    let h = std.f32.max(c.h.to_f32(), 1.0)
+    let k = std.f32.min(1.0, std.f32.min(PICTURE / h, room / w))
+    ui.Size { w: std.f32.max(1.0, std.f32.round(w * k)), h: std.f32.max(1.0, std.f32.round(h * k)) }
+}
+
+fn Choice.span(c: Choice, cols: u64) -> u64 {
+    let w = c.size(cols.to_f32() * PLACE_W - PICTURE_PAD).w + PICTURE_PAD
+    std.num.clamp<u64>(std.f32.ceil(w / PLACE_W).to_u64(), 1, cols)
+}
+
+/// Which of `all` match what was typed, best first: those called just that, emotes that start with it
+/// or have it anywhere, and emoji likewise.
+fn sought(all: Vec<Choice>, typed: str) -> Vec<u64> {
+    let want = std.text.lower(typed.trim())
+    let found: Vec<(u64, u64)> = []
+    for i in 0..all.len() {
+        let emoji = !all[i].short.is_empty()
+        let name = " ${std.text.lower(if emoji { all[i].short } else { all[i].name })} "
+        if !name.contains(want) { continue }
+        found.push((if name.contains(" $want ") { 0 } else { (if emoji { 2u64 } else { 0 }) + (if name.contains(" $want") { 1 } else { 2 }) }, i))
+    }
+    found.sort()
+    [f.1 for f in found]
+}
+
+/// Adds rows for `some` of the emotes, under a title.
+fn Picker.add(mut p: Picker, title: str, tab: u64, some: Vec<u64>) {
+    if some.is_empty() { return }
+    p.rows.push(GridRow { title: title.clone() })
+    let from = p.cells.len()
+    let col: u64 = 0
+    for n in some {
+        let span = p.all[n].span(p.cols)
+        if col + span > p.cols { p.rows.push(GridRow { from, to: p.cells.len() }); from = p.cells.len(); col = 0 }
+        p.cells.push(Cell { n, tab, col, span })
+        col += span
+    }
+    p.rows.push(GridRow { from, to: p.cells.len() })
+}
+
+fn Picker.fill(mut p: Picker) {
+    p.cells = []
+    p.rows = []
+    p.tabs = []
+    if !p.typed.trim().is_empty() { p.add("Found", 0, sought(p.all, p.typed)); return }
+    p.tabs.push(PickTab { label: "Favourites", tab: 0, row: 0 })
+    p.add("Favourites", 0, picked_at(p.all, [x.clone() for x in p.liked.items_view()]))
+    p.tabs.push(PickTab { label: "Recent", tab: 1, row: p.rows.len() })
+    p.add("Recent", 1, picked_at(p.all, p.used))
+    for (shelf, tab, label) in [(Shelf.Here, 2u64, "Channel"), (Shelf.SevenTv, 3, "7TV"), (Shelf.Bttv, 4, "BTTV"), (Shelf.Ffz, 5, "FFZ"), (Shelf.Subs, 6, "Subs"), (Shelf.Everybody, 7, ""), (Shelf.Emoji, 8, "Emoji")] {
+        let some: Vec<u64> = []
+        let title = ""
+        let row = p.rows.len()
+        for i in 0..p.all.len() {
+            if p.all[i].shelf != shelf { continue }
+            let t = p.all[i].title()
+            if t != title { p.add(title, tab, some); some = []; title = move t }
+            some.push(i)
+        }
+        p.add(title, tab, some)
+        if p.rows.len() > row { p.tabs.push(PickTab { label: if label.is_empty() { title.clone() } else { label.clone() }, tab, row }) }
+    }
+    // Those with nothing under them lead nowhere.
+    p.tabs = [t.clone() for t in p.tabs if t.row < p.rows.len() && !p.cells.is_empty() && p.starts(t)]
+}
+
+/// Whether a tab's own rows are where it leads.
+fn Picker.starts(p: Picker, t: PickTab) -> bool { t.row + 1 < p.rows.len() && p.cells[p.rows[t.row + 1].from].tab == t.tab }
+
+fn Picker.height(p: Picker, row: u64) -> f32 { if p.rows[row].title.is_empty() { PLACE_H } else { TITLE_H } }
+
+fn Picker.grid_h(p: Picker) -> f32 { p.h - PICKER_TOP - PICKER_TAB * p.lines.to_f32() - PICKER_FOOT }
+
+/// The row a cell is in.
+fn Picker.row_of(p: Picker, cell: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = p.rows.len()
+    while lo + 1 < hi { let mid = lo + (hi - lo) / 2; if (if p.rows[mid].title.is_empty() { p.rows[mid].from } else if mid + 1 < p.rows.len() { p.rows[mid + 1].from } else { p.cells.len() }) <= cell { lo = mid } else { hi = mid } }
+    lo
+}
+
+/// Lays everything out again. What the pointer is on, or else the first emote on screen, stays where
+/// it is.
+fn Picker.remake(mut p: Picker) {
+    let stays: Option<u64> = if p.fresh || p.typed != p.made_for { .None } else if p.over.is_some() { p.over } else { p.first_shown() }
+    let was: Option<(str, u64, i64)> = .None
+    if stays is .Some(c) && c < p.cells.len() { was = .Some((p.all_at(c), p.cells[c].tab, p.list.offset() - p.list.rows.top(p.row_of(c)))) }
+    let chosen: Option<(str, u64)> = if p.chosen is .Some(c) && c < p.cells.len() { .Some((p.all_at(c), p.cells[c].tab)) } else { .None }
+    p.fill()
+    let n = p.rows.len()
+    p.list = ui.VList.from(n + 1, 0, [ui.engine.height_units(p.height(i)) for i in 0..n], [false for _ in 0..n], p.grid_h(), PLACE_H)
+    let pointed = p.over.is_some()
+    p.over = .None
+    p.chosen = if chosen is .Some(c) { p.find(c.0, c.1) } else { .None }
+    // Enter takes the best match.
+    if p.typed != p.made_for { p.chosen = if p.cells.is_empty() || p.typed.trim().is_empty() { .None } else { .Some(0) } }
+    if was is .Some(w) && p.find(w.0, w.1) is .Some(c) {
+        // At the top, what comes above is better seen than kept away, unless something is pointed at.
+        let _ = p.list.scroll_to(p.list.rows.top(p.row_of(c)) + w.2)
+        if pointed { p.over = .Some(c) }
+    }
+    p.made_for = p.typed.clone()
+    p.fresh = false
+}
+
+fn Picker.all_at(p: Picker, cell: u64) -> str { p.all[p.cells[cell].n].pick() }
+
+fn Picker.find(p: Picker, pick: str, tab: u64) -> Option<u64> {
+    for i in 0..p.cells.len() { if p.cells[i].tab == tab && p.all_at(i) == pick { return .Some(i) } }
+    .None
+}
+
+fn Picker.first_shown(p: Picker) -> Option<u64> {
+    for i in p.list.anchor.row..p.rows.len() { if p.rows[i].title.is_empty() { return .Some(p.rows[i].from) } }
+    .None
+}
+
+/// Moves what the arrow keys chose, and shows it.
+fn Picker.step(mut p: Picker, right: i64, down: i64) {
+    if p.cells.is_empty() { return }
+    let from = p.chosen ?? { p.chosen = p.first_shown(); p.reveal(); return }
+    let last = p.cells.len().to_i64() - 1
+    if right != 0 { p.chosen = .Some(std.num.clamp<i64>(from.to_i64() + right, 0, last).to_u64()); p.reveal(); return }
+    let row = p.row_of(from).to_i64() + down
+    while row >= 0 && row < p.rows.len().to_i64() && !p.rows[row.to_u64()].title.is_empty() { row += down }
+    if row < 0 || row >= p.rows.len().to_i64() { return }
+    let best = p.rows[row.to_u64()].from
+    for c in p.rows[row.to_u64()].from..p.rows[row.to_u64()].to { if p.cells[c].col <= p.cells[from].col { best = c } }
+    p.chosen = .Some(best)
+    p.reveal()
+}
+
+/// Scrolls as little as shows the chosen one, with the title right above it.
+fn Picker.reveal(mut p: Picker) {
+    let c = p.chosen ?? return
+    let row = p.row_of(c)
+    let bottom = p.list.rows.top(row) + ui.engine.height_units(PLACE_H)
+    let top = p.list.rows.top(if row > 0 && !p.rows[row - 1].title.is_empty() { row - 1 } else { row })
+    if top < p.list.offset() { let _ = p.list.scroll_to(top) } else if bottom > p.list.offset() + p.list.view { let _ = p.list.scroll_to(bottom - p.list.view) }
+}
+
+/// The part of the grid that is on screen, as its tab.
+fn Picker.here(p: Picker) -> u64 { if p.first_shown() is .Some(c) { p.cells[c].tab } else { 0 } }
+
+/// Opens the picker for a channel's box, or closes it.
+fn App.switch_picker(mut a: App, channel: i64, mut cmds: ui.Cmds<Msg>) {
+    let to = a.aim(if channel != 0 { channel } else if a.picker.writing != 0 { a.picker.writing } else { a.m.current })
+    if a.picker.channel != 0 {
+        let same = a.picker.channel == to
+        a.close_picker(mut cmds)
+        if same { return }
+    }
+    if !(a.screen is .Chat) || a.pane(to).is_none() || !a.speaks(to) { return }
+    a.m.choose(to)
+    let end = (a.typed.lookup(to) ?? "").len()
+    let p = Picker { channel: to, at: if a.picker.caret_in == to { std.num.min<u64>(a.picker.caret, end) } else { end }, caret_in: a.picker.caret_in, caret: a.picker.caret, writing: to, used: a.m.lists.picks.used.clone(), rev: std.u64.MAX, opened: true }
+    a.picker = move p
+}
+
+/// Closes it and goes back to the box.
+fn App.close_picker(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    let channel = a.picker.channel
+    a.shut_picker()
+    if channel != 0 && a.speaks(channel) { cmds.focus(a.box_id(channel)) }
+}
+
+fn App.shut_picker(mut a: App) { a.picker = Picker { caret_in: a.picker.caret_in, caret: a.picker.caret, writing: a.picker.writing } }
+
+fn picker_field() -> ui.Id { ui.Id.root().child("window").child("picker_place").child("picker").child("top").child("find") }
+
+/// Whether the user turned to something else, so that the picker is in the way.
+fn leaves_picker(msg: Msg) -> bool { msg is .Choose { .. } | .ChooseTab { .. } | .ChooseNth { .. } | .Turn { .. } | .Settings | .Write { .. } | .Say { .. } | .Close { .. } | .StartAdding { .. } | .OpenMenu { .. } | .Find { .. } }
+
+fn App.pick(mut a: App, what: Picking, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Switch { channel } => { a.switch_picker(channel, mut cmds); return }
+        _ => if a.picker.channel == 0 { return }
+    }
+    match what {
+        .Switch { .. } => {}
+        .Close => a.close_picker(mut cmds)
+        .Type { text } => a.picker.typed = text.clone()
+        .Point { n } => { a.picker.over = n; a.picker.chosen = .None }
+        .Step { right, down } => { if a.picker.chosen.is_none() { a.picker.chosen = a.picker.over }; a.picker.over = .None; a.picker.step(right, down) }
+        .Put { n, keep } => if n < a.picker.cells.len() { a.put_choice(a.picker.all[a.picker.cells[n].n].clone(), keep); if keep { cmds.focus(picker_field()) } }
+        .PutChosen { keep } => if a.picker.chosen is .Some(n) && n < a.picker.cells.len() { a.put_choice(a.picker.all[a.picker.cells[n].n].clone(), keep) }
+        .Like { n } => if n < a.picker.cells.len() {
+            let pick = a.picker.all_at(n)
+            a.m.ask(.Like { pick, on: !a.picker.liked.contains(pick) })
+            cmds.focus(picker_field())
+        }
+        .Jump { row } => if row < a.picker.rows.len() { let y = a.picker.list.rows.top(row); let _ = a.picker.list.scroll_to(y); a.picker.chosen = .None; cmds.focus(picker_field()) }
+        .Wheel { dy } => a.picker.turned += dy
+        .Bar { kind, y } => match kind {
+            .Start | .Move => a.picker.drag_to(y)
+            .End | .Cancel => { a.picker.pull = .None; cmds.focus(picker_field()) }
+        }
+    }
+}
+
+fn Picker.thumb(p: Picker) -> Option<Thumb> { thumb(ui.engine.points(p.list.rows.total()), p.grid_h(), ui.engine.points(p.list.offset())) }
+
+fn Picker.drag_to(mut p: Picker, y: f32) {
+    let t = p.thumb() ?? return
+    let hold = p.pull ?? (if y >= t.top && y < t.top + t.tall { y - t.top } else { t.tall / 2.0 })
+    p.pull = .Some(hold)
+    let room = std.f32.max(p.grid_h() - t.tall, 1.0)
+    let most = ui.engine.points(p.list.rows.total()) - p.grid_h()
+    let _ = p.list.scroll_to(ui.engine.units(std.num.clamp<f32>((y - hold) / room, 0.0, 1.0) * most))
+}
+
+/// Writes an emote in the box as a word of its own.
+fn App.put_choice(mut a: App, c: Choice, keep: bool) {
+    let channel = a.picker.channel
+    let text = a.typed.lookup(channel) ?? ""
+    let at = std.num.min<u64>(a.picker.at, text.len())
+    while at > 0 && !text.is_char_boundary(at) { at -= 1 }
+    let word = "${if at == 0 || text.byte(at - 1) == ' ' { "" } else { " " }}${c.name}${if at < text.len() && text.byte(at) == ' ' { "" } else { " " }}"
+    a.put_in(channel, at, at, word)
+    a.picker.at = at + word.len()
+    a.m.ask(.Picked { pick: c.pick() })
+    // The keyboard stays with the picker while it is open.
+    if keep { a.to_box = 0 } else { a.shut_picker() }
+}
+
+/// Notes where the user writes, for `tend_picker`, and scrolls as the wheel turned.
+fn App.watch_box(mut a: App, mut w: ui.Scene<Msg>) -> bool {
+    if a.picker.opened && w.rect_of(picker_field()).is_some() {
+        a.picker.opened = false
+        w.input_with(mut a, .Focus { id: picker_field() }, draw, on)
+    }
+    let focus = w.focused()
+    let to = a.picker.channel
+    for p in a.panes { let id = a.aim(p.frame.channel); if focus == a.box_id(id) { to = id } }
+    a.picker.writing = to
+    if w.eph.caret is .Some(c) && to != 0 && c.field == a.box_id(to) { a.picker.caret_in = to; a.picker.caret = c.at.to_u64() }
+    let dy = std.mem.replace(mut a.picker.turned, 0.0)
+    if dy == 0.0 || a.picker.channel == 0 { return false }
+    // Another one is under the pointer now, and its next move says which.
+    a.picker.over = .None
+    a.picker.list.scroll_by(dy)
+}
+
+/// Asks for what can be written where the user writes, and keeps the open picker in its place and up
+/// to date; false when nothing changed.
+fn App.tend_picker(mut a: App, sh: ui.Window) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let open = a.picker.channel != 0
+    let channel = if open { a.picker.channel } else { a.picker.writing }
+    if channel == 0 { return false }
+    let pane = a.pane(channel)
+    let who = a.speaker(channel)
+    if pane.is_none() || who.is_none() || a.aim(channel) != channel { if open { a.shut_picker() }; return open }
+    if who is .Some(k) { a.m.want_emotes(channel, a.m.accounts[k].id, open, now) }
+    if !open { return false }
+    let changed = a.place_picker(sh, pane ?? 0)
+    if a.picker.rev != a.m.lists.rev {
+        a.picker.rev = a.m.lists.rev
+        a.picker.all = a.m.usable(channel)
+        a.picker.liked = Set.new()
+        for x in a.m.lists.picks.liked { let _ = a.picker.liked.insert(x.clone()) }
+        a.picker.remake()
+        changed = true
+    } else if a.picker.typed != a.picker.made_for || changed { a.picker.remake(); changed = true }
+    if a.fit_tabs(sh) { changed = true }
+    let offset = a.picker.list.offset()
+    if offset != a.picker.offset { a.picker.offset = offset; a.picker.moved_ns = now }
+    a.picker.moving = now - a.picker.moved_ns < REST_NS
+    changed
+}
+
+/// Above the box, inside the window; true when it changed size.
+fn App.place_picker(mut a: App, _sh: ui.Window, i: u64) -> bool needs { ui.WindowHost } {
+    let f = a.panes[i].frame
+    let bottom = a.top + f.y + f.h - BOX - 4.0
+    let w = std.f32.min(PICKER_W * a.widen, a.window_w - 8.0)
+    let h = std.f32.min(PICKER_H, bottom - STRIP - 4.0)
+    a.picker.x = std.f32.round(std.num.clamp<f32>(a.left + f.x + f.w - w - 4.0, 4.0, std.f32.max(4.0, a.window_w - w - 4.0)))
+    a.picker.y = std.f32.round(bottom - h)
+    if w == a.picker.w && h == a.picker.h && a.picker.cols > 0 { return false }
+    a.picker.w = w
+    a.picker.h = std.f32.max(h, 140.0)
+    a.picker.cols = std.num.max<u64>(1, std.f32.floor((w - PICKER_PAD - BAR - 2.0) / PLACE_W).to_u64())
+    true
+}
+
+/// Puts the tabs on as many lines as they need.
+fn App.fit_tabs(mut a: App, sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let lines: u64 = 0
+    let used: f32 = 0.0
+    let room = a.picker.w - 2.0 * PICKER_PAD
+    for i in 0..a.picker.tabs.len() {
+        if a.picker.tabs[i].wide == 0.0 { a.picker.tabs[i].wide = std.f32.ceil(sh.measure_text(a.picker.tabs[i].label, 12.0, a.look.shape.app + ui.FACE_MEDIUM, "")) + 14.0 }
+        if used > 0.0 && used + a.picker.tabs[i].wide > room { lines += 1; used = 0.0 }
+        a.picker.tabs[i].line = lines
+        used += a.picker.tabs[i].wide
+    }
+    // While searching there are none.
+    if !a.picker.tabs.is_empty() { lines += 1 }
+    if a.picker.lines == lines { return false }
+    let more = lines.to_f32() - a.picker.lines.to_f32()
+    let pointed = a.picker.over.is_some()
+    a.picker.lines = lines
+    a.picker.remake()
+    // The grid begins lower or higher now, and what is pointed at stays where it is.
+    if pointed { let _ = a.picker.list.scroll_by(more * PICKER_TAB) }
+    a.fit_tabs(sh)
+    true
+}
+
+/// Adds the pictures of the grid that are on screen to `keys`: those here already, and once the grid
+/// stands still the others too, a few at a time so that the chat's don't have to wait for all of them.
+fn App.grid_pictures(a: App, mut keys: Vec<str>) {
+    if a.picker.channel == 0 { return }
+    let p = a.picker
+    let at = p.list.shown()
+    let asked = if p.moving { FETCHING } else { a.gallery.asked.len() }
+    for i in at.first..at.end { for c in p.rows[i].from..p.rows[i].to {
+        let key = p.all[p.cells[c].n].image
+        if key.is_empty() { continue }
+        // The gallery knows when to try again for one that couldn't be had.
+        if !a.gallery.at.contains(key) && !a.gallery.missing(key) {
+            if asked >= FETCHING || a.gallery.asked.contains(key) { continue }
+            asked += 1
+        }
+        keys.push(key.clone())
+    } }
+}
+
+/// The button at the end of a message box.
+fn draw_opener_of_picker(a: App, mut v: ui.View<Msg>, channel: i64) {
+    let l = a.look
+    let on = a.picker.channel == channel
+    let ink = if on { l.text } else { l.muted }
+    let st = v.style(ui.Style { radius: 4.0, hover_bg: .Some(l.line), bg: .Some(if on { l.raised } else { ui.Color.clear() }) })
+    v.row("emotes", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(picking(.Switch { channel }))
+        v.describe(if on { ui.EXPANDED } else { 0 }, "Emotes")
+        // A face.
+        v.canvas_static("face", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+            let pen = ui.canvas.StrokeStyle { width: 1.4, ink }
+            c.arc(ui.canvas.Pt.new(8.0, 8.0), 6.8, 0.0, 6.2832, pen)
+            c.arc(ui.canvas.Pt.new(8.0, 8.4), 3.4, 0.35, 2.79, pen)
+            line(mut c, 5.8, 5.6, 5.8, 7.0, 1.5, ink)
+            line(mut c, 10.2, 5.6, 10.2, 7.0, 1.5, ink)
+        }
+    }
+}
+
+fn wheels(e: ui.InputEvent) -> ui.Reply<Msg> { if e.kind is .Wheel { dy, .. } { .Send(picking(.Wheel { dy })) } else { .Pass } }
+
+fn draw_picker(a: App, mut v: ui.View<Msg>) {
+    let p = a.picker
+    if p.channel == 0 || p.cols == 0 { return }
+    let l = a.look
+    v.col("picker_place", ui.Box { h: .Hug, pad: ui.Insets { left: p.x, top: p.y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.side), radius: 8.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+        v.col("picker", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: st }) { mut v =>
+            v.row("top", ui.Box { h: .Fixed(PICKER_TOP), gap: 2.0, align: .Center, pad: ui.Insets { left: PICKER_PAD, top: 4.0, right: 2.0, bottom: 0.0, specified: true } }) { mut v =>
+                let look = v.style(ui.Style {
+                    pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("find")
+                    bg: .Some(l.bg), color: .Some(if p.typed.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+                })
+                v.field("find", "Find an emote", p.typed, ui.FieldSpec { h: .Fixed(28.0), style: look }) { move text => picking(.Type { text }) }
+                v.on_key(.Enter, .{}, picking(.PutChosen { keep: false }))
+                v.on_key(.Enter, ui.Mods { shift: true }, picking(.PutChosen { keep: true }))
+                v.on_key(.Left, .{}, picking(.Step { right: -1, down: 0 }))
+                v.on_key(.Right, .{}, picking(.Step { right: 1, down: 0 }))
+                v.on_key(.Up, .{}, picking(.Step { right: 0, down: -1 }))
+                v.on_key(.Down, .{}, picking(.Step { right: 0, down: 1 }))
+                small(a, mut v, "close", "×", false, 15.0, picking(.Close))
+            }
+            draw_pick_tabs(a, mut v)
+            v.row("grid", ui.Box { h: .Fixed(p.grid_h()), pad: ui.Insets { left: PICKER_PAD, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                let at = p.list.shown()
+                if p.rows.is_empty() { v.col("none", ui.Box { h: .Fill, pad: ui.Insets.all(PAD_X) }) { mut v => say(mut v, "why", "Nothing here is called \"${p.typed.trim()}\".", 13.0, ui.FACE_REGULAR, l.muted) } }
+                else { v.list("list", ui.Box { h: .Fill }, at) { mut v => for i in at.first..at.end { draw_grid_row(a, mut v, i) } } }
+                draw_grid_bar(a, mut v)
+            }
+            v.on_input() { move e => wheels(e) }
+            draw_pick_foot(a, mut v)
+        }
+    }
+}
+
+fn draw_pick_tabs(a: App, mut v: ui.View<Msg>) {
+    let p = a.picker
+    let l = a.look
+    let here = p.here()
+    for n in 0..p.lines {
+        v.row_at("tabs", n, ui.Box { h: .Fixed(PICKER_TAB), align: .Center, pad: ui.Insets.xy(PICKER_PAD, 0.0) }) { mut v =>
+            for t in p.tabs {
+                if t.line != n { continue }
+                let on = t.tab == here
+                let st = v.style(ui.Style { radius: 4.0, font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if on { l.text } else { l.muted }), bg: .Some(if on { l.raised } else { ui.Color.clear() }), hover_bg: .Some(l.line), hover_color: .Some(l.text) })
+                v.row_ix(t.tab, ui.Box { w: .Fixed(t.wide), h: .Fixed(20.0), align: .Center, justify: .Center, style: st }) { mut v =>
+                    v.on_click(picking(.Jump { row: t.row }))
+                    v.text("label", t.label, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if on { l.text } else { l.muted }) }))
+                }
+            }
+        }
+    }
+}
+
+fn draw_grid_row(a: App, mut v: ui.View<Msg>, i: u64) {
+    let p = a.picker
+    let l = a.look
+    let row = p.rows[i]
+    if !row.title.is_empty() {
+        v.row_ix(i, ui.Box { h: .Fixed(TITLE_H), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => say(mut v, "title", row.title, 11.5, ui.FACE_SEMIBOLD, l.muted) }
+        return
+    }
+    v.row_ix(i, ui.Box { h: .Fixed(PLACE_H) }) { mut v => for n in row.from..row.to { draw_cell(a, mut v, n) } }
+}
+
+fn draw_cell(a: App, mut v: ui.View<Msg>, n: u64) {
+    let p = a.picker
+    let l = a.look
+    let c = p.all[p.cells[n].n]
+    let over = p.over == .Some(n)
+    let wide = p.cells[n].span.to_f32() * PLACE_W
+    let st = v.style(ui.Style { radius: 4.0, bg: .Some(if over || p.chosen == .Some(n) { l.line } else { ui.Color.clear() }) })
+    v.stack_ix(n, ui.Box { w: .Fixed(wide), h: .Fixed(PLACE_H), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.row("in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if c.image.is_empty() { v.icon("emoji", c.name, ui.Size { w: 24.0, h: 24.0 }, ui.IconSpec { kind: .Emoji, tint: .Native {} }) }
+            else {
+                let id = a.gallery.image(c.image)
+                if !id.is_none() { v.image("image", c.size(wide - PICTURE_PAD), id) }
+                else if a.gallery.missing(c.image) { v.text("word", short(c.name, (wide / 7.0).to_u64()), v.style(ui.Style { font: ui.Font.sized(9.0, ui.FACE_REGULAR), color: .Some(l.muted) })) }
+            }
+        }
+        // A favourite, wherever else it stands.
+        if p.cells[n].tab != 0 && p.liked.contains(c.pick()) {
+            v.row("liked", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.all(3.0) }) { mut v => v.rect("dot", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style: v.style(ui.Style { bg: .Some(l.accent), corners: .Circle }) }) }
+        }
+    }
+    v.on_input() { move e =>
+        match e.kind {
+            .Down { .. } => .Send(picking(if e.mods.ctrl { .Like { n } } else { .Put { n, keep: e.mods.shift } }))
+            .Move => if over { .Pass } else { .Send(picking(.Point { n: .Some(n) })) }
+            .Leave => if over { .Send(picking(.Point { n: .None })) } else { .Pass }
+            .Wheel { dy, .. } => .Send(picking(.Wheel { dy }))
+            _ => .Pass
+        }
+    }
+}
+
+fn draw_grid_bar(a: App, mut v: ui.View<Msg>) {
+    let p = a.picker
+    let l = a.look
+    let t = p.thumb() ?? Thumb { top: 0.0, tall: 0.0 }
+    v.col("bar", ui.Box { w: .Fixed(BAR), h: .Fill, align: .Center }) { mut v =>
+        v.on_drag() { e => .Some(picking(.Bar { kind: e.kind, y: e.y - e.rect.y })) }
+        v.spacer("above", .Fixed(1.0), .Fixed(std.f32.round(t.top)))
+        v.rect("thumb", ui.Box { w: .Fixed(THUMB_W), h: .Fixed(std.f32.round(t.tall)), style: v.style(ui.Style { bg: .Some(if p.pull.is_some() { l.muted } else { l.thumb }), hover_bg: .Some(l.muted), inherit_hover: true, radius: THUMB_W / 2.0 }) })
+    }
+}
+
+/// What the one under the pointer is called and whose it is, or how this works.
+fn draw_pick_foot(a: App, mut v: ui.View<Msg>) {
+    let p = a.picker
+    let l = a.look
+    v.rect("line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.line) }) })
+    v.row("foot", ui.Box { h: .Fixed(PICKER_FOOT - 1.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(PAD_X, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let n = p.over ?? p.chosen ?? {
+            let lacks = if a.speaker(p.channel) is .Some(k) { a.m.accounts[k].missing.contains("your own emotes") } else { false }
+            say(mut v, "how", if lacks { "Log in again in Settings to see your own emotes." } else { "Shift keeps this open. Right-click for favourites." }, 12.0, ui.FACE_REGULAR, l.muted)
+            return
+        }
+        if n >= p.cells.len() { return }
+        let c = p.all[p.cells[n].n]
+        v.text("name", short(if c.short.is_empty() { c.name } else { c.short.replace(" ", ", ") }, 26), v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(l.text) }))
+        say(mut v, "source", "${short(c.source(), 34)}${if c.over { ", goes on the one before" } else { "" }}", 12.0, ui.FACE_REGULAR, l.muted)
+    }
+}

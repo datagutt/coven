@@ -1,8 +1,9 @@
 // A pretend Twitch: chat on IRC_PORT, login and API on API_PORT. Logs every request it gets.
 // `curl 'localhost:API_PORT/say?room=modded&who=ada&text=hi'` has someone say something; `who=me` is the user.
+// EMOTE_WORDS=1 puts emotes in the chat.
 // `/sub?notice=Ada subscribed&text=hi` is a sub. RATE is how often someone chats by themselves, in ms; 0 is never.
 // What is exported is for film/film.mjs, which puts its own people and channels here.
-import net from 'net'; import http from 'http'; import crypto from 'crypto'; import { eventsub } from './eventsub.mjs'; import * as tools from './tools.mjs'; import { tv } from './private.mjs';
+import net from 'net'; import http from 'http'; import crypto from 'crypto'; import { eventsub } from './eventsub.mjs'; import * as tools from './tools.mjs'; import { tv } from './private.mjs'; import * as emotes from './emotes.mjs';
 export const users={me:{id:'1000',login:'coventester',display_name:'CovenTester',created_at:'2015-06-01T10:00:00Z'}};
 const names=['ada','bertil','cleo','dorthe','erik','freja'];
 names.forEach((n,i)=>users[n]={id:String(5000+i),login:n,display_name:n[0].toUpperCase()+n.slice(1),created_at:`201${i}-0${i+1}-12T10:00:00Z`});
@@ -29,7 +30,7 @@ let granted=[], wants=[], old=!!process.env.OLD_LOGIN; const NEEDS='moderator:ma
 // Who says a message that a moderator let through.
 export const hooks={say};
 export const events=eventsub({port:+process.env.API_PORT,home:()=>byRoom[2000],find,users,say:(...a)=>hooks.say(...a),allowed:()=>granted.includes(NEEDS)});
-let n=0; if(rate) setInterval(()=>{const r=n%3?'modded':'other', u=users[names[n%6]]; n++; const k=2+n%23; const ids=[...msgs.keys()].filter(i=>msgs.get(i).room===r); say(r,u,words.slice(n%5,n%5+k).join(' ')+` ${n}`, n%9===0?ids.at(-2):undefined)},rate);
+let n=0; if(rate) setInterval(()=>{const r=n%3?'modded':'other', u=users[names[n%6]]; n++; const k=2+n%23; const ids=[...msgs.keys()].filter(i=>msgs.get(i).room===r); say(r,u,(process.env.EMOTE_WORDS?`${emotes.name(n*5%1200)} ${emotes.name(n*3%700)} `:'')+words.slice(n%5,n%5+k).join(' ')+` ${n}`, n%9===0?ids.at(-2):undefined)},rate);
 http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  const u=new URL(q.url,'http://x'), P=u.searchParams, a=q.headers.authorization||''; const p=u.pathname;
  const out=(c,o)=>{console.log(q.method,q.url,c,p.startsWith('/oauth2')?'':b); s.writeHead(c,{'Content-Type':'application/json'}); s.end(o===undefined?'':JSON.stringify(o))};
@@ -47,6 +48,10 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(!a.startsWith('Bearer access')) return out(401,{message:'Invalid OAuth token'});
  if(p==='/helix/chat/settings'&&q.method==='GET'&&!P.get('moderator_id')) return out(200,{data:[{slow_mode:false,slow_mode_wait_time:null,follower_mode:true,follower_mode_duration:10,subscriber_mode:false,emote_mode:false,unique_chat_mode:false}]});
  const tool=tools.answer(p,q.method,P,b.startsWith('{')?JSON.parse(b):{},{all,find,say,me:users.me,granted}); if(tool) return out(...tool);
+ if(p==='/helix/chat/emotes/global') return out(200,{data:emotes.globals,template:'x'});
+ if(p==='/helix/chat/emotes/user'){if(!granted.includes('user:read:emotes')) return out(401,{message:'Missing scope: user:read:emotes'});
+  const at=+P.get('after')||0, of=P.get('broadcaster_id'), all=emotes.theirs; return out(200,{data:[...(of&&!at?emotes.followers(of):[]),...all.slice(at,at+100)],template:'x',pagination:at+100<all.length?{cursor:String(at+100)}:{}})}
+ if(p==='/helix/users'&&P.getAll('id').length>1) return out(200,{data:[...emotes.streamers,...Object.values(users)].filter(x=>P.getAll('id').includes(x.id))});
  if(p==='/helix/users'){const id=P.get('id'),l=P.get('login'); const h=id?find(id):l?Object.values(users).find(x=>x.login===l):users.me; return out(200,{data:h?[h]:[]})}
  if(p==='/helix/moderation/channels') return out(200,{data:[{broadcaster_id:'2000',broadcaster_login:byRoom[2000],broadcaster_name:byRoom[2000]}],pagination:{}});
  if(p==='/helix/channels') return out(200,{data:[{broadcaster_id:P.get('broadcaster_id'),title:'Building a chat app',game_name:'Software and Game Development'}]});

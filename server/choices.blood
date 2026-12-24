@@ -1,0 +1,175 @@
+/// Which emotes a user can write: the lists that the server has for channels, an account's own on
+/// Twitch, and the ones the user likes.
+namespace coven_server
+
+const PICKS: str = "CREATE TABLE picks(user_id INTEGER PRIMARY KEY, picks TEXT NOT NULL);"
+const MAX_LIKED: u64 = 200
+const MAX_USED: u64 = 40
+/// Twitch doesn't say how many it gives at a time; this is more pages than anybody has.
+const MAX_PAGES: u64 = 200
+
+/// The list one source has for a channel or, with 0, for everywhere; none when it hasn't come yet.
+fn Hub.list_of(h: Hub, channel: i64, s: Source) -> Option<protocol.EmoteList> {
+    let m = h.offers.by.get_view(offer_key(channel, s)) ?? return .None
+    let name = h.place(channel).1
+    let words: Vec<protocol.Word> = []
+    // A subscriber's come after the others, under a name of their own.
+    for subs in [false, true] { for key in m.keys_view() {
+        let k = m.get_view(key) ?? continue
+        if (k.title == FOR_SUBS) != subs { continue }
+        words.push(protocol.Word { name: k.name.clone(), image: k.image.clone(), w: k.w, h: k.h, over: k.over, owner: if subs { name.clone() } else { "" }, group: if subs { "$name, for subscribers" } else { "" } })
+    } }
+    let emotes = protocol.pack_emotes(words)
+    // One list's mark must not be another's.
+    .Some(protocol.EmoteList { channel, from: s.key(), mark: protocol.mark_of("${offer_key(channel, s)}\n$emotes"), emotes })
+}
+
+/// Sends a device what one can write in a channel, and from now on every change to it.
+fn Hub.show_emotes(mut h: Hub, at: u64, user: i64, channel: i64, have: Vec<u64>) needs { sql.Db } fails { sql.Error } {
+    if !has_channel(user, channel)? { return }
+    let _ = h.seats[at].lists.insert(channel)
+    let sources: Vec<Source> = match h.place(channel).0 { "twitch" => [.SevenTv, .Bttv, .Ffz], "kick" => [.Kick, .SevenTv], _ => [] }
+    for place in [channel, 0] { for s in sources {
+        let list = h.list_of(place, s) ?? continue
+        if !have.contains(list.mark) { h.seats[at].out.push(.Emotes { list }) }
+    } }
+}
+
+/// Tells the devices that want it about a list that changed.
+fn Hub.pass_on(mut h: Hub, o: Offer) {
+    if o.source is .Badges { return }
+    let list = h.list_of(o.channel, o.source) ?? return
+    for i in 0..h.seats.len() { if h.seats[i].lists.contains(o.channel) || (o.channel == 0 && h.seats[i].lists.len() > 0) { h.seats[i].out.push(.Emotes { list: list.clone() }) } }
+}
+
+fn Hub.own_emotes(mut h: Hub, at: u64, user: i64, channel: i64, account: i64, all: bool, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let k = h.key(account) ?? return
+    if h.keys[k].user != user || h.keys[k].platform != "twitch" || h.keys[k].refresh.is_empty() || !has_channel(user, channel)? { return }
+    h.run(k, Errand { task: .Emotes { room: h.room(channel), all }, user, seat: h.seats[at].id, born: now_ms, channel })
+}
+
+fn Hub.own_emotes_came(mut h: Hub, e: Errand, here: str, all: Option<str>) {
+    if all is .Some(emotes) { h.tell_seat(e.seat, .Emotes { list: protocol.EmoteList { channel: 0, account: e.account, from: "twitch", emotes: emotes.clone() } }) }
+    h.tell_seat(e.seat, .Emotes { list: protocol.EmoteList { channel: e.channel, account: e.account, from: "twitch", emotes: here.clone() } })
+}
+
+@derive(std.Json) struct OwnEmote { id: str, name: str, emote_type: str = "", owner_id: str = "" }
+@derive(std.Json) struct OwnPage { data: Vec<OwnEmote>, pagination: Page = Page {} }
+
+/// Whether an emote belongs to a streamer. Twitch's own have an owner too, but not one anybody knows.
+fn OwnEmote.owned(e: OwnEmote) -> bool { !e.owner_id.is_empty() && (e.emote_type == "subscriptions" || e.emote_type == "bitstier" || e.emote_type == "follower" || e.emote_type == "channelpoints") }
+
+fn OwnEmote.word(e: OwnEmote, owner: str, group: str) -> Option<protocol.Word> {
+    if picture_url("twitch", e.id) is .None { return .None }
+    .Some(protocol.Word { name: e.name.clone(), image: "twitch/${e.id}", owner: owner.clone(), group: group.clone() })
+}
+
+/// Asks what the errand's account can write.
+fn Desk.emotes(mut d: Desk, e: Errand, room: str, all: bool) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let mine = "chat/emotes/user?user_id=${e.me}"
+    let here: Vec<protocol.Word> = []
+    // The channel's emotes for followers are only told when asking about it, on the first page.
+    if !room.is_empty() {
+        let r = d.helix(e.token, "$mine&broadcaster_id=$room", "")?
+        if r.status == 200 {
+            for x in std.json.decode<OwnPage>(body_of(r))?.data { if x.emote_type == "follower" && x.owner_id == room && x.word("", "") is .Some(w) { here.push(w) } }
+        } else if !lacks_scope(r) { return no(r) }
+    }
+    if !all { return .Emotes { here: protocol.pack_emotes(here), all: .None } }
+    let found: Vec<OwnEmote> = []
+    let after = ""
+    for _ in 0..MAX_PAGES {
+        let r = d.helix(e.token, "$mine${if after.is_empty() { "" } else { "&after=${escaped(after)}" }}", "")?
+        // Everybody's can be had without the permission.
+        if after.is_empty() && lacks_scope(r) { r = d.helix(e.token, "chat/emotes/global", "")? }
+        if r.status != 200 { return no(r) }
+        let p = std.json.decode<OwnPage>(body_of(r))?
+        for x in p.data { found.push(x.clone()) }
+        if p.pagination.cursor.is_empty() || p.pagination.cursor == after { break }
+        after = p.pagination.cursor.clone()
+    }
+    .Emotes { here: protocol.pack_emotes(here), all: .Some(protocol.pack_emotes(d.by_owner(e.token, found)?)) }
+}
+
+fn lacks_scope(r: fetch.Reply) -> bool { r.status == 401 && body_of(r).contains("scope") }
+
+/// Puts emotes together by whose they are: the streamers by name, then Twitch.
+fn Desk.by_owner(mut d: Desk, token: str, found: Vec<OwnEmote>) -> Vec<protocol.Word> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let ids: Vec<str> = []
+    let of: Map<str, Vec<OwnEmote>> = Map.new()
+    for x in found {
+        let id = if x.owned() && safe(x.owner_id) { x.owner_id.clone() } else { "" }
+        let some = of.lookup(id) ?? { if !id.is_empty() { ids.push(id.clone()) }; [] }
+        some.push(x.clone())
+        of.insert(id, some)
+    }
+    let owners: Vec<(str, str, str)> = []
+    // Twitch takes 100 at a time.
+    for n in 0..(ids.len() + 99) / 100 {
+        let some = ["id=${ids[i]}" for i in n * 100..std.num.min<u64>(ids.len(), n * 100 + 100)]
+        for x in std.json.decode<People>(body_of(d.helix(token, "users?${std.text.join(some, "&")}", "")?))?.data { owners.push((x.login.clone(), x.display_name.clone(), x.id.clone())) }
+    }
+    owners.sort()
+    let out: Vec<protocol.Word> = []
+    for (login, name, id) in owners { for x in of.remove(id) ?? [] { if x.word(login, name) is .Some(w) { out.push(w) } } }
+    for key in of.keys_view() { for x in of.lookup(key) ?? [] { if x.word("", "Twitch") is .Some(w) { out.push(w) } } }
+    out
+}
+
+/// Writes the words that are Kick's emotes the way Kick wants them, `[emote:37226:KEKW]`. Twitch finds
+/// them itself.
+fn Hub.with_kick_emotes(h: Hub, channel: i64, move task: Task) -> Task {
+    match move task {
+        .Send { room, text, reply } => {
+            let words: Vec<str> = []
+            for w in text.split(" ") {
+                let own = h.offers.find(channel, .Kick, w)
+                words.push(if (if own.is_some() { own } else { h.offers.find(0, .Kick, w) }) is .Some(k) { "[emote:${k.image["kick-emote/".len()..k.image.len()]}:$w]" } else { w.clone() })
+            }
+            .Send { room, text: std.text.join(words, " "), reply }
+        }
+        t => t
+    }
+}
+
+fn picks_of(user: i64) -> protocol.Picks needs { sql.Db } fails { sql.Error } {
+    let text = sql"SELECT picks FROM picks WHERE user_id = $user".scalar_opt<str>()? ?? return protocol.Picks {}
+    let picks: Option<protocol.Picks> = try std.json.decode<protocol.Picks>(text)
+    picks ?? protocol.Picks {}
+}
+
+/// Keeps what a user likes, and tells their devices, this one too: two may have changed it at once.
+fn Hub.keep_picks(mut h: Hub, user: i64, picks: protocol.Picks) needs { sql.Db } fails { sql.Error } {
+    let text = std.json.encode(picks)
+    let _ = sql"INSERT INTO picks(user_id, picks) VALUES($user, $text) ON CONFLICT(user_id) DO UPDATE SET picks = excluded.picks".exec()?
+    h.tell_user(user, .Picks { picks: picks.clone() })
+}
+
+/// `list` with `pick` first, and no longer than `most`.
+fn first(pick: str, list: Vec<str>, most: u64) -> Vec<str> {
+    let out = [pick.clone()]
+    for x in list { if x != pick && out.len() < most { out.push(x.clone()) } }
+    out
+}
+
+fn is_pick(pick: str) -> bool { !pick.is_empty() && pick.len() <= 250 }
+
+fn Hub.like(mut h: Hub, user: i64, pick: str, on: bool) needs { sql.Db } fails { sql.Error } {
+    if !is_pick(pick) { return }
+    let picks = picks_of(user)?
+    if picks.liked.contains(pick) == on { return }
+    // The oldest first, so that they stay where one is used to finding them.
+    if on {
+        if picks.liked.len() >= MAX_LIKED { h.tell_user(user, .Failed { what: "You can have $MAX_LIKED favourites." }); return }
+        picks.liked.push(pick.clone())
+    } else { picks.liked = [x.clone() for x in picks.liked if x != pick] }
+    h.keep_picks(user, picks)?
+}
+
+fn Hub.picked(mut h: Hub, user: i64, pick: str) needs { sql.Db } fails { sql.Error } {
+    if !is_pick(pick) { return }
+    let picks = picks_of(user)?
+    if !picks.used.is_empty() && picks.used[0] == pick { return }
+    picks.used = first(pick, picks.used, MAX_USED)
+    h.keep_picks(user, picks)?
+}

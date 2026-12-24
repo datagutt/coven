@@ -15,6 +15,8 @@ pub struct Seat {
     out: Vec<protocol.Event> = []
     /// The paints, and the people who wear them, that it knows.
     told: Set<str> = Set.new()
+    /// The channels whose emote lists it wants.
+    lists: Set<i64> = Set.new()
     /// Deliver `out`, then hang up.
     leave: bool = false
 }
@@ -140,6 +142,7 @@ fn Hub.welcome(mut h: Hub, at: u64, token: str, now_ms: i64) needs { sql.Db } fa
             h.seats[at].out.push(h.google_event(s.user_id))
             h.seats[at].out.push(.Rules { rules: rules_of(s.user_id)? })
             h.seats[at].out.push(.Themes { themes: themes_of(s.user_id)? })
+            h.seats[at].out.push(.Picks { picks: picks_of(s.user_id)? })
             h.seats[at].out.push(.Offered { themes: offered_to(s.user_id)? })
             h.seats[at].out.push(.Plugins { plugins: h.plugins_of(s.user_id) })
             let held = h.held_for(s.user_id)?
@@ -236,6 +239,10 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .PluginLog { id } => h.show_log(at, user, id)
         .UseMenu { plugin, name, channel, seq } => h.use_menu(at, user, plugin, name, channel, seq, now_ms)?
         .Complete { channel, text } => h.complete(at, user, channel, text, now_ms)?
+        .Emotes { channel, have } => h.show_emotes(at, user, channel, have)?
+        .OwnEmotes { channel, account, all } => h.own_emotes(at, user, channel, account, all, now_ms)?
+        .Like { pick, on } => h.like(user, pick, on)?
+        .Picked { pick } => h.picked(user, pick)?
     }
 }
 
@@ -320,7 +327,7 @@ pub fn Hub.offered(mut h: Hub, o: Offer) needs { sql.Db } fails { sql.Error } {
     for r in h.listed { if r.channel == o.channel { wanted = true } }
     if !wanted { return }
     h.offers.put(o)
-    store_offer(o)?
+    if store_offer(o)? { h.pass_on(o) }
 }
 
 /// Stores what the reader heard and passes it on.

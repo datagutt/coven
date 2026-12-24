@@ -1,0 +1,160 @@
+namespace coven
+
+fn packed(names: Vec<str>, source: str, owner: str = "", group: str = "", w: u64 = 28) -> str {
+    protocol.pack_emotes([protocol.Word { name: n.clone(), image: "$source/$n", w, owner: owner.clone(), group: group.clone() } for n in names])
+}
+
+fn list_from(channel: i64, account: i64, from: str, emotes: str) -> protocol.Event { .Emotes { list: protocol.EmoteList { channel, account, from: from.clone(), mark: 7, emotes: emotes.clone() } } }
+
+/// Kaia's app, with lists for the channels `one` and `two`, on Twitch, where account 2 writes.
+fn with_lists() -> App {
+    let a = talking()
+    a.screen = .Chat
+    a.m.want_emotes(1, 2, false, 5)
+    a.m.out = []
+    a.m.hear(list_from(0, 2, "twitch", "${packed(["oneSub"], "twitch", "one", "One")}${packed(["Sub", "Clap"], "twitch", "zork", "Zork")}${packed(["Kappa"], "twitch", "", "Twitch")}"))
+    a.m.hear(list_from(0, 3, "twitch", packed(["Others"], "twitch", "zork", "Zork")))
+    a.m.hear(list_from(1, 2, "twitch", packed(["Fol"], "twitch")))
+    a.m.hear(list_from(0, 0, "7tv", packed(["Clap", "All"], "7tv")))
+    a.m.hear(list_from(1, 0, "7tv", packed(["Kappa", "Pog", "Wide"], "7tv", "", "", 100)))
+    a.m.hear(list_from(1, 0, "ffz", packed(["Pog", "Cat"], "ffz")))
+    a.m.hear(list_from(2, 0, "bttv", packed(["Two"], "bttv")))
+    a
+}
+
+fn named(all: Vec<Choice>) -> str { std.text.join(["${c.from}:${c.name}" for c in all if c.shelf != .Emoji], " ") }
+
+test "what one can write in a channel is what others would see, the nearest first" {
+    let a = with_lists()
+    let all = a.m.usable(1)
+    assert named(all) == "Twitch:Fol Twitch:oneSub 7TV:Pog 7TV:Wide FFZ:Cat Twitch:Sub Twitch:Clap Twitch:Kappa 7TV:All"
+    assert all[0].group == "one" && all[5].group == "Zork" && all[7].group.is_empty() && all[3].w == 100
+    // Emoji are written as themselves.
+    let grin = all[9]
+    assert grin.name == "😀" && grin.image.is_empty() && grin.from == "Emoji" && grin.short == "grinning"
+    assert named(a.m.usable(2)) == "BTTV:Two 7TV:Clap 7TV:All" && a.m.usable(9).is_empty()
+    a.m.hear(.Picks { picks: protocol.Picks { liked: ["7tv/All", "bttv/Two"], used: ["😀", "ffz/Cat", "7tv/All"] } })
+    let best = a.m.choices(1)
+    assert best[0].name == "All" && best[1].name == "😀" && best[2].name == "Cat" && best[3].name == "Fol" && best.len() == all.len()
+    // An empty list takes the old one's place.
+    a.m.hear(list_from(1, 0, "7tv", ""))
+    assert named(a.m.usable(1)).contains("FFZ:Pog") && a.m.lists.all.len() == 6
+}
+
+test "lists are asked for once, and an account's own again after a while" {
+    let a = talking()
+    a.m.want_emotes(1, 2, false, 5)
+    assert a.m.out == [.Emotes { channel: 1, have: [] }, .OwnEmotes { channel: 1, account: 2, all: true }]
+    a.m.out = []
+    a.m.want_emotes(1, 2, true, 6)
+    a.m.want_emotes(1, 2, false, 6 + 2 * OWN_NS)
+    assert a.m.out.is_empty()
+    a.m.want_emotes(2, 2, false, 7)
+    a.m.want_emotes(1, 2, true, 6 + 2 * OWN_NS)
+    assert a.m.out == [.Emotes { channel: 2, have: [] }, .OwnEmotes { channel: 2, account: 2, all: false }, .OwnEmotes { channel: 1, account: 2, all: true }]
+    // After a break only what changed is sent.
+    a.m.hear(list_from(1, 0, "7tv", packed(["Pog"], "7tv")))
+    a.m.hear(list_from(2, 0, "7tv", packed(["Two"], "7tv")))
+    a.m.lost()
+    a.m.online = true
+    a.m.want_emotes(1, 2, false, 6 + 2 * OWN_NS)
+    assert a.m.out == [.Emotes { channel: 1, have: [7] }]
+}
+
+/// The emotes in the grid, a row at a time, with titles in brackets, without the emoji.
+fn grid(p: Picker) -> str {
+    let out: Vec<str> = []
+    for r in p.rows {
+        if r.title == "Smileys & Emotion" { break }
+        out.push(if r.title.is_empty() { std.text.join([p.all[p.cells[i].n].name.clone() for i in r.from..r.to], " ") } else { "[${r.title}]" })
+    }
+    std.text.join(out, " / ")
+}
+
+fn next_frame(mut a: App, mut w: ui.Scene<Msg>, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Clock } {
+    let _ = a.arrange(sh, 1000.0, 720.0)
+    act(mut a, mut w, mut sh, .Tick { now_ns: 1 })
+}
+
+test "the picker writes in the box where the cursor was, and Shift keeps it open" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = with_lists()
+        let w = ui.Scene.open<Msg>(4096, 1000.0, 720.0)
+        let sh = ui.Window.open(1000.0, 720.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        a.typed.insert(1, "hi there")
+        a.picker.caret_in = 1
+        a.picker.caret = 2
+        next_frame(mut a, mut w, mut sh)
+        act(mut a, mut w, mut sh, .Key { key: .Char { ch: 'e' }, mods: ui.Mods { cmd: true } })
+        for _ in 0..3u64 { next_frame(mut a, mut w, mut sh) }
+        assert a.picker.channel == 1 && w.focused() == picker_field()
+        assert grid(a.picker) == "[one] / Fol oneSub / [7TV in one] / Pog Wide / [7TV everywhere] / All / [FFZ in one] / Cat / [Zork] / Sub Clap / [Twitch] / Kappa"
+        assert std.text.join([t.label.clone() for t in a.picker.tabs], " ") == "Channel 7TV FFZ Subs Twitch Emoji"
+        act(mut a, mut w, mut sh, .Commit { text: "CLA" })
+        next_frame(mut a, mut w, mut sh)
+        assert a.picker.all[a.picker.cells[0].n].name == "Clap" && a.picker.chosen == .Some(0)
+        a.m.out = []
+        act(mut a, mut w, mut sh, .Key { key: .Enter, mods: ui.Mods { shift: true } })
+        assert a.typed.lookup(1) == .Some("hi Clap there") && a.picker.channel == 1 && w.focused() == picker_field()
+        act(mut a, mut w, mut sh, .Key { key: .Enter })
+        assert a.typed.lookup(1) == .Some("hi Clap Clap there") && a.picker.channel == 0 && w.focused() == a.box_id(1)
+        assert a.m.out == [.Picked { pick: "twitch/Clap" }, .Picked { pick: "twitch/Clap" }]
+        // Escape puts it away, and nothing else.
+        act(mut a, mut w, mut sh, .Key { key: .Char { ch: 'e' }, mods: ui.Mods { cmd: true } })
+        for _ in 0..3u64 { next_frame(mut a, mut w, mut sh) }
+        act(mut a, mut w, mut sh, .Key { key: .Escape })
+        assert a.picker.channel == 0 && a.screen is .Chat && w.focused() == a.box_id(1) && a.typed.lookup(1) == .Some("hi Clap Clap there")
+    }
+}
+
+/// A grid of ten places a row, without the window.
+fn picker_of(some: Vec<(str, u64)>) -> Picker {
+    let p = Picker { cols: 10, w: 380.0, h: 200.0 }
+    for (name, w) in some { p.all.push(Choice { name: name.clone(), image: "7tv/$name", from: "7TV", group: "one", w, shelf: .SevenTv }) }
+    p.remake()
+    p
+}
+
+test "wide emotes take several places, and none more than a row" {
+    let p = picker_of([("a", 28), ("wide", 96), ("huge", 5000), ("b", 28), ("c", 60)])
+    assert grid(p) == "[7TV in one] / a wide / huge / b c"
+    assert p.cells[1].col == 1 && p.cells[1].span == 3 && p.cells[2].span == 10 && p.cells[4].span == 2
+    let huge = p.all[2].size(10.0 * PLACE_W - PICTURE_PAD)
+    assert huge.w == 354.0 && huge.h == 2.0
+    // A small one isn't made larger.
+    assert Choice { name: "s", image: "x", from: "7TV", group: "", w: 10, h: 9 }.size(30.0) == ui.Size { w: 10.0, h: 9.0 }
+}
+
+test "the arrows go through the grid and skip the titles" {
+    let p = picker_of([("a", 28), ("wide", 96), ("b", 240), ("c", 28), ("d", 28)])
+    p.all.push(Choice { name: "e", image: "ffz/e", from: "FFZ", group: "one", shelf: .Ffz })
+    p.fresh = true
+    p.remake()
+    assert grid(p) == "[7TV in one] / a wide / b c d / [FFZ in one] / e"
+    let went: Vec<str> = []
+    for (right, down) in [(1i64, 0i64), (1, 0), (0, 1), (0, -1), (0, 1), (1, 0), (1, 0), (0, 1), (0, 1), (1, 0), (0, -1), (-1, 0), (0, -1), (0, -1)] { p.step(right, down); if p.chosen is .Some(c) { went.push(p.all[p.cells[c].n].name.clone()) } }
+    assert std.text.join(went, " ") == "a wide b a b c d e e e b wide wide wide"
+}
+
+test "what is pointed at stays where it is when something comes above it" {
+    let p = picker_of([("e$i", 28u64) for i in 0..400u64])
+    let _ = p.list.scroll_by(500.0)
+    p.over = p.find("7tv/e155", 3)
+    let from_top = p.list.rows.top(p.row_of(p.over ?? 0)) - p.list.offset()
+    let _ = p.liked.insert("7tv/e155")
+    p.remake()
+    let at = p.over ?? 0
+    assert p.cells[0].tab == 0 && p.all_at(at) == "7tv/e155" && p.cells[at].tab == 3
+    assert p.list.rows.top(p.row_of(at)) - p.list.offset() == from_top
+    // Only what is on screen is drawn, of any number.
+    let shown = p.list.shown()
+    assert shown.end - shown.first < 12
+}
+
+fn called(name: str, short: str) -> Choice { Choice { name: name.clone(), image: "", from: "", group: "", short: short.clone() } }
+
+test "the search puts the exact name first and emoji last" {
+    let all: Vec<Choice> = [called("PogHeart", ""), called("❤️", "heart"), called("😍", "heart_eyes"), called("HeartPog", ""), called("💘", "cupid big_heart"), called("no", "")]
+    assert sought(all, " HEART ") == [1, 3, 0, 2, 4]
+}

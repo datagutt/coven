@@ -22,7 +22,19 @@ fn question(source: Source, r: Listed) -> Question {
         .SevenTv => Question { host: "7tv.io", path: if all { "/v3/emote-sets/global" } else { "/v3/users/${r.platform}/${r.id}" } }
         .Bttv => Question { host: "api.betterttv.net", path: if all { "/3/cached/emotes/global" } else { "/3/cached/users/twitch/${r.id}" } }
         .Ffz => Question { host: "api.frankerfacez.com", path: if all { "/v1/set/global" } else { "/v1/room/id/${r.id}" } }
+        // Kick lists everybody's emotes with those of any channel; `kick` is its own.
+        .Kick => Question { host: "kick.com", path: "/emotes/${if all { "kick" } else { r.login.clone() }}" }
         .Badges => Question { host: GQL_HOST.clone(), path: "/gql", headers: GQL_HEADERS.clone(), body: badge_question(r.login) }
+    }
+}
+
+/// Whether a source has a list for a channel.
+fn lists(source: Source, r: Listed, rooms: Vec<Listed>) -> bool {
+    match source {
+        .SevenTv => true
+        .Kick => { for x in rooms { if x.platform == "kick" && (r.channel == 0 || r.channel == x.channel) { return true } }; false }
+        // The others only know Twitch.
+        _ => r.platform == "twitch"
     }
 }
 
@@ -32,6 +44,8 @@ fn ask(source: Source, r: Listed) -> Offer needs { wire.NativeWire, std.sys.Cloc
     let site = fetch.Site.new(q.host, 443, true)
     defer fetch.Site.close(move site)
     let a = site.ask(q.path, q.headers, q.body, MAX_LIST)?
+    // Someone called A_B may be at `a-b`.
+    if a.status == 404 && source is .Kick && r.login.contains("_") { a = site.ask(q.path.replace("_", "-"), "", "", MAX_LIST)? }
     if a.status == 404 { return Offer { channel: r.channel, source, known: [] } }
     if a.status != 200 { fail wire.Fault.Failed }
     let text = a.body.to_str() ?? fail wire.Fault.Failed
@@ -56,8 +70,7 @@ pub fn keep_lists(asked: std.sync.Channel<Rooms>, hub: std.sync.Channel<ToHub>, 
         let first: Option<(Source, Listed)> = .None
         let soonest = std.sys.Clock.now() + REFRESH_NS
         for r in rooms { for s in SOURCES {
-            // The others only know Twitch.
-            if r.platform != "twitch" && s != .SevenTv { continue }
+            if !lists(s, r, rooms) { continue }
             let at = due.lookup("${r.channel} ${s.key()}") ?? 0
             if at < soonest { soonest = at; first = .Some((s, r.clone())) }
         } }

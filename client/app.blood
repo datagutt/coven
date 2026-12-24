@@ -69,6 +69,8 @@ pub struct App {
     /// What is being written in each channel, and what it answers.
     typed: Map<i64, str> = Map.new()
     quotes: Map<i64, Quote> = Map.new()
+    /// The channel whose message box is to get the keyboard, or 0.
+    to_box: i64 = 0
     /// Where a merged split's message box writes to, by the channel the split goes by.
     aims: Map<i64, i64> = Map.new()
     ruling: Option<RuleForm> = .None
@@ -76,6 +78,7 @@ pub struct App {
     google: Option<GoogleForm> = .None
     plugging: Option<PlugForm> = .None
     tabbing: Option<Tabbing> = .None
+    picker: Picker = Picker {}
     /// The user asked to add the plugin on the clipboard, or one from a file.
     paste_plugin: bool = false
     pick_plugin: bool = false
@@ -174,6 +177,7 @@ pub enum Msg {
     Say { channel: i64 }
     /// Completes the last word written.
     Tab { channel: i64 }
+    Emotes { what: Picking }
     ReplyTo { channel: i64, seq: i64 }
     StopReply { channel: i64 }
     /// Makes a merged split's message box write to this one of its channels.
@@ -313,6 +317,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let had_slide = !(a.slide.stage is .Idle)
     if had_slide && msg is .Wheel { .. } { return move cmds }
     if had_slide && !still && !(msg is .Slide { .. }) { a.slide = Slide {} }
+    if a.picker.channel != 0 && leaves_picker(msg) { a.shut_picker() }
     match msg {
         .Wheel { channel, dy } => a.turned(channel, dy)
         .Bar { channel, kind, y } => { a.pull(channel, kind, y); if kind is .End && a.speaks() { cmds.focus(a.box_id(channel)) } }
@@ -322,6 +327,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Latest { channel } => {
             // Escape first puts away what is open.
             if channel == 0 && (had_menu || had_slide) { return move cmds }
+            if channel == 0 && a.picker.channel != 0 { a.close_picker(mut cmds); return move cmds }
             if channel == 0 && a.adding.is_some() { a.adding = .None; return move cmds }
             if channel == 0 && a.m.person.is_some() { a.m.person = .None; return move cmds }
             if channel == 0 && a.m.panel.is_some() { a.m.panel = .None; return move cmds }
@@ -371,6 +377,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Write { channel, text } => { a.typed.insert(channel, text.clone()); if channel != a.m.current { a.m.choose(channel) } }
         .Say { channel } => a.say(channel)
         .Tab { channel } => { a.press_tab(channel); cmds.focus(a.box_id(channel)) }
+        .Emotes { what } => a.pick(what, mut cmds)
         .ReplyTo { channel, seq } => { a.aim_at(channel); a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
         .StopReply { channel } => { let _ = a.quotes.remove(channel) }
         .Aim { channel } => { a.aim_at(channel); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
@@ -482,6 +489,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         if a.settle_past(n, !known) { changed = true }
     }
     if a.tend_panel() { changed = true }
+    if a.tend_picker(sh) { changed = true }
     if a.paint_names() { changed = true }
     changed
 }
@@ -506,6 +514,6 @@ pub fn App.attend(mut a: App, looking: bool) {
 /// The pictures on screen.
 pub fn App.pictures(a: App) -> Vec<str> {
     let keys: Vec<str> = []
-    if a.screen is .Chat { for p in a.panes { p.rows.pictures(mut keys) } }
+    if a.screen is .Chat { a.grid_pictures(mut keys); for p in a.panes { p.rows.pictures(mut keys) } }
     keys
 }
