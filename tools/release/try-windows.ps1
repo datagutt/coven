@@ -72,6 +72,15 @@ Test-That 'its button can be pressed' {
 Test-That 'the app starts its server' { Test-Path "$env:LOCALAPPDATA\Coven\server\state.json" } 60
 Test-That 'the server is to start at login' { (Get-Login) -eq "`"$place\Coven.exe`" at-login" } 15
 Start-Sleep 5; Save-Screen '2-signed-in'
+# A real chat, over Windows' own TLS. It only warns, since Twitch may be the one that is down.
+try {
+  $button = Find-Part (Find-Window) 'Descendants' ([Windows.Automation.AutomationElement]::NameProperty) 'Add a channel'
+  $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 2
+  [Windows.Forms.SendKeys]::SendWait('monstercat{ENTER}'); Start-Sleep 40; Save-Screen '3-chat'
+  $got = @(Get-ChildItem -Recurse -File "$env:LOCALAPPDATA\Coven\server\pictures" -ErrorAction Ignore).Count
+  Write-Host "The server fetched $got pictures."
+  if (-not $got) { Write-Host '::warning::The server fetched no emotes or badges.' }
+} catch { Write-Host "::warning::No channel was added: $_" }
 Test-That 'the app still runs' { -not $app.HasExited }
 
 # An update, with the app and the server running, and then the removal.
@@ -79,7 +88,7 @@ $code = Invoke-Program $setup ($quiet + "/LOG=`"$seen\update.txt`"")
 Test-That "it installs over itself (exit $code)" { $code -eq 0 -and $app.HasExited }
 $code = Invoke-Program "$place\Coven.exe" 'at-login'
 Test-That "Windows can start the server (exit $code)" { $code -eq 0 -and (Get-Process coven-server) }
-Save-Screen '3-server-alone'
+Save-Screen '4-server-alone'
 Copy-Item "$env:LOCALAPPDATA\Coven\server\server.log" "$seen/local-server.txt" -ErrorAction Ignore
 $null = Invoke-Program "$place\unins000.exe" $quiet
 Test-That 'removing it stops the server' { -not (Get-Process coven-server, Coven -ErrorAction Ignore) } 30
