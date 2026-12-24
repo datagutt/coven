@@ -7,8 +7,12 @@ def r(a,b):
 r('ui.SurfaceMode.Standard { tabbed: true }','ui.SurfaceMode.Headless {}')
 r('TICK_MS), 1000)','TICK_MS), 50)')
 r('        let vp = w.vp()\n','        let shot = obey(dir, mut a, mut w)\n        let vp = w.vp()\n')
-r('        if !(kind is ui.engine.FrameKind.Idle) || moved { let _ = sh.present(mut w, if kind is ui.engine.FrameKind.Idle { .Paint } else { kind }, w.wants_frame()) }','        if !(kind is ui.engine.FrameKind.Idle) || moved { let _ = sh.present_offscreen(mut w, if kind is ui.engine.FrameKind.Idle { .Paint } else { kind }, false) }\n        if shot == "quit" { return 0 }\n        if !shot.is_empty() { let _ = sh.screenshot(shot); std.sys.Stdio.eprintln("shot panes ${a.panes.len()} rows ${[p.rows.rows.len() for p in a.panes]} follow ${[p.rows.follow for p in a.panes]} below ${[p.rows.below for p in a.panes]} online ${a.m.online} pictures ${a.gallery.shots.len()} uploaded ${a.gallery.uploaded} failed ${a.gallery.failed.len()} waiting ${a.gallery.asked.len()} MB ${a.gallery.bytes / 1000000}") }')
-r('pub fn main()','''fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+r('        if !(kind is ui.engine.FrameKind.Idle) || moved { let _ = sh.present(mut w, if kind is ui.engine.FrameKind.Idle { .Paint } else { kind }, w.wants_frame()) }','        if !(kind is ui.engine.FrameKind.Idle) || moved { let _ = sh.present_offscreen(mut w, if kind is ui.engine.FrameKind.Idle { .Paint } else { kind }, false) }\n        if shot == "quit" { return 0 }\n        if !shot.is_empty() { let _ = sh.screenshot(shot); std.sys.Stdio.eprintln("shot panes ${a.panes.len()} rows ${[p.rows.rows.len() for p in a.panes]} follow ${[p.rows.follow for p in a.panes]} below ${[p.rows.below for p in a.panes]} online ${a.m.online} pictures ${a.gallery.shots.len()} uploaded ${a.gallery.uploaded} failed ${a.gallery.failed.len()} waiting ${a.gallery.asked.len()} top ${[if p.rows.rows.is_empty() { 0 } else { p.rows.rows[p.rows.list.anchor.row].seq } for p in a.panes]} offset ${[ui.engine.points(p.rows.list.offset()) for p in a.panes]} thumb ${[(p.rows.thumb() ?? Thumb { top: -1.0, tall: 0.0 }).top for p in a.panes]} bar ${[p.rows.bar for p in a.panes]} held ${a.held} card ${w.scroll_of(ui.Id.root().child("window").child("root").child("body").child("card_place").child("card").child("said"))} MB ${a.gallery.bytes / 1000000}") }')
+r('pub fn main()','''fn number(s: str) -> f32 { (std.num.parse_f64(s) ?? 0.0).to_f32() }
+
+fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    // Without a window nothing else moves the clock of what fades.
+    w.input_with(mut a, .Tick { now_ns: std.sys.Clock.now() }, draw, on)
     let path = "$dir/cmd"
     let all: Option<str> = try std.sys.Fs.read_text(path)
     let lines = all ?? return ""
@@ -38,9 +42,18 @@ r('pub fn main()','''fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str 
                 for i in 1..11u64 { w.input_with(mut a, .Move { x: n[1] + (n[3] - n[1]) * i.to_f32() / 10.0, y: n[2] + (n[4] - n[2]) * i.to_f32() / 10.0 }, draw, on) }
                 w.input_with(mut a, .Up { x: n[3], y: n[4] }, draw, on)
             }
-            "wheel" => w.input_with(mut a, .Wheel { x: (std.num.parse_u64(p[1]) ?? 0).to_f32(), y: (std.num.parse_u64(p[2]) ?? 0).to_f32(), dy: (std.num.parse_i64(p[3]) ?? 0).to_f32() }, draw, on)
+            "wheel" => {
+                // As macOS does: a move first, whether or not the pointer moved.
+                w.input_with(mut a, .Move { x: number(p[1]), y: number(p[2]) }, draw, on)
+                w.input_with(mut a, .Wheel { x: number(p[1]), y: number(p[2]), dy: number(p[3]), dx: if p.len() > 4 { number(p[4]) } else { 0.0 }, precise: true }, draw, on)
+            }
             "cmdshift" => w.input_with(mut a, .Key { key: .Char { ch: p[1].byte(0).to_u32() }, mods: ui.Mods { cmd: true, shift: true } }, draw, on)
             "pageup" => w.input_with(mut a, .Key { key: .PageUp }, draw, on)
+            "pagedown" => w.input_with(mut a, .Key { key: .PageDown }, draw, on)
+            "home" => w.input_with(mut a, .Key { key: .Home }, draw, on)
+            "end" => w.input_with(mut a, .Key { key: .End }, draw, on)
+            "press" => w.input_with(mut a, .Down { x: number(p[1]), y: number(p[2]) }, draw, on)
+            "release" => w.input_with(mut a, .Up { x: number(p[1]), y: number(p[2]) }, draw, on)
             "cmd" => w.input_with(mut a, .Key { key: .Char { ch: p[1].byte(0).to_u32() }, mods: ui.Mods { cmd: true } }, draw, on)
             "up" => w.input_with(mut a, .Wheel { x: 600.0, y: 300.0, dy: 0.0 - (std.num.parse_u64(p[1]) ?? 0).to_f32() }, draw, on)
             "down" => w.input_with(mut a, .Wheel { x: 600.0, y: 300.0, dy: (std.num.parse_u64(p[1]) ?? 0).to_f32() }, draw, on)

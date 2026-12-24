@@ -94,6 +94,20 @@ How it behaves:
 
 Not covered: a real account, whether Twitch's API treats `/me` as chat does, several accounts in the real app (only in tests), and AutoMod, which isn't built.
 
+## Scrolling: passed in the scripted app
+
+Run on 24 December 2026 with `tools/try`, at 1000x720, 340x400 and 320x240, with up to 20 messages a second. A script turned the wheel, dragged and pressed keys; no window was opened.
+
+- The bar fades in when the pointer comes over a split or the chat is scrolled, and out afterwards. It lies in the margin, so text wraps the same and the buttons on a message stay clear of it.
+- The thumb stayed exactly with the pointer, also away from the bar, while new messages came in and older ones were loaded. The text didn't jump. A click beside the thumb brought it there.
+- 20 turns of the wheel at once scrolled exactly as far as they should. A sixteenth of a point upwards stopped following, the end started it again, and sideways did nothing. A wheel lets go of a chat that is held still.
+- The wheel scrolled the chat from a name, the buttons on a message, the head of the split, the message box, the "new messages" button and the note that something was done. Over a user card only the card scrolled, also at its ends.
+- Home, End, Page Up and Page Down worked. With text in the message box, Home moved the caret instead.
+- With 31 tabs, the lines of tabs took at most a third of the window and scrolled. The chosen tab came into view. The channel list, the settings and all of a user card could be reached in the small windows.
+- Following 20 messages a second, spread over two splits, cost the same as commit 32c0b85: 82 million instructions and 18 wakeups a second in both, or 83 million with the pointer over a chat.
+
+Not covered: a real trackpad or mouse, how the fade looks in a real window, and the wheel over real emotes and badges, which the made-up Twitch doesn't send.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.
