@@ -30,11 +30,16 @@ test "timeouts, bans and cleared chats are lines, and the same thing at once is 
         let h = overseeing()?
         let t: i64 = 1798106400000
         h.hear(lines([silence("9", 600, t), silence("9", 600, t), silence("9", 1209600, t + 4000), silence("8", 1, t + 4000), silence("9", 0, t + 4100)]), t)?
-        assert said_of(h, 2)? == ["u9 was timed out for 14 days, 2 times.", "u8 was timed out for 1 second.", "u9 was banned."]
+        assert said_of(h, 2)? == ["spam was timed out for 14 days, 2 times.", "u8 was timed out for 1 second.", "spam was banned."]
         // Later it is news again, and everybody at once is one line.
         h.hear(lines([silence("9", 5400, t + 20000), "@room-id=22484632;tmi-sent-ts=${t + 21000} :tmi.twitch.tv CLEARCHAT #forsen", "@room-id=22484632;tmi-sent-ts=${t + 22000} :tmi.twitch.tv CLEARCHAT #forsen"]), t + 20000)?
         let all = said_of(h, 2)?
-        assert all.len() == 5 && all[3] == "u9 was timed out for 90 minutes." && all[4] == "The chat was cleared, 2 times."
+        assert all.len() == 5 && all[3] == "spam was timed out for 90 minutes." && all[4] == "The chat was cleared, 2 times."
+        // The name is written as its owner writes it.
+        let _ = record([Incoming { channel: 1, what: said_by("ada", "a1", "hi", t + 25000) }], t + 25000)?
+        let ada = Act { what: .Ban, user: "ada", name: "adalogin", since: t + 26000, at: t + 26000 }
+        let _ = record([Incoming { channel: 1, what: .Did { act: ada } }], t + 26000)?
+        assert said_of(h, 2)?[5] == "ada was banned."
         // A device that was away gets the line that grew.
         let (last, _) = page(1, std.i64.MAX)?
         h.hear(lines([silence("7", 60, t + 30000)]), t + 30000)?
@@ -68,14 +73,14 @@ test "only those who moderate there hear by whom and why, in whichever order Twi
         let why = told_act("timeout", "{\"user_id\":\"9\",\"user_login\":\"u9\",\"user_name\":\"u9\",\"reason\":\"spam\\nagain\",\"expires_at\":\"2026-12-24T10:10:00Z\"}", TEN)
         for _ in 0..2u64 { h.overheard(why, t + 100)? }
         let got = heard(mut h, 0)
-        assert got.len() == 1 && got[0].contains("u9 was timed out for 10 minutes by Modded: spam again") && heard(mut h, 1).is_empty() && h.tales.is_empty()
-        assert said_of(h, 1)? == ["u9 was timed out for 10 minutes by Modded: spam again"] && said_of(h, 2)? == ["u9 was timed out for 10 minutes."]
+        assert got.len() == 1 && got[0].contains("spam was timed out for 10 minutes by Modded: spam again") && heard(mut h, 1).is_empty() && h.tales.is_empty()
+        assert said_of(h, 1)? == ["spam was timed out for 10 minutes by Modded: spam again"] && said_of(h, 2)? == ["spam was timed out for 10 minutes."]
         // First the event. A second time for the same person keeps the reason.
         h.overheard(told_act("ban", "{\"user_id\":\"8\",\"user_login\":\"u8\",\"user_name\":\"u8\",\"reason\":null}", TEN), t + 200)?
         assert heard(mut h, 0).is_empty() && h.tales.len() == 1
         h.hear(lines([silence("8", 0, t + 90), silence("9", 60, t + 2000)]), t + 2100)?
-        assert h.tales.is_empty() && said_of(h, 1)? == ["u9 was timed out for 1 minute by Modded, 2 times: spam again", "u8 was banned by Modded."]
-        for e in heard(mut h, 1) { assert !e.contains("Modded") && !e.contains("spam") }
+        assert h.tales.is_empty() && said_of(h, 1)? == ["spam was timed out for 1 minute by Modded, 2 times: spam again", "u8 was banned by Modded."]
+        for e in heard(mut h, 1) { assert !e.contains("Modded") && !e.contains("again") }
         // One about a line that never comes is forgotten, and an old line isn't taken for it.
         h.overheard(told_act("timeout", "{\"user_id\":\"9\",\"reason\":\"\"}", "2026-12-24T11:00:00Z"), t + 3600000)?
         assert h.tales.len() == 1

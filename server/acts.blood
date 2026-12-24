@@ -112,6 +112,11 @@ fn acts_near(tx: sql.Tx, channel: i64, within: i64) -> Vec<(i64, Act)> needs { s
     out
 }
 
+/// What somebody was called when they last wrote in a channel.
+fn last_name(tx: sql.Tx, channel: i64, user: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    tx.scalar_opt<str>(sql"SELECT name FROM messages WHERE channel_id = $channel AND user_id = $user AND kind < 2 AND name <> '' ORDER BY seq DESC LIMIT 1")?
+}
+
 /// Stores an act as a line numbered `next`, or in one that is there. Returns that, or none when it
 /// was told before.
 fn put_act(tx: sql.Tx, channel: i64, next: i64, a: Act) -> Option<protocol.Message> needs { sql.Db } fails { sql.Error } {
@@ -125,6 +130,9 @@ fn put_act(tx: sql.Tx, channel: i64, next: i64, a: Act) -> Option<protocol.Messa
         let _ = tx.exec(sql"UPDATE messages SET tags = ${both.tags()}, notice = ${m.notice}, rev = $next WHERE seq = $seq")?
         return .Some(m)
     }
+    let a = a.clone()
+    // Chat only gives the name in small letters.
+    if last_name(tx, channel, a.user)? is .Some(name) { a.name = name }
     let m = a.line()
     m.seq = next
     let _ = insert_message(tx, next, next, channel, "", a.tags(), m)?
@@ -134,7 +142,7 @@ fn put_act(tx: sql.Tx, channel: i64, next: i64, a: Act) -> Option<protocol.Messa
 /// What to say when a platform only tells that messages are gone.
 fn gone(tx: sql.Tx, channel: i64, user: str, now_ms: i64) -> Act needs { sql.Db } fails { sql.Error } {
     if user.is_empty() { return Act { what: .Clear, since: now_ms, at: now_ms } }
-    let name = tx.scalar_opt<str>(sql"SELECT name FROM messages WHERE channel_id = $channel AND user_id = $user ORDER BY seq DESC LIMIT 1")? ?? ""
+    let name = last_name(tx, channel, user)? ?? ""
     Act { what: .Removed, user: user.clone(), name, since: now_ms, at: now_ms }
 }
 
@@ -151,6 +159,8 @@ fn Sorted.add(mut s: Sorted, a: Act) {
         s.said[i] = ("", old.tags(), old.line())
         return
     }
+    let a = a.clone()
+    for i in 0..last { let m = s.said[last - 1 - i].2; if m.user_id == a.user && !m.name.is_empty() { a.name = m.name.clone(); break } }
     s.said.push(("", a.tags(), a.line()))
 }
 
