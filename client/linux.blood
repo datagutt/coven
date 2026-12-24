@@ -2,14 +2,15 @@
 /// emoji, and the system's dialog for choosing a file.
 namespace coven
 
-/// native/window_linux.c, look_linux.c and desktop_linux.c, and for Windows window_windows.c.
+/// native/window_linux.c, look_linux.c and desktop_linux.c, for Windows window_windows.c and
+/// files_windows.c, and for macOS desktop_mac.m.
 extern service NativeDesktop {
     /// Has a socket wake the window. On Linux that is the other end of the one written to, on Windows
     /// the one that gets it, by Windows' own number and once the window is open.
     @target(os = "linux", os = "windows")
     fn wake_by(fd: i32) = "coven_desktop_wake_by"
     /// Opens a page in the browser; 0 when it couldn't.
-    @target(os = "linux")
+    @target(os = "linux", os = "windows", os = "macos")
     fn open(url: [u8]) -> u32 = "coven_desktop_open"
     /// How large the desktop wants things to be, in thousandths. 1000 when the UI library knows.
     @target(os = "linux")
@@ -22,13 +23,16 @@ extern service NativeDesktop {
     /// 0 when the desktop doesn't say whether it is light or dark.
     @target(os = "linux")
     fn tells() -> u32 = "coven_look_tells"
-    /// Opens the desktop's dialog for choosing a file. It doesn't wait for the user.
-    @target(os = "linux")
+    /// Opens the desktop's dialog for choosing a plugin's file. Only Linux doesn't wait for the user.
+    @target(os = "linux", os = "windows", os = "macos")
     fn pick() = "coven_file_pick"
     /// Writes the path that was chosen since the last call and returns its length, or 0. The path is
     /// "?" when the desktop has no such dialog.
-    @target(os = "linux")
+    @target(os = "linux", os = "windows", os = "macos")
     fn picked(mut out: [u8]) -> u64 = "coven_file_picked"
+    /// The number on the app's icon in the Dock, or none for 0.
+    @target(os = "macos")
+    fn badge(number: u64) = "coven_desktop_badge"
     /// The colours of the title bar and its words, as parts from 0 to 1 of linear light.
     @target(os = "windows")
     fn tint(r: f32, g: f32, b: f32, text_r: f32, text_g: f32, text_b: f32) = "coven_window_tint"
@@ -168,14 +172,11 @@ fn with_emoji(emotes: Vec<Boxed>, text: str, side: f32) -> Vec<Boxed> {
 
 /// The path the user chose in the desktop's dialog since the last call.
 fn picked_file() -> Option<str> needs { NativeDesktop } {
-    if std.os.target() is .Linux {
-        let room = std.buf.filled<u8>(4096, 0)
-        let into: [u8] = std.buf.slice_mut(mut room, 0, 4096)
-        let n = std.num.min<u64>(NativeDesktop.picked(mut into), 4096)
-        if n == 0 { return .None }
-        let all = std.bytes.Bytes.new()
-        for i in 0..n { all.push_byte(room[i]) }
-        return .Some(all.to_str() ?? "?")
-    }
-    .None
+    let room = std.buf.filled<u8>(4096, 0)
+    let into: [u8] = std.buf.slice_mut(mut room, 0, 4096)
+    let n = std.num.min<u64>(NativeDesktop.picked(mut into), 4096)
+    if n == 0 { return .None }
+    let all = std.bytes.Bytes.new()
+    for i in 0..n { all.push_byte(room[i]) }
+    .Some(all.to_str() ?? "?")
 }

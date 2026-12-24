@@ -43,7 +43,7 @@ r('        let vp = w.vp()\n','        if shot.starts_with("typing ") { left = s
 r('        if shot == "quit"','        if typing { took.push((std.sys.Clock.now() - pressed) / 1000); if left == 0 { took.sort(); std.sys.Stdio.eprintln("typed ${took.len()}: median ${took[took.len() / 2]} us, 95% ${took[took.len() * 95 / 100]} us, worst ${took[took.len() - 1]} us") } }\n        if shot == "quit"')
 r('if !shot.is_empty() { let _ = sh.screenshot','if !shot.is_empty() && !shot.starts_with("typing ") { let _ = sh.screenshot')
 # Pages are written to app.log, never opened.
-r('(try ui.desktop.open_url(a.browse)).is_err()','{ std.sys.Stdio.eprintln("browse ${a.browse}"); false }')
+r('NativeDesktop.open(std.bytes.of_str(a.browse)) == 0','{ std.sys.Stdio.eprintln("browse ${a.browse}"); false }')
 # The clipboard is a file, so the user's own stays as it is.
 r('let _ = sh.clipboard_write(a.copy)','let _ = try std.sys.Fs.write("$dir/clipboard", std.bytes.of_str(a.copy))')
 s=s.replace('sh.clipboard_read() ?? ""','read_file("$dir/clipboard")')

@@ -44,6 +44,15 @@ $server = Start-Process "$folder/coven-server.exe" -WorkingDirectory $folder -Pa
 Test-That 'the server answers with its page' { (Invoke-WebRequest http://localhost:8080/ -TimeoutSec 5).Content -match 'Coven' } 60
 Test-That 'and wrote an invite' { (Get-Content -Raw "$seen/server-out.txt", "$seen/server.txt") -match 'http://localhost:8080/' } 5
 Stop-Process $server -ErrorAction Ignore
+# Plugins run in a program of their own, which gets nothing of the server's environment.
+Test-That 'plugins can run' {
+  $how = [Diagnostics.ProcessStartInfo]@{ FileName = "$folder/coven-server.exe"; Arguments = 'sandbox'; WorkingDirectory = '/'; RedirectStandardInput = $true; RedirectStandardOutput = $true }
+  $how.Environment.Clear(); $how.Environment['BLOOD_THREADS'] = '1'
+  $p = [Diagnostics.Process]::Start($how)
+  $p.StandardInput.Write('{"Learn":{"code":"export const spec = { name: \"Hi\", rights: [] };\nexport function run() {}"}}' + "`n"); $p.StandardInput.Close()
+  $said = $p.StandardOutput.ReadToEnd(); Write-Host $said
+  $said -match 'Learned'
+}
 $env:COVEN_URL = $null
 
 # The app.
