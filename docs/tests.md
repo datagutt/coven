@@ -756,3 +756,19 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, mostly at 1000x720, with 
 - With 100 messages a second in two chats and 60 whispers, the app used 227 to 229 million instructions a second with whispers off in the chats, and 229 to 230 with them on.
 
 Not covered: the real Twitch, so its real refusals, their words, and how soon whispers come; two logins at once in the app; a notification on screen; searching a merged split that has whispers; Linux and Windows.
+
+## Filters for splits, and search terms: passed, against a made-up Twitch
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x400, in Dark and Light. No window was opened. `twitch '/say?…&badges=moderator/1&tags=first-msg=1'` gives a message badges and more.
+
+- A filter made by clicking *Mods and the streamer* said "Shows 1 of the last 302 messages in modded." while it was made. A misspelled `contains` was refused with the reason and its place in colour. A click on an example or a name in the help put it in the filter.
+- Put on with a right-click on a split's title or with *Filter* in it, that split showed the mod's message only, and the split beside it all. The title said *Filtered*, or had a funnel where there was little room. *Show everything* took it off. A merged split could be filtered too, and so could one with whispers.
+- The app was started again: the filter was still on, and the split went back through 300 messages by itself to the mod's.
+- With 2,500 messages after that one, it stopped by itself after 10 pages and said to scroll up. One turn of the wheel found the message. A new one from a mod came below it.
+- `badge:mod` and `has:link` found what they should, also among whispers, and `is:highlighted` was refused in words. A click on a hit that the filter hides said so.
+- The import from a made-up Chatterino brought one filter, left out one with a mistake and named it, and put the first on the split that had it there.
+- With 100 messages a second in one chat, the app used 124 to 126 million instructions a second without a filter, 123 to 128 with a pattern that all of them passed, and 10 to 19 with a filter that none of them passed.
+- Asked of 20,000 messages in 2 channels, a pattern took 170 ms in all, `is:sub` 149 and `has:link` 155. No turn was over 14 ms, and a word alone took 1.4.
+- Tests: the language as Chatterino has it, texts of all kinds without a trap, slow patterns, filters that are broken or gone, two filters at once, whispers among the messages of a filtered chat, ignoring before filtering, one user's filters kept from another, and older databases.
+
+Not covered: a real account; two real devices at once; what real Twitch, Kick and YouTube messages say of subs, rewards and shared chats, beyond examples in tests; filters that others made for Chatterino, beyond those in its help; Linux and Windows.
