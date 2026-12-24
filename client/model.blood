@@ -98,6 +98,8 @@ pub fn Model.at(m: Model, id: i64) -> Option<u64> {
     .None
 }
 
+pub fn Model.platform(m: Model, id: i64) -> str { if m.at(id) is .Some(i) { m.rooms[i].info.platform.clone() } else { "" } }
+
 /// Where the message `seq` is, or where it would go.
 pub fn place(messages: Vec<protocol.Message>, seq: i64) -> (u64, bool) {
     let lo: u64 = 0
@@ -263,8 +265,6 @@ pub fn Model.trim(mut m: Model, id: i64) -> u64 {
     n - KEEP
 }
 
-pub fn Model.platform(m: Model, channel: i64) -> str { if m.at(channel) is .Some(i) { m.rooms[i].info.platform.clone() } else { "twitch" } }
-
 /// The account to write with in a channel: `liked` while it works, or else the first that does.
 pub fn Model.speaker(m: Model, liked: i64, channel: i64) -> Option<u64> {
     let platform = m.platform(channel)
@@ -341,7 +341,8 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
         for r in old { if r.info.id == info.id { known = true } }
         m.rooms.push(move room)
         if fresh_start || !known { m.rooms[m.rooms.len() - 1].behind = true; m.ask(.Open { channel: info.id, after: m.rooms[m.rooms.len() - 1].rev }) }
-        if !m.adding.is_empty() && info.name == m.adding { m.adding = ""; added = info.id }
+        // The server finds out what a YouTube link's channel is called.
+        if !m.adding.is_empty() && (info.name == m.adding || (!known && !fresh_start && info.platform == "youtube")) { m.adding = ""; added = info.id }
     }
     if added != 0 && m.adding_to != .Tab && put_at(mut m.tabs, m.tab, m.current, added, m.adding_to) {
         if m.at(added) is .Some(i) { m.rooms[i].change = Change { reset: true } }
@@ -436,7 +437,8 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
                 m.edited(i, x.seq)
             }
         }
-        .Live { channel, live } => { if m.at(channel) is .Some(i) { m.rooms[i].info.live = live } }
+        .Live { channel, live } => { if m.at(channel) is .Some(i) { m.rooms[i].info.live = live; m.rooms[i].info.offline = false } }
+        .Offline { channel } => { if m.at(channel) is .Some(i) { m.rooms[i].info.live = false; m.rooms[i].info.offline = true } }
         .Read { channel, seq } => { if m.at(channel) is .Some(i) { m.rooms[i].info.read = std.num.max<i64>(m.rooms[i].info.read, seq) } }
         .Code { code, invite, expires_ms } => m.code = .Some(Code { text: code, invite, expires_ms })
         .Devices { devices } => m.devices = devices

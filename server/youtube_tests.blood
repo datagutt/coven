@@ -1,0 +1,131 @@
+/// The answers here were recorded in December 2026. Names, ids and what people said are changed, and what we
+/// don't read is cut.
+namespace coven_server
+
+fn answer(actions: str) -> Heard fails { std.json.Bad } {
+    let v = std.json.Value.parse("{\"continuationContents\":{\"liveChatContinuation\":{\"continuations\":[{\"invalidationContinuationData\":{\"invalidationId\":{\"objectSource\":1056},\"timeoutMs\":10000,\"continuation\":\"0ofMy\"}}],\"actions\":[$actions]}}}")?
+    tube_heard(v, 9)
+}
+
+fn told(actions: str) -> (str, protocol.Message) fails { std.json.Bad, std.NotFound } {
+    let h = answer(actions)?
+    if h.what.len() != 1 { fail std.NotFound {} }
+    match h.what[0] { .Said { platform_id, message, .. } => (platform_id.clone(), message.clone()), _ => fail std.NotFound {} }
+}
+
+const WITH_EMOJI: str = """
+{"addChatItemAction":{"item":{"liveChatTextMessageRenderer":{"message":{"runs":[{"text":"Olá "},{"emoji":{"emojiId":"🙌","shortcuts":[":raising_hands:"],"supportsSkinTone":true,"image":{"thumbnails":[{"url":"https://fonts.gstatic.com/s/e/notoemoji/15.1/1f64c/72.png"}]}}},{"emoji":{"emojiId":"UCxxxxxxxxxxxxxxxxxxxxxx/C72gYpezIpnou7APk6uv2AI","shortcuts":[":_love:",":love:"],"image":{"thumbnails":[{"url":"https://yt3.ggpht.com/99QAQO3RKH74WNfs12AJ5BxzRTpUNgf2gyLpZ_9K216Sjg3Gbqxyx5sD-RZbpoISfNceyGa8HQ=w24-h24-c-k-nd","width":24,"height":24}]},"isCustomEmoji":true}},{"emoji":{"emojiId":"UCxxxxxxxxxxxxxxxxxxxxxx/C72gYpezIpnou7APk6uv2AI","shortcuts":[":_love:",":love:"],"image":{"thumbnails":[{"url":"https://yt3.ggpht.com/99QAQO3RKH74WNfs12AJ5BxzRTpUNgf2gyLpZ_9K216Sjg3Gbqxyx5sD-RZbpoISfNceyGa8HQ=w24-h24-c-k-nd","width":24,"height":24}]},"isCustomEmoji":true}}]},"authorName":{"simpleText":"@kaia.x"},"id":"msg-1","timestampUsec":"1798071043653562","authorBadges":[{"liveChatAuthorBadgeRenderer":{"icon":{"iconType":"MODERATOR"},"tooltip":"Moderator"}},{"liveChatAuthorBadgeRenderer":{"customThumbnail":{"thumbnails":[{"url":"https://yt3.ggpht.com/R9Su7Y2B5u5cRuOHoEAwsxew5zHb5bvpX1cX9wyviz1hANH81jOfISVTOTl8Pf-UFfqdlHKov9M=s16-c-k","width":16,"height":16}]},"tooltip":"Member (1 year)"}}],"authorExternalChannelId":"UCkaia"}}}}
+"""
+
+test "a message with emoji, badges and a name" {
+    let (id, m) = told(WITH_EMOJI)?
+    assert id == "msg-1" && m.kind is .Chat && m.name == "kaia.x" && m.user_id == "UCkaia" && m.sent_ms == 1798071043653
+    assert m.text == "Olá 🙌:_love::_love:"
+    assert m.emotes == [protocol.Emote { image: "youtube/99QAQO3RKH74WNfs12AJ5BxzRTpUNgf2gyLpZ_9K216Sjg3Gbqxyx5sD-RZbpoISfNceyGa8HQ", w: 24, h: 24, len: 7, at: [9, 16] }]
+    assert m.badges == [protocol.Badge { image: MOD_BADGE.clone(), title: "Moderator" }, protocol.Badge { image: "youtube/R9Su7Y2B5u5cRuOHoEAwsxew5zHb5bvpX1cX9wyviz1hANH81jOfISVTOTl8Pf-UFfqdlHKov9M", title: "Member (1 year)" }]
+    let h = answer(WITH_EMOJI)?
+    assert h.next == "0ofMy" && h.wait_ms == 10000
+}
+
+test "a link that YouTube cut short is whole again" {
+    let (_, m) = told("""
+    {"addChatItemAction":{"item":{"liveChatTextMessageRenderer":{"message":{"runs":[{"text":"join "},{"text":"https://x.com/i/communities/186344431...","navigationEndpoint":{"urlEndpoint":{"url":"https://www.youtube.com/redirect?event=live_chat&redir_token=QVBB&q=https%3A%2F%2Fx.com%2Fi%2Fcommunities%2F1863444310034702669","nofollow":true}}},{"text":" now..."}]},"authorName":{"simpleText":"@bot"},"id":"msg-2","timestampUsec":"1798071500073199","authorExternalChannelId":"UCbot"}}}}
+    """)?
+    assert m.text == "join https://x.com/i/communities/1863444310034702669 now..."
+}
+
+test "Super Chats, stickers, members and gifts are notices" {
+    let (_, chat) = told("""
+    {"addChatItemAction":{"item":{"liveChatPaidMessageRenderer":{"id":"p1","timestampUsec":"1798065382572287","authorName":{"simpleText":"@zork"},"purchaseAmountText":{"simpleText":"$$2.00"},"message":{"runs":[{"text":"snow tonight!"}]},"headerBackgroundColor":4278237396,"authorExternalChannelId":"UCzork"}}}}
+    """)?
+    assert chat.kind is .Notice && chat.notice == "zork sent a Super Chat of $$2.00" && chat.text == "snow tonight!"
+    let (_, months) = told("""
+    {"addChatItemAction":{"item":{"liveChatMembershipItemRenderer":{"id":"p2","timestampUsec":"1798065275393003","authorExternalChannelId":"UCzork","headerPrimaryText":{"runs":[{"text":"Member for "},{"text":"4"},{"text":" months"}]},"headerSubtext":{"simpleText":"Tier 2"},"message":{"runs":[{"text":"feels longer"}]},"authorName":{"simpleText":"@zork"}}}}}
+    """)?
+    assert months.notice == "zork: Member for 4 months, Tier 2" && months.text == "feels longer"
+    let (_, star) = told("""
+    {"addChatItemAction":{"item":{"giftMessageViewModel":{"text":{"content":"sent Star","styleRuns":[{"startIndex":0,"length":9}]},"authorName":{"content":"@zork ","styleRuns":[{"startIndex":0,"length":11}]},"id":"p3"}}}}
+    """)?
+    assert star.notice == "zork sent Star" && star.text.is_empty() && star.sent_ms == 9
+    let (_, sticker) = told("""
+    {"addChatItemAction":{"item":{"liveChatPaidStickerRenderer":{"id":"p4","timestampUsec":"1798065382572287","authorName":{"simpleText":"@zork"},"authorExternalChannelId":"UCzork","sticker":{"thumbnails":[{"url":"//lh3.googleusercontent.com/x=s40-rp","width":40,"height":40}],"accessibility":{"accessibilityData":{"label":"A red hand pointing up"}}},"purchaseAmountText":{"simpleText":"$$1.99"},"stickerDisplayWidth":40}}}}
+    """)?
+    assert sticker.notice == "zork sent a Super Sticker of $$1.99: A red hand pointing up"
+    // Gifted memberships were not recorded but written after what others describe.
+    let (_, gave) = told("""
+    {"addChatItemAction":{"item":{"liveChatSponsorshipsGiftPurchaseAnnouncementRenderer":{"id":"p5","timestampUsec":"1798065382572287","authorExternalChannelId":"UCzork","header":{"liveChatSponsorshipsHeaderRenderer":{"authorName":{"simpleText":"@zork"},"primaryText":{"runs":[{"text":"Gifted "},{"text":"5"},{"text":" Kaia"},{"text":" memberships"}]}}}}}}}
+    """)?
+    assert gave.notice == "zork: Gifted 5 Kaia memberships" && gave.user_id == "UCzork"
+    let (_, got) = told("""
+    {"addChatItemAction":{"item":{"liveChatSponsorshipsGiftRedemptionAnnouncementRenderer":{"id":"p6","timestampUsec":"1798065382572287","authorExternalChannelId":"UCkaia","authorName":{"simpleText":"@kaia"},"message":{"runs":[{"text":"received a gift membership by "},{"text":"@zork"}]}}}}}
+    """)?
+    assert got.notice == "kaia received a gift membership by @zork" && got.text.is_empty()
+}
+
+test "deletions, bans and messages held for review" {
+    let h = answer("""
+    {"removeChatItemAction":{"targetItemId":"a"}},{"markChatItemAsDeletedAction":{"deletedStateMessage":{"runs":[]},"targetItemId":"b"}},{"removeChatItemByAuthorAction":{"externalChannelId":"UCzork"}},{"removeChatItemByAuthorAction":{}},
+    {"addChatItemAction":{"item":{"liveChatPlaceholderItemRenderer":{"id":"c","timestampUsec":"1798071516866251"}},"clientId":"x"}},
+    {"replaceChatItemAction":{"targetItemId":"c","replacementItem":{"liveChatTextMessageRenderer":{"message":{"runs":[{"text":"late"}]},"authorName":{"simpleText":"@kaia"},"id":"c","timestampUsec":"1798071420728200","authorExternalChannelId":"UCkaia"}}}},
+    {"replaceChatItemAction":{"targetItemId":"d","replacementItem":{"liveChatPlaceholderItemRenderer":{"id":"d","timestampUsec":"1798071516866251"}}}},
+    {"liveChatReportModerationStateCommand":{}},{"addChatItemAction":{"item":{"liveChatViewerEngagementMessageRenderer":{"id":"e","message":{"runs":[{"text":"Subscribers-only mode."}]}}}}},{"brandNewAction":7},8
+    """)?
+    let out: Vec<str> = []
+    for w in h.what { out.push(match w { .Said { platform_id, message, .. } => "$platform_id=${message.text}", .Deleted { platform_id } => "-$platform_id", .Cleared { user_id } => "--$user_id" }) }
+    assert out == ["-a", "-b", "--UCzork", "c=late", "-d"]
+}
+
+test "which stream a channel shows, and whether its chat can be read" {
+    let v = std.json.Value.parse("{\"endpoint\":{\"commandMetadata\":{\"webCommandMetadata\":{\"webPageType\":\"WEB_PAGE_TYPE_WATCH\"}},\"watchEndpoint\":{\"videoId\":\"4t4AQ15yj1M\"}}}")?
+    assert tube_stream(v) == "4t4AQ15yj1M"
+    assert tube_stream(std.json.Value.parse("{\"endpoint\":{\"browseEndpoint\":{\"browseId\":\"UCX6OQ3DkcsbYNE6H8uQQuVA\"}}}")?) == ""
+    let bar: Vec<(str, str)> = [
+        ("{\"liveChatRenderer\":{\"continuations\":[{\"reloadContinuationData\":{\"continuation\":\"0of\"}}]}}", "0of")
+        ("{\"liveChatRenderer\":{\"continuations\":[{\"reloadContinuationData\":{\"continuation\":\"op2\"}}],\"isReplay\":true}}", "the stream is over")
+        ("{\"conversationBarRenderer\":{\"availabilityMessage\":{\"messageRenderer\":{\"text\":{\"runs\":[{\"text\":\"Chat is disabled for this live stream.\"}]}}}}}", "YouTube says: Chat is disabled for this live stream.")
+        ("{}", "it has no chat for people who aren't logged in")
+    ]
+    for (one, want) in bar {
+        let got = match tube_chat(std.json.Value.parse("{\"contents\":{\"twoColumnWatchNextResults\":{\"conversationBar\":$one}}}")?) { .Ok(s) => s, .Err(s) => s }
+        assert got == want
+    }
+    assert tube_name("UCx", std.json.Value.parse("{\"metadata\":{\"channelMetadataRenderer\":{\"vanityChannelUrl\":\"http://www.youtube.com/@Caf%C3%A9\"}}}")?) == "@Café"
+    assert tube_name("UCx", std.json.Value.parse("{\"metadata\":{\"channelMetadataRenderer\":{\"vanityChannelUrl\":\"http://www.youtube.com/channel/UCx\"}}}")?) == "UCx"
+    assert tube_name("UCx", std.json.Value.parse("{}")?).is_empty()
+    assert tube_heard(std.json.Value.parse("[]")?, 9).next.is_empty()
+}
+
+test "a channel that isn't streaming is offline, and its next stream is no gap" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        h.ask(0, .Add { platform: "youtube", name: "https://www.youtube.com/watch?v=4t4AQ15yj1M" }, 1000)?
+        assert h.looks.len() == 1 && h.looks[0].typed == "watch?v=4t4AQ15yj1M" && h.names.len() == 0
+        let look = h.looks[0].clone()
+        h.hear(.Looked { look: look.clone(), name: "@LofiGirl", why: "" }, 1000)?
+        assert h.wanted_on("youtube") == ["@LofiGirl"]
+        let _ = heard(mut h, 0)
+        h.hear(.Looked { look, name: "@LofiGirl", why: "" }, 1000)?
+        assert heard(mut h, 0) == ["{\"Failed\":{\"what\":\"You already have @LofiGirl.\"}}"]
+        h.ask(0, .Open { channel: 1, after: 0 }, 1000)?
+        let _ = heard(mut h, 0)
+        h.hear(.In { platform: "youtube", name: "@LofiGirl", id: "a" }, 2000)?
+        h.hear(.Heard { platform: "youtube", heard: [("@LofiGirl", said_by("UCa", "m1", "hi", 2000))] }, 2000)?
+        h.hear(.Off { platform: "youtube", name: "@LofiGirl" }, 3000)?
+        assert heard(mut h, 0)[2] == "{\"Offline\":{\"channel\":1}}"
+        assert channels_of(1, h.live, h.off)?[0].offline
+        h.hear(.In { platform: "youtube", name: "@LofiGirl", id: "b" }, 90000000)?
+        assert heard(mut h, 0) == ["{\"Live\":{\"channel\":1,\"live\":true}}"] && !channels_of(1, h.live, h.off)?[0].offline
+        // Losing it while it streams is one.
+        h.hear(.Lost { platform: "youtube", name: "", why: "test" }, 90000000)?
+        h.hear(.In { platform: "youtube", name: "@LofiGirl", id: "b" }, 90120000)?
+        assert page(1, 99)?.0[1].notice.contains("for 2 min")
+    }
+}
+
+test "following keeps what is known of a channel, and losing them starts over" {
+    let tubes = follow([Tube { name: "@a", next: "x", told: .In }, Tube { name: "@b", told: .Off }], ["@b", "@a", "@c"])
+    assert [t.name.clone() for t in tubes] == ["@b", "@a", "@c"] && tubes[1].next == "x" && tubes[2].told is .Nothing
+    assert lose(mut tubes) && tubes[1].next.is_empty() && tubes[1].told is .Nothing && tubes[0].told is .Off && !lose(mut tubes)
+}

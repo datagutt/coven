@@ -1,0 +1,187 @@
+/// Reads the answers of YouTube's private API, the one its website uses: undocumented, and it may
+/// change any day. So everything here is looked for and may be missing. Pure, so it is tested on
+/// recorded answers.
+namespace coven_server
+
+const TUBE_HOST: str = "www.youtube.com"
+
+/// What each kind of question may answer; YouTube leaves the rest out, which is most of 500 kB.
+const TUBE_CHAT: str = "contents/twoColumnWatchNextResults/conversationBar"
+const TUBE_OWNER: str = "contents/twoColumnWatchNextResults/results/results/contents/videoSecondaryInfoRenderer/owner/videoOwnerRenderer/navigationEndpoint/browseEndpoint"
+const TUBE_HANDLE: str = "metadata/channelMetadataRenderer/vanityChannelUrl"
+const TUBE_KINDS: str = "continuationContents/liveChatContinuation/header"
+
+/// Twitch's pictures for the same roles, because YouTube draws its own in the page.
+const OWNER_BADGE: str = "badge/5527c58c-fb7d-422d-b71b-f309dcb85cc1"
+const MOD_BADGE: str = "badge/3267646d-33f0-4b17-b3df-f923a41db1d0"
+const VERIFIED_BADGE: str = "badge/d12a2e27-16f6-41d0-ab77-b780518f00a3"
+
+/// What one asking for new messages gave. `next` asks for those after them, and is "" once the
+/// stream is over.
+pub struct Heard { next: str = "", wait_ms: u64 = 0, what: Vec<Happening> = [] }
+
+/// The value at a path such as `a.0.b`, or none.
+fn dig(v: std.json.Value, path: str) -> Option<view std.json.Value> {
+    let (key, rest) = cut(path, ".")
+    let inner = (if v.is_array() { v.at_view(std.num.parse_u64(key) ?? return .None) } else { v.get_view(key) }) ?? return .None
+    if rest.is_empty() { .Some(inner) } else { dig(inner, rest) }
+}
+
+fn dig_str(v: std.json.Value, path: str) -> str { if dig(v, path) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+fn dig_list(v: std.json.Value, path: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let list = dig(v, path) ?? return out
+    for i in 0..list.len() { if list.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+/// The kind of the item at a path and the item itself, from an object that holds just that.
+fn dig_item(v: std.json.Value, path: str) -> (str, std.json.Value) {
+    let o = dig(v, path) ?? return ("", .Null)
+    match o { .Object { keys, values } => if keys.len() == 0 { ("", .Null) } else { (keys[0].clone(), values[0].clone()) }, _ => ("", .Null) }
+}
+
+/// The stream a channel shows now, or "".
+fn tube_stream(v: std.json.Value) -> str {
+    let id = dig_str(v, "endpoint.watchEndpoint.videoId")
+    if (made_of(id, 11, 11) { b => is_word(b) || b == '-' }) { id } else { "" }
+}
+
+/// How to start reading a stream's chat, or why it has none.
+fn tube_chat(v: std.json.Value) -> Result<str, str> {
+    let bar = dig(v, "contents.twoColumnWatchNextResults.conversationBar") ?? return .Err("it has no chat")
+    let next = dig_str(bar, "liveChatRenderer.continuations.0.reloadContinuationData.continuation")
+    // After a stream its chat can be replayed, which isn't live.
+    if dig(bar, "liveChatRenderer.isReplay") is .Some { .. } { return .Err("the stream is over") }
+    if !next.is_empty() { return .Ok(next) }
+    let why = tube_words(bar, "conversationBarRenderer.availabilityMessage.messageRenderer.text")
+    .Err(if why.is_empty() { "it has no chat for people who aren't logged in" } else { "YouTube says: $why" })
+}
+
+/// YouTube starts with "Top chat", which hides messages it thinks are dull. The last choice is everything.
+fn tube_everything(v: std.json.Value) -> str {
+    let kinds = dig_list(v, "continuationContents.liveChatContinuation.header.liveChatHeaderRenderer.viewSelector.sortFilterSubMenuRenderer.subMenuItems")
+    if kinds.is_empty() { "" } else { dig_str(kinds[kinds.len() - 1], "continuation.reloadContinuationData.continuation") }
+}
+
+/// Our name for a channel: its handle, its id while it has none, or "" when there is no such channel.
+fn tube_name(id: str, v: std.json.Value) -> str {
+    let (page, at) = cut(dig_str(v, "metadata.channelMetadataRenderer.vanityChannelUrl"), "youtube.com/")
+    if page.is_empty() { return "" }
+    let name = ""
+    if (try std.enc.push_percent_decode(mut name, at)).is_ok() && name.starts_with("@") { name } else { id.clone() }
+}
+
+/// The picture behind an address such as `https://yt3.ggpht.com/ID=w24-h24-c-k-nd`, or "".
+fn tube_picture(url: str) -> str {
+    let (host, rest) = cut(url, ".ggpht.com/")
+    let (id, _) = cut(rest, "=")
+    if host.starts_with("https://yt") && picture_url("youtube", id).is_some() { "youtube/$id" } else { "" }
+}
+
+/// The words of the text at a path, in any of its forms, and YouTube's and the channel's own emoji in it.
+fn tube_text(from: std.json.Value, path: str) -> (str, Vec<protocol.Emote>) {
+    let v = dig(from, path) ?? return ("", [])
+    let out = "${dig_str(v, "simpleText")}${dig_str(v, "content")}"
+    let emotes: Vec<protocol.Emote> = []
+    for r in dig_list(v, "runs") {
+        if dig(r, "emoji") is .Some(e) {
+            let word = if dig(e, "isCustomEmoji").is_some() { dig_str(e, "shortcuts.0") } else { dig_str(e, "emojiId") }
+            let image = if dig(e, "isCustomEmoji").is_some() { tube_picture(dig_str(e, "image.thumbnails.0.url")) } else { "" }
+            if !image.is_empty() && !word.is_empty() { add_emote(mut emotes, image, 24, 24, false, word.len(), out.len()) }
+            out.push(word)
+            continue
+        }
+        let text = dig_str(r, "text")
+        // A long link is cut short, but where it goes isn't.
+        if text.ends_with("...") {
+            let (_, to) = cut(dig_str(r, "navigationEndpoint.urlEndpoint.url"), "&q=")
+            let whole = ""
+            if (try std.enc.push_percent_decode(mut whole, cut(to, "&").0)).is_ok() && !whole.is_empty() { text = whole }
+        }
+        out.push(text)
+    }
+    (out, emotes)
+}
+
+fn tube_words(from: std.json.Value, path: str) -> str { tube_text(from, path).0 }
+
+fn tube_badges(v: std.json.Value) -> Vec<protocol.Badge> {
+    let out: Vec<protocol.Badge> = []
+    for b in dig_list(v, "authorBadges") {
+        let image = match dig_str(b, "liveChatAuthorBadgeRenderer.icon.iconType") {
+            "OWNER" => OWNER_BADGE.clone()
+            "MODERATOR" => MOD_BADGE.clone()
+            "VERIFIED" => VERIFIED_BADGE.clone()
+            _ => tube_picture(dig_str(b, "liveChatAuthorBadgeRenderer.customThumbnail.thumbnails.0.url"))
+        }
+        if !image.is_empty() { out.push(protocol.Badge { image, title: dig_str(b, "liveChatAuthorBadgeRenderer.tooltip") }) }
+    }
+    out
+}
+
+/// A message or a notice of `kind`; none for what isn't said by anybody, such as a message held for
+/// review.
+fn tube_said(kind: str, v: std.json.Value, now_ms: i64) -> Option<Happening> {
+    // A gift of memberships keeps who gave it one level down.
+    let from = if kind == "liveChatSponsorshipsGiftPurchaseAnnouncementRenderer" { (dig(v, "header.liveChatSponsorshipsHeaderRenderer") ?? return .None).to_owned() } else { v.clone() }
+    let name = tube_words(from, "authorName").trim().clone()
+    if name.starts_with("@") { name = name[1..name.len()].clone() }
+    let amount = tube_words(from, "purchaseAmountText")
+    let notice = match kind {
+        "liveChatTextMessageRenderer" => ""
+        "liveChatPaidMessageRenderer" => "$name sent a Super Chat of $amount"
+        "liveChatPaidStickerRenderer" => {
+            let sticker = dig_str(v, "sticker.accessibility.accessibilityData.label")
+            "$name sent a Super Sticker of $amount${if sticker.is_empty() { "" } else { ": $sticker" }}"
+        }
+        "liveChatMembershipItemRenderer" => {
+            // Someone new has no first part.
+            let months = tube_words(from, "headerPrimaryText")
+            "$name: $months${if months.is_empty() { "" } else { ", " }}${tube_words(from, "headerSubtext")}"
+        }
+        "liveChatSponsorshipsGiftPurchaseAnnouncementRenderer" => "$name: ${tube_words(from, "primaryText")}"
+        "liveChatSponsorshipsGiftRedemptionAnnouncementRenderer" => "$name ${tube_words(from, "message")}"
+        "giftMessageViewModel" => "$name ${tube_words(from, "text")}"
+        _ => return .None
+    }
+    let (text, emotes) = tube_text(v, if kind == "liveChatSponsorshipsGiftRedemptionAnnouncementRenderer" { "" } else { "message" })
+    let id = dig_str(v, "id")
+    if id.is_empty() || name.is_empty() { return .None }
+    let sent = std.num.parse_i64(dig_str(v, "timestampUsec")) ?? now_ms * 1000
+    .Some(.Said { platform_id: id, tags: "", message: protocol.Message {
+        seq: 0, kind: if notice.is_empty() { .Chat } else { .Notice }, user_id: dig_str(v, "authorExternalChannelId"), login: name.clone(), name, text, notice
+        sent_ms: sent / 1000, badges: tube_badges(from), emotes
+    } })
+}
+
+fn tube_happening(action: std.json.Value, now_ms: i64) -> Option<Happening> {
+    let (added, item) = dig_item(action, "addChatItemAction.item")
+    if !added.is_empty() { return tube_said(added, item, now_ms) }
+    // A message held for review comes later, in the place of an empty one, and one that was taken
+    // away again is replaced by an empty one.
+    if dig(action, "replaceChatItemAction") is .Some(r) {
+        let (kind, v) = dig_item(r, "replacementItem")
+        if kind == "liveChatPlaceholderItemRenderer" { return .Some(.Deleted { platform_id: dig_str(r, "targetItemId") }) }
+        return tube_said(kind, v, now_ms)
+    }
+    for key in ["removeChatItemAction", "markChatItemAsDeletedAction"] { if dig(action, key) is .Some(x) { return .Some(.Deleted { platform_id: dig_str(x, "targetItemId") }) } }
+    for key in ["removeChatItemByAuthorAction", "markChatItemsByAuthorAsDeletedAction"] {
+        // Without a name it would clear the whole chat.
+        if dig(action, key) is .Some(x) { let user_id = dig_str(x, "externalChannelId"); return if user_id.is_empty() { .None } else { .Some(.Cleared { user_id }) } }
+    }
+    .None
+}
+
+/// Reads an answer with new messages.
+fn tube_heard(v: std.json.Value, now_ms: i64) -> Heard {
+    let out = Heard {}
+    let chat = dig(v, "continuationContents.liveChatContinuation") ?? return out
+    let (kind, next) = dig_item(chat, "continuations.0")
+    if kind != "liveChatReplayContinuationData" { out.next = dig_str(next, "continuation") }
+    // It names no time when we came back too late and must start over.
+    out.wait_ms = if dig(next, "timeoutMs") is .Some(x) { x.as_u64() ?? 5000 } else { 5000 }
+    for a in dig_list(chat, "actions") { if tube_happening(a, now_ms) is .Some(h) { out.what.push(h) } }
+    out
+}

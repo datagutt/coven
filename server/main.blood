@@ -22,9 +22,9 @@ fn print_invite(name: str, url: str) needs { sql.Db, std.sys.Clock, std.sys.Rand
 }
 
 /// Runs the hub and says why it ended, or "" when it was told to stop.
-fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, can_log_in: bool, kick_page: str, images: str) -> str
+fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, can_log_in: bool, kick_page: str, images: str) -> str
     needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    try { run_hub(inbox, wakes, reader, lists, quick, slow, kick, ears, can_log_in, kick_page, images)?; "" } catch {
+    try { run_hub(inbox, wakes, reader, tube, lists, quick, slow, kick, ears, can_log_in, kick_page, images)?; "" } catch {
         std.sys.IoError { kind, .. } => "network: ${kind.message()}"
         std.os.Errno { .. } => "no random numbers from the system"
         sql.Error.Busy => "another program is using the database"
@@ -49,6 +49,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     defer handle.release()
     let to_hub = std.sync.Channel.unbounded<ToHub>()
     let to_reader = std.sync.Channel.unbounded<Wanted>()
+    let to_tube = std.sync.Channel.unbounded<Wanted>()
     let to_lists = std.sync.Channel.unbounded<Rooms>()
     let quick = std.sync.Channel.unbounded<Errand>()
     let slow = std.sync.Channel.unbounded<Errand>()
@@ -59,11 +60,12 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     log("listening on port $port")
     let failed: str = scope {
         // Without its hub the server is no use, so it stops and Docker starts it again.
-        let hub = fork { let why = hub_task(to_hub, wakes, to_reader, to_lists, quick, slow, kick, ears, can_log_in, kick_app.page(), images); wakes.close(); handle.shutdown(); why }
+        let hub = fork { let why = hub_task(to_hub, wakes, to_reader, to_tube, to_lists, quick, slow, kick, ears, can_log_in, kick_app.page(), images); wakes.close(); handle.shutdown(); why }
         match (try wakes.recv()) {
             .Err(_) => { server.close(); hub.join_ok() }
             .Ok(wake) => {
                 let reader = fork { read_twitch(to_reader, to_hub, wake) }
+                let tube = fork { read_youtube(to_tube, to_hub, wake) }
                 let lists = fork { keep_lists(to_lists, to_hub, wake, pictures) }
                 // Two, so that saying something never waits for a login or a user card.
                 let sender = fork { run_errands(quick, to_hub, wake, app) }
@@ -79,6 +81,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 }
                 pool.close()
                 to_reader.close()
+                to_tube.close()
                 to_lists.close()
                 quick.close()
                 slow.close()
@@ -87,6 +90,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 if to_hub.send(.Stop) is .Err(e) { discard(move e) }
                 wake.wake()
                 reader.join_ok()
+                tube.join_ok()
                 lists.join_ok()
                 sender.join_ok()
                 runner.join_ok()
@@ -100,6 +104,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
         }
     }
     to_reader.release()
+    to_tube.release()
     to_lists.release()
     quick.release()
     slow.release()

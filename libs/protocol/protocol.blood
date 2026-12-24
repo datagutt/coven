@@ -79,6 +79,8 @@ pub struct Channel {
     read: i64
     /// The channel's newest message.
     newest: i64
+    /// There is no chat to receive, because the channel isn't streaming.
+    offline: bool = false
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -240,6 +242,8 @@ pub enum Event {
     /// A moderator removed what `user_id` said from `since_ms` on; "" means everybody.
     Cleared { channel: i64, rev: i64, user_id: str, since_ms: i64 }
     Live { channel: i64, live: bool }
+    /// There is no chat to receive until the channel streams again, which `Live` tells.
+    Offline { channel: i64 }
     Read { channel: i64, seq: i64 }
     /// A code for `AddDevice` (`invite` false) or `Invite`.
     Code { code: str, invite: bool, expires_ms: i64 }
@@ -311,19 +315,27 @@ pub fn platform_name(platform: str) -> str {
     match platform { "twitch" => "Twitch", "kick" => "Kick", "youtube" => "YouTube", "tiktok" => "TikTok", _ => platform.clone() }
 }
 
-/// Which platform a name or link someone typed is for. A bare name is for Twitch.
+/// A chatter's own page.
+pub fn page_of(platform: str, login: str) -> str {
+    let page = match platform { "kick" => "https://kick.com/", "youtube" => "https://www.youtube.com/@", _ => "https://www.twitch.tv/" }
+    std.enc.push_percent(mut page, login, .Component)
+    page
+}
+
+/// Which platform a name or link someone typed is for. A bare name is for Twitch, but `@name` and a
+/// channel id are YouTube's.
 pub fn platform_of(typed: str) -> str {
     let s = typed.trim().clone()
     for prefix in ["https://", "http://", "www.", "m."] { if s.starts_with(prefix) { s = s[prefix.len()..s.len()].clone() } }
     for (site, platform) in SITES { if s.starts_with("$site/") { return platform.clone() } }
-    "twitch"
+    if s.starts_with("@") || youtube_id(s) { "youtube" } else { "twitch" }
 }
 
 const SITES: Vec<(str, str)> = [("kick.com", "kick"), ("youtube.com", "youtube"), ("youtu.be", "youtube"), ("tiktok.com", "tiktok")]
 
 /// A platform's name for a channel: what a user typed, a link included, or none if it can't be one.
 pub fn channel_name(platform: str, typed: str) -> Option<str> {
-    match platform { "twitch" => twitch_name(typed), _ => .None }
+    match platform { "twitch" => twitch_name(typed), "youtube" => youtube_name(typed), _ => .None }
 }
 
 /// A Twitch login: what a user typed, a link included, or none if it can't be one.
@@ -341,4 +353,37 @@ pub fn twitch_name(typed: str) -> Option<str> {
         out.push_byte(low)
     }
     .Some(out.to_str() ?? return .None)
+}
+
+/// YouTube's own id of a channel, `UC` and 22 more.
+fn youtube_id(s: str) -> bool { s.len() == 24 && s.starts_with("UC") && valid_code(s.replace("_", "").replace("-", "")) }
+
+/// A YouTube channel as people write it: `@handle`, a channel id, or a link to the channel or to one
+/// of its videos. The last three forms, `c/NAME`, `user/NAME` and `watch?v=ID`, don't say which
+/// channel it is, so the server asks YouTube before it adds one.
+pub fn youtube_name(typed: str) -> Option<str> {
+    let s = typed.trim().clone()
+    for prefix in ["https://", "http://", "www.", "m.", "youtube.com/"] { if s.starts_with(prefix) { s = s[prefix.len()..s.len()].clone() } }
+    let short = s.starts_with("youtu.be/")
+    let after = if (try s.find("?")) is .Ok(at) { let q = s[at + 1..s.len()].clone(); s = s[0..at].clone(); q } else { "" }
+    if (try s.find("#")) is .Ok(at) { s = s[0..at].clone() }
+    let parts = s.split("/")
+    let video = if short || (parts.len() > 1 && parts[0] == "live") { parts[1].clone() } else { "" }
+    for pair in after.split("&") { if pair.starts_with("v=") { video = pair[2..pair.len()].clone() } }
+    if !video.is_empty() { return if video.len() == 11 && valid_code(video.replace("_", "").replace("-", "")) { .Some("watch?v=$video") } else { .None } }
+    if youtube_id(parts[0]) { return .Some(parts[0].clone()) }
+    if parts[0].starts_with("@") { return if handle(parts[0][1..parts[0].len()]) { .Some(parts[0].clone()) } else { .None } }
+    if parts.len() < 2 { return .None }
+    match parts[0] {
+        "channel" => if youtube_id(parts[1]) { .Some(parts[1].clone()) } else { .None }
+        "c" | "user" => if handle(parts[1]) { .Some("${parts[0]}/${parts[1]}") } else { .None }
+        _ => .None
+    }
+}
+
+/// Handles may hold letters of any alphabet, which links write as `%C3%A9`.
+fn handle(s: str) -> bool {
+    if s.is_empty() || s.len() > 200 { return false }
+    for i in 0..s.len() { let b = s.byte(i); if !(alnum(b) || b >= 128 || b == '_' || b == '-' || b == '.' || b == '%') { return false } }
+    true
 }
