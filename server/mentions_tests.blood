@@ -1,0 +1,86 @@
+namespace coven_server
+
+/// Looks for mentions to the end and gives their texts, newest first.
+fn mentioned(mut h: Hub, at: u64) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let out: Vec<str> = []
+    let before: i64 = 0
+    loop {
+        h.seats[at].out = []
+        h.ask(at, .Mentions { id: 3, before }, 1000)?
+        while !h.lookouts.is_empty() { let _ = h.tend_lookouts()? }
+        assert h.seats[at].out.len() == 1
+        let .Mentions { id, hits, before: next, .. } = h.seats[at].out[0] else { return "?" }
+        assert id == 3
+        for x in hits { out.push("${x.channel}:${x.message.text}") }
+        if next == 0 { return std.text.join(out, " | ") }
+        before = next
+    }
+}
+
+fn with_names() -> Hub needs { sql.Db } fails { sql.Error } {
+    let h = hub_with([(1, 1), (1, 2), (2, 1)])?
+    let _ = sql"INSERT INTO channels(id, platform, name) VALUES(1, 'twitch', 'a'), (2, 'kick', 'b'), (3, 'twitch', 'c')".exec()?
+    let _ = sql"INSERT INTO accounts(user_id, platform, platform_id, login, name, refresh) VALUES(1, 'twitch', '5', 'me_too', 'Me', '')".exec()?
+    h
+}
+
+test "names, answers and rules are found in all of a user's channels, and nobody else's" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_names()?
+        let answer = Incoming { channel: 1, what: .Said { platform_id: "r", tags: "", message: protocol.Message { seq: 0, kind: .Chat, user_id: "9", login: "bo", text: "yes", sent_ms: DAY, reply: .Some(protocol.Reply { name: "Me", text: "well?" }) } } }
+        let _ = record([wrote(1, "ada", "a", "hi @ME_TOO!"), wrote(1, "ada", "b", "some other"), wrote(2, "ada", "c", "me on another platform"), wrote(1, "me_too", "d", "I am me"), move answer, wrote(2, "zed", "e", "cake today"), wrote(3, "ada", "f", "me elsewhere"), wrote(1, "eve", "g", "cakes"), wrote(1, "zed", "h", "boo")], DAY)?
+        assert mentioned(mut h, 0)? == "1:yes | 1:hi @ME_TOO!"
+        h.ask(0, .SetRules { rules: [protocol.Rule { text: "Cake" }, protocol.Rule { text: "ZED", chatter: true, channel: 1 }, protocol.Rule { text: "some", hide: true }] }, 1)?
+        assert mentioned(mut h, 0)? == "2:cake today | 1:boo | 1:yes | 1:hi @ME_TOO!"
+        // A whisper is only for the one it was sent to.
+        for user in [1i64, 2] { let _ = keep_whisper(user, user, .Some("w$user"), protocol.Message { seq: 0, kind: .Chat, user_id: "9", login: "bo", text: "cake for $user, me_too", sent_ms: DAY })? }
+        assert mentioned(mut h, 0)? == "-2:cake for 1, me_too | 2:cake today | 1:boo | 1:yes | 1:hi @ME_TOO!"
+        // The second user has no names and no rules.
+        assert mentioned(mut h, 1)? == ""
+    }
+}
+
+fn wanting(what: protocol.Special) -> protocol.Rule { protocol.Rule { on: true, mention: true, ..protocol.special_rule(what) } }
+
+test "every kind of rule finds its mentions" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_names()?
+        let sub = Incoming { channel: 1, what: .Said { platform_id: "s", tags: "msg-id=resub", message: protocol.Message { seq: 0, kind: .Notice, user_id: "9", login: "ada", text: "a year", notice: "Ada subscribed.", sent_ms: DAY } } }
+        let _ = record([tagged(1, "9", "one", "badges=vip/1,subscriber/12", "one"), tagged(1, "9", "two", "first-msg=1", "two"), tagged(1, "9", "three", "custom-reward-id=a-b", "three"), move sub, tagged(1, "9", "Cakes", "", "Cakes"), tagged(1, "9", "me four", "", "me four"), wrote(1, "zed_bot", "z", "beep me_too"), wrote(1, "me_too", "d", "mine")], DAY)?
+        let off = protocol.Rule { on: false, ..protocol.special_rule(.Name) }
+        let cases: Vec<(protocol.Rule, str)> = [
+            (protocol.Rule { text: "vip", badge: true }, "one"), (protocol.Rule { text: "subscriber/6", badge: true }, ""), (wanting(.First), "two"), (wanting(.Reward), "three"), (wanting(.Sub), "a year"), (wanting(.Own), "mine")
+            (protocol.Rule { text: "ake", how: .Within }, "Cakes"), (protocol.Rule { text: "cake", how: .Within, exact: true }, ""), (protocol.Rule { text: "^(cakes|three)$", how: .Regex }, "Cakes | three"), (protocol.Rule { text: "(ab", how: .Regex }, "")
+            (protocol.Rule { text: "_bot$", chatter: true, how: .Regex }, "beep me_too"), (protocol.Rule { text: "ake", how: .Within, mention: false }, ""), (protocol.Rule { text: "ake", how: .Within, on: false }, "")
+        ]
+        for (rule, found) in cases {
+            let _ = sql"DELETE FROM rules".exec()?
+            h.ask(0, .SetRules { rules: [rule.clone(), off.clone()] }, 1)?
+            assert mentioned(mut h, 0)?.replace("1:", "") == found
+        }
+        h.ask(0, .SetRules { rules: [protocol.Rule { text: "bot", chatter: true, how: .Within, never: true }] }, 1)?
+        assert mentioned(mut h, 0)? == "1:me four"
+        // A pattern that takes too long finds nothing and doesn't hold up the others.
+        let _ = record([tagged(1, "9", "${"a".repeat(400)}!", "", "${"a".repeat(400)}!")], DAY)?
+        h.ask(0, .SetRules { rules: [protocol.Rule { text: "(a+)+(a+)+(a+)+$", how: .Regex }, protocol.Rule { text: "three" }, off] }, 1)?
+        assert mentioned(mut h, 0)? == "1:three"
+    }
+}
+
+test "mentions come in pages, and how far they were seen reaches the other devices" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_names()?
+        let batch: Vec<Incoming> = []
+        for i in 0..(protocol.HITS * 5) { batch.push(wrote(1, "ada", "x$i", if i % 4 == 0 { "me $i" } else { "no $i" })) }
+        let _ = record(batch, DAY)?
+        let all = mentioned(mut h, 0)?
+        assert all.starts_with("1:me 248 | 1:me 244 |") && all.ends_with("| 1:me 4 | 1:me 0") && all.split("|").len() == 63
+        let second = sit(mut h, 9)
+        h.seats[second].session = h.seats[0].session.clone()
+        h.seats[1].out = []
+        h.ask(0, .Read { channel: protocol.MENTIONS, seq: 40 }, 1)?
+        h.ask(0, .Read { channel: protocol.MENTIONS, seq: 30 }, 1)?
+        assert h.seats[second].out == [.Read { channel: protocol.MENTIONS, seq: 40 }] && h.seats[1].out.is_empty()
+        assert saw(1)? == 40 && saw(2)? == 0
+    }
+}

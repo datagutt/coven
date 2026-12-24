@@ -52,6 +52,10 @@ On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Translation
 |---|---|
 | ⌘T, ⌘D, ⇧⌘D | Add a channel in a new tab, beside or below |
 | ⌘W, ⇧⌘W | Close the split, or the window |
+| ⇧⌘T | Open the last tab or split you closed again, where it was |
+| ⌘L | Show another channel in this split |
+| ⇧⌘Enter | Show only this split, and all of them again |
+| ⌥⌘ and an arrow, elsewhere Alt and an arrow | Go to the split on that side |
 | ⌘1 to ⌘9, ⌃Tab | Go to a tab |
 | ⌘F, ⇧⌘F | Search this channel, or all your channels |
 | ⌘E | Find an emote or emoji to write |
@@ -70,11 +74,22 @@ A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merge
 
 A filter says which messages a split shows, such as only those from mods. Make one in Settings, under *Filters for splits*, by clicking what you want or by writing it; the app says what is wrong and how many messages would pass. Then right-click a split's title, or click *Filter* there, to put it on. With several, a message must pass them all. The language is Chatterino's, so filters made for it work here. *Help* beside the form lists what they can ask for, with examples.
 
+## Tabs and splits
+
+Drag a split by its name to a side of another one, to an edge of the window or to another tab, or beside the tabs to give it one of its own. Dropped in the middle of a split, the two change places. Drag a tab to move it. Right-click either for a menu, and double-click a tab to give it a name of your own. A tab can also be set to light up for highlights only. Tabs are the same on all your devices.
+
+While you add a channel, *Or show* has splits that aren't one channel's chat:
+
+- *Mentions* has the messages from all your channels that mention you or that a highlight shows there, also from while the app was closed.
+- *Live* says which of your channels are live, and which others that you follow on Twitch. If you logged in to Twitch before Coven had this, log in again to see those you follow.
+- *AutoMod* has what Twitch holds back in all channels where you are a moderator.
+- *Whispers* has the whispers of your Twitch accounts.
+
 ## Coming from Chatterino
 
-In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their splits, the one with whispers too, highlights, ignored phrases, nicknames, filters and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
 
-What Coven can't do the same way stays behind, and the page says what and why. That goes for names of tabs. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
+What Coven can't do the same way stays behind, and the page says what and why. That goes for the split that follows what you watch in the browser. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
 
 ## Highlights
 

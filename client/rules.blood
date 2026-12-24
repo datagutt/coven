@@ -78,53 +78,21 @@ fn Sieve.says_me(s: Sieve, platform: str, text: str) -> bool {
 
 fn Sieve.answers_me(s: Sieve, platform: str, x: protocol.Message) -> bool { x.reply is .Some(r) && s.own(platform, std.text.lower(r.name)) }
 
-/// What someone wrote, without the name that Twitch puts before an answer.
-fn said_in(x: protocol.Message) -> str {
-    if x.reply is .Some(r) && x.text.len() > r.name.len() + 2 && x.text.starts_with("@${r.name} ") { x.text[r.name.len() + 2..x.text.len()].clone() } else { x.text.clone() }
-}
-
 fn Sifter.finds(x: Sifter, text: str) -> bool {
     let f = match x.find { .Some(f) => f, .None => return false }
     if x.slow.get() { return false }
     match f.check(text) { .Some(yes) => yes, .None => { x.slow.set(true); false } }
 }
 
-/// Whether one of the badges is the one a rule names. Without a version it is for all of them, and there
-/// may be several with commas between.
-fn has_badge(x: protocol.Message, rule: str) -> bool {
-    let f = match x.facts { .Some(f) => f, .None => return false }
-    for want in std.text.split(rule, ",") {
-        for b in f.badges {
-            let name = std.text.lower(b)
-            // The other platforms' badge for whom Twitch calls partners.
-            if name == want || (want == "partner" && name == "verified") || (!want.contains("/") && !want.is_empty() && name.starts_with("$want/")) { return true }
-        }
-    }
-    false
-}
-
-/// Which of Coven's own highlights is for what the platform says a message is.
-fn sort_of(x: protocol.Message) -> Option<protocol.Special> {
-    let f = match x.facts { .Some(f) => f, .None => return .None }
-    match f.what {
-        "sub" | "resub" | "subgift" | "submysterygift" => .Some(.Sub)
-        "announcement" => .Some(.Announcement)
-        "viewermilestone" | "modiversary" => .Some(.Streak)
-        "highlighted-message" => .Some(.Reward)
-        _ => .None
-    }
-}
-
 /// What Coven highlights by itself. `talks` says that it is from a thread the user takes part in.
 fn Sieve.is_special(s: Sieve, what: protocol.Special, platform: str, x: protocol.Message, mine: bool, talks: bool) -> bool {
     match what {
         .First => x.facts is .Some(f) && f.first && !x.text.is_empty()
-        .Streak | .Sub => sort_of(x) == .Some(what)
-        .Reward => sort_of(x) == .Some(what) || (x.facts is .Some(f) && !f.reward.is_empty())
+        .Streak | .Sub | .Reward => x.sort() == .Some(what)
         .Announcement => announced(x).is_some()
-        .Notice => x.kind is .Notice && sort_of(x).is_none()
+        .Notice => x.kind is .Notice && x.sort().is_none()
         .Whisper => x.to.is_some() && !mine
-        .Name => !mine && s.says_me(platform, if x.notice.is_empty() { said_in(x) } else { "${x.notice}\n${x.text}" })
+        .Name => !mine && s.says_me(platform, if x.notice.is_empty() { x.said() } else { "${x.notice}\n${x.text}" })
         .Thread => !mine && (talks || s.answers_me(platform, x))
         .Own => mine
         .AutoMod => false
@@ -138,14 +106,14 @@ pub fn Sieve.judge(s: Sieve, c: protocol.Channel, x: protocol.Message, talks: bo
     let login = std.text.lower(x.login)
     let name = std.text.lower(x.name)
     let mine = s.own(c.platform, login)
-    let said = said_in(x)
+    let said = x.said()
     let all = if x.notice.is_empty() { said.clone() } else { "${x.notice}\n$said" }
     let colored = false
     for i in 0..s.rules.len() {
         let r = s.rules[i].rule
         if (r.channel != 0 && r.channel != c.id) || (mine && r.never) { continue }
         let fits = if r.special is .Some(what) { s.is_special(what, c.platform, x, mine, talks) }
-            else if r.badge { has_badge(x, r.text) }
+            else if r.badge { (x.facts is .Some(f) && f.has_badge(r.text)) }
             else if r.chatter { if r.how == .Word { r.text == login || r.text == name } else { s.rules[i].finds(x.login) || s.rules[i].finds(x.name) } }
             // Patterns only get what the chatter wrote, as `^` is to be the start of that.
             else { !mine && s.rules[i].finds(if r.how == .Regex { said } else { all }) }
@@ -198,6 +166,8 @@ pub fn Room.lit(r: Room) -> Lit { if r.marked > r.info.read || (r.info.id == pro
 fn Model.note(mut m: Model, i: u64, x: protocol.Message, live: bool) {
     let v = m.judge(i, x)
     if v.hidden { return }
+    // As in Chatterino a whisper is a mention only when a highlight says so.
+    if m.belongs(i, x, v) { m.mentioned(i, x) }
     if x.to.is_some() { m.note_whisper(i, x, live, v); return }
     m.rooms[i].shown = x.seq
     if v.mention { m.rooms[i].marked = x.seq }
@@ -222,6 +192,8 @@ fn Model.sift(mut m: Model, only: Option<u64> = .None) {
     let waits = m.untried()
     if m.sieve.given != m.rules || m.sieve.waits != waits || m.sieve.me != names_of(m.accounts) { m.sieve = Sieve.of(m.rules, m.accounts, waits) }
     else if only.is_none() { return }
+    // The server is asked for older mentions once it is known which patterns can be used.
+    if only.is_none() && waits.is_empty() { m.feed.due = true }
     for i in 0..m.rooms.len() {
         if only is .Some(one) && one != i { continue }
         // Without its messages all we have is the server's word that there are new ones.

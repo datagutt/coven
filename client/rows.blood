@@ -275,7 +275,7 @@ fn own_color(color: str, login: str = "") -> ui.Color {
 
 fn plain(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
 
-fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<protocol.Bit> = [], called: bool = false) -> Row needs { ui.WindowHost, std.sys.Clock } {
+fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<protocol.Bit> = [], called: bool = false, from: str = "") -> Row needs { ui.WindowHost, std.sys.Clock } {
     let d = Draft { doc: ui.tokens.RichDoc.new(), marks: [] }
     let own = own_color(m.color, m.login)
     k.meet(m, own)
@@ -286,6 +286,7 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
     for s in styles(k.size) { let _ = d.doc.push_style(s) }
     let clock = if s.clock is .Off { "" } else { "${k.clock(m.sent_ms)}  " }
     if !clock.is_empty() { d.text(mut k, sh, clock, TIME) }
+    if !from.is_empty() { d.text(mut k, sh, "$from  ", QUIET) }
     let indent = if s.indent { std.f32.round(k.size * 1.2) } else { 0.0 }
     if m.kind is .System { d.text(mut k, sh, m.notice, QUIET) }
     else {
@@ -294,7 +295,7 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
             let line = if p.name.is_empty() && p.text.is_empty() { "Replying to a hidden message" } else { "Replying to ${p.name}: ${p.text}" }
             k.learn(sh, line, QUIET)
             // A point to spare, because the layout rounds its own way.
-            let room = width - 2.0 * s.margin - indent - k.width(sh, clock, TIME) - k.width(sh, "…", QUIET) - 1.0
+            let room = width - 2.0 * s.margin - indent - k.width(sh, clock, TIME) - k.width(sh, if from.is_empty() { "" } else { "$from  " }, QUIET) - k.width(sh, "…", QUIET) - 1.0
             let cut = k.fitting(line, room)
             d.text(mut k, sh, "$cut\n", QUIET)
         }
@@ -326,15 +327,16 @@ fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32, amon
     match m.see(i, m.rooms[i].messages[n]) { .Hidden => .None, .Same => row_seen(mut k, sh, m, i, m.rooms[i].messages[n], width, among), .Changed { message } => row_seen(mut k, sh, m, i, message, width, among) }
 }
 
-/// The row for a message as the user sees it.
-fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, width: f32, among: i64) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+/// The row for a message as the user sees it. Among the mentions it says that it is `from` a channel, and
+/// has no colour behind it, as all of them would.
+fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, width: f32, among: i64, from: str = "") -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
     let v = m.weigh(i, x)
     if v.hidden || !m.passes(k.filters, if among != 0 { m.at(among) ?? i } else { i }, x, v.marked) || (x.deleted && k.shape.gone is .Hidden) { return .None }
-    // In their own split all whispers are as important.
-    if x.to.is_some() && among == 0 { v = Verdict {} }
+    // Among the mentions, and among whispers in their own split, all are as important.
+    if !from.is_empty() || (x.to.is_some() && among == 0) { v = Verdict {} }
     k.color_for(if among != 0 { among } else { m.rooms[i].info.id }, v.marked, among != 0 || x.kind is .Notice, v.tint)
     let notes = m.notes_on(m.rooms[i].info.id, x.seq)
-    let row = match m.veil.renamed(x) { .Some((y, called)) => build(mut k, sh, y, width, notes, called), .None => build(mut k, sh, x, width, notes) }
+    let row = match m.veil.renamed(x) { .Some((y, called)) => build(mut k, sh, y, width, notes, called, from), .None => build(mut k, sh, x, width, notes, false, from) }
     row.marked = v.marked
     row.mention = v.mention
     row.tint = v.tint

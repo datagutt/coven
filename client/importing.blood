@@ -199,6 +199,7 @@ fn Brought.without(b: Brought, off: Vec<Bring>) -> Brought {
 // ---- Adding
 
 fn Model.named(m: Model, x: Address) -> Option<i64> {
+    if x.platform.is_empty() { for id in SPECIALS { if special_name(id) == x.name { return .Some(id) } } }
     for r in m.rooms { if r.info.name == x.name && r.info.platform == x.platform { return .Some(r.info.id) } }
     .None
 }
@@ -255,31 +256,41 @@ fn ImportRun.tell(mut r: ImportRun, mut m: Model) { if r.moved { r.moved = false
 
 /// A channel in the tab at hand that isn't here and may still come.
 fn ImportRun.missing(r: ImportRun, m: Model) -> Option<Address> {
-    for c in r.want.tabs[r.tab] { for s in c.splits { for x in s.channels {
+    for x in old_channels(r.want.tabs[r.tab].columns) {
         if m.named(x).is_some() { continue }
         let gone = false
         for (y, _) in r.refused { if y == x { gone = true } }
         if !gone { return .Some(x.clone()) }
-    } } }
+    }
     .None
 }
 
 fn whole_share(part: f32) -> u64 { std.num.max<u64>(std.f32.round(part * 10000.0).to_u64(), 1) }
 
-/// Makes the tab at hand with the channels that are here, unless there is one like it.
-fn ImportRun.place(mut r: ImportRun, mut m: Model) {
-    let columns: Vec<protocol.Column> = []
-    let ids: Vec<i64> = []
-    for c in r.want.tabs[r.tab] {
+/// The columns with the channels that are here.
+fn ImportRun.placed(r: ImportRun, m: Model, columns: Vec<OldColumn>) -> Vec<protocol.Column> {
+    let out: Vec<protocol.Column> = []
+    for c in columns {
         let splits: Vec<protocol.Split> = []
         for s in c.splits {
             let here: Vec<i64> = []
-            for x in s.channels { if m.named(x) is .Some(id) { here.push(id); ids.push(id) } }
+            for x in s.channels { if m.named(x) is .Some(id) { here.push(id) } }
             if split_of(protocol.Split { share: whole_share(s.share), channel: 0, filters: r.strain(s) }, here) is .Some(split) { splits.push(split) }
+            let inner = r.placed(m, s.inner)
+            if !inner.is_empty() { splits.push(protocol.Split { share: whole_share(s.share), channel: 0, inner }) }
         }
-        if !splits.is_empty() { columns.push(protocol.Column { share: whole_share(c.share), splits }) }
+        if !splits.is_empty() { out.push(protocol.Column { share: whole_share(c.share), splits }) }
     }
-    if ids.is_empty() { return }
+    out
+}
+
+/// Makes the tab at hand with the channels that are here, unless there is one like it.
+fn ImportRun.place(mut r: ImportRun, mut m: Model) {
+    let want = r.want.tabs[r.tab].clone()
+    let loose = protocol.Tab { id: 0, columns: r.placed(m, want.columns), name: want.name.clone(), quiet: want.quiet }
+    // Without what isn't here some may be nested for nothing.
+    let next = with_leaves(loose, [.Some(s.clone()) for s in leaves(loose.columns)]) ?? return
+    let ids = channels_in(next)
     // A new channel gets a tab of its own at once, which goes when it is in another.
     let left: Vec<protocol.Tab> = []
     let id: i64 = 1
@@ -289,13 +300,23 @@ fn ImportRun.place(mut r: ImportRun, mut m: Model) {
         let all = true
         for x in ids { if !there.contains(x) { all = false } }
         let old = r.before.contains(t.id)
-        if all && (old || there.len() == ids.len()) { if !old && !r.made.contains(t.id) { r.made.push(t.id) }; r.strain_tab(mut m, t.id, columns); return }
+        if all && (old || there.len() == ids.len()) {
+            let here = t.id
+            if !old && !r.made.contains(here) {
+                r.made.push(here)
+                let tabs = [if x.id == here { protocol.Tab { name: next.name.clone(), quiet: next.quiet, ..x.clone() } } else { x.clone() } for x in m.tabs]
+                m.arrange(tabs)
+                r.moved = true
+            }
+            r.strain_tab(mut m, here, next.columns)
+            return
+        }
         id = std.num.max<i64>(id, t.id + 1)
         if !old && !r.made.contains(t.id) && there.len() == 1 && ids.contains(there[0]) && r.brought(m, there[0]) { if t.id == m.tab { from = true } } else { left.push(t.clone()) }
     }
-    left.push(protocol.Tab { id, columns })
+    left.push(protocol.Tab { id, ..next })
     if std.json.encode(protocol.Request.Arrange { tabs: left.clone() }).len() > MOST_BYTES {
-        r.late.leave(.Tabs, "tab", "that there was no more room for", std.text.join([m.rooms[m.at(x) ?? 0].info.name.clone() for x in ids], " "))
+        r.late.leave(.Tabs, "tab", "that there was no more room for", std.text.join([x.name.clone() for x in old_channels(want.columns) if m.named(x).is_some()], " "))
         return
     }
     m.arrange(left)
@@ -314,12 +335,13 @@ fn ImportRun.strain(r: ImportRun, s: OldSplit) -> Vec<i64> {
 /// Puts filters on the splits of a tab that is there already, but for those that have some.
 fn ImportRun.strain_tab(mut r: ImportRun, mut m: Model, id: i64, columns: Vec<protocol.Column>) {
     let t = tab_at(m.tabs, id) ?? return
-    for want in columns { for w in want.splits {
-        if w.filters.is_empty() { continue }
-        for c in 0..m.tabs[t].columns.len() { for s in 0..m.tabs[t].columns[c].splits.len() {
-            if m.tabs[t].columns[c].splits[s].filters.is_empty() && channels_of(m.tabs[t].columns[c].splits[s]) == channels_of(w) { m.tabs[t].columns[c].splits[s].filters = w.filters.clone(); r.moved = true }
-        } }
-    } }
+    let all = leaves(columns)
+    let new = each_leaf(m.tabs[t]) { s =>
+        let on = s.filters.clone()
+        if on.is_empty() { for w in all { if channels_of(w) == channels_of(s) { on = w.filters.clone() } } }
+        on
+    }
+    if new != m.tabs[t] { m.tabs[t] = new; r.moved = true }
 }
 
 /// Adds the filters that aren't here yet, as far as there is room.
@@ -472,18 +494,14 @@ fn Brought.lines(b: Brought) -> Vec<str> {
 
 /// Whether a split had a filter that stays behind.
 fn Brought.loses_filters(b: Brought) -> bool {
-    for t in b.tabs { for c in t { for s in c.splits { for id in s.filters { if b.unread.contains(id) { return true } } } } }
+    for t in b.tabs { for s in old_leaves(t.columns) { for id in s.filters { if b.unread.contains(id) { return true } } } }
     false
 }
 
 /// What comes over in another way than it was.
 fn Brought.notes(b: Brought) -> Vec<str> {
     let out: Vec<str> = []
-    if !b.tabs.is_empty() {
-        if b.named > 0 { out.push("Coven calls tabs after their channels, so the names you gave them stay behind.") }
-        if b.bent > 0 { out.push("Coven puts splits in columns, so ${if b.bent == 1 { "1 tab looks" } else { "${b.bent} tabs look" }} a little different.") }
-        if b.loses_filters() { out.push("Splits show more messages in Coven where a filter stays behind.") }
-    }
+    if !b.tabs.is_empty() && b.loses_filters() { out.push("Splits show more messages in Coven where a filter stays behind.") }
     if !b.sounds.is_empty() { out.push("Sound files stay on this ${computer()}, so your other devices play the usual sound.") }
     let blind: Vec<str> = []
     for f in b.filters { if !unknown_in(f.text).is_empty() { blind.push(f.name.clone()) } }
@@ -518,7 +536,7 @@ fn draw_import(a: App, mut v: ui.View<Msg>) {
     say(mut v, "found", "Found Chatterino in ${m.dir}", 12.0, ui.FACE_REGULAR, l.muted)
     for i in 0..m.problems.len() { v.row_at("problem", i, ui.Box {}) { mut v => say(mut v, "say", m.problems[i], 13.0, ui.FACE_REGULAR, l.warn) } }
     let b = m.brought
-    let channels = [x.name.clone() for x in b.channels() if x.name != OLD_WHISPERS]
+    let channels = [x.name.clone() for x in b.channels() if x.name != OLD_WHISPERS && !x.platform.is_empty()]
     let marks = [x.clone() for x in b.highlights if !is_as_ever(x)]
     if b.is_empty() { say(mut v, "empty", "There is nothing in these files that Coven can take over.", 13.0, ui.FACE_REGULAR, l.text) }
     draw_bring(a, mut v, .Tabs, b.tabs.len(), "${many(b.tabs.len(), "tab")} with ${many(channels.len(), "channel")}", some_of(channels))

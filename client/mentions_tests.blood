@@ -1,0 +1,135 @@
+namespace coven
+
+/// Channels 1 and 2 in tabs of their own, and the mentions in a third that is on screen. The user is `Me7`.
+fn mentioning() -> App {
+    let a = App { device: "test", account: .None, prefs: Prefs {}, screen: .Chat }
+    let tabs: Vec<protocol.Tab> = [protocol.Tab { id: 1, columns: [one(1)] }, protocol.Tab { id: 2, columns: [one(2)] }, protocol.Tab { id: 3, columns: [one(protocol.MENTIONS)] }]
+    a.m.hear(.Welcome { user: "me", host: true, channels: [channel(1, "one", 40), channel(2, "two", 50)], tabs, images: "" })
+    a.m.hear(.Accounts { accounts: [account(7, false, [])] })
+    a.m.choose_tab(3)
+    a.m.hear(.Messages { channel: 1, rev: 50, fresh: true, messages: [said(30, "ada", "hi me7"), said(40, "ada", "nothing")] })
+    a.m.hear(.Messages { channel: 2, rev: 50, fresh: true, messages: [said(35, "bo", "@Me7 you there"), said(50, "me7", "me7 is me")] })
+    a.m.out = []
+    a
+}
+
+fn hit(channel: i64, seq: i64, text: str) -> protocol.Hit { protocol.Hit { channel, message: said(seq, "ada", text) } }
+
+fn fed(m: Model) -> str { std.text.join(["${h.channel}:${h.message.seq}${if h.message.deleted { "x" } else { "" }}" for h in m.feed.hits], " ") }
+
+test "a special split keeps its place in tabs, alone, and is no channel to remove" {
+    let tabs: Vec<protocol.Tab> = [protocol.Tab { id: 1, columns: [one(1), one(protocol.MENTIONS)] }, protocol.Tab { id: 2, columns: [protocol.Column { splits: [protocol.Split { channel: 1, also: [protocol.MENTIONS] }] }] }, protocol.Tab { id: 3, columns: [one(-77)] }]
+    assert drawn(fit(tabs, [1])) == "1:1|-1 2:1"
+    // Merging puts it beside.
+    assert put_at(mut tabs, 2, 1, protocol.MENTIONS, .Merge) == false && put_at(mut tabs, 1, protocol.MENTIONS, 5, .Merge)
+    assert drawn(fit(tabs, [1, 5])) == "1:1|-1|5 2:1"
+    let m = joined()
+    m.open(protocol.MENTIONS, .Below)
+    assert drawn(m.tabs) == "1:1/-1 2:2" && m.current == protocol.MENTIONS
+    m.out = []
+    m.close(protocol.MENTIONS)
+    assert m.out == [.Arrange { tabs: m.tabs.clone() }] && m.current == 1
+}
+
+test "mentions gather from every channel, and the server adds what came before" {
+    let a = mentioning()
+    assert fed(a.m) == "1:30 2:35" && !a.m.mentions_wait()
+    a.attend(true)
+    assert a.m.out == [.Mentions { id: 1, before: 0 }]
+    // The server is less strict than the rules, and doesn't know of the last one yet.
+    a.m.hear(.Messages { channel: 1, rev: 60, fresh: false, messages: [said(60, "ada", "me7!")] })
+    a.m.hear(.Mentions { id: 1, hits: [hit(2, 35, "@Me7 you there"), hit(1, 20, "me7 before"), hit(1, 18, "no name"), hit(9, 12, "me7 where")], before: 10, read: 35 })
+    assert fed(a.m) == "1:20 1:30 2:35 1:60" && a.m.feed.more && a.m.mentions_wait()
+    a.m.out = []
+    a.m.saw_mentions()
+    a.m.saw_mentions()
+    assert a.m.out == [.Read { channel: protocol.MENTIONS, seq: 60 }] && !a.m.mentions_wait()
+    // Older ones join in front, and one from before the page isn't added out of turn.
+    a.m.hear(.Messages { channel: 1, rev: 61, fresh: false, messages: [said(5, "ada", "me7 long ago")] })
+    a.m.out = []
+    a.m.older_mentions()
+    a.m.older_mentions()
+    assert a.m.out == [.Mentions { id: 2, before: 10 }]
+    a.m.hear(.Mentions { id: 2, hits: [hit(1, 5, "me7 long ago")], before: 0, read: 60 })
+    assert fed(a.m) == "1:5 1:20 1:30 2:35 1:60" && !a.m.feed.more
+    a.m.hear(.Cleared { channel: 1, rev: 62, user_id: "ada", since_ms: 25000 })
+    assert fed(a.m) == "1:5 1:20 1:30x 2:35 1:60x"
+}
+
+test "a mention from before is among them, and lights no tab" {
+    let a = mentioning()
+    a.attend(true)
+    a.m.hear(.Mentions { id: 1, hits: [], before: 0, read: 35 })
+    a.m.rooms[0].more = true
+    let news: Vec<protocol.Message> = [fetched(1, "ada", "me7 one"), fetched(31, "ada", "nothing"), fetched(45, "ada", "me7 two")]
+    a.m.hear(.Messages { channel: 1, rev: 60, fresh: false, messages: news })
+    // The first is from before what the chat has loaded.
+    assert fed(a.m) == "1:1 1:30 2:35 1:45" && !a.m.mentions_wait() && a.m.alerts.is_empty()
+    a.m.hear(.Cleared { channel: 1, rev: 61, user_id: "ada", since_ms: 0, until_ms: 5000 })
+    assert fed(a.m) == "1:1x 1:30 2:35 1:45"
+}
+
+test "only highlights that are to be among the mentions bring messages there" {
+    let a = mentioning()
+    let whispers = protocol.Rule { mention: true, ..protocol.special_rule(.Whisper) }
+    a.m.hear(.Rules { rules: [protocol.Rule { text: "cake", mention: false }, protocol.Rule { text: "^pie", how: .Regex }] })
+    assert !a.m.sieve.waits.is_empty()
+    provide { std.sys.Clock.Live } { assert a.m.try_patterns() }
+    assert a.m.feed.due
+    a.attend(true)
+    a.m.hear(.Mentions { id: 1, hits: [hit(1, 20, "cake"), hit(1, 19, "pies"), hit(1, 18, "a pie")], before: 0, read: 35 })
+    let news: Vec<protocol.Message> = [said(60, "ada", "cake too"), said(61, "ada", "pie too"), fetched(62, "ada", "cake was"), fetched(63, "ada", "pie was")]
+    a.m.hear(.Messages { channel: 1, rev: 63, fresh: false, messages: news })
+    assert fed(a.m) == "1:19 1:30 2:35 1:61 1:63" && a.m.alerts.len() == 2
+    // A whisper is one only when the user wants that.
+    a.m.hear(.Channels { channels: [channel(1, "one", 40), channel(2, "two", 50), channel(protocol.WHISPERS, "Whispers", 0)] })
+    came(mut a.m, [whisper(70, "zork", "me7", "psst")])
+    a.m.hear(.Rules { rules: [whispers] })
+    came(mut a.m, [whisper(71, "zork", "me7", "psst")])
+    assert !fed(a.m).contains(":70") && fed(a.m).contains(":71")
+}
+
+test "new rules and a new connection have the mentions looked for again" {
+    let a = mentioning()
+    a.attend(true)
+    a.m.hear(.Mentions { id: 1, hits: [hit(1, 3, "cake me7")], before: 0, read: 0 })
+    a.m.out = []
+    a.attend(true)
+    assert ![r is .Mentions { .. } for r in a.m.out].contains(true)
+    a.m.hear(.Rules { rules: [protocol.Rule { text: "cake" }] })
+    // What the user ignores mentions nobody.
+    a.m.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "you", hide: true }] } })
+    a.m.out = []
+    a.attend(false)
+    assert a.m.out == [.Mentions { id: 2, before: 0 }]
+    a.m.hear(.Mentions { id: 2, hits: [hit(2, 4, "cake"), hit(1, 3, "cake me7")], before: 0, read: 0 })
+    assert fed(a.m) == "1:3 2:4 1:30"
+    a.m.lost()
+    a.m.hear(.Welcome { user: "me", host: true, channels: [channel(2, "two", 50)], tabs: [], images: "" })
+    a.m.out = []
+    a.attend(false)
+    assert a.m.out == [.Mentions { id: 3, before: 0 }]
+    // What was in a channel that is gone goes too.
+    a.m.hear(.Mentions { id: 3, hits: [], before: 0, read: 0 })
+    assert fed(a.m) == "2:4"
+}
+
+test "the split names each channel, follows, and can be answered from" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(600.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = mentioning()
+        assert a.arrange(sh, 600.0, 400.0) && seen(a) == "2 30 35" && !a.arrange(sh, 600.0, 400.0)
+        assert a.panes[0].rows.rows[1].doc.text.contains("two  bo: @Me7 you there") && a.panes[0].rows.rows[1].from == 2
+        a.m.hear(.Messages { channel: 2, rev: 60, fresh: false, messages: [said(60, "bo", "me7?")] })
+        assert a.arrange(sh, 600.0, 400.0) && seen(a) == "3 30 60" && a.panes[0].rows.follow
+        a.answer_last()
+        assert a.m.tab == 2 && a.m.current == 2 && a.quotes.lookup(2) is .Some(q) && q.seq == 60
+        // One that is no longer in the chat is still known here.
+        a.m.rooms[1].messages = []
+        assert a.m.message(2, 35) is .Some(x) && x.text == "@Me7 you there"
+        a.m.go_to(2, 35)
+        assert a.m.out.contains(.Around { channel: 2, seq: 35 })
+    }
+}
+

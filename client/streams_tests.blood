@@ -1,0 +1,68 @@
+namespace coven
+
+fn live(login: str, since_ms: i64) -> protocol.Stream { protocol.Stream { platform: "twitch", login: login.clone(), name: login.clone(), viewers: 1234, since_ms } }
+
+fn listing() -> App {
+    let a = talking()
+    a.screen = .Chat
+    a.m.open(protocol.STREAMS, .Tab)
+    a.m.out = []
+    a
+}
+
+test "who is live is asked for once a minute, and only while a tab wants it" {
+    let a = listing()
+    let s = SECOND_NS
+    a.m.tend_streams(5 * s)
+    a.m.tend_streams(64 * s)
+    assert a.m.out == [.Streams]
+    a.m.tend_streams(65 * s)
+    assert a.m.out.len() == 2
+    // A new login may know more.
+    a.m.hear(.Accounts { accounts: [account(2, false, [])] })
+    a.m.tend_streams(66 * s)
+    assert a.m.out.len() == 3
+    a.m.close(protocol.STREAMS)
+    a.m.out = []
+    a.m.tend_streams(300 * s)
+    assert a.m.out.is_empty()
+}
+
+test "the list has the newest stream first, and lights its tab for a new one" {
+    let a = listing()
+    a.m.rooms[1].info.platform = "youtube"
+    a.m.hear(.Streams { platform: "twitch", all: [live("one", 0), live("stranger", 3600000)] })
+    assert a.m.special_lit(protocol.STREAMS) == .Quiet
+    let rows = a.m.stream_rows(4000000)
+    assert [r.stream.login.clone() for r in rows] == ["stranger", "one", "two"] && [r.channel for r in rows] == [0, 1, 2]
+    assert rows[0].about == "1,234 watching · 6 min" && rows[1].about == "1,234 watching"
+    a.m.hear(.Streams { platform: "kick", all: [] })
+    a.m.hear(.Streams { platform: "twitch", all: [live("one", 0)] })
+    assert a.m.special_lit(protocol.STREAMS) == .Quiet && a.m.streams.all.len() == 1
+    a.m.hear(.Streams { platform: "twitch", all: [live("one", 0), live("other", 0)] })
+    assert a.m.special_lit(protocol.STREAMS) == .Unread
+    assert channel_page("youtube", "@a") == "https://www.youtube.com/@a" && channel_page("kick", "x") == "https://kick.com/x"
+}
+
+test "one split has all that AutoMod holds, and keeps its rows under the pointer" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(600.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = listing()
+        a.m.hear(.Accounts { accounts: [account(3, false, [1, 2])] })
+        a.m.open(protocol.AUTOMOD, .Tab)
+        assert a.m.special_lit(protocol.AUTOMOD) == .Quiet && !a.m.unseen(.Held { held: [holds("a", 2)] })
+        a.m.hear(.Held { held: [holds("a", 2), holds("b", 1)] })
+        assert a.m.special_lit(protocol.AUTOMOD) == .Highlighted
+        let _ = a.arrange(sh, 600.0, 400.0)
+        let i = a.strip_of(protocol.AUTOMOD) ?? 9
+        assert a.strips[i].rows.len() == 2 && a.strips[i].h == 0.0
+        a.on_strip = protocol.AUTOMOD
+        a.m.hear(.Settled { channel: 2, id: "a" })
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert a.strips[i].rows.len() == 2 && a.strips[i].rows[0].gone
+        a.on_strip = 0
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert a.strips[i].rows.len() == 1
+    }
+}

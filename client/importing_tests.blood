@@ -106,6 +106,32 @@ test "a split with whispers comes over, and waits for a login" {
     assert b.m.tabs.len() == 3 && channels_in(b.m.tabs[2]) == [1, protocol.WHISPERS] && b.import.stayed.is_empty()
 }
 
+test "names, dark tabs, rows in columns and splits without a channel come over" {
+    let deep = old_box("vertical", "1", [old_split("one"), old_box("horizontal", "1", [old_split("red"), old_special("mentions")])])
+    let a = on_page()
+    a.import.brought = laid(old_layout([old_window("main", [
+        old_tab("Friends", deep).replace("\"highlightsEnabled\":true", "\"highlightsEnabled\":false")
+        // Its tab is there as soon as the channel is.
+        old_tab("Sky", old_split("blue"))
+        old_tab("Mods", old_box("horizontal", "1", [old_special("automod"), old_special("live")]))
+        // What is missing leaves nothing nested.
+        old_tab("Gone", old_box("vertical", "1", [old_split("two"), old_box("horizontal", "1", [old_split("gone"), old_split("green")])]))
+    ])]))
+    do_import(mut a, .Start)
+    let _ = go_through(mut a, ["gone"])
+    let t = [x.clone() for x in a.m.tabs[2..a.m.tabs.len()]]
+    let named: Vec<(str, bool)> = [("Friends", true), ("Sky", false), ("Mods", false), ("Gone", false)]
+    assert [(x.name.clone(), x.quiet) for x in t] == named && a.import.came == "New in Coven: 4 tabs and 3 channels."
+    assert t[0].columns.len() == 1 && channels_in(protocol.Tab { id: 1, columns: t[0].columns[0].splits[1].inner.clone() }) == [3, protocol.MENTIONS]
+    assert channels_in(t[2]) == [protocol.AUTOMOD, protocol.STREAMS]
+    assert t[3].columns.len() == 1 && t[3].columns[0].splits.len() == 2 && t[3].columns[0].splits[1].inner.is_empty()
+    let tabs = a.m.tabs.clone()
+    do_import(mut a, .Again)
+    do_import(mut a, .Start)
+    let _ = go_through(mut a, ["gone"])
+    assert a.m.tabs == tabs
+}
+
 test "what the server refuses is told, and the rest goes on" {
     let a = on_page()
     let b = laid(old_layout([old_window("main", [old_tab("", old_box("horizontal", "1", [old_split("gone"), old_split("red")])), old_tab("", old_split("silent")), old_tab("", old_split("blue"))])]))

@@ -8,6 +8,37 @@ fn put_on(mut a: App, sh: ui.Window, channel: i64, ids: Vec<i64>) needs { ui.Win
     let _ = a.arrange(sh, 400.0, 300.0)
 }
 
+test "filters stay on a split wherever it goes, and work on mentions" {
+    let m = four()
+    m.take_filters(protocol.Filters { list: [strainer(1, "message.length > 0"), strainer(2, "author.name == \"bo\"")] })
+    m.move_split(1, 1, .Beside { channel: 3, edge: .Right })
+    m.put_strain(1, [1, 2])
+    assert drawn(m.tabs) == "1:2/(3|1) 2:4" && m.strain(1) == [1, 2] && m.strain(3).is_empty() && m.next_filter() == 3
+    m.move_split(1, 1, .Swap { channel: 2 })
+    // Another tab has it too, so the channel stays.
+    let _ = put(mut m.tabs, 2, 4, 1, true)
+    m.close(1)
+    m.reopen()
+    assert drawn(m.tabs) == "1:1/(3|2) 2:4/1" && m.strain(1) == [1, 2]
+    // One that is gone leaves nested splits too.
+    m.put_strain(2, [2])
+    assert m.put_filter(strainer(2, ""), true) && m.strain(1) == [1] && m.strain(2).is_empty()
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(600.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = mentioning()
+        a.m.take_filters(protocol.Filters { list: [strainer(2, "author.name == \"bo\"")] })
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert seen(a) == "2 30 35"
+        a.m.put_strain(protocol.MENTIONS, [2])
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert seen(a) == "1 35 35"
+        a.m.hear(.Messages { channel: 2, rev: 60, fresh: false, messages: [said(60, "bo", "me7?"), said(61, "ada", "me7!")] })
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert seen(a) == "2 35 60" && a.m.feed.hits.len() == 4
+    }
+}
+
 test "a filter hides messages in its split only, and what is new still counts" {
     provide { std.sys.Host, ui.WindowHost } {
         let sh = ui.Window.open(400.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})

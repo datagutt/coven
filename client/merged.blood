@@ -19,27 +19,37 @@ fn split_of(s: protocol.Split, ids: Vec<i64>) -> Option<protocol.Split> {
 /// What is left of a split with only `channels`, each of them once in a tab: `here` has those so far.
 fn sift(s: protocol.Split, channels: Vec<i64>, mut here: Vec<i64>) -> Option<protocol.Split> {
     let left: Vec<i64> = []
-    for id in channels_of(s) { if channels.contains(id) && !here.contains(id) { here.push(id); left.push(id) } }
+    for id in channels_of(s) { if may_stay(id, channels) && !here.contains(id) && (!is_special(id) || s.also.is_empty()) { here.push(id); left.push(id) } }
     split_of(s, left)
 }
 
 /// The channels of the split that shows `id`, or none when the tab doesn't show it.
 pub fn mates(t: protocol.Tab, id: i64) -> Vec<i64> {
-    for c in t.columns { for s in c.splits { let all = channels_of(s); if all.contains(id) { return all } } }
+    for s in leaves(t.columns) { let all = channels_of(s); if all.contains(id) { return all } }
     []
 }
 
 /// Puts `channel` in tab `id` at `place`, seen from the split that shows `by`; false when it is
-/// there already. Merging takes it out of the split it was in.
+/// there already. Merging, and taking a split's place, takes it out of the split it was in.
 pub fn put_at(mut tabs: Vec<protocol.Tab>, id: i64, by: i64, channel: i64, place: Place) -> bool {
-    if place != .Merge { return put(mut tabs, id, by, channel, place is .Below) }
+    if place is .Instead {
+        let t = tab_at(tabs, id) ?? return false
+        let old = mates(tabs[t], by)
+        if old.is_empty() || old == [channel] { return false }
+        let next: Vec<Option<protocol.Split>> = []
+        for s in leaves(tabs[t].columns) { next.push(split_of(s, if channels_of(s) == old { [channel] } else { [x for x in channels_of(s) if x != channel] })) }
+        if with_leaves(tabs[t], next) is .Some(new) { tabs[t] = new }
+        return true
+    }
+    // Only channels can be merged.
+    if place != .Merge || is_special(by) || is_special(channel) { return put(mut tabs, id, by, channel, place is .Below) }
     let t = tab_at(tabs, id) ?? return false
     let all = mates(tabs[t], by)
     if all.is_empty() || all.contains(channel) { return false }
     take(mut tabs, id, channel)
-    for c in 0..tabs[t].columns.len() { for s in 0..tabs[t].columns[c].splits.len() {
-        if tabs[t].columns[c].splits[s].channel == all[0] { tabs[t].columns[c].splits[s].also.push(channel) }
-    } }
+    let joined: Vec<Option<protocol.Split>> = []
+    for s in leaves(tabs[t].columns) { let ids = channels_of(s); if s.channel == all[0] { ids.push(channel) }; joined.push(split_of(s, ids)) }
+    if with_leaves(tabs[t], joined) is .Some(new) { tabs[t] = new }
     true
 }
 
@@ -52,23 +62,11 @@ pub fn Model.mates(m: Model, id: i64) -> Vec<i64> {
 /// The channel that the split showing `id` goes by.
 pub fn Model.home(m: Model, id: i64) -> i64 { m.mates(id)[0] }
 
-/// Takes channels out of the tab on screen. One that no other tab shows leaves this user's list.
-fn Model.leave(mut m: Model, ids: Vec<i64>) {
-    for id in ids { take(mut m.tabs, m.tab, id) }
-    m.settle()
-    m.ask(.Arrange { tabs: m.tabs.clone() })
-    for id in ids {
-        let elsewhere = false
-        for t in m.tabs { if channels_in(t).contains(id) { elsewhere = true } }
-        if !elsewhere && id > 0 { m.ask(.Remove { channel: id }) }
-    }
-}
-
 /// Takes a channel out of a merged split, into a split beside it or, with `close`, away.
 pub fn Model.part(mut m: Model, id: i64, close: bool) {
     let rest = [x for x in m.mates(id) if x != id]
     if !m.online || rest.is_empty() { return }
-    if close { m.leave([id]); return }
+    if close { m.leave(m.tab, [id]); return }
     take(mut m.tabs, m.tab, id)
     let _ = put(mut m.tabs, m.tab, rest[0], id, false)
     m.settle()
@@ -365,11 +363,13 @@ fn draw_sources(a: App, mut v: ui.View<Msg>, i: u64) {
                 v.text("name", a.m.rooms[r].info.name, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.accent } else { l.text }) }))
                 if !a.m.rooms[r].info.live && a.m.online { draw_state(a, mut v, a.m.rooms[r].info.offline) }
             }
-            v.on_input() { move e =>
-                match e.kind { .Down { .. } => .Send(Msg.OpenMenu { menu: Menu { channel: o.id, seq: 0, x: e.rect.x, y: e.rect.y + e.rect.h } }), _ => .Pass }
-            }
+            v.on_drag() { e => dragged_title(a, channel, e, .OpenMenu { menu: Menu { channel: o.id, seq: 0, x: e.rect.x, y: e.rect.y + e.rect.h } }) }
+            v.on_input() { move e => on_title(o.id, e) }
         }
     }
+    v.on_drag() { e => dragged_title(a, channel, e, .Choose { id: channel }) }
+    v.on_input() { move e => on_title(channel, e) }
+    draw_zoomed(a, mut v, channel)
     draw_filtered(a, mut v, i)
     draw_translates(a, mut v, i)
     // For the channel the box writes to; the others have it in their menu.
@@ -377,14 +377,16 @@ fn draw_sources(a: App, mut v: ui.View<Msg>, i: u64) {
     small(a, mut v, "close", "×", false, 15.0, .Close { channel })
 }
 
-/// The menu of a channel in a merged split's title.
+/// The menu of a split's title, or of a channel in a merged one's.
 fn App.source_choices(a: App, channel: i64) -> Vec<MenuLine> {
     let out: Vec<MenuLine> = []
-    if a.m.mates(channel).len() < 2 { return out }
+    if a.m.mates(channel).len() < 2 { a.title_choices(channel, mut out); return out }
     if a.speaks(channel) && a.aim(channel) != channel { out.push(choice("Write to this channel", .Aim { channel })) }
     if a.tooled(channel).is_some() { out.push(choice("Mod tools", panel_msg(.Open { channel }))) }
     out.push(choice("Move to a split of its own", .Part { channel, close: false }))
     out.push(choice("Close this channel", .Part { channel, close: true }))
+    out.push(MenuLine { label: "" })
+    a.title_choices(channel, mut out)
     out
 }
 

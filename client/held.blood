@@ -102,6 +102,8 @@ fn App.update_strip(mut a: App, sh: ui.Window, f: Frame) -> bool needs { ui.Wind
         .None => { if a.m.held.is_empty() { return false }; a.strips.push(Strip { channel: f.channel }); a.strips.len() - 1 }
     }
     let all = a.m.mates(f.channel)
+    // The split that has everything AutoMod holds has it like a strip, but in all its room.
+    let every = f.channel == protocol.AUTOMOD
     let still = all.contains(a.held) || all.contains(a.on_strip)
     let changed = false
     if a.strips[i].width != f.w || a.strips[i].size != size {
@@ -126,7 +128,7 @@ fn App.update_strip(mut a: App, sh: ui.Window, f: Frame) -> bool needs { ui.Wind
         a.strips[i].rev = a.m.held_rev
         a.strips[i].waiting = 0
         for x in a.m.held {
-            if !all.contains(x.channel) { continue }
+            if !every && !all.contains(x.channel) { continue }
             a.strips[i].waiting += 1
             if a.strips[i].rows.len() >= HELD_ROWS { continue }
             let known = false
@@ -134,7 +136,7 @@ fn App.update_strip(mut a: App, sh: ui.Window, f: Frame) -> bool needs { ui.Wind
             if !known { let lines = a.ink.lines(sh, x.text, f.w - 2.0 * PAD_X); a.strips[i].rows.push(HeldRow { held: x.clone(), lines }) }
         }
     }
-    if still { return changed }
+    if still || every { return changed }
     let h: f32 = if a.strips[i].rows.is_empty() { 0.0 } else { HELD_HEAD + 1.0 }
     for r in a.strips[i].rows { h += r.height(a.look_at(f.channel).shape, f.w < HELD_NARROW) }
     h = std.f32.round(std.f32.min(h, std.f32.min(HELD_MOST, f.h * HELD_PART)))
@@ -172,7 +174,7 @@ fn draw_held(a: App, mut v: ui.View<Msg>, channel: i64) {
             say(mut v, "count", match n { 0 => "AutoMod holds nothing", 1 => "AutoMod holds a message", _ => "AutoMod holds $n messages" }, 11.0, ui.FACE_MEDIUM, l.warn)
         }
         v.scroll("rows", ui.Box { h: .Fill }) { mut v =>
-            for r in a.strips[i].rows { draw_held_row(a, mut v, origins, r, slid, a.strips[i].width < HELD_NARROW) }
+            for r in a.strips[i].rows { draw_held_row(a, mut v, channel, origins, r, slid, a.strips[i].width < HELD_NARROW) }
         }
     }
     v.on_input() { move e =>
@@ -180,8 +182,28 @@ fn draw_held(a: App, mut v: ui.View<Msg>, channel: i64) {
     }
 }
 
-fn draw_held_row(a: App, mut v: ui.View<Msg>, origins: Vec<Origin>, r: HeldRow, slid: bool, narrow: bool) {
-    let l = a.look_at(a.m.home(r.held.channel))
+/// All that AutoMod holds, in a split of its own.
+fn draw_automod(a: App, mut v: ui.View<Msg>, n: u64) {
+    let i = a.strip_of(protocol.AUTOMOD)
+    if i.is_none() || a.strips[i ?? 0].rows.is_empty() {
+        let can = false
+        for r in a.m.rooms { if a.m.decider(0, r.info.id).is_some() { can = true } }
+        draw_nothing(a, mut v, n, if can { "AutoMod holds nothing." } else { "What AutoMod holds in the Twitch channels you moderate appears here." })
+        return
+    }
+    let l = a.look_at(protocol.AUTOMOD)
+    v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 4.0), style: v.style(ui.Style { bg: .Some(l.sheet(l.bg)) }) }) { mut v =>
+        for r in a.strips[i ?? 0].rows { draw_held_row(a, mut v, protocol.AUTOMOD, [], r, false, a.strips[i ?? 0].width < HELD_NARROW) }
+    }
+    v.on_input() { move e =>
+        match e.kind { .Move => .Send(Msg.OnStrip { channel: protocol.AUTOMOD }), .Leave => .Send(Msg.OnStrip { channel: 0 }), _ => .Pass }
+    }
+}
+
+/// `split` is the channel its split goes by.
+fn draw_held_row(a: App, mut v: ui.View<Msg>, split: i64, origins: Vec<Origin>, r: HeldRow, slid: bool, narrow: bool) {
+    let l = a.look_at(a.m.home(split))
+    let where_ = if is_special(split) && a.m.at(r.held.channel) is .Some(n) { "${titled(a.m.rooms[n].info)} · " } else { "" }
     let size = l.shape.size
     let st = v.style(ui.Style { opacity: if r.gone { 0.38 } else { 1.0 } })
     v.col(r.held.id, ui.Box { h: .Fixed(r.height(l.shape, narrow)), pad: ui.Insets.xy(PAD_X, 0.0), style: st }) { mut v =>
@@ -195,7 +217,7 @@ fn draw_held_row(a: App, mut v: ui.View<Msg>, origins: Vec<Origin>, r: HeldRow, 
             if narrow { v.row("fill", ui.Box { w: .Fill }) { mut v => v.text("name", name, bold) } } else {
                 v.text("name", name, bold)
                 // What doesn't fit wraps out of sight.
-                v.text_box("why", r.held.why, .Fill, .Fixed(HELD_WHY), why)
+                v.text_box("why", "$where_${r.held.why}", .Fill, .Fixed(HELD_WHY), why)
             }
             v.row("acts", ui.Box { w: .Fixed(HELD_ACTS * a.widen), gap: 2.0, align: .Center, justify: .End }) { mut v =>
                 if r.gone || slid { return }
@@ -203,7 +225,7 @@ fn draw_held_row(a: App, mut v: ui.View<Msg>, origins: Vec<Origin>, r: HeldRow, 
                 tiny(a, mut v, "deny", "Deny", l.warn, .Review { channel: r.held.channel, id: r.held.id.clone(), allow: false })
             }
         }
-        if narrow { v.text_box("why", r.held.why, .Fill, .Fixed(HELD_WHY), why) }
+        if narrow { v.text_box("why", "$where_${r.held.why}", .Fill, .Fixed(HELD_WHY), why) }
         for n in 0..r.lines.len() {
             let text = v.style(ui.Style { font: chat_font(l.shape, size, ui.FACE_REGULAR), color: .Some(l.text), skip_text_measure: true })
             v.text_box("line$n", r.lines[n], .Fill, .Fixed(line_height(l.shape)), text)

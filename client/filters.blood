@@ -40,8 +40,7 @@ fn about(c: view protocol.Channel, x: view protocol.Message, marked: bool) -> fi
 /// The filters on the split in this tab that shows `channel`.
 pub fn Model.strain(m: Model, channel: i64) -> Vec<i64> {
     let t = tab_at(m.tabs, m.tab) ?? return []
-    for c in m.tabs[t].columns { for s in c.splits { if channels_of(s).contains(channel) { return s.filters.clone() } } }
-    []
+    if split_in(m.tabs[t], channel) is .Some(s) { s.filters } else { [] }
 }
 
 /// Those of them that the user still has.
@@ -67,7 +66,11 @@ fn Model.take_filters(mut m: Model, kept: protocol.Filters) {
 
 /// Looks again at everything in splits with a filter.
 fn Model.strain_anew(mut m: Model) {
-    for id in m.shown() { if !m.strain(id).is_empty() && m.at(id) is .Some(i) { m.rooms[i].change.sifted = true } }
+    for id in m.shown() { if !m.strain(id).is_empty() { m.look_anew(id) } }
+}
+
+fn Model.look_anew(mut m: Model, id: i64) {
+    if id == protocol.MENTIONS { m.feed.change.sifted = true } else if m.at(id) is .Some(i) { m.rooms[i].change.sifted = true }
 }
 
 /// Tries patterns before they are used; false when there was nothing to try.
@@ -99,11 +102,8 @@ fn Model.put_filter(mut m: Model, f: protocol.Filter, gone: bool = false) -> boo
     m.take_filters(next)
     m.ask(.SetFilters { filters: next })
     if gone {
-        let had = false
-        for t in 0..m.tabs.len() { for c in 0..m.tabs[t].columns.len() { for s in 0..m.tabs[t].columns[c].splits.len() {
-            if m.tabs[t].columns[c].splits[s].filters.contains(f.id) { had = true; m.tabs[t].columns[c].splits[s].filters.retain { x => x != f.id } }
-        } } }
-        if had { m.ask(.Arrange { tabs: m.tabs.clone() }) }
+        let left = [each_leaf(t) { s => [x for x in s.filters if x != f.id] } for t in m.tabs]
+        if left != m.tabs { m.tabs = left; m.ask(.Arrange { tabs: m.tabs.clone() }) }
     }
     true
 }
@@ -112,7 +112,7 @@ fn Model.put_filter(mut m: Model, f: protocol.Filter, gone: bool = false) -> boo
 fn Model.next_filter(m: Model) -> i64 {
     let most: i64 = 0
     for f in m.filters.kept.list { most = std.num.max<i64>(most, f.id) }
-    for t in m.tabs { for c in t.columns { for s in c.splits { for id in s.filters { most = std.num.max<i64>(most, id) } } } }
+    for t in m.tabs { for s in leaves(t.columns) { for id in s.filters { most = std.num.max<i64>(most, id) } } }
     most + 1
 }
 
@@ -120,9 +120,7 @@ fn Model.next_filter(m: Model) -> i64 {
 fn Model.put_strain(mut m: Model, channel: i64, filters: Vec<i64>) {
     if !m.online { m.failed = "Filters can't be changed while the server is out of reach."; return }
     let t = tab_at(m.tabs, m.tab) ?? return
-    for c in 0..m.tabs[t].columns.len() { for s in 0..m.tabs[t].columns[c].splits.len() {
-        if channels_of(m.tabs[t].columns[c].splits[s]).contains(channel) { m.tabs[t].columns[c].splits[s].filters = filters.clone() }
-    } }
+    m.tabs[t] = each_leaf(m.tabs[t]) { s => if channels_of(s).contains(channel) { filters.clone() } else { s.filters.clone() } }
     m.ask(.Arrange { tabs: m.tabs.clone() })
 }
 
@@ -132,7 +130,7 @@ fn Model.strain_rows(mut m: Model, mut r: Rows, channels: Vec<i64>) {
     if r.filters == now { return }
     r.filters = now
     r.looked = 0
-    for id in channels { if m.at(id) is .Some(i) { m.rooms[i].change.sifted = true } }
+    for id in channels { m.look_anew(id) }
 }
 
 /// How many of the newest messages of these channels a filter lets through, and how many it was asked about.
