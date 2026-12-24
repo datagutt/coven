@@ -1,0 +1,181 @@
+namespace coven
+
+fn strainer(id: i64, text: str) -> protocol.Filter { protocol.Filter { id, name: "f$id", text: text.clone() } }
+
+/// Turns the split showing `channel` to these filters and brings the picture up to date.
+fn put_on(mut a: App, sh: ui.Window, channel: i64, ids: Vec<i64>) needs { ui.WindowHost, std.sys.Clock } {
+    a.m.put_strain(channel, ids)
+    let _ = a.arrange(sh, 400.0, 300.0)
+}
+
+test "filters stay on a split wherever it goes, and work on mentions" {
+    let m = four()
+    m.take_filters(protocol.Filters { list: [strainer(1, "message.length > 0"), strainer(2, "author.name == \"bo\"")] })
+    m.move_split(1, 1, .Beside { channel: 3, edge: .Right })
+    m.put_strain(1, [1, 2])
+    assert drawn(m.tabs) == "1:2/(3|1) 2:4" && m.strain(1) == [1, 2] && m.strain(3).is_empty() && m.next_filter() == 3
+    m.move_split(1, 1, .Swap { channel: 2 })
+    // Another tab has it too, so the channel stays.
+    let _ = put(mut m.tabs, 2, 4, 1, true)
+    m.close(1)
+    m.reopen()
+    assert drawn(m.tabs) == "1:1/(3|2) 2:4/1" && m.strain(1) == [1, 2]
+    // One that is gone leaves nested splits too.
+    m.put_strain(2, [2])
+    assert m.put_filter(strainer(2, ""), true) && m.strain(1) == [1] && m.strain(2).is_empty()
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(600.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = mentioning()
+        a.m.take_filters(protocol.Filters { list: [strainer(2, "author.name == \"bo\"")] })
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert seen(a) == "2 30 35"
+        a.m.put_strain(protocol.MENTIONS, [2])
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert seen(a) == "1 35 35"
+        a.m.hear(.Messages { channel: 2, rev: 60, fresh: false, messages: [said(60, "bo", "me7?"), said(61, "ada", "me7!")] })
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert seen(a) == "2 35 60" && a.m.feed.hits.len() == 4
+    }
+}
+
+test "a filter hides messages in its split only, and what is new still counts" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(400.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = talking()
+        a.screen = .Chat
+        a.m.take_filters(protocol.Filters { list: [strainer(1, "message.content != \"4\""), strainer(2, "author.name == \"a\"")] })
+        let _ = a.arrange(sh, 400.0, 300.0)
+        assert rows_of(a.panes[0].rows) == "3 4 5"
+        put_on(mut a, sh, 1, [1])
+        assert rows_of(a.panes[0].rows) == "3 5" && a.m.out.contains(.Arrange { tabs: a.m.tabs.clone() })
+        // All of them must be true.
+        put_on(mut a, sh, 1, [1, 2])
+        talk_on(mut a.m, 6, "b")
+        talk_on(mut a.m, 7, "a")
+        let _ = a.arrange(sh, 400.0, 300.0)
+        assert rows_of(a.panes[0].rows) == "3 5 7" && a.m.rooms[0].messages.len() == 5
+        // Changing one changes what is shown, and a broken one shows nothing.
+        assert a.m.put_filter(strainer(2, "author.name == \"b\""))
+        let _ = a.arrange(sh, 400.0, 300.0)
+        assert rows_of(a.panes[0].rows) == "6"
+        a.m.take_filters(protocol.Filters { list: [strainer(1, "message.content !="), strainer(2, "message.length > 0")] })
+        let _ = a.arrange(sh, 400.0, 300.0)
+        assert rows_of(a.panes[0].rows) == ""
+        // One that is gone counts for nothing, and leaves the split.
+        assert a.m.put_filter(strainer(1, ""), true) && a.m.strain(1) == [2]
+        a.m.take_filters(protocol.Filters {})
+        let _ = a.arrange(sh, 400.0, 300.0)
+        assert rows_of(a.panes[0].rows) == "3 4 5 6 7" && a.m.strain(1) == [2] && a.m.strained(1).is_empty() && a.m.next_filter() == 3
+    }
+}
+
+test "the user's own messages can always show" {
+    let a = talking()
+    a.m.take_filters(protocol.Filters { list: [strainer(1, "1 == 2")], own: true })
+    let mine = said(9, "me2", "hi")
+    assert a.m.passes([1], 0, mine, false) && !a.m.passes([1], 0, said(9, "a", "hi"), false)
+    a.m.filters.kept.own = false
+    assert !a.m.passes([1], 0, mine, false)
+}
+
+test "a merged split has filters too, and keeps them when its channels change" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(400.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = merged()
+        a.m.take_filters(protocol.Filters { list: [strainer(1, "channel.name == \"two\"")] })
+        let _ = a.arrange(sh, 400.0, 300.0)
+        let all = a.panes[0].rows.rows.len()
+        put_on(mut a, sh, 2, [1])
+        assert a.m.strain(1) == [1] && a.panes[0].rows.rows.len() < all && seen(a) == "2 150 310"
+        a.m.hear(heard_now(1, [311]))
+        a.m.hear(heard_now(2, [312]))
+        let _ = a.arrange(sh, 400.0, 300.0)
+        assert seen(a) == "3 150 312"
+        // Tabs that lost a channel, and one taken out by hand.
+        assert fit(a.m.tabs, [2])[0].columns[0].splits[0].filters == [1]
+        a.m.part(1, false)
+        assert a.m.strain(2) == [1] && a.m.strain(1).is_empty()
+    }
+}
+
+test "where nothing passes, older messages aren't loaded for ever" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(400.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = talking()
+        a.screen = .Chat
+        let next: i64 = 1000000
+        a.m.hear(.Messages { channel: 1, rev: next, fresh: true, messages: heard(next - 200, next) })
+        a.m.take_filters(protocol.Filters { list: [strainer(1, "message.content == \"none\"")] })
+        put_on(mut a, sh, 1, [1])
+        let asks: Vec<u64> = []
+        // At first, and after the user scrolls up.
+        for _ in 0..3u64 {
+            let n: u64 = 0
+            for _ in 0..60u64 {
+                a.m.out = []
+                a.attend(true)
+                if !a.m.out.contains(.Older { channel: 1, before: a.m.rooms[0].messages[0].seq }) { continue }
+                n += 1
+                let first = a.m.rooms[0].messages[0].seq
+                a.m.hear(.Older { channel: 1, messages: heard(first - 200, first), more: true })
+                let _ = a.arrange(sh, 400.0, 300.0)
+            }
+            asks.push(n)
+            a.panes[0].rows.scroll(-20.0)
+        }
+        assert asks == [9, 10, 10]
+    }
+}
+
+test "how many messages a filter lets through, of those that aren't ignored" {
+    let a = talking()
+    a.m.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "b", chatter: true }] } })
+    talk_on(mut a.m, 6, "b")
+    if filter.Filter.of("message.content == \"4\"") is .Ok(f) { assert a.m.try_filter(f, [1, 2]) == (1, 3) } else { assert false }
+}
+
+test "a filter sees what ignoring left, and real names" {
+    let a = talking()
+    a.m.take_filters(protocol.Filters { list: [strainer(1, "message.content contains \"4\""), strainer(2, "author.name == \"a\"")] })
+    assert a.m.passes_whole([1], 0, said(4, "a", "4"))
+    a.m.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "4", how: .Within, hide: false, with: "x" }] } })
+    a.m.hear(.Nicknames { nicknames: [protocol.Nickname { name: "a", shown: "Boss" }] })
+    assert !a.m.passes_whole([1], 0, said(4, "a", "4")) && a.m.passes_whole([2], 0, said(4, "a", "4"))
+}
+
+test "a pattern is tried before it is used, and one that takes too long never is" {
+    provide { std.sys.Clock.Live } {
+        let a = talking()
+        a.m.take_filters(protocol.Filters { list: [strainer(1, "message.content match r\"^\\d$\""), strainer(2, "message.content match r\"(a+)+(a+)+(a+)+(a+)+b\"")] })
+        assert !a.m.passes_whole([1], 0, said(4, "a", "4"))
+        assert a.tend_filters() && !a.tend_filters() && a.m.passes_whole([1], 0, said(4, "a", "4"))
+        assert a.m.filters.ready[1].slow && !a.m.passes_whole([2], 0, said(4, "a", "aab"))
+        // It isn't tried again when another one changes.
+        assert a.m.put_filter(strainer(3, "author.subbed")) && !a.tend_filters() && a.m.filters.ready[1].slow
+    }
+}
+
+test "whispers among a chat's messages go through its filters, as messages of that chat" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(400.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = whispers_on()
+        a.prefs.inline_whispers = true
+        a.m.hear(.Messages { channel: 1, rev: 9, fresh: true, messages: [said(8, "a", "x"), said(9, "b", "y")] })
+        came(mut a.m, [whisper(10, "zork", "me2", "psst")])
+        a.m.take_filters(protocol.Filters { list: [strainer(1, "flags.whisper"), strainer(2, "!flags.whisper"), strainer(3, "channel.name == \"one\"")] })
+        for (id, want) in [(1i64, "10"), (2, "8 9"), (3, "8 9 10")] {
+            put_on(mut a, sh, 1, [id])
+            assert rows_of(a.panes[0].rows) == want
+        }
+        // And in their own split.
+        a.m.add("/whispers", .Beside)
+        a.m.put_strain(MINE, [2])
+        let _ = a.arrange(sh, 400.0, 300.0)
+        assert a.panes.len() == 2 && rows_of(a.panes[1].rows) == ""
+    }
+}

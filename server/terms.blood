@@ -1,0 +1,138 @@
+/// What can be written in a search besides words: Chatterino's `name:value`, with ! or - in front for
+/// the opposite. The index knows words and names only. Everything else is asked of each message, so
+/// a search for nothing else reads messages one after the other, and stops now and then.
+namespace coven_server
+
+/// Messages one search looks at before it answers, also when it found too little.
+const MOST_SEEN: u64 = 20000
+
+/// What a search is for. A message must have all `phrases`, each a row of words, be by one of `from`,
+/// and pass all `tests`, which are filters.
+@derive(std.Eq, std.Show)
+pub struct Sought {
+    phrases: Vec<Vec<str>> = []
+    from: Vec<str> = []
+    not_from: Vec<str> = []
+    in_channels: Vec<str> = []
+    not_in: Vec<str> = []
+    deleted: Option<bool> = .None
+    tests: Vec<str> = []
+    /// Why this can't be looked for, in words for the user, or "".
+    wrong: str = ""
+}
+
+/// Whether there is anything the index doesn't know.
+fn Sought.asks_more(s: Sought) -> bool { !s.not_from.is_empty() || !s.tests.is_empty() || s.deleted.is_some() }
+
+/// Reads what somebody typed: words, "a phrase" and terms such as `from:name`.
+pub fn sought(text: str) -> Sought {
+    let out = Sought {}
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) == ' ' { at += 1; continue }
+        let from = at
+        while at < text.len() && text.byte(at) != ' ' && text.byte(at) != '"' { at += 1 }
+        let word = text[from..at].clone()
+        let quote = ""
+        let quoted = at < text.len() && text.byte(at) == '"'
+        if quoted {
+            let end = std.text.find_sub_in(text, at + 1, text.len(), "\"") ?? text.len()
+            quote = text[at + 1..end].clone()
+            at = std.num.min<u64>(end + 1, text.len())
+        }
+        let no = word.starts_with("!") || word.starts_with("-")
+        let bare = if no { word[1..word.len()].clone() } else { word.clone() }
+        let colon = std.text.find_sub_in(bare, 0, bare.len(), ":")
+        if colon is .Some(c) {
+            let value = if quoted && c + 1 == bare.len() { quote.trim().clone() } else { bare[c + 1..bare.len()].clone() }
+            if out.take_term(low(bare[0..c].clone()), value, no) { continue }
+        }
+        for p in [words_of(word), words_of(quote)] { if !p.is_empty() { out.phrases.push(p.clone()) } }
+    }
+    out
+}
+
+const TERMS: Vec<str> = ["from", "in", "has", "is", "badge", "regex", "subtier"]
+
+fn any_of(tests: Vec<str>, no: bool) -> str { "${if no { "!" } else { "" }}(${std.text.join(tests, " || ")})" }
+
+/// Takes a term; false when `name` isn't one, so that it was only a word with a colon.
+fn Sought.take_term(mut s: Sought, name: str, value: str, no: bool) -> bool {
+    if !TERMS.contains(name) { return false }
+    if value.is_empty() { return true }
+    let values: Vec<str> = [low(x.trim()) for x in std.text.split(value, ",") if !x.trim().is_empty()]
+    match name {
+        "from" => { for x in values { let n = if x.starts_with("@") { x[1..x.len()].clone() } else { x.clone() }; if no { s.not_from.push(n) } else { s.from.push(n) } } }
+        "in" => { for x in values { let n = if x.starts_with("#") { x[1..x.len()].clone() } else { x.clone() }; if no { s.not_in.push(n) } else { s.in_channels.push(n) } } }
+        "has" => if values == ["link"] { s.tests.push(any_of([filter.HAS_LINK], no)) } else { s.wrong = "After has: comes only link." }
+        "badge" => {
+            let tests: Vec<str> = []
+            for x in values { tests.push("author.badges contains \"${match x { "mod" => "moderator", "sub" => "subscriber", "prime" => "premium", _ => x.replace("\"", "").replace("\\", "") }}\"") }
+            if !tests.is_empty() { s.tests.push(any_of(tests, no)) }
+        }
+        "regex" => {
+            let one = any_of(["message.content match ri\"${value.replace("\"", "\\\"")}\""], no)
+            if filter.Filter.of(one) is .Err(t) { s.wrong = "The pattern after regex: has a mistake. ${t.why}" } else { s.tests.push(one) }
+        }
+        "is" => {
+            let tests: Vec<str> = []
+            for x in values {
+                match x {
+                    "deleted" | "disabled" => if values.len() == 1 { s.deleted = .Some(!no) } else { s.wrong = "is:deleted can't be in a list with others." }
+                    "sub" | "subscription" => tests.push("flags.sub_message")
+                    "system" => tests.push("flags.system_message")
+                    "first-msg" => tests.push("flags.first_message")
+                    "cheer-msg" => tests.push("flags.cheer_message")
+                    "redemption" => { tests.push("flags.reward_message"); tests.push("flags.points_redeemed") }
+                    "reply" => tests.push("flags.reply")
+                    "shared" => tests.push("flags.shared")
+                    "watch-streak" => tests.push("flags.watch_streak")
+                    "announcement" => tests.push("flags.announcement")
+                    _ => s.wrong = "Coven can't search with is:$x."
+                }
+            }
+            if !tests.is_empty() { s.tests.push(any_of(tests, no)) }
+        }
+        _ => s.wrong = "Coven can't search with $name:."
+    }
+    true
+}
+
+/// Why nothing can be looked for, in words for the user, or "".
+fn Sought.refusal(s: Sought, text: str) -> str {
+    if !s.wrong.is_empty() { return s.wrong.clone() }
+    let words: u64 = 0
+    for n in s.from { if !words_of(n).is_empty() { words += 1 } }
+    for p in s.phrases { words += p.len() }
+    if words == 0 && (!s.asks_more() || !s.from.is_empty()) { return "Type a word, a \"phrase\" or from:name." }
+    if words > MOST_WORDS || text.len() > MOST_TEXT { "That is too much to look for at once. Use fewer words." } else { "" }
+}
+
+/// All tests as one filter, or none when there are none.
+fn Sought.sieve(s: Sought) -> Option<filter.Filter> {
+    if s.tests.is_empty() { return .None }
+    match filter.Filter.of(std.text.join(s.tests, " && ")) { .Ok(f) => .Some(f), .Err(_) => .None }
+}
+
+/// Whether a message is what is sought, apart from its words.
+fn Search.wants(s: Search, m: protocol.Message) -> bool {
+    let login = low(m.login)
+    let name = low(m.name)
+    if !s.wanted.from.is_empty() && !s.wanted.from.contains(login) && !s.wanted.from.contains(name) { return false }
+    if s.wanted.not_from.contains(login) || s.wanted.not_from.contains(name) { return false }
+    if s.wanted.deleted is .Some(d) && d != m.deleted { return false }
+    // No term asks for the channel here: `in:` chose the channels to look in.
+    if s.sieve is .Some(f) { let c = protocol.Channel { id: 0, platform: "", name: "", live: false, read: 0, newest: 0 }; return f.passes(filter.About { message: m, channel: c }) }
+    true
+}
+
+/// Those of a user's channels that `in:` allows.
+fn Sought.places(s: Sought, channels: Vec<i64>) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    if s.in_channels.is_empty() && s.not_in.is_empty() { return channels.clone() }
+    let out: Vec<i64> = []
+    for id in channels {
+        let name = low(sql"SELECT name FROM channels WHERE id = $id".scalar_opt<str>()? ?? "")
+        if (s.in_channels.is_empty() || s.in_channels.contains(name)) && !s.not_in.contains(name) { out.push(id) }
+    }
+    out
+}
