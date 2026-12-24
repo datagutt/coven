@@ -1,6 +1,6 @@
 # coven.im
 
-The website. It is one page, made with React and built with Bun into plain files, so it can be read without the script.
+The website. Its texts and drawings are not under the MIT licence, see [brand](../brand/README.md). It is one page, made with React and built with Bun into plain files, so it can be read without the script.
 
 ```sh
 bun install

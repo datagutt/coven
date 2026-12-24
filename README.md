@@ -112,4 +112,4 @@ Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app 
 - [Decisions, and why](docs/decisions.md)
 - [What the first tests showed](docs/tests.md)
 
-Coven is under the [MIT licence](LICENSE). Twitch, Kick and YouTube belong to their owners, who have nothing to do with it.
+Coven's code is under the [MIT licence](LICENSE). Its name, the cat, the icon and the emotes are not: a fork that you publish needs [its own](brand/README.md). Twitch, Kick and YouTube belong to their owners, who have nothing to do with it.

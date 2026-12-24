@@ -53,7 +53,7 @@ export function Adopt() {
           <li><b>Build the Mac app</b> with <code>tools/bundle.sh</code>, and paste in the invite link your server prints.</li>
           <li><b>Add your channels.</b> The cat takes it from there.</li>
         </ol>
-        <p className="fine">It is free and MIT licensed. The app is for Mac only so far, and TikTok won’t let the cat in.</p>
+        <p className="fine">It is free, and the code is MIT licensed. The cat itself is not: forks need a pet of their own. The app is for Mac only so far, and TikTok won’t let the cat in.</p>
         <p className="fine">Twitch, Kick and YouTube belong to their owners, who have nothing to do with the cat.</p>
       </div>
       <details className="secrets">

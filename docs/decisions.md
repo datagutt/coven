@@ -25,6 +25,7 @@ Settled on 23 and 24 December 2026.
 | The server's target, for one person or a small group with about 20 channels: 1 shared CPU, 256 MB and 10 GB of disk, using under 64 MB and 5% of a core in normal use | The smallest cheap VPS should do. Agreed with the owner. |
 | TikTok waits for now | Decided by the owner. TikTok refuses a plain client, and the other ways need a company that sees which channels are read. |
 | The domain is coven.im | Picked and bought by the owner. The Mac app's id is `im.coven.desktop` to match. |
+| The name, the cat, the icon and the emotes are not under MIT, but under [a licence of their own](../brand/LICENSE) | Asked for by the owner: a published fork must rebrand. |
 | The website looks like a blacklight concert poster: the cat fills the page and eats the chat | Picked by the owner from three mockups. |
 | The website is React made into plain files with Bun, in `site/`, and is on Vercel under LEKANGER SOLUTIONS | The owner asked for what anomalyco uses for its sites, and for that Vercel team. |
 | The website shows the Twitch, Kick and YouTube logos | Asked for by the owner. |
