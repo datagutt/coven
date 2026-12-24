@@ -943,3 +943,22 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x400, 
 - Tests: Kick's pins as recorded from public chats, with names changed; Twitch's as in its documentation.
 
 Not covered: a real account, so what Twitch really answers about pins, suspicious users and clips, and whether a restricted chatter's message comes as its documentation says; two real devices at once; Linux and Windows.
+
+## Everything since 0.2.0 together: passed, against made-up platforms
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, after the parts above were merged. No window was opened.
+
+- With a pinned message, an open thread, a restricted and a watched chatter and three splits, nothing lay over anything else, and the buttons came up on the message under the pointer, in the thread too. Looked at in Dark and Light, 1000x720 and 340x400.
+- Streamer mode took away the words *Watched* and *Restricted* and covered the held messages.
+- After writing in a chat, the server told the pretend 7TV which chat that was, once. With *You on 7TV* off it told nothing.
+- A database of 0.2.0, with a login, went through all the new migrations. The user was still logged in, and the messages were there.
+- With 20 channels and 50 messages a second, release builds, one run of 20 s each:
+
+| | 0.2.0 | now |
+|---|---|---|
+| Server, memory (resident) | 50 MB | 55 MB |
+| Server, of a core | 3.4% | 3.6% |
+| App, memory (resident) | 70 MB | 72 MB |
+| App, of a core | 9.3% | 10.7% |
+
+Not covered: real accounts, and what 7TV does with being told.
