@@ -16,4 +16,5 @@ file=$(mktemp); trap 'rm -f "$file"' EXIT
 curl -fsSL "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$what.$kind" -o "$file"
 echo "$sum  $file" | $check -c - > /dev/null
 mkdir -p "$1"
-if [ $kind = zip ]; then unzip -q "$file" -d "$1"; else tar -xzf "$file" -C "$1"; fi
+# Git Bash has no unzip, and its tar can't read a .zip. Windows' own can.
+if [ $kind = zip ]; then "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$file")" -C "$(cygpath -w "$1")"; else tar -xzf "$file" -C "$1"; fi
