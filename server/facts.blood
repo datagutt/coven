@@ -1,0 +1,40 @@
+/// What a message's stored tags say besides what everybody sees. Twitch's tags are kept as they came;
+/// what other platforms tell is written the same way, so that one reader does for all.
+namespace coven_server
+
+pub fn facts_of(tags: str) -> Option<protocol.Facts> {
+    if tags.is_empty() { return .None }
+    let f = protocol.Facts {}
+    let room: str = ""
+    let source: str = ""
+    let inner: str = ""
+    for pair in std.text.split_views(tags, ";") {
+        let at = pair.find("=") ?? continue
+        let value = pair[at + 1..pair.len()].clone()
+        if value.is_empty() { continue }
+        match pair[0..at] {
+            "badges" => for b in std.text.split_views(value, ",") { f.badges.push(b[0..b.find("/") ?? b.len()].clone()) }
+            "badge-info" => for b in value.split(",") { let (what, n) = cut(b, "/"); if what == "subscriber" || what == "founder" { f.months = std.num.parse_u64(n) ?? 0 } }
+            "bits" => f.bits = std.num.parse_u64(value) ?? 0
+            "custom-reward-id" => f.reward = value.clone()
+            "first-msg" => f.first = value == "1"
+            "msg-id" => f.what = value.clone()
+            "source-msg-id" => inner = value.clone()
+            "room-id" => room = value.clone()
+            "source-room-id" => source = value.clone()
+            _ => {}
+        }
+    }
+    f.shared = !source.is_empty() && source != room
+    if f.what == "sharedchatnotice" { f.what = move inner }
+    let none = f == protocol.Facts {}
+    if none { .None } else { .Some(f) }
+}
+
+/// The facts of a platform that has no tags, as tags.
+fn tags_for(f: protocol.Facts) -> str {
+    let out = "badges=${std.text.join([b.clone() for b in f.badges if made_of(b, 1, 40, { c => is_word(c) || c == '-' })], ",")};msg-id=${f.what}"
+    if f.months > 0 { out.push(";badge-info=subscriber/${f.months}") }
+    if f.bits > 0 { out.push(";bits=${f.bits}") }
+    out
+}

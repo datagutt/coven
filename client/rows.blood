@@ -86,6 +86,10 @@ pub struct Rows {
     /// How far the wheel turned since the last frame.
     turned: f32 = 0.0
     pull: Option<Pull> = .None
+    /// The filters on this split.
+    filters: Vec<i64> = []
+    /// How many times older messages were asked for since the user last scrolled up.
+    looked: u64 = 0
     /// Messages that changed while the user was reading them, in a way that would move the others.
     late: Vec<i64> = []
 }
@@ -107,6 +111,8 @@ pub struct Ink {
     advances: Map<u32, i64> = Map.new()
     zone_hour: i64 = -1
     zone: i64 = 0
+    /// The filters of the split the row is for.
+    filters: Vec<i64> = []
     /// Chatters' own colours, by login and by name.
     names: Map<str, ui.Color> = Map.new()
     tongue: Tongue = Tongue {}
@@ -302,10 +308,10 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
     Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + s.gap, indent: if wrapped { indent } else { 0.0 }, doc: move doc, lay: move lay, marks: move marks, tints: move tints, links: move links, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) || right_to_left(under) || right_to_left(protocol.plain_text(notes)), under }
 }
 
-/// The row for a message, or none when the user's rules or theme hide it.
+/// The row for a message, or none when the user's rules, the split's filters or the theme hide it.
 fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
     let v = m.judge(i, m.rooms[i].messages[n])
-    if v.hidden || (m.rooms[i].messages[n].deleted && k.shape.gone is .Hidden) { return .None }
+    if v.hidden || !m.passes(k.filters, i, m.rooms[i].messages[n], v.marked) || (m.rooms[i].messages[n].deleted && k.shape.gone is .Hidden) { return .None }
     k.color_for(m.rooms[i].info.id, v.marked, m.rooms[i].messages[n].kind is .Notice)
     let row = build(mut k, sh, m.rooms[i].messages[n], width, m.notes_on(m.rooms[i].info.id, m.rooms[i].messages[n].seq))
     row.marked = v.marked
@@ -332,6 +338,7 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
     r.wake(mut m, [channel])
     let c = std.mem.replace(mut m.rooms[i].change, Change {})
     k.wear(channel)
+    k.filters = r.filters.clone()
     let rewrap = width != r.width || k.size != r.size || k.rev != r.rev
     let taller = height != r.height
     r.more = m.rooms[i].more
@@ -409,6 +416,7 @@ pub fn Rows.pictures(r: Rows, mut keys: Vec<str>) {
 /// Scrolls by `dy` points; reaching the end follows the chat again.
 pub fn Rows.scroll(mut r: Rows, dy: f32) {
     if dy == 0.0 { return }
+    if dy < 0.0 { r.looked = 0 }
     let moved = r.list.scroll_by(dy)
     if moved { r.slid = true; r.moved = true }
     // With nearly everything hidden there may be nothing to scroll yet, only more to load.

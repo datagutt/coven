@@ -1,0 +1,123 @@
+/// The user's filters, and which messages a split shows because of them. Nothing here draws.
+///
+/// A filter only takes messages out of the splits it is on. Tabs light up and notifications come as
+/// they do without it.
+namespace coven
+
+/// A filter that was read, or none when it can't be: its split then shows nothing, as in Chatterino.
+struct Strainer { id: i64, filter: Option<filter.Filter> }
+
+pub struct Filters { kept: protocol.Filters = protocol.Filters {}, ready: Vec<Strainer> = [] }
+
+/// Messages of each channel that a filter being written is tried on.
+const TRIED: u64 = 1000
+
+/// Whether a split with these filters shows a message; `marked` says that it is highlighted. This is
+/// the only place that decides it, for every kind of split. Filters that are gone don't count.
+pub fn Model.passes(m: Model, filters: Vec<i64>, i: u64, x: protocol.Message, marked: bool) -> bool {
+    if filters.is_empty() { return true }
+    let c = m.rooms[i].info
+    if m.filters.kept.own && !x.login.is_empty() && m.sieve.own(c.platform, std.text.lower(x.login)) { return true }
+    for f in m.filters.ready {
+        if !filters.contains(f.id) { continue }
+        if f.filter is .Some(ready) { if !ready.passes(about(c, x, marked)) { return false } } else { return false }
+    }
+    true
+}
+
+/// Only YouTube has a chat just while a channel streams; of others Coven doesn't know.
+fn about(c: view protocol.Channel, x: view protocol.Message, marked: bool) -> filter.About { filter.About { message: x, channel: c, highlighted: marked, live: c.platform == "youtube" && c.live } }
+
+/// The filters on the split in this tab that shows `channel`.
+pub fn Model.strain(m: Model, channel: i64) -> Vec<i64> {
+    let t = tab_at(m.tabs, m.tab) ?? return []
+    for c in m.tabs[t].columns { for s in c.splits { if channels_of(s).contains(channel) { return s.filters.clone() } } }
+    []
+}
+
+/// Those of them that the user still has.
+fn Model.strained(m: Model, channel: i64) -> Vec<i64> { [id for id in m.strain(channel) if m.filter_named(id).is_some()] }
+
+fn Model.filter_named(m: Model, id: i64) -> Option<str> {
+    for f in m.filters.kept.list { if f.id == id { return .Some(f.name.clone()) } }
+    .None
+}
+
+/// Takes the user's filters and reads those that changed.
+fn Model.take_filters(mut m: Model, kept: protocol.Filters) {
+    let old = std.mem.replace(mut m.filters, Filters {})
+    if old.kept == kept { m.filters = move old; return }
+    for f in kept.list { m.filters.ready.push(Strainer { id: f.id, filter: match filter.Filter.of(f.text) { .Ok(ready) => .Some(ready), .Err(_) => .None } }) }
+    m.filters.kept = kept.clone()
+    for id in m.shown() { if !m.strain(id).is_empty() && m.at(id) is .Some(i) { m.rooms[i].change.sifted = true } }
+}
+
+/// Puts `f` in place of the one with its id, or after the others, or with `gone` takes it away, also
+/// from splits. False when that can't be, and `failed` says why.
+fn Model.put_filter(mut m: Model, f: protocol.Filter, gone: bool = false) -> bool {
+    m.failed = ""
+    if !m.online { m.failed = "Filters can't be changed while the server is out of reach."; return false }
+    let next = m.filters.kept.clone()
+    next.list = [x.clone() for x in m.filters.kept.list if x.id != f.id]
+    if !gone {
+        let at = m.filters.kept.list.find_index({ x => x.id == f.id }) ?? next.list.len()
+        next.list.insert(at, f.clone()) ?? ()
+        let why = next.wrong()
+        if !why.is_empty() { m.failed = "This filter can't be kept. $why"; return false }
+    }
+    m.take_filters(next)
+    m.ask(.SetFilters { filters: next })
+    if gone {
+        let had = false
+        for t in 0..m.tabs.len() { for c in 0..m.tabs[t].columns.len() { for s in 0..m.tabs[t].columns[c].splits.len() {
+            if m.tabs[t].columns[c].splits[s].filters.contains(f.id) { had = true; m.tabs[t].columns[c].splits[s].filters.retain { x => x != f.id } }
+        } } }
+        if had { m.ask(.Arrange { tabs: m.tabs.clone() }) }
+    }
+    true
+}
+
+/// An id that no filter has, nor any split still names.
+fn Model.next_filter(m: Model) -> i64 {
+    let most: i64 = 0
+    for f in m.filters.kept.list { most = std.num.max<i64>(most, f.id) }
+    for t in m.tabs { for c in t.columns { for s in c.splits { for id in s.filters { most = std.num.max<i64>(most, id) } } } }
+    most + 1
+}
+
+/// Puts filters on the split that shows `channel`, in place of those it had.
+fn Model.put_strain(mut m: Model, channel: i64, filters: Vec<i64>) {
+    let t = tab_at(m.tabs, m.tab) ?? return
+    for c in 0..m.tabs[t].columns.len() { for s in 0..m.tabs[t].columns[c].splits.len() {
+        if channels_of(m.tabs[t].columns[c].splits[s]).contains(channel) { m.tabs[t].columns[c].splits[s].filters = filters.clone() }
+    } }
+    m.ask(.Arrange { tabs: m.tabs.clone() })
+}
+
+/// Gives a split's rows its filters. When those changed, everything in it is looked at again.
+fn Model.strain_rows(mut m: Model, mut r: Rows, channels: Vec<i64>) {
+    let now = m.strain(channels[0])
+    if r.filters == now { return }
+    r.filters = now
+    for id in channels { if m.at(id) is .Some(i) { m.rooms[i].change.sifted = true } }
+}
+
+/// How many of the newest messages of these channels a filter lets through, and how many it was asked about.
+fn Model.try_filter(m: Model, f: filter.Filter, channels: Vec<i64>) -> (u64, u64) {
+    let passed: u64 = 0
+    let all: u64 = 0
+    for id in channels {
+        let i = m.at(id) ?? continue
+        let n = m.rooms[i].messages.len()
+        for k in n - std.num.min<u64>(n, TRIED)..n {
+            let v = m.judge(i, m.rooms[i].messages[k])
+            if v.hidden { continue }
+            all += 1
+            if f.passes(about(m.rooms[i].info, m.rooms[i].messages[k], v.marked)) { passed += 1 }
+        }
+    }
+    (passed, all)
+}
+
+/// Names in a filter that Coven has nothing for. What they stand for is always no, "" or -1.
+fn unknown_in(text: str) -> Vec<str> { [k.word.clone() for k in filter.names() if k.never && text.contains(k.word)] }
