@@ -9,8 +9,8 @@ const NAMED: u64 = 300
 
 @derive(std.Eq, std.Show)
 pub enum Chore {
-    /// Blocks someone or, without `on`, ends that.
-    Shun { who: str, on: bool }
+    /// Blocks someone or, without `on`, ends that. Without an `id` they are looked up.
+    Shun { who: str, on: bool, id: str }
     Color { color: str }
     People { vips: bool }
     Marker { text: str }
@@ -19,7 +19,7 @@ pub enum Chore {
 /// The chore a command is for, or why it isn't written right; none when it isn't for one.
 fn read_chore(name: str, rest: str) -> Option<Result<Chore, str>> {
     .Some(match name {
-        "/block" | "/unblock" => match protocol.twitch_name(cut(rest, " ").0) { .Some(who) => .Ok(.Shun { who, on: name == "/block" }), .None => .Err("Write it like this: $name name") }
+        "/block" | "/unblock" => match protocol.twitch_name(cut(rest, " ").0) { .Some(who) => .Ok(.Shun { who, on: name == "/block", id: "" }), .None => .Err("Write it like this: $name name") }
         "/color" => {
             let color = std.text.lower(rest)
             // Twitch's own command wrote some names as one word.
@@ -38,7 +38,7 @@ fn hex_color(s: str) -> bool { s.len() == 7 && s.starts_with("#") && made_of(s[1
 /// What to tell someone whose chore is done.
 fn chore_done(c: Chore) -> str {
     match c {
-        .Shun { who, on } => if on { "$who is blocked." } else { "$who is no longer blocked." }
+        .Shun { who, on, .. } => if on { "$who is blocked." } else { "$who is no longer blocked." }
         .Color { .. } => "Your name has another colour now."
         .People { .. } | .Marker { .. } => ""
     }
@@ -52,9 +52,10 @@ fn chore_done(c: Chore) -> str {
 fn Desk.do_chore(mut d: Desk, e: Errand, room: str, chore: Chore) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
     let t = e.token.clone()
     match chore {
-        .Shun { who, on } => {
-            let id = match d.number(t, Whom { id: "", login: who.clone() })? { .Ok(n) => escaped(n), .Err(a) => return a }
-            d.just(t, "users/blocks?target_user_id=$id", "", if on { "PUT" } else { "DELETE" })?
+        .Shun { who, on, id: known } => {
+            let id = match d.number(t, Whom { id: known.clone(), login: who.clone() })? { .Ok(n) => n, .Err(a) => return a }
+            let answer = d.just(t, "users/blocks?target_user_id=${escaped(id)}", "", if on { "PUT" } else { "DELETE" })?
+            if answer is .Fine { .Shunned { who: Person { id, login: who.clone(), display_name: who.clone() }, on } } else { answer }
         }
         .Color { color } => d.just(t, "chat/color?user_id=${e.me}&color=${escaped(color)}", "", "PUT")?
         .People { vips } => {

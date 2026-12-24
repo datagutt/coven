@@ -35,6 +35,7 @@ pub enum Lighting {
     Sample { text: str }
     Move { by: i64 }
     Save
+    Put { old: Option<protocol.Rule>, new: Option<protocol.Rule> }
     /// Turns one on or off in the list.
     Turn { rule: protocol.Rule }
     /// Takes it out of the list. One of Coven's own goes back to what it was.
@@ -42,6 +43,8 @@ pub enum Lighting {
     Muting
 }
 
+/// The most messages of a channel that a highlight is tried on.
+const TRIED: u64 = 100
 /// Trying a highlight takes no longer than this, however many messages there are.
 const TRY_NS: u64 = 40000000
 
@@ -70,11 +73,8 @@ fn special_said(what: protocol.Special) -> str {
     }
 }
 
-/// Whether a rule is in the list of highlights. The others of the user's are for hiding.
-fn lights_up(r: protocol.Rule) -> bool { !r.hide }
-
 /// All highlights in their order, Coven's own too.
-fn Model.lights(m: Model) -> Vec<protocol.Rule> { [r.clone() for r in protocol.whole_rules(m.rules) if lights_up(r)] }
+fn Model.lights(m: Model) -> Vec<protocol.Rule> { protocol.whole_rules(m.rules) }
 
 /// Where a new one goes: after the user's others, before what Coven does by itself with less urgent things.
 fn new_place(all: Vec<protocol.Rule>) -> u64 {
@@ -85,7 +85,7 @@ fn new_place(all: Vec<protocol.Rule>) -> u64 {
 
 /// Puts `new` at a place among the highlights instead of `old`. Without `new` the old one goes, and one
 /// of Coven's own is as it was at first.
-fn Model.put_light(mut m: Model, old: Option<protocol.Rule>, new: Option<protocol.Rule>, place: Option<u64>) -> bool {
+fn Model.put_light(mut m: Model, old: Option<protocol.Rule>, new: Option<protocol.Rule>, place: Option<u64> = .None) -> bool {
     m.failed = ""
     if new is .Some(r) && !m.right(r) { return false }
     let lit = m.lights()
@@ -95,7 +95,6 @@ fn Model.put_light(mut m: Model, old: Option<protocol.Rule>, new: Option<protoco
     let to = std.num.min<u64>(place ?? (if at < lit.len() { at } else { new_place(next) }), next.len())
     if new is .Some(r) { next.insert(to, r.clone()) ?? () }
     else if old is .Some(o) && o.special is .Some(what) { next.insert(to, protocol.special_rule(what)) ?? () }
-    for r in m.rules { if !lights_up(r) && old != .Some(r.clone()) { next.push(r.clone()) } }
     m.set_rules(protocol.own_rules(next))
 }
 
@@ -129,10 +128,24 @@ fn App.on_lights(mut a: App, what: Lighting) {
             if !r.color.is_empty() && r.color != "none" && tint_of(r.color) == 0 { a.m.failed = "A colour is written like #ff8800."; return }
             if a.m.put_light(old, .Some(move r), .Some(place)) { a.lights.form = .None }
         }
+        .Put { old, new } => { let _ = a.m.put_light(old, new) }
         .Turn { rule } => { let _ = a.m.put_light(.Some(rule.clone()), .Some(protocol.Rule { on: !rule.on, ..rule.clone() }), .None) }
         .Remove => if a.lights.form is .Some(f) { let old = f.old.clone(); if a.m.put_light(old, .None, .None) { a.lights.form = .None } }
         .Muting => a.lights.muting = !a.lights.muting
     }
+}
+
+/// What the menu offers for who wrote `x`.
+fn App.rule_choices(a: App, channel: i64, x: protocol.Message, mut out: Vec<MenuLine>) {
+    let i = a.m.at(channel) ?? return
+    let login = std.text.lower(if x.login.is_empty() { x.name } else { x.login })
+    if login.is_empty() || a.m.sieve.own(a.m.rooms[i].info.platform, login) { return }
+    let name = short(if x.name.is_empty() { x.login } else { x.name }, 14)
+    let new = protocol.Rule { text: login, chatter: true }
+    let old: Option<protocol.Rule> = .None
+    for r in a.m.rules { if r.chatter && r.channel == 0 && std.text.lower(r.text) == new.text { old = .Some(r.clone()) } }
+    if old.is_some() { out.push(choice("Stop highlighting $name", lighting(.Put { old, new: .None }))) }
+    else { out.push(choice("Highlight $name", lighting(.Put { old: .None, new: .Some(new.clone()) }))) }
 }
 
 fn App.change_light(mut a: App, r: protocol.Rule) {
@@ -143,9 +156,8 @@ fn Lights.set_sound(mut l: Lights, sound: protocol.Sound) {
     if l.form is .Some(f) { l.form = .Some(LightForm { rule: protocol.Rule { sound: sound.clone(), ..f.rule.clone() }, old: f.old.clone(), place: f.place, sample: f.sample.clone() }) }
 }
 
-/// A rule with only what decides which messages it fits. It hides, as those go before all others, so that
-/// a verdict is about this one alone.
-fn only_looks(r: protocol.Rule) -> protocol.Rule { protocol.Rule { text: r.text.clone(), chatter: r.chatter, badge: r.badge, how: r.how, exact: r.exact, special: r.special, hide: true } }
+/// A rule with only what decides which messages it fits.
+fn only_looks(r: protocol.Rule) -> protocol.Rule { protocol.Rule { text: r.text.clone(), chatter: r.chatter, badge: r.badge, how: r.how, exact: r.exact, special: r.special } }
 
 /// Tries the highlight being edited, on the sample and on the chats of the open tab. True when that found something else.
 fn App.tend_lights(mut a: App) -> bool needs { std.sys.Clock } {
@@ -163,14 +175,15 @@ fn App.tend_lights(mut a: App) -> bool needs { std.sys.Clock } {
     a.lights.one = ""
     if r.special.is_some() || r.text.trim().is_empty() { return true }
     if !r.badge { match finder.Finder.of(r.text, r.how, r.exact) {
-        .Ok(p) => if is_pattern(r) && !is_quick(p, bad_texts(r.text)) { a.lights.wrong = "This pattern takes too long, so it would slow Coven down."; return true }
+        .Ok(p) => if is_pattern(r) && a.m.is_heavy(p, r.text) { a.lights.wrong = "This pattern takes too long, so it would slow Coven down."; return true }
         .Err(why) => { a.lights.wrong = why; return true }
     } }
-    let s = Sieve.of([r.clone()], [])
+    // It is alone, so what is marked is what it fits.
+    let s = Sieve.of([protocol.Rule { on: x.special.is_none(), ..x.clone() } for x in protocol.whole_rules([r.clone()])], [])
     let here = protocol.Channel { id: 1, platform: "twitch", name: "", live: false, read: 0, newest: 0 }
     let x = protocol.Message { seq: 1, kind: .Chat, sent_ms: 0, text: f.sample.clone() }
     if r.chatter { x.login = f.sample.trim().clone(); x.name = x.login.clone(); x.text = "" }
-    a.lights.fits = !f.sample.is_empty() && s.judge(here, x).hidden
+    a.lights.fits = !f.sample.is_empty() && s.judge(here, x).marked
     let until = std.sys.Clock.now() + TRY_NS
     for i in 0..a.m.rooms.len() {
         if !a.m.shows(a.m.rooms[i].info.id) { continue }
@@ -180,7 +193,7 @@ fn App.tend_lights(mut a: App) -> bool needs { std.sys.Clock } {
             let y = a.m.rooms[i].messages[n - 1 - k]
             if y.kind is .System { continue }
             a.lights.among += 1
-            if !s.judge(a.m.rooms[i].info, y).hidden { continue }
+            if !s.judge(a.m.rooms[i].info, y).marked { continue }
             a.lights.found += 1
             if a.lights.one.is_empty() { a.lights.one = "${if y.name.is_empty() { y.login } else { y.name }}: ${if y.text.is_empty() { y.notice } else { y.text }}" }
         }

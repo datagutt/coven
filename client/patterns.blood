@@ -1,67 +1,31 @@
-/// Keeps patterns (regex) that take too long from making the window hang. A new one is first tried on
-/// what is here and on texts that are bad for patterns, and is only used when it is quick.
+/// Keeps the patterns (regex) of highlights from making the window hang. A new one is tried first, as
+/// those of ignores are, and one that takes too long is turned off, also when that only shows in a chat.
 namespace coven
-
-/// What one text may take, and all of them together for each.
-const TEXT_NS: u64 = 25000000
-const EACH_NS: u64 = 500000
-/// The most messages of a channel it is tried on.
-const TRIED: u64 = 100
-
-/// A pattern that was tried.
-@derive(std.Eq) struct Tried { text: str, exact: bool }
 
 fn is_pattern(r: protocol.Rule) -> bool { r.how == .Regex && !r.badge && r.special.is_none() }
 
-/// The rules in use whose patterns weren't tried yet.
-fn Model.untried(m: Model) -> Vec<protocol.Rule> {
-    [r.clone() for r in m.rules if r.on && is_pattern(r) && !m.tried.contains(Tried { text: r.text.clone(), exact: r.exact })]
-}
+/// The rules in use whose patterns weren't found to be quick.
+fn Model.untried(m: Model) -> Vec<protocol.Rule> { [r.clone() for r in m.rules if r.on && is_pattern(r) && !m.good.contains(r.text)] }
 
-/// Texts that make a pattern that tries everything try a lot. The letters come from the pattern itself.
-fn bad_texts(pattern: str) -> Vec<str> {
-    let out: Vec<str> = ["a".repeat(protocol.MAX_TEXT), " ".repeat(protocol.MAX_TEXT), "aB3 _.".repeat(80), "nothing to see here ".repeat(24)]
-    let seen = ""
-    for c in pattern.chars() {
-        let one = ""
-        std.text.push_char(mut one, c)
-        if seen.len() >= 12 || seen.contains(one) || !std.text.is_alphanumeric(c) { continue }
-        seen.push(one)
-        out.push("${one.repeat(protocol.MAX_TEXT - 1)}!")
-    }
-    out
-}
-
-/// Whether a pattern looks through these texts quickly enough.
-fn is_quick(f: finder.Finder, texts: Vec<str>) -> bool needs { std.sys.Clock } {
-    let start = std.sys.Clock.now()
-    let last = start
-    for i in 0..texts.len() {
-        if f.check(texts[i]).is_none() { return false }
-        let now = std.sys.Clock.now()
-        // The first ones count little, as a computer may be busy for a moment.
-        if now - last > TEXT_NS || now - start > TEXT_NS + (i + 1) * EACH_NS { return false }
-        last = now
-    }
-    true
+/// Whether a pattern takes too long. Each is tried once.
+fn Model.is_heavy(mut m: Model, f: finder.Finder, text: str) -> bool needs { std.sys.Clock } {
+    if m.good.contains(text) { return false }
+    if m.bad.contains(text) { return true }
+    let heavy = f.heavy(text)
+    let _ = if heavy { m.bad.insert(text.clone()) } else { m.good.insert(text.clone()) }
+    heavy
 }
 
 /// Tries new patterns, and turns off those that are too slow. True when that changed something.
 fn Model.try_patterns(mut m: Model) -> bool needs { std.sys.Clock } {
     let slow: Vec<protocol.Rule> = []
     for i in 0..m.sieve.rules.len() { if m.sieve.rules[i].slow.get() { slow.push(m.sieve.rules[i].rule.clone()) } }
+    for r in slow { let _ = m.good.remove(r.text); let _ = m.bad.insert(r.text.clone()) }
     let fresh = if m.sieve.waits.is_empty() { [] } else { m.untried() }
     if slow.is_empty() && fresh.is_empty() { return false }
-    for r in fresh {
-        let good = match finder.Finder.of(r.text, .Regex, r.exact) {
-            .Ok(f) => is_quick(f, bad_texts(r.text)) && is_quick(f, m.some_texts())
-            // It finds nothing, and its form says why.
-            .Err(_) => true
-        }
-        if good { m.tried.push(Tried { text: r.text.clone(), exact: r.exact }) } else { slow.push(r.clone()) }
-    }
+    // One that doesn't work finds nothing, and its form says why.
+    for r in fresh { if finder.Finder.of(r.text, .Regex, r.exact) is .Ok(f) { if m.is_heavy(f, r.text) { slow.push(r.clone()) } } else { let _ = m.good.insert(r.text.clone()) } }
     if slow.is_empty() { m.sift(); return true }
-    m.tried = [t.clone() for t in m.tried if ![r.text == t.text && r.exact == t.exact for r in slow].contains(true)]
     let rules = [if slow.contains(r) { protocol.Rule { on: false, ..r.clone() } } else { r.clone() } for r in m.rules]
     if !m.set_rules(rules) {
         // The server is away. It stays off here.
@@ -71,15 +35,4 @@ fn Model.try_patterns(mut m: Model) -> bool needs { std.sys.Clock } {
     let names = [short(r.text, 40) for r in slow]
     m.failed = if names.len() == 1 { "The pattern ${names[0]} takes too long, so it was turned off." } else { "These patterns take too long, so they were turned off: ${std.text.join(names, ", ")}" }
     true
-}
-
-/// The newest messages of the channels on screen.
-fn Model.some_texts(m: Model) -> Vec<str> {
-    let out: Vec<str> = []
-    for r in m.rooms {
-        if !m.shows(r.info.id) { continue }
-        let n = r.messages.len()
-        for k in n - std.num.min<u64>(n, TRIED)..n { out.push(said_in(r.messages[k])) }
-    }
-    out
 }

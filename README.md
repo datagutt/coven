@@ -68,9 +68,15 @@ A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merge
 
 ## Coming from Chatterino
 
-In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their splits, highlights, ignored phrases and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their splits, highlights, ignored phrases, nicknames and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
 
 What Coven can't do the same way stays behind, and the page says what and why. That goes for names of tabs and for filters. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
+
+## Hide, replace and rename
+
+Settings, *Ignores* takes a word and Enter, and messages with it are hidden from then on. *More* finds parts of words and patterns (regex) too, or puts other text in place of what it finds: with `(\w+)ing` and `\1in`, "chatting" becomes "chattin". People you blocked on Twitch are hidden while you are logged in there, and you can block somebody from their user card. The server keeps everything as it was, and a search finds it.
+
+Settings, *Nicknames* shows somebody under another name wherever Coven names them. You still mention them by their real one.
 
 ## Themes
 

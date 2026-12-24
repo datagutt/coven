@@ -76,8 +76,14 @@ pub struct Model {
     /// The commands the user made.
     own: Vec<protocol.OwnCommand> = []
     sieve: Sieve = Sieve {}
-    /// The patterns that turned out quick enough to use.
-    tried: Vec<Tried> = []
+    /// What the user ignores, what they call people and whom they blocked on Twitch, and that ready to be used.
+    ignores: protocol.Ignores = protocol.Ignores {}
+    nicknames: Vec<protocol.Nickname> = []
+    blocks: Vec<protocol.Blocked> = []
+    veil: Veil = Veil {}
+    /// Patterns that were tried: those to use, and those that take too long.
+    good: Set<str> = Set.new()
+    bad: Set<str> = Set.new()
     plugins: Vec<protocol.Plugin> = []
     /// The user just added one, and the one that came of it, or 0.
     adding_plugin: bool = false
@@ -483,9 +489,12 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Devices { devices } => m.devices = devices
         .Paints { paints, wearers } => m.wardrobe.take(paints, wearers)
         .Failed { what } => { if !m.used(what) { m.failed = what }; m.adding = ""; m.adding_plugin = false }
-        .Accounts { accounts } => { m.lists.log_in(m.accounts, accounts); m.accounts = accounts; m.sift(); m.recheck_held() }
+        .Accounts { accounts } => { m.lists.log_in(m.accounts, accounts); m.accounts = accounts; m.sift(); if !(m.ignores.spare is .Nowhere) { m.veil_anew() }; m.recheck_held() }
         .Google { host, own, back } => m.google = Googles { host, own, back }
-        .Rules { rules } => { m.rules = rules; m.sift() }
+        .Rules { rules } => { m.rules = [r.clone() for r in rules if !r.hide]; m.sift() }
+        .Ignores { ignores } => { m.ignores = ignores; m.veil_anew() }
+        .Nicknames { nicknames } => { m.nicknames = nicknames; m.veil_anew() }
+        .Blocks { blocked } => { m.blocks = blocked; m.veil_anew() }
         .Themes { themes } => { m.themes = themes; m.themes_rev += 1 }
         .Offered { themes } => m.offered = themes
         .Picks { picks } => { m.lists.picks = picks; m.lists.rev += 1 }

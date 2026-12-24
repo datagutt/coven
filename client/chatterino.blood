@@ -12,7 +12,7 @@ const OLD_DEPTH: u64 = 24
 const OLD_CHANNELS: u64 = 300
 
 /// What can be brought over.
-@derive(std.Eq, std.Show, Copy) pub enum Bring { Tabs, Highlights, Ignores, Commands }
+@derive(std.Eq, std.Show, Copy) pub enum Bring { Tabs, Highlights, Ignores, Nicknames, Commands }
 
 /// Things that stay behind for one reason. `what` is one of them, such as `highlight`.
 @derive(std.Eq, std.Show) pub struct Behind { from: Bring, what: str, why: str, names: Vec<str> }
@@ -32,7 +32,10 @@ const OLD_CHANNELS: u64 = 300
     sounds: Vec<SoundFile> = []
     near: bool = false
     muted: Vec<str> = []
-    ignores: Vec<protocol.Rule> = []
+    ignores: Vec<protocol.Ignore> = []
+    /// Whether people blocked on Twitch are hidden, and where not, when that isn't what Chatterino starts with.
+    people: Option<(bool, protocol.Spare)> = .None
+    nicknames: Vec<protocol.Nickname> = []
     commands: Vec<protocol.OwnCommand> = []
     /// Where the tabs are: `top`, `left`, `right`, `bottom`, or "" when the file doesn't say.
     side: str = ""
@@ -224,13 +227,19 @@ pub fn Brought.take_settings(mut b: Brought, file: [u8]) -> bool {
     if old_in(c, "ignore") is .Some(i) {
         let phrases = old_list(i, "phrases")
         while old_next(mut phrases) is .Some(x) { b.ignore(x) }
+        let hidden = old_flag(i, "enableTwitchBlockedUsers", true)
+        let shown = old_number(i, "showBlockedUsers") ?? 0.0
+        let spare: protocol.Spare = if shown == 1.0 { .Moderator } else if shown == 2.0 { .Owner } else { .Nowhere }
+        if !hidden || spare != .Nowhere { b.people = .Some((hidden, spare)) }
     }
+    let names = old_list(c, "nicknames")
+    while old_next(mut names) is .Some(x) { b.nickname(x) }
     true
 }
 
-const NO_REGEX: str = "with a pattern (regex), which Coven doesn't have"
-const NO_CASE: str = "that tell capital letters from small ones, which Coven doesn't"
 const TOO_LONG: str = "with more than ${protocol.MAX_RULE} characters, which is as long as Coven's can be"
+const NO_LETTERS: str = "with characters that can't be written"
+const BAD_PATTERN: str = "with a pattern (regex) that doesn't work"
 
 /// Small letters and capitals are the same in some scripts, and in numbers.
 fn caseless(s: str) -> bool { std.text.lower(s) == std.text.upper(s) }
@@ -241,19 +250,31 @@ fn has_control(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < 32 { retur
 fn edges(s: str) -> (bool, bool) { (finder.joins(finder.after(s, 0)), finder.joins(finder.before(s, s.len()))) }
 
 fn Brought.ignore(mut b: Brought, x: std.json.Cursor) {
-    let text = old_text(x, "pattern")
-    if text.trim().is_empty() { return }
-    let why = if !old_flag(x, "isBlock", false) { "that Chatterino only cut out or replaced, where Coven hides the message" }
-        else if old_flag(x, "regex", false) { NO_REGEX }
-        else if old_flag(x, "caseSensitive", true) && !caseless(text) { NO_CASE }
-        else if text.char_count() > protocol.MAX_RULE { TOO_LONG }
-        else if edges(text) != (false, false) || text.trim() != text { "that Chatterino also hid inside longer words, where Coven looks for whole ones" }
-        else if has_control(text) { "with characters that can't be written" }
+    let p = protocol.Ignore { text: old_text(x, "pattern"), how: if old_flag(x, "regex", false) { .Regex } else { .Within }, exact: old_flag(x, "caseSensitive", true), hide: old_flag(x, "isBlock", false), with: old_text(x, "replaceWith") }
+    if p.text.trim().is_empty() { return }
+    // Whether Chatterino hid the message or not, it kept what was to be put there.
+    if p.hide { p.with = "" }
+    let why = if has_control(p.text) || has_control(p.with) { NO_LETTERS }
+        else if !p.wrong().is_empty() { "that are longer than Coven's can be" }
+        else if finder.Finder.of(p.text, p.how, p.exact).is_err() { BAD_PATTERN }
+        else if b.ignores.len() >= protocol.MAX_IGNORES { "over the ${protocol.MAX_IGNORES} Coven has room for" }
         else { "" }
-    if !why.is_empty() { b.leave(.Ignores, "ignored phrase", why, old_name(text)); return }
-    let r = protocol.Rule { text: text.clone(), hide: true }
-    if b.ignores.contains(r) { return }
-    if b.ignores.len() >= protocol.MAX_RULES { b.leave(.Ignores, "ignored phrase", TOO_MANY, old_name(text)) } else { b.ignores.push(move r) }
+    if !why.is_empty() { b.leave(.Ignores, "ignored phrase", why, old_name(p.text)); return }
+    if caseless(p.text) && p.how != .Regex { p.exact = false }
+    if !b.ignores.contains(p) { b.ignores.push(move p) }
+}
+
+fn Brought.nickname(mut b: Brought, x: std.json.Cursor) {
+    let n = protocol.Nickname { name: old_text(x, "name"), pattern: old_flag(x, "isRegex", false), exact: old_flag(x, "isCaseSensitive", false), shown: old_text(x, "replace") }
+    if n.name.trim().is_empty() { return }
+    let why = if n.shown.trim().is_empty() { "that put nothing in place of a name" }
+        else if has_control(n.name) || has_control(n.shown) { NO_LETTERS }
+        else if !n.wrong().is_empty() { "that are longer than Coven's can be" }
+        else if n.pattern && finder.Finder.of(n.name, .Regex, n.exact).is_err() { BAD_PATTERN }
+        else if b.nicknames.len() >= protocol.MAX_NICKNAMES { "over the ${protocol.MAX_NICKNAMES} Coven has room for" }
+        else { "" }
+    if !why.is_empty() { b.leave(.Nicknames, "nickname", why, old_name(n.name)); return }
+    if !b.nicknames.contains(n) { b.nicknames.push(move n) }
 }
 
 // ---- Commands

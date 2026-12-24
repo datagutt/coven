@@ -100,8 +100,6 @@ test "chatters by name or pattern, badges, and those who are never highlighted" 
     assert !reddens(protocol.Rule { text: "subscriber/1", badge: true }, x) && !reddens(protocol.Rule { text: "sub", badge: true }, x) && !reddens(protocol.Rule { text: "moderator", badge: true }, x)
     // Whatever else fits, wherever it stands in the list.
     for never in [protocol.Rule { text: "ada_bot", chatter: true, never: true }, protocol.Rule { text: "bot$", chatter: true, how: .Regex, never: true }] { assert judged([protocol.Rule { text: "cake" }, never.clone()], x) == Verdict {} }
-    // But hiding still goes first.
-    assert judged([protocol.Rule { text: "ada_bot", chatter: true, never: true }, protocol.Rule { text: "cake", hide: true }], x).hidden
 }
 
 test "patterns see what was written, without the name before an answer" {
@@ -155,9 +153,10 @@ test "only what was changed is kept, and what an older Coven kept still works" {
     let moved: Vec<protocol.Rule> = [cake.clone()]
     for r in all { moved.push(r.clone()) }
     assert protocol.own_rules(moved) == moved && protocol.whole_rules(moved) == moved
-    let old: Vec<protocol.Rule> = std.json.decode<Vec<protocol.Rule>>("[{\"text\":\"game\",\"chatter\":false,\"hide\":false,\"channel\":0,\"notify\":true},{\"text\":\"bot\",\"chatter\":true,\"hide\":true}]")?
-    assert judged(old, said(1, "ada", "good game")) == Verdict { marked: true, notify: true, mention: true, sound: 7 }
-    assert judged(old, said(1, "bot", "x")).hidden
+    // The server makes an ignored phrase of what hides.
+    let m = joined()
+    m.hear(.Rules { rules: std.json.decode<Vec<protocol.Rule>>("[{\"text\":\"game\",\"chatter\":false,\"hide\":false,\"channel\":0,\"notify\":true},{\"text\":\"bot\",\"chatter\":true,\"hide\":true}]")? })
+    assert m.rules == [protocol.Rule { text: "game" }] && m.judge(0, said(1, "ada", "good game")) == Verdict { marked: true, notify: true, mention: true, sound: 6 }
 }
 
 fn light(mut a: App, what: Lighting) { let _ = on(mut a, lighting(what.clone()), ui.Cmds.new<Msg>()) }
@@ -173,7 +172,7 @@ test "adding a word takes a field and Enter" {
 
 test "the form changes one highlight, its place and Coven's own" {
     let a = in_settings(false)
-    a.m.rules = [protocol.Rule { text: "one" }, protocol.Rule { text: "spam", hide: true }, protocol.Rule { text: "two" }]
+    a.m.rules = [protocol.Rule { text: "one" }, protocol.Rule { text: "two" }]
     let all = a.m.lights()
     assert [r.text.clone() for r in all if r.special.is_none()] == ["one", "two"]
     light(mut a, .Edit { rule: .Some(all[6].clone()) })
@@ -185,7 +184,7 @@ test "the form changes one highlight, its place and Coven's own" {
     light(mut a, .Text { text: "two|2" })
     for _ in 0..9u64 { light(mut a, .Move { by: -1 }) }
     light(mut a, .Save)
-    assert a.lights.form.is_none() && a.m.lights()[0] == protocol.Rule { text: "two|2", how: .Regex, color: "#123456" } && a.m.rules.contains(protocol.Rule { text: "spam", hide: true })
+    assert a.lights.form.is_none() && a.m.lights()[0] == protocol.Rule { text: "two|2", how: .Regex, color: "#123456" }
     // One of Coven's own can be turned off, and be as it was.
     let name = protocol.special_rule(.Name)
     light(mut a, .Turn { rule: name.clone() })

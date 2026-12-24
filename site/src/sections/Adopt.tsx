@@ -47,13 +47,17 @@ export function Adopt() {
     <section className="adopt" id="adopt">
       <h2><span className="unseen">Adopt the cat</span><Ring lines={["Adopt", "the cat"]} w={500} middle rings={[Y, K, O, P, K, D, Y, K, V, O, K, P, D, K]} count={56} step={15} grow={1.04} /></h2>
       <div className="papers">
-        <p className="waiting"><b>It bites.</b> The cat is still learning its manners: there is no stable release yet, and you build it yourself from <a href="https://github.com/datagutt/coven">the source on GitHub</a>.</p>
+        <p className="waiting"><b>It bites.</b> The cat is still learning its manners. This is an early version, so expect a scratch now and then.</p>
         <ol>
-          <li><b>Give it a home.</b> On any machine with Docker:<div className="run"><code>{run}</code><button type="button" onClick={copy}>{copied ? "Copied" : "Copy"}</button></div></li>
-          <li><b>Build the Mac app</b> with <code>tools/bundle.sh</code>, and paste in the invite link your server prints.</li>
+          <li><b>Take the cat.</b> <a href="https://github.com/datagutt/coven/releases/latest">Download Coven</a> for Mac, Windows or Linux. Your computer will hiss at it the first time: the download page says what to press.</li>
+          <li><b>Let it live with you.</b> Press <i>Use this computer</i>. It reads on when you close the app.</li>
           <li><b>Add your channels.</b> The cat takes it from there.</li>
         </ol>
-        <p className="fine">It is free, and the code is MIT licensed. The cat itself is not: forks need a pet of their own. The app is for Mac only so far, and TikTok won’t let the cat in.</p>
+        <div className="fine">
+          <p><b>A home of its own.</b> The cat can also live on a machine that never sleeps, for all your devices and friends. With Docker:</p>
+          <div className="run"><code>{run}</code><button type="button" onClick={copy}>{copied ? "Copied" : "Copy"}</button></div>
+        </div>
+        <p className="fine">It is free, and the code is MIT licensed. The cat itself is not: forks need a pet of their own. TikTok won’t let the cat in. Neither will Macs with Intel inside.</p>
         <p className="fine">Twitch, Kick and YouTube belong to their owners, who have nothing to do with the cat.</p>
       </div>
       <details className="secrets">

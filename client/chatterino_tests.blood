@@ -166,20 +166,38 @@ test "what Chatterino highlights by itself comes over where it was changed" {
 
 fn old_ignore(text: str) -> str { "{\"pattern\":\"$text\",\"regex\":false,\"isBlock\":true,\"replaceWith\":\"***\",\"caseSensitive\":false}" }
 
-test "ignored phrases come over only when Coven hides the same" {
-    let b = set("{\"ignore\":{\"phrases\":[${old_ignore("!drop!")},${old_ignore("spoiler")},${old_ignore("草")},${old_ignore("x").replace("\"isBlock\":true", "\"isBlock\":false")},${old_ignore(".*").replace("\"regex\":false", "\"regex\":true")},{\"pattern\":\"(Ad)\",\"isBlock\":true},{\"pattern\":\"(!)\",\"isBlock\":true}]}}")
-    assert b.ignores == [protocol.Rule { text: "!drop!", hide: true }, protocol.Rule { text: "草", hide: true }, protocol.Rule { text: "(!)", hide: true }]
-    assert [x.names[0].clone() for x in b.behind] == ["spoiler", "x", ".*", "(Ad)"]
+test "ignored phrases come over with all they can do, but for broken patterns" {
+    let b = set("{\"ignore\":{\"phrases\":[${old_ignore("!drop!")},${old_ignore("草").replace("\"caseSensitive\":false", "\"caseSensitive\":true")},${old_ignore("x").replace("\"isBlock\":true", "\"isBlock\":false")},${old_ignore(".*").replace("\"regex\":false", "\"regex\":true")},${old_ignore("(a").replace("\"regex\":false", "\"regex\":true")},{\"pattern\":\"(Ad)\",\"isBlock\":true},{\"pattern\":\"\"},${old_ignore("!drop!")}]}}")
+    assert b.ignores == [
+        protocol.Ignore { text: "!drop!", how: .Within }
+        protocol.Ignore { text: "草", how: .Within }
+        protocol.Ignore { text: "x", how: .Within, hide: false, with: "***" }
+        protocol.Ignore { text: ".*", how: .Regex }
+        protocol.Ignore { text: "(Ad)", how: .Within, exact: true }
+    ]
+    assert b.lines() == ["Ignored phrases with a pattern (regex) that doesn't work: 1 ((a)"] && b.people.is_none()
+}
+
+test "what happens to blocked people comes over when it isn't as usual" {
+    assert set(r#"{"ignore":{"enableTwitchBlockedUsers":true,"showBlockedUsers":0}}"#).people.is_none()
+    assert set(r#"{"ignore":{"showBlockedUsers":1}}"#).people == .Some((true, .Moderator)) && set(r#"{"ignore":{"enableTwitchBlockedUsers":false,"showBlockedUsers":2}}"#).people == .Some((false, .Owner))
+}
+
+test "nicknames come over" {
+    let b = set(r#"{"nicknames":[{"name":"ada","replace":"Boss","isRegex":false,"isCaseSensitive":false},{"name":"^(.+)_tv$","replace":"\\1","isRegex":true,"isCaseSensitive":true},{"name":"(","replace":"x","isRegex":true},{"name":"bo","replace":" "}]}"#)
+    assert b.nicknames == [protocol.Nickname { name: "ada", shown: "Boss" }, protocol.Nickname { name: "^(.+)_tv$", pattern: true, exact: true, shown: "\\1" }]
+    assert [x.names[0].clone() for x in b.behind] == ["(", "bo"]
 }
 
 test "what is brought over matches as in Chatterino" {
     // By its source: a highlight stands between word borders, spaces or ends, and an ignored phrase is anywhere.
     let b = set("{\"highlighting\":{\"highlights\":[${old_mark("good game")},${old_mark(":)")},${old_mark("Yes?", "case")},${old_mark("^b+$", "regex")}]},\"ignore\":{\"phrases\":[{\"pattern\":\"!drop!\",\"isBlock\":true,\"caseSensitive\":false}]}}")
-    let rules = b.highlights.clone()
-    for x in b.ignores { rules.push(x.clone()) }
-    let s = Sieve.of(rules, [])
+    let m = joined()
+    for r in b.highlights { let _ = m.good.insert(r.text.clone()) }
+    m.hear(.Rules { rules: b.highlights.clone() })
+    m.hear(.Ignores { ignores: protocol.Ignores { phrases: b.ignores.clone() } })
     for (text, marked, hidden) in [("Good Game all", true, false), ("a good game!", true, false), ("good games", false, false), ("agood game", false, false), ("x!DROP!y", false, true), ("!drop", false, false), ("ok :) then", true, false), (":)", true, false), ("ok:)", true, false), ("(:))", false, false), ("Yes? ok", true, false), ("yes? ok", false, false), ("BBB", true, false), ("a b", false, false)] {
-        let v = s.judge(channel(1, "one", 0), said(1, "a", text))
+        let v = m.judge(0, said(1, "a", text))
         assert v.marked == marked && v.hidden == hidden
     }
 }
