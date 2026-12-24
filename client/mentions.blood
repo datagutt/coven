@@ -27,8 +27,12 @@ pub struct Feed {
     change: Change = Change {}
 }
 
-/// Whether a message goes with the mentions.
-fn belongs(v: Verdict) -> bool { v.marked && !v.hidden }
+/// Whether a message that is judged so goes with the mentions. One that was fetched later does too,
+/// though it is no news.
+fn Model.belongs(m: Model, i: u64, x: protocol.Message, v: Verdict) -> bool {
+    let w = if x.fetched { m.deem(i, x) } else { v.clone() }
+    w.marked && !w.hidden
+}
 
 fn Feed.find(f: Feed, seq: i64) -> (u64, bool) {
     let at = std.slice.partition_point(f.hits.view_of()) { h => h.message.seq < seq }
@@ -53,10 +57,10 @@ fn Feed.changed(mut f: Feed, x: protocol.Message) {
 }
 
 /// Follows a moderator's clearing.
-fn Feed.clear(mut f: Feed, channel: i64, user_id: str, since_ms: i64) {
+fn Feed.clear(mut f: Feed, channel: i64, user_id: str, since_ms: i64, until_ms: i64) {
     for k in 0..f.hits.len() {
         let x = f.hits[k].message
-        if f.hits[k].channel != channel || x.sent_ms < since_ms || !(x.kind is .Chat || x.kind is .Action) || (!user_id.is_empty() && x.user_id != user_id) { continue }
+        if f.hits[k].channel != channel || x.sent_ms < since_ms || (until_ms != 0 && x.sent_ms > until_ms) || !(x.kind is .Chat || x.kind is .Action) || (!user_id.is_empty() && x.user_id != user_id) { continue }
         f.hits[k].message.deleted = true
         f.change.edited.push(f.hits[k].message.seq)
     }
@@ -103,7 +107,7 @@ fn Model.take_mentions(mut m: Model, id: u64, hits: Vec<protocol.Hit>, before: i
     let order = [(found[k].message.seq, k) for k in 0..found.len()]
     order.sort()
     let kept: Vec<protocol.Hit> = []
-    for (_, k) in order { let h = found[k]; if m.at(h.channel) is .Some(i) && belongs(m.judge(i, h.message)) { kept.push(h.clone()) } }
+    for (_, k) in order { let h = found[k]; if m.at(h.channel) is .Some(i) && m.belongs(i, h.message, m.judge(i, h.message)) { kept.push(h.clone()) } }
     m.feed.change.sifted = true
     m.feed.hits = move kept
     m.feed.floor = before
@@ -114,6 +118,7 @@ fn Model.take_mentions(mut m: Model, id: u64, hits: Vec<protocol.Hit>, before: i
 /// starts at the newest message, and what was missed is above that.
 fn Model.mentions_wait(m: Model) -> bool {
     let n = m.feed.hits.len()
+    while n > 0 && m.feed.hits[n - 1].message.fetched { n -= 1 }
     m.feed.ready && n > 0 && m.feed.hits[n - 1].message.seq > m.feed.read
 }
 

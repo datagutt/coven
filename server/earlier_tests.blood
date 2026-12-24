@@ -1,0 +1,190 @@
+namespace coven_server
+
+const NOW: i64 = 1798120900000
+
+/// From the service on 24 December 2026, with other names and numbers for the chatters.
+const GIVEN: str = """
+@returning-chatter=0;badges=clip-the-halls/1;historical=1;first-msg=0;flags;mod=0;subscriber=0;display-name=Kaia;color=#FF0000;tmi-sent-ts=1798114331377;rm-received-ts=1798114331541;id=00000000-0000-4000-8000-000000000001;badge-info;user-type;room-id=71092938;emotes;turbo=0;user-id=101 :kaia!kaia@kaia.tmi.twitch.tv PRIVMSG #xqc :you just had to be there
+@mod=1;first-msg=0;id=00000000-0000-4000-8000-000000000002;flags;reply-thread-parent-user-id=102;reply-parent-msg-body=!roll\\\\s67;subscriber=1;tmi-sent-ts=1798114331503;historical=1;reply-thread-parent-msg-id=00000000-0000-4000-8000-000000000003;color=#1976D2;user-type=mod;reply-thread-parent-display-name=zork;reply-thread-parent-user-login=zork;reply-parent-msg-id=00000000-0000-4000-8000-000000000003;turbo=0;rm-received-ts=1798114331663;reply-parent-user-login=zork;badge-info=subscriber/98;display-name=Robot;room-id=71092938;reply-parent-user-id=102;reply-parent-display-name=zork;emotes;badges=moderator/1,subscriber/3096,bot-badge/1;user-id=103;returning-chatter=0 :robot!robot@robot.tmi.twitch.tv PRIVMSG #xqc :\\u0001ACTION @zork Rolls 78 (1-99)\\u0001
+@badge-info=subscriber/30;subscriber=1;msg-id=resub;color=#B22222;badges=subscriber/30;display-name=nestor;tmi-sent-ts=1798114540881;room-id=71092938;id=00000000-0000-4000-8000-000000000004;user-id=104;flags;system-msg=nestor\\\\ssubscribed\\\\sat\\\\sTier\\\\s1.;rm-received-ts=1798114540970;user-type;historical=1;emotes;login=nestor;mod=0 :tmi.twitch.tv USERNOTICE #xqc :yuh
+@rm-deleted=1;display-name=nestor;tmi-sent-ts=1798114740000;rm-received-ts=1798114740100;historical=1;id=a4;room-id=71092938;user-id=104;emotes;badges :nestor!nestor@nestor.tmi.twitch.tv PRIVMSG #xqc :gone
+@ban-duration=15;room-id=71092938;historical=1;rm-received-ts=1798114740737;tmi-sent-ts=1798114740655;target-user-id=104 :tmi.twitch.tv CLEARCHAT #xqc nestor
+@display-name=nestor;tmi-sent-ts=1798114760000;rm-received-ts=1798114760100;historical=1;id=a5;room-id=71092938;user-id=104;emotes;badges :nestor!nestor@nestor.tmi.twitch.tv PRIVMSG #xqc :back
+"""
+
+fn given() -> str { "{\"messages\":[${std.text.join(["\"$l\"" for l in GIVEN.trim().split("\n")], ",")}],\"error\":null,\"error_code\":null}" }
+
+fn old(id: str, user: str, at: i64, text: str) -> str { "@historical=1;id=$id;user-id=$user;tmi-sent-ts=$at;rm-received-ts=$at :u$user!u@u PRIVMSG #xqc :$text" }
+
+fn recalls(raw: Vec<str>) -> Vec<Line> { let out: Vec<Line> = []; for r in raw { if parse_line(r) is .Some(l) { out.push(move l) } }; out }
+
+/// A hub that may ask, with a user who has xqc's channel open, and whether it came in.
+fn curious(on: bool, name: str) -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let h = Hub.new()?
+    h.earlier = Earlier { on }
+    joined(mut h, "kaia", NOW)?
+    h.ask(0, .Add { platform: "twitch", name: name.clone() }, NOW)?
+    h.ask(0, .Open { channel: 1, after: 0 }, NOW)?
+    let _ = heard(mut h, 0)
+    h
+}
+
+fn comes_in(mut h: Hub, at: i64) needs { sql.Db } fails { sql.Error } { h.hear(.In { platform: "twitch", name: "xqc", id: "71092938" }, at)? }
+
+/// Answers the question that waits, long enough after `at` for the answer to be stored.
+fn give(mut h: Hub, raw: Option<Vec<str>>, at: i64) needs { sql.Db } fails { sql.Error } {
+    h.tend_earlier(at + DRESS_MS)?
+    let q = std.mem.replace(mut h.earlier.ask, .None) ?? fail sql.Error.NotFound
+    h.recalled(Recalled { gap: q.gap, lines: if raw is .Some(r) { .Some(recalls(r)) } else { .None } }, at + DRESS_MS)
+    h.tend_earlier(at + DRESS_MS + SETTLE_MS)?
+}
+
+/// The channel as a new client sees it.
+fn chat() -> str needs { sql.Db } fails { sql.Error } {
+    std.text.join(["${if m.deleted { "(" } else { "" }}${m.text}${m.notice}${if m.deleted { ")" } else { "" }}" for m in page(1, std.i64.MAX)?.0], " | ")
+}
+
+test "nothing is asked while it is off" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        assert !Earlier {}.on && !protocol.LocalChoice {}.recent
+        let h = curious(false, "xqc")?
+        for at in [NOW, NOW + 1000000] {
+            comes_in(mut h, at)?
+            h.tend_earlier(at + 2 * DRESS_MS)?
+            h.hear(.Lost { platform: "twitch", name: "", why: "" }, at + 500000)?
+            assert h.earlier.gaps.is_empty() && h.earlier.ask.is_none()
+        }
+        assert chat()?.ends_with("Messages sent then are missing.")
+    }
+}
+
+test "a channel that is added gets the last messages, before what is said from then on" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = curious(true, "xqc")?
+        comes_in(mut h, NOW)?
+        // Both the service and Twitch have the first of these.
+        h.hear(lines([old("n1", "9", NOW + 10, "new").replace("historical=1;", ""), old("n2", "9", NOW + 20, "newer").replace("historical=1;", "")]), NOW + 100)?
+        let _ = heard(mut h, 0)
+        h.tend_earlier(NOW + DRESS_MS)?
+        assert h.earlier.ask is .Some(q) && q.name == "xqc" && q.after == 0
+        h.earlier.ask = .None
+        let all = read_earlier(given())?
+        assert all.len() == 6
+        for l in recalls([old("n1", "9", NOW + 10, "new")]) { all.push(l.clone()) }
+        h.recalled(Recalled { gap: 1, lines: .Some(move all) }, NOW + DRESS_MS)
+        h.tend_earlier(NOW + DRESS_MS + SETTLE_MS)?
+        assert chat()? == "you just had to be there | @zork Rolls 78 (1-99) | yuhnestor subscribed at Tier 1. | (gone) | back | new | newer"
+        let m = page(1, std.i64.MAX)?.0
+        assert m[1].kind is .Action && m[1].reply is .Some(r) && r.text == "!roll 67" && m[0].sent_ms == 1798114331377
+        // They count as read, and are known as fetched, also later; the last two aren't.
+        let got = heard(mut h, 0)
+        assert got.len() == 2 && got[0] == "{\"Read\":{\"channel\":1,\"seq\":5}}" && got[1].contains("\"fetched\":true") && !got[1].contains("newer")
+        assert [x.fetched for x in m] == [true, true, true, true, true, false, false]
+        assert channels_of(1, h.live)?[0].newest == ROOM + 2
+        // A client that was away gets them too.
+        assert catch_up(1, ROOM + 2)? is .Messages { messages, .. } && messages.len() == 5
+    }
+}
+
+test "a gap is filled from the last message there is, and its note says so" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let _ = curious(true, "xqc")?
+        let _ = record([Incoming { channel: 1, what: said_by("7", "m1", "one", NOW) }, Incoming { channel: 1, what: said_by("8", "m2", "two", NOW + 5) }], NOW)?
+        mark_alive(NOW + 1000)?
+        // The server starts again.
+        let h = Hub.new()?
+        h.earlier = Earlier { on: true }
+        comes_in(mut h, NOW + 61000)?
+        assert chat()? == "one | two | The server wasn't getting this chat from Twitch for 1 min. Messages sent then are missing."
+        h.hear(lines([old("m9", "7", NOW + 61500, "live")]), NOW + 61500)?
+        h.tend_earlier(NOW + 200000)?
+        assert h.earlier.ask is .Some(q) && q.after == NOW + 5 - OVERLAP_MS
+        // Someone banned meanwhile had written before the gap too, and wrote again later.
+        let ban = "@target-user-id=7;tmi-sent-ts=${NOW + 40000} :tmi.twitch.tv CLEARCHAT #xqc :u7"
+        h.earlier.ask = .None
+        h.recalled(Recalled { gap: 1, lines: .Some(recalls([old("m2", "8", NOW + 5, "two"), old("m3", "7", NOW + 30000, "three"), ban, old("m4", "8", NOW + 50000, "four")])) }, NOW + 200000)
+        // This one was removed after the answer was made.
+        h.hear(lines(["@target-msg-id=m4;tmi-sent-ts=${NOW + 200500} :tmi.twitch.tv CLEARMSG #xqc :four"]), NOW + 200500)?
+        h.tend_earlier(NOW + 201000)?
+        assert chat()? == "(one) | two | The server wasn't getting this chat from Twitch for 1 min. What was sent then comes from recent-messages.robotty.de. | (three) | (four) | live"
+        assert h.earlier.gaps.is_empty()
+    }
+}
+
+test "a gap whose beginning the service doesn't have is said to be open" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = curious(true, "xqc")?
+        let _ = record([Incoming { channel: 1, what: said_by("7", "m1", "one", NOW) }], NOW)?
+        comes_in(mut h, NOW + 60000)?
+        give(mut h, .Some([old("m5", "7", NOW + 50000, "five")]), NOW + 60000)?
+        assert chat()?.contains("Some of what was sent then comes from recent-messages.robotty.de. The rest may be missing. | five")
+    }
+}
+
+test "a channel lost again before the answer keeps its order" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = curious(true, "xqc")?
+        comes_in(mut h, NOW)?
+        h.hear(lines([old("b", "7", NOW + 10, "b")]), NOW + 10)?
+        h.hear(.Lost { platform: "twitch", name: "", why: "" }, NOW + 20)?
+        comes_in(mut h, NOW + 5000)?
+        h.hear(lines([old("d", "7", NOW + 5010, "d")]), NOW + 5010)?
+        let raw: Vec<str> = [old("a", "7", NOW - 10, "a"), old("b", "7", NOW + 10, "b"), old("c", "7", NOW + 3000, "c"), old("d", "7", NOW + 5010, "d")]
+        give(mut h, .Some(raw.clone()), NOW + 6000)?
+        give(mut h, .Some(raw), NOW + 8000)?
+        assert chat()? == "a | b | The server wasn't getting this chat from Twitch for 5 s. What was sent then comes from recent-messages.robotty.de. | c | d"
+    }
+}
+
+test "channels are asked for one at a time, once their emotes are there, and a service that is down is left alone" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = curious(true, "c0")?
+        for i in 1..10u64 { h.ask(0, .Add { platform: "twitch", name: "c$i" }, NOW)? }
+        for i in 0..10u64 { h.hear(.In { platform: "twitch", name: "c$i", id: "${i + 1}" }, NOW)? }
+        h.tend_earlier(NOW)?
+        assert h.earlier.ask.is_none()
+        for s in [Source.SevenTv, .Bttv, .Ffz, .Badges] { h.offered(Offer { channel: 4, source: s, known: [] })? }
+        h.tend_earlier(NOW)?
+        assert h.earlier.ask is .Some(q) && q.name == "c3"
+        h.earlier.ask = .None
+        h.tend_earlier(NOW + DRESS_MS)?
+        assert h.earlier.ask.is_none()
+        h.recalled(Recalled { gap: 4, lines: .None }, NOW + DRESS_MS)
+        h.tend_earlier(NOW + DRESS_MS)?
+        assert h.earlier.ask.is_none()
+        // One that nobody has any more isn't asked for.
+        h.ask(0, .Remove { channel: 1 }, NOW)?
+        h.tend_earlier(NOW + DRESS_MS + PAUSE_MS)?
+        assert h.earlier.ask.is_none()
+        for n in 1..TROUBLES { give(mut h, .None, NOW + n.to_i64() * PAUSE_MS)? }
+        assert h.earlier.gaps.is_empty() && !h.earlier.busy
+    }
+}
+
+test "what the service answers is not trusted" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        assert (try read_earlier("<html>")).is_err() && (try read_earlier("{\"messages\":null}")).is_err()
+        assert read_earlier("{\"messages\":[\"\",\"@a :x!x@x PRIVMSG #a :b\\nPING :c\"]}")?.is_empty()
+        let h = curious(true, "xqc")?
+        h.earlier.keep = .Some(1)
+        comes_in(mut h, NOW)?
+        give(mut h, .Some([old("a", "7", NOW - 2 * DAY, "too old"), old("b", "7", NOW + DAY, "to come"), old("", "7", NOW, "nameless"), old("c", "7", NOW - 5, "elsewhere").replace("#xqc", "#other"), old("d", "7", NOW - 5, "fine")]), NOW)?
+        assert chat()? == "fine"
+    }
+}
+
+test "messages that come later are found by a search" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = curious(true, "xqc")?
+        // The numbers left out go over the edge of two parts of the index.
+        let _ = sql"UPDATE counter SET rev = ${PART - 2}".exec()?
+        let _ = sql"UPDATE indexed SET high = ${PART - 1}".exec()?
+        comes_in(mut h, NOW)?
+        h.hear(lines([old("z", "7", NOW, "apple last")]), NOW)?
+        while add_new(1)? {}
+        give(mut h, .Some([old("a$i", "7", NOW - 10 + i, "apple $i") for i in 0..5i64]), NOW)?
+        let s = Search { seat: 1, id: 1, channels: [1], wanted: sought("apple"), before: std.i64.MAX }
+        while !look(mut s)? {}
+        assert std.text.join([x.message.text.clone() for x in s.hits], ",") == "apple last,apple 4,apple 3,apple 2,apple 1,apple 0"
+    }
+}
