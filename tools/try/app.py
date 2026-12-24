@@ -66,6 +66,9 @@ fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, s
             "pageup" => w.input_with(mut a, .Key { key: .PageUp }, draw, on)
             "pagedown" => w.input_with(mut a, .Key { key: .PageDown }, draw, on)
             "home" => w.input_with(mut a, .Key { key: .Home }, draw, on)
+            // The arrow keys; `up` and `down` turn the wheel.
+            "arrowup" => w.input_with(mut a, .Key { key: .Up }, draw, on)
+            "arrowdown" => w.input_with(mut a, .Key { key: .Down }, draw, on)
             "end" => w.input_with(mut a, .Key { key: .End }, draw, on)
             "release" => w.input_with(mut a, .Up { x: number(p[1]), y: number(p[2]) }, draw, on)
             "cmd" => w.input_with(mut a, .Key { key: .Char { ch: p[1].byte(0).to_u32() }, mods: ui.Mods { cmd: true } }, draw, on)
