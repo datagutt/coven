@@ -660,3 +660,18 @@ The server on one's own computer, with a made-up home folder:
 - The package that `tools/release/linux.Dockerfile` builds on Debian 12 was installed on Debian 13. The app started from it, and its server too.
 
 Not covered: a real graphics card, Nvidia, a real screen of any kind, and how smooth the app is; an Intel or AMD computer, but for the tests on GitHub; input methods and dead keys; GNOME's and KDE's own desktops, portals and notifications; a desktop starting the server at login; emoji fonts of the newer vector kind, which show in one colour; whether another window covers Coven, which neither X11 nor Wayland tells, so it goes on drawing. Mesa's software driver in Debian 12 can't draw the window.
+
+## The app on Windows: passed under Wine, never on a real Windows
+
+Run on 24 December 2026. Programs built for Windows on a Mac ran in Wine 10 in a container without a screen, which drew in software through vkd3d-proton and DXVK. They were built with the open mingw headers instead of Microsoft's. The Twitch was the made-up one of `tools/try`.
+
+- The app started from a folder with a space and an Å in its name. One press on *Use this computer* started the server and signed in, and a channel could be added. Messages came with emotes, emoji in colour and local times, and each one woke the window.
+- A right-click opened the menu. *Open on Twitch* started the browser's stand-in with the right address. Typing, Ctrl+A, Ctrl+X and Ctrl+V worked in the message box. The file dialog added a plugin, and the plugin ran.
+- Changing Windows between light and dark changed the app at once. The list of fonts had the installed ones.
+- A notification showed, also from a minimised window. A click on Coven's icon beside the clock brought the window back; for a click on the notification itself the message was made up.
+- Minimised, the app used about 0.5% of a core.
+- Connections: public sites answered over TLS. TLS 1.1, and certificates that were out of date, for another name, self-signed or from an unknown issuer, were refused.
+- The server went on when the app was closed. With *Keep reading while Coven is closed* off it ended when the app was killed. The login entry came and went with that switch, and its command started the server.
+- The installer, made with Inno Setup 7.0.2 as a 64-bit program because the Wine there runs no others, installed without questions and put Coven in the Start menu. Run again while the app and its server ran, it closed both and replaced them. Removing Coven while both ran took away the programs and the login entry, and left the messages.
+
+Not covered: Windows itself, a graphics card and a screen; the title bar's colours, which Wine doesn't show; Windows' own notifications, input methods, and warnings about unsigned files; whether a console window flashes anywhere; screen readers; several screens with different scales; Windows on ARM; logging in to an account. `windows.ps1` and `try-windows.ps1` have not run on Windows: the first ran on a Mac with stand-ins for the compilers.
