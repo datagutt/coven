@@ -87,7 +87,7 @@ pub struct App {
 
 /// What this device remembers about how it looks.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0, slide: bool = true, alerts: bool = true, alert_sound: bool = true }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0, kick_account: i64 = 0, slide: bool = true, alerts: bool = true, alert_sound: bool = true }
 
 /// `also` has the other channels of a merged split.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], rows: Rows = Rows {} }
@@ -135,7 +135,7 @@ pub enum Msg {
     Aim { channel: i64 }
     /// Takes a channel out of a merged split, into its own or away.
     Part { channel: i64, close: bool }
-    NextAccount
+    NextAccount { channel: i64 }
     Act { channel: i64, act: protocol.Act }
     /// A message is being dragged.
     Slide { channel: i64, seq: i64, user_id: str, e: ui.DragEvent }
@@ -145,7 +145,7 @@ pub enum Msg {
     CloseCard
     /// The pointer moved over a channel's messages.
     Point { channel: i64 }
-    Login
+    Login { platform: str }
     StopLogin
     Logout { account: i64 }
     Browse { url: str }
@@ -297,14 +297,18 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .StopReply { channel } => { let _ = a.quotes.remove(channel) }
         .Aim { channel } => { a.aim_at(channel); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
         .Part { channel, close } => a.m.part(channel, close)
-        .NextAccount => a.next_account()
+        .NextAccount { channel } => a.next_account(channel)
         .Act { channel, act } => a.moderate(channel, act)
         .Slide { channel, seq, user_id, e } => { a.dragged(channel, seq, user_id, e); if e.kind is .End { a.m.choose(channel); if a.speaks() { cmds.focus(a.box_id(a.m.current)) } } }
         .SlideSwitch => { a.prefs.slide = !a.prefs.slide; a.save_prefs = true }
         .Look { channel, user_id } => a.m.look(channel, user_id)
         .CloseCard => a.m.person = .None
         .Point { channel } => a.pointed = channel
-        .Login => if a.m.online { a.m.logging_in = true; a.m.login_problem = ""; a.m.ask(.Login { platform: "twitch" }) } else { a.m.login_problem = "The server is out of reach." }
+        .Login { platform } => {
+            a.m.login_on = platform.clone()
+            a.m.coming = .None
+            if a.m.online { a.m.logging_in = true; a.m.login_problem = ""; a.m.ask(.Login { platform: platform.clone() }) } else { a.m.login_problem = "The server is out of reach." }
+        }
         .StopLogin => { a.m.logging_in = false; a.m.coming = .None; a.m.ask(.StopLogin) }
         .Logout { account } => a.m.ask(.Logout { account })
         .Browse { url } => a.browse = url.clone()

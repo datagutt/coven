@@ -231,12 +231,14 @@ fn braid(move a: Vec<Row>, move b: Vec<Row>) -> Vec<Row> {
     out
 }
 
-/// The channel that the message box of the split showing `channel` writes to.
+/// The channel that the message box of the split showing `channel` writes to: the chosen one, or
+/// else the first where the user has an account to write with.
 fn App.aim(a: App, channel: i64) -> i64 {
     let all = a.m.mates(channel)
     if all.len() < 2 { return channel }
-    let to = a.aims.lookup(all[0]) ?? all[0]
-    if all.contains(to) { to } else { all[0] }
+    if a.aims.lookup(all[0]) is .Some(to) && all.contains(to) && a.speaks(to) { return to }
+    for id in all { if a.speaks(id) { return id } }
+    all[0]
 }
 
 /// Makes a merged split's message box write to `channel`, and takes along what is in it.
@@ -251,10 +253,10 @@ fn App.aim_at(mut a: App, channel: i64) {
     if a.typed.remove(old) is .Some(text) { a.typed.insert(channel, text) }
 }
 
-/// The channel after `channel` in its split, around the end.
+/// The channel after `channel` in its split that can be written to, around the end.
 fn App.next_aim(a: App, channel: i64) -> i64 {
     let all = a.m.mates(channel)
-    for n in 0..all.len() { if all[n] == channel { return all[(n + 1) % all.len()] } }
+    for n in 0..all.len() { if all[n] == channel { for k in 1..all.len() { let next = all[(n + k) % all.len()]; if a.speaks(next) { return next } } } }
     channel
 }
 
@@ -333,7 +335,7 @@ fn draw_sources(a: App, mut v: ui.View<Msg>, i: u64) {
 fn App.source_choices(a: App, channel: i64) -> Vec<Choice> {
     let out: Vec<Choice> = []
     if a.m.mates(channel).len() < 2 { return out }
-    if a.speaks() && a.aim(channel) != channel { out.push(choice("Write to this channel", .Aim { channel })) }
+    if a.speaks(channel) && a.aim(channel) != channel { out.push(choice("Write to this channel", .Aim { channel })) }
     out.push(choice("Move to a split of its own", .Part { channel, close: false }))
     out.push(choice("Close this channel", .Part { channel, close: true }))
     out

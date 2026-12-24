@@ -4,6 +4,8 @@ fn account(id: i64, broken: bool, mods: Vec<i64>) -> protocol.Account {
     protocol.Account { id, platform: "twitch", login: "me$id", name: "Me$id", broken, mods: mods.clone() }
 }
 
+fn on_kick(id: i64) -> protocol.Account { protocol.Account { id, platform: "kick", login: "k$id", name: "K$id", mods: [2] } }
+
 fn talking() -> App {
     let a = App { device: "test", account: .None, prefs: Prefs {} }
     a.m = joined()
@@ -62,6 +64,21 @@ test "moderating uses an account that may, and only while online" {
     a.m.online = false
     a.moderate(1, .Ban { user_id: "a" })
     assert a.m.out.len() == 1 && !a.m.failed.is_empty()
+}
+
+test "each platform has its own accounts, and the one last chosen there" {
+    let a = talking()
+    a.m.rooms[1].info.platform = "kick"
+    assert a.speaks(1) && !a.speaks(2)
+    a.m.hear(.Accounts { accounts: [account(2, false, []), account(3, false, [1]), on_kick(7), on_kick(8)] })
+    a.next_account(2)
+    a.next_account(1)
+    assert a.prefs.kick_account == 8 && a.prefs.account == 3
+    a.typed.insert(2, "hello")
+    a.say(2)
+    a.moderate(2, .Delete { seq: 4 })
+    a.moderate(1, .Delete { seq: 4 })
+    assert a.m.out == [.Send { channel: 2, account: 8, text: "hello", reply: 0 }, .Moderate { channel: 2, account: 8, act: .Delete { seq: 4 } }, .Moderate { channel: 1, account: 3, act: .Delete { seq: 4 } }]
 }
 
 test "cutting text by characters" {

@@ -1,0 +1,123 @@
+/// Logging in to Kick, and Kick's own rules for accounts. Kick has no code to type in, so the
+/// user's browser comes back to this server, where nothing tells us whose browser it is. Hence:
+///
+/// - `state`, which no one can guess and which works once, says whose login it is. It is made when
+///   that user asks for a login, so nobody can put an account into somebody else's Coven.
+/// - The user who made it could still send the login page to somebody else and get *their* Kick
+///   account. So the page the browser comes back to says who will get the account and waits for a
+///   click. The name is part of `state`, so changing it makes the login fail.
+namespace coven_server
+
+const KICK_LOGIN_MS: i64 = 600000
+/// Kick's longest timeout, 7 days, and its longest reason and message.
+const KICK_TIMEOUT: u64 = 604800
+const KICK_REASON: u64 = 100
+const KICK_BYTES: u64 = 2048
+
+fn url64(b: [u8]) -> str { std.enc.base64_str(b, .UrlNoPad) }
+
+fn Hub.log_in_to_kick(mut h: Hub, at: u64, user: i64, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
+    let seat = h.seats[at].id
+    if h.kick_page.is_empty() { h.tell_seat(seat, .LoginOver { problem: "The host hasn't given this server a Kick app yet. The README says how." }); return }
+    let name = if h.seats[at].session is .Some(s) { s.user.clone() } else { "" }
+    let state = "${secret(32)?}.${url64(std.bytes.of_str(name))}"
+    let verifier = secret(32)?
+    let url = "${h.kick_page}&state=$state&code_challenge=${url64(std.crypto.sha256(verifier))}"
+    h.stop_login(user)
+    h.logins.push(Login { platform: "kick", user, seat, device: state, verifier, ends: now_ms + KICK_LOGIN_MS })
+    h.tell_seat(seat, .LoginCode { url, code: "", expires_ms: now_ms + KICK_LOGIN_MS })
+}
+
+/// A browser came back from Kick with `code`, or with "" when the user said no.
+pub fn Hub.came_back(mut h: Hub, state: str, code: str, now_ms: i64) {
+    for i in 0..h.logins.len() {
+        let l = h.logins[i].clone()
+        if l.verifier.is_empty() || now_ms > l.ends || !std.crypto.ct_eq(l.device, state) { continue }
+        if code.is_empty() { h.stop_login(l.user); h.tell_seat(l.seat, .LoginOver { problem: "Kick didn't get your permission. Start again if you want to log in." }); return }
+        // Without its verifier the login can't be used again.
+        h.logins[i].verifier = ""
+        h.logins[i].ends = now_ms + 60000
+        h.errands.push(Errand { platform: "kick", task: .Trade { state: state.clone(), code: code.clone(), verifier: l.verifier.clone() }, user: l.user, seat: l.seat, born: now_ms })
+        return
+    }
+}
+
+/// Fits what a user wants done to Kick, or says why it can't be done there.
+fn kick_task(channel: i64, move task: Task) -> Result<Task, str> needs { sql.Db } fails { sql.Error } {
+    match move task {
+        .Send { room, text, reply } => {
+            if text.starts_with("/me ") { return .Err("Coven can't use /me on Kick. Nothing was sent.") }
+            if text.len() > KICK_BYTES { return .Err("That is too long for Kick.") }
+            .Ok(.Send { room, text, reply })
+        }
+        .Ban { room, whom, seconds, reason } => {
+            if seconds % 60 != 0 || seconds > KICK_TIMEOUT { return .Err("A timeout on Kick lasts whole minutes, up to 7 days.") }
+            if reason.char_count() > KICK_REASON { return .Err("Kick allows $KICK_REASON characters in a reason.") }
+            let known = match known_on_kick(channel, whom)? { .Ok(w) => w, .Err(why) => return .Err(why) }
+            .Ok(.Ban { room, whom: known, seconds, reason })
+        }
+        .Unban { room, whom } => {
+            let known = match known_on_kick(channel, whom)? { .Ok(w) => w, .Err(why) => return .Err(why) }
+            .Ok(.Unban { room, whom: known })
+        }
+        t => .Ok(t)
+    }
+}
+
+/// Kick only takes numbers for people and has no way to look one up, so it must be someone who has
+/// written here. Their login may be the name in links, which has - where the name has _.
+fn known_on_kick(channel: i64, w: Whom) -> Result<Whom, str> needs { sql.Db } fails { sql.Error } {
+    if !w.id.is_empty() { return .Ok(w.clone()) }
+    let id = sql"SELECT user_id FROM messages WHERE channel_id = $channel AND user_id != '' AND (lower(name) = ${w.login} OR replace(lower(login), '-', '_') = ${w.login}) ORDER BY seq DESC LIMIT 1".scalar_opt<str>()? ?? ""
+    if id.is_empty() { return .Err("Coven has nothing ${w.login} wrote here, and without that it can't tell Kick who it is.") }
+    .Ok(Whom { id, login: w.login.clone() })
+}
+
+/// The user's channels on Kick. Kick doesn't say where an account is a moderator, so it may try in
+/// all of them, and Kick's answer decides.
+fn Hub.kick_channels(h: Hub, user: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<i64> = []
+    for key in h.names.keys_view() { if key.starts_with("kick ") && h.names.lookup(key) is .Some(id) && has_channel(user, id)? { out.push(id) } }
+    out
+}
+
+/// Can stand in an address as it is.
+fn url_safe(s: str, least: u64, most: u64) -> bool { made_of(s, least, most, { b => is_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_' || b == '.' || b == '~' }) }
+
+/// The page a browser comes back to: first a question, then, once the button is pressed, the end.
+fn kick_page(req: http.Request, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) -> http.Response needs { std.sys.Net } {
+    let fields = http.Form.parse(std.text.from_utf8_slice(req.query()) ?? "")
+    let state = http.Form.get_cloned(fields, "state") ?? ""
+    let code = http.Form.get_cloned(fields, "code") ?? ""
+    let name: Option<str> = try { std.text.from_utf8(std.enc.base64_decode_vec(std.bytes.of_str(cut(state, ".").1), .UrlNoPad)?)? }
+    let page = http.HtmlBuf.new()
+    page.raw(KICK_TOP)
+    let status: u16 = 200
+    if !url_safe(state, 45, 128) || name.is_none() || !(code.is_empty() || url_safe(code, 1, 1024)) {
+        status = 400
+        page.raw("<h1>Nothing to do here</h1><p>Kick opens this page when you log in from the Coven app. Start there.</p>")
+    } else if req.method() == .Post || code.is_empty() {
+        if hub.send(.CameBack { state, code: code.clone() }) is .Err(e) { discard(move e) }
+        wake.wake()
+        page.raw(if code.is_empty() { "<h1>Not logged in</h1><p>Kick didn't get your permission. You can close this page.</p>" } else { "<h1>Go back to Coven</h1><p>The app says whether the login worked. You can close this page.</p>" })
+    } else {
+        page.raw("<h1>Let ")
+        page.text(name ?? "")
+        page.raw(" use your Kick account?</h1><p>The Coven user <b>")
+        page.text(name ?? "")
+        page.raw("</b> will be able to write and moderate on Kick as you. Go on only if that is you, and you pressed the login button in Coven yourself. If someone sent you here, close this page.</p><form method=\"post\" action=\"")
+        page.text("$KICK_BACK?state=$state&code=$code")
+        page.raw("\"><button>Yes, that's me</button></form>")
+    }
+    page.raw("</html>")
+    // The address holds the code, so it goes nowhere else; and no other site may show the button.
+    http.Response.html(status, page.finish())
+        .with_header("Cache-Control", "no-store")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+}
+
+const KICK_TOP: str = """
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Coven</title>
+<style>body{font:16px/1.5 system-ui;max-width:32rem;margin:20vh auto;padding:0 1rem;overflow-wrap:anywhere}button{font:inherit;padding:.5rem 1rem}</style>
+"""

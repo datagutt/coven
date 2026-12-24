@@ -17,6 +17,8 @@ r('        if !(kind is ui.engine.FrameKind.Idle) || moved { let _ = sh.present(
 r('NativeWindow.visible() == 0','((try std.sys.Fs.exists("$dir/hidden")) is .Ok(yes) && yes)')
 r('NativeWindow.open() != 0','!((try std.sys.Fs.exists("$dir/gone")) is .Ok(yes) && yes)')
 r('NativeWindow.full() != 0','((try std.sys.Fs.exists("$dir/full")) is .Ok(yes) && yes)')
+# Pages are written to app.log, never opened.
+r('(try ui.desktop.open_url(a.browse)).is_err()','{ std.sys.Stdio.eprintln("browse ${a.browse}"); false }')
 r('pub fn main()','''fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let path = "$dir/cmd"
     let all: Option<str> = try std.sys.Fs.read_text(path)

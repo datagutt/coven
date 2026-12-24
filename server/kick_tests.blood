@@ -1,0 +1,232 @@
+namespace coven_server
+
+fn kick_app(port: u64) -> KickApp { KickApp { id: "app", secret: "s&cret", back: "http://localhost:8080$KICK_BACK", api: "127.0.0.1", auth: "127.0.0.1", port, tls: false } }
+
+/// Runs `tasks` one after the other against `answers`; what Kick was asked, and the last answer.
+/// Logging in asks two servers, and `then` is what the second answers.
+fn try_kick(tasks: Vec<Task>, answers: Vec<str>, then: Vec<str> = []) -> (Vec<str>, Answer) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    defer std.sys.Net.close_quiet(move listener)
+    let app = kick_app(std.sys.Net.local_port(listener)?.to_u64())
+    scope {
+        let kick = fork { let all = play_twitch(listener, answers)?; if !then.is_empty() { for a in play_twitch(listener, then)? { all.push(a.clone()) } }; all }
+        let d = KickDesk.new(app)
+        let answer: Answer = .Unreached
+        for t in tasks { answer = try { d.run(Errand { platform: "kick", task: t.clone(), me: "7", token: "tok", user: 1, seat: 1, born: 0 })? } catch { _ => .Unreached } }
+        KickDesk.close(move d)
+        let asked: Vec<str> = match kick.join() { .Ok(a) => a, .Err(_) => [] }
+        (asked, answer)
+    }
+}
+
+const XQC: str = "200 {\"data\":[{\"broadcaster_user_id\":676,\"slug\":\"xqc\",\"stream_title\":\"x\"}],\"message\":\"OK\"}"
+
+test "sending on Kick, and what Kick may answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let say = Task.Send { room: "xqc", text: "hé", reply: "" }
+        let answer = Task.Send { room: "xqc", text: "hé", reply: "m-1" }
+        let sent = "200 {\"data\":{\"is_sent\":true,\"message_id\":\"x\"},\"message\":\"OK\"}"
+        // The channel's number is asked for once.
+        let (asked, a) = try_kick([say.clone(), answer], [XQC, sent.clone(), sent.clone()])?
+        assert a is .Fine && asked.len() == 3
+        assert asked[0].starts_with("GET /public/v1/channels?slug=xqc ") && asked[0].contains("Authorization: Bearer tok\r\n")
+        assert asked[1].starts_with("POST /public/v1/chat ") && asked[1].ends_with("{\"broadcaster_user_id\":676,\"content\":\"hé\",\"type\":\"user\"}")
+        assert asked[2].ends_with("{\"broadcaster_user_id\":676,\"content\":\"hé\",\"type\":\"user\",\"reply_to_message_id\":\"m-1\"}")
+        assert try_kick([say.clone()], [XQC, "200 {\"data\":{\"is_sent\":false}}"])?.1 is .Refused { .. }
+        assert try_kick([say.clone()], [XQC, "400 {\"message\":\"Bad thing\"}"])?.1 is .Refused { why } && why == "Kick says: Bad thing"
+        assert try_kick([say.clone()], [XQC, "429 {}"])?.1 is .Refused { why } && why.contains("fewer requests")
+        assert try_kick([say.clone()], ["401 "])?.1 is .Denied
+        // No answer: it isn't said a second time.
+        let (once, b) = try_kick([say.clone()], [XQC])?
+        assert b is .Unreached && once.len() == 1
+        // Another channel than the one meant is never written in.
+        let (other, c) = try_kick([say.clone()], ["200 {\"data\":[{\"broadcaster_user_id\":5,\"slug\":\"other\"}]}", sent])?
+        assert c is .Refused { why } && why.contains("no channel called xqc") && other.len() == 1
+    }
+}
+
+test "moderating on Kick" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let spam = Whom { id: "9", login: "spam" }
+        let (asked, a) = try_kick([.Ban { room: "xqc", whom: spam.clone(), seconds: 600, reason: "x" }, .Ban { room: "xqc", whom: spam.clone(), seconds: 0, reason: "" }, .Unban { room: "xqc", whom: spam.clone() }, .Delete { room: "xqc", message: "a-b" }], [XQC, "200 {}", "200 {}", "200 {}", "204 "])?
+        assert a is .Fine
+        // Minutes, and none at all for a ban.
+        assert asked[1].starts_with("POST /public/v1/moderation/bans ") && asked[1].ends_with("{\"broadcaster_user_id\":676,\"user_id\":9,\"reason\":\"x\",\"duration\":10}")
+        assert asked[2].ends_with("{\"broadcaster_user_id\":676,\"user_id\":9,\"reason\":\"\"}")
+        assert asked[3].starts_with("DELETE /public/v1/moderation/bans ") && asked[3].ends_with("{\"broadcaster_user_id\":676,\"user_id\":9}")
+        assert asked[4].starts_with("DELETE /public/v1/chat/a-b ")
+        assert try_kick([.Delete { room: "xqc", message: "a-b" }], ["403 {\"message\":\"Forbidden\"}"])?.1 is .Refused { why } && why.contains("doesn't let this account")
+    }
+}
+
+test "Kick's tokens: getting, renewing and ending them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let tokens = "200 {\"access_token\":\"new\",\"token_type\":\"Bearer\",\"expires_in\":7200,\"refresh_token\":\"r2\",\"refresh_expires_in\":2592000,\"scope\":\"\"}"
+        let trade = Task.Trade { state: "s", code: "c+1", verifier: "v" }
+        let (asked, a) = try_kick([trade.clone()], [tokens.clone()], ["200 {\"data\":[{\"user_id\":7,\"name\":\"Kaia\",\"email\":\"secret@example.com\"}]}"])?
+        assert a is .Granted { grant } && grant.id == "7" && grant.name == "Kaia" && grant.access == "new" && grant.refresh == "r2" && grant.seconds == 7200
+        assert asked[0].ends_with("grant_type=authorization_code&code=c%2B1&code_verifier=v&redirect_uri=http%3A%2F%2Flocalhost%3A8080%2Fv1%2Fkick%2Fcallback&client_id=app&client_secret=s%26cret")
+        assert asked[1].starts_with("GET /public/v1/users ") && asked[1].contains("Bearer new\r\n")
+        assert try_kick([trade.clone()], ["401 "])?.1 is .Refused { .. }
+        assert try_kick([.Refresh { refresh: "r" }], [tokens.clone()])?.1 is .Fresh { refresh, .. } && refresh == "r2"
+        assert try_kick([.Refresh { refresh: "r" }], ["400 {\"error\":\"invalid_grant\"}"])?.1 is .Denied
+        // A wrong secret is the host's mistake and must not end everybody's login.
+        assert try_kick([.Refresh { refresh: "r" }], ["401 {\"error\":\"invalid_client\"}"])?.1 is .Unreached
+        let (gone, _) = try_kick([.Revoke], ["200 "])?
+        assert gone[0].starts_with("POST /oauth/revoke ") && gone[0].contains("Authorization: Basic YXBwOnMmY3JldA==\r\n") && gone[0].ends_with("\r\ntoken=tok")
+    }
+}
+
+/// Kaia and Zork, who both have xqc's chat on Kick, where Spam_Er has written.
+fn on_kick() -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let h = Hub.new()?
+    h.kick_page = kick_app(1).page()
+    joined(mut h, "kaia", 1000)?
+    joined(mut h, "zork", 1000)?
+    for user in 1..3i64 { add_channel(user, "kick", "xqc")? }
+    h.refresh_channels(1000)?
+    h.hear(.Heard { platform: "kick", heard: [("xqc", .Said { platform_id: "m1", tags: "", message: protocol.Message { seq: 0, kind: .Chat, user_id: "9", login: "spam-er", name: "Spam_Er", text: "buy", sent_ms: 2000 } })] }, 2000)?
+    for at in 0..2u64 { let _ = heard(mut h, at) }
+    h
+}
+
+fn grant_of(id: str) -> Answer { .Granted { grant: Grant { access: "t1", refresh: "r1", seconds: 7200, id: id.clone(), login: "Kaia", name: "Kaia", mods: .None } } }
+
+/// Starts a login from seat `at` and gives its `state`.
+fn kick_state(mut h: Hub, at: u64, now: i64) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    h.ask(at, .Login { platform: "kick" }, now)?
+    let told = heard(mut h, at)
+    cut(cut(told[0], "&state=").1, "&").0
+}
+
+test "a login on Kick belongs to whoever started it, and works once" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = on_kick()?
+        h.ask(0, .Login { platform: "kick" }, 3000)?
+        let told = heard(mut h, 0)
+        assert told.len() == 1 && told[0].contains("\"code\":\"\"") && h.errands.is_empty()
+        for part in ["https://id.kick.com/oauth/authorize?response_type=code&client_id=app&", "&code_challenge_method=S256&", "&code_challenge="] { assert told[0].contains(part) }
+        assert !told[0].contains("s&cret") && !told[0].contains(h.logins[0].verifier)
+        let state = h.logins[0].device.clone()
+        assert state.ends_with(".a2FpYQ")
+        // Guessed, or with another name on it.
+        for bad in ["", "x", "${cut(state, ".").0}.em9yaw"] { h.came_back(bad, "c", 4000) }
+        assert h.errands.is_empty()
+        h.came_back(state, "c", 4000)
+        h.came_back(state, "c2", 4000)
+        assert h.errands.len() == 1 && h.errands[0].user == 1 && h.errands[0].platform == "kick"
+        assert h.errands[0].task is .Trade { code, verifier, .. } && code == "c" && told[0].contains("code_challenge=${url64(std.crypto.sha256(verifier))}\"")
+        done(mut h, grant_of("7"), 5000)?
+        assert heard(mut h, 0) == ["{\"Accounts\":{\"accounts\":[{\"id\":1,\"platform\":\"kick\",\"login\":\"Kaia\",\"name\":\"Kaia\",\"broken\":false,\"mods\":[1]}]}}", "{\"LoginOver\":{\"problem\":\"\"}}"]
+        assert heard(mut h, 1).is_empty() && h.logins.is_empty()
+        // After a restart it is renewed, not checked every hour as Twitch wants.
+        let again = Hub.new()?
+        again.kick_page = "x"
+        again.tend(20000)?
+        assert again.errands.len() == 1 && again.errands[0].platform == "kick" && again.errands[0].task is .Refresh { .. }
+        done(mut again, .Fresh { access: "t2", refresh: "r2", seconds: 7200 }, 20000)?
+        again.tend(5000000)?
+        assert again.errands.is_empty()
+        h.ask(0, .Logout { account: 1 }, 30000)?
+        assert h.errands[0].task is .Revoke && h.errands[0].platform == "kick" && h.errands[0].token == "r1"
+    }
+}
+
+test "logins on Kick that are refused, late or stopped" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = on_kick()?
+        let no = kick_state(mut h, 0, 3000)?
+        h.came_back(no, "", 4000)
+        assert heard(mut h, 0)[0].contains("didn't get your permission") && h.logins.is_empty()
+        // Only the newest counts.
+        let old = kick_state(mut h, 0, 5000)?
+        let late = kick_state(mut h, 0, 5000)?
+        h.came_back(old, "c", 5000)
+        h.came_back(late, "c", 5000 + KICK_LOGIN_MS + 1)
+        assert h.errands.is_empty()
+        h.tend(5000 + KICK_LOGIN_MS + 1)?
+        assert heard(mut h, 0)[0].contains("took too long")
+        // Stopped while Kick was saying yes: the account isn't kept.
+        let state = kick_state(mut h, 0, 700000)?
+        h.came_back(state, "c", 700000)
+        h.ask(0, .StopLogin, 700000)?
+        done(mut h, grant_of("7"), 700000)?
+        assert h.keys.is_empty() && h.errands[0].task is .Revoke && h.errands[0].platform == "kick"
+        h.kick_page = ""
+        h.ask(0, .Login { platform: "kick" }, 700000)?
+        assert heard(mut h, 0)[0].contains("Kick app")
+    }
+}
+
+test "writing and moderating on Kick follows Kick's rules" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = on_kick()?
+        h.can_log_in = true
+        h.keep(1, "kick", Grant { access: "t1", refresh: "r1", seconds: 7200, id: "7", login: "Kaia", name: "Kaia", mods: .None }, 3000)?
+        h.keep(1, "twitch", Grant { access: "t2", refresh: "r2", seconds: 7200, id: "7", login: "kaia", name: "Kaia", mods: .Some([]) }, 3000)?
+        h.ask(0, .Add { platform: "twitch", name: "forsen" }, 3000)?
+        h.hear(.In { platform: "twitch", name: "forsen", id: "22" }, 3000)?
+        let _ = heard(mut h, 0)
+        // Each account only on its own platform.
+        h.ask(0, .Send { channel: 1, account: 2, text: "hi", reply: 0 }, 4000)?
+        h.ask(0, .Send { channel: 2, account: 1, text: "hi", reply: 0 }, 4000)?
+        h.ask(0, .Moderate { channel: 2, account: 1, act: .Delete { seq: 1 } }, 4000)?
+        let told = heard(mut h, 0)
+        assert h.errands.is_empty() && told[0].contains("can't be used on Kick") && told[1].contains("can't be used on Twitch") && told[2].contains("isn't a moderator")
+        h.ask(0, .Send { channel: 1, account: 1, text: "hi", reply: 1 }, 4000)?
+        assert h.errands[0].task is .Send { room, reply, .. } && room == "xqc" && reply == "m1" && h.errands[0].token == "t1"
+        done(mut h, .Refused { why: "Kick says: no" }, 4000)?
+        assert heard(mut h, 0)[0].contains("Kick says: no")
+        // Kick wants a number, which only the chat has told us.
+        h.ask(0, .Send { channel: 1, account: 1, text: "/timeout @Spam_Er 2h spam", reply: 0 }, 5000)?
+        assert h.errands[0].task is .Ban { whom, seconds, reason, .. } && whom.id == "9" && seconds == 7200 && reason == "spam"
+        done(mut h, .Fine, 5000)?
+        assert heard(mut h, 0) == ["{\"Done\":{\"what\":\"spam_er is timed out for 2 hours.\"}}"]
+        for (typed, why) in [("/ban nobody", "nothing nobody wrote"), ("/timeout spam_er 90", "whole minutes"), ("/timeout spam_er 8d", "up to 7 days"), ("/ban spam_er ${"x".repeat(101)}", "100 characters"), ("/me waves", "/me on Kick"), ("x".repeat(501), "Kick allows 500")] {
+            h.ask(0, .Send { channel: 1, account: 1, text: typed.clone(), reply: 0 }, 6000)?
+            assert h.errands.is_empty() && heard(mut h, 0)[0].contains(why)
+        }
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Delete { seq: 1 } }, 7000)?
+        assert h.errands[0].task is .Delete { message, .. } && message == "m1"
+        done(mut h, .Refused { why: "no" }, 7000)?
+        assert heard(mut h, 0)[0].contains("Failed")
+        // Nobody to ask about a chatter, and never Twitch.
+        h.ask(0, .Card { channel: 1, user_id: "9" }, 8000)?
+        assert heard(mut h, 0).len() == 1 && h.errands.is_empty()
+    }
+}
+
+/// What the page told the hub.
+fn sent_back(hub: std.sync.Channel<ToHub>) -> str needs { std.sys.Net } {
+    match hub.try_recv() {
+        .Ok(m) => match move m { .CameBack { state, code } => "$state $code", .Socket { fd, .. } => { std.sys.Net.close_quiet(move fd); "?" }, .News(_) | .Offered(_) | .Ran(_) | .Stop => "?" }
+        .Err(_) => ""
+    }
+}
+
+test "the page after Kick asks before anything happens" {
+    provide { std.sys.Net.Live, std.sys.Poll.Test } {
+        let p = std.sys.Poll.open()?
+        let wake = p.waker(std.sys.Token { raw: 0 })?
+        defer wake.release()
+        let hub = std.sync.Channel.unbounded<ToHub>()
+        defer empty(move hub)
+        provide { Web(hub, wake) } {
+            let s = http.TestServer.new()?
+            // "<b>&" as the user's name.
+            let to = "$KICK_BACK?state=${"a".repeat(43)}.PGI-Jg&code=c-1"
+            let asks = s.get(to)
+            let text = asks.body_text()?
+            assert asks.status == 200 && text.contains("Let &lt;b&gt;&amp; use your Kick account?") && text.contains("method=\"post\"")
+            assert (asks.header("content-security-policy") ?? "").contains("frame-ancestors 'none'") && (asks.header("referrer-policy") ?? "") == "no-referrer"
+            assert sent_back(hub).is_empty()
+            assert s.call(http.TestReq.post(to)).body_text()?.contains("Go back to Coven")
+            assert sent_back(hub) == "${"a".repeat(43)}.PGI-Jg c-1"
+            for bad in ["", "?code=c", "?state=x&code=c", "?state=${"a".repeat(43)}.PGI-Jg&code=%22%3E%3Cscript%3E"] { let r = s.get("$KICK_BACK$bad"); assert r.status == 400 && !r.body_text()?.contains("script") }
+            assert sent_back(hub).is_empty()
+        }
+    }
+}
