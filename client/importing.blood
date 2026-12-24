@@ -1,0 +1,477 @@
+/// Bringing over what someone has in Chatterino: finding its files, showing what they have, and
+/// adding that. Only adds, and only once the user says so. What the files say is chatterino.blood's work.
+namespace coven
+
+const IMPORT: str = "Import from Chatterino"
+const OLD_FILES: Vec<str> = ["window-layout.json", "settings.json", "commands.json"]
+/// The server gives up on Kick sooner than this.
+const ADD_WAIT_NS: u64 = 30000000000
+/// How long the server gets to say no to rules and commands. It says nothing when it takes them.
+const SENT_WAIT_NS: u64 = 1000000000
+/// The server takes 65536 bytes at a time and for all tabs.
+const MOST_BYTES: u64 = 60000
+
+pub enum Importing { Switch { what: Bring }, Pick, Start, Stop, Again }
+
+pub struct Import {
+    /// The folder with Chatterino's files, or "", and whether the user chose it.
+    dir: str = ""
+    chosen: bool = false
+    /// The page is open and `brought` is what the files said then.
+    read: bool = false
+    brought: Brought = Brought {}
+    /// What couldn't be read.
+    problems: Vec<str> = []
+    /// What the user doesn't want.
+    off: Vec<Bring> = []
+    run: Option<ImportRun> = .None
+    /// What came of the last one, and what stayed behind.
+    came: str = ""
+    stayed: Vec<str> = []
+    /// The user saw that.
+    seen: bool = false
+    /// A file is to be chosen, or is being chosen.
+    pick: bool = false
+    picking: bool = false
+    /// Whether Chatterino was looked for at the start, and found, to offer this to a new user.
+    looked: bool = false
+    offer: bool = false
+}
+
+/// An import that is going on. It works its way through the tabs, one channel at a time, so that the
+/// server is never flooded and a tab is whole before the next one.
+pub struct ImportRun {
+    want: Brought
+    /// The tabs from before, and those that are there because of this.
+    before: Vec<i64>
+    made: Vec<i64> = []
+    tab: u64 = 0
+    /// The channel the server is to add, and those it was asked for so far.
+    asked: Option<Address> = .None
+    added: Vec<Address> = []
+    since: u64 = 0
+    /// Channels that didn't come, with the server's words, or "" when it said nothing.
+    refused: Vec<(Address, str)> = []
+    /// How often in a row it said nothing.
+    silent: u64 = 0
+    /// Tabs changed and the server doesn't know.
+    moved: bool = false
+    /// Rules and commands are on their way.
+    sent: bool = false
+    rules: Vec<protocol.Rule> = []
+    commands: Vec<protocol.OwnCommand> = []
+    late: Brought = Brought {}
+    lost: bool = false
+    done: bool = false
+}
+
+fn importing(move what: Importing) -> Msg { .Import { what: move what } }
+
+/// Puts the tabs where Chatterino had them: `top`, `left`, `right`, `bottom`, or "" when it didn't say.
+/// Not for somebody who already chose a place.
+fn App.take_side(mut a: App, side: str) {
+    if a.prefs.tabs != .Top || a.prefs.hide_tabs { return }
+    a.prefs.tabs = match side { "left" => .Left, "right" => .Right, "bottom" => .Bottom, _ => return }
+    a.strip_tab = 0
+    a.save_prefs = true
+}
+
+// ---- Finding the files
+
+/// Where Chatterino keeps its settings. A portable one has them beside the program, wherever that is.
+fn old_homes(home: str, roaming: str, data: str) -> Vec<str> {
+    match std.os.target() {
+        .MacOs => ["$home/Library/Application Support/chatterino/Settings"]
+        .Windows => ["${slashed(roaming)}/Chatterino2/Settings"]
+        _ => ["${if data.starts_with("/") { data.clone() } else { "$home/.local/share" }}/chatterino/Settings", "$home/.var/app/com.chatterino.chatterino/data/chatterino/Settings"]
+    }
+}
+
+/// The folder that has Chatterino's files, or "".
+fn find_old() -> str needs { std.sys.Env, std.sys.Fs } {
+    for dir in old_homes(std.sys.Env.var("HOME") ?? "", std.sys.Env.var("APPDATA") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "") {
+        for f in OLD_FILES { if (try std.sys.Fs.exists("$dir/$f")) is .Ok(yes) && yes { return dir.clone() } }
+    }
+    ""
+}
+
+/// Reads what the folder has.
+fn Import.read_files(mut m: Import) needs { std.sys.Fs } {
+    m.brought = Brought {}
+    m.problems = []
+    for f in OLD_FILES {
+        let path = "${m.dir}/$f"
+        if !((try std.sys.Fs.exists(path)) is .Ok(yes) && yes) { continue }
+        let good = match (try std.sys.Fs.read_regular_bounded(path, OLD_FILE)) {
+            .Ok(b) => match f { "window-layout.json" => m.brought.take_layout(b.view_of()), "settings.json" => m.brought.take_settings(b.view_of()), _ => m.brought.take_commands(b.view_of()) }
+            .Err(_) => false
+        }
+        if !good { m.problems.push("$f could not be read, so ${match f { "window-layout.json" => "tabs", "settings.json" => "highlights and ignored phrases", _ => "commands" }} stay behind.") }
+    }
+}
+
+/// Takes a file the user chose, when it is for this; false when it is a plugin. One of Chatterino's
+/// is never one, whoever asked: a plugin goes to the server, and settings.json has logins in it.
+fn App.took_old(mut a: App, path: str) -> bool {
+    let whole = slashed(path)
+    let parts = std.text.split(whole, "/")
+    let name = parts[parts.len() - 1].clone()
+    let ours = OLD_FILES.contains(name)
+    if !ours && (!a.import.picking || name.ends_with(".js")) { return false }
+    a.import.picking = false
+    if ours { a.import.dir = whole[0..whole.len() - name.len() - 1].clone(); a.import.chosen = true; a.import.read = false; a.m.failed = "" }
+    else if path == "?" { a.m.failed = "Your desktop has no dialog for choosing a file." }
+    else { a.m.failed = "Choose ${OLD_FILES[0]}, ${OLD_FILES[1]} or ${OLD_FILES[2]} from Chatterino's Settings folder." }
+    true
+}
+
+fn App.on_import_page(a: App) -> bool { a.screen is .Settings && (if a.pages.searching() { a.pages.hits.contains(.Chatterino) } else { a.pages.at == IMPORT }) }
+
+/// Looks at the files when their page opens, and moves an import on. True when something changed.
+fn App.tend_import(mut a: App, now: u64) -> bool needs { NativeDesktop, std.sys.Env, std.sys.Fs } {
+    let changed = false
+    if !a.import.looked && a.screen is .Chat && a.m.online && a.m.rooms.is_empty() {
+        a.import.looked = true
+        a.import.offer = !find_old().is_empty()
+        changed = true
+    }
+    if a.import.pick { a.import.pick = false; a.import.picking = true; NativeDesktop.pick(1) }
+    if a.import.run is .Some(r) {
+        // Signed out, and perhaps in again as someone else.
+        if a.account.is_none() { a.import.run = .None; return true }
+        let next = r.clone()
+        if next.step(mut a.m, now) { changed = true }
+        if next.done { a.finish_import(next) } else { a.import.run = .Some(next) }
+        return changed
+    }
+    if !a.on_import_page() {
+        a.import.read = false
+        if a.import.seen { a.import.seen = false; a.import.came = "" }
+    } else if !a.import.came.is_empty() { a.import.seen = true }
+    else if !a.import.read {
+        a.import.read = true
+        if !a.import.chosen { a.import.dir = find_old() }
+        a.import.read_files()
+        changed = true
+    }
+    changed
+}
+
+fn App.on_import(mut a: App, what: Importing) {
+    a.m.failed = ""
+    match what {
+        .Switch { what: k } => if a.import.off.contains(k) { a.import.off = [x for x in a.import.off if x != k] } else { a.import.off.push(k) }
+        .Pick => a.import.pick = true
+        .Start => {
+            if a.import.run.is_some() { return }
+            if !a.m.online { a.m.failed = "Nothing can be added while the server is out of reach."; return }
+            let want = a.import.brought.without(a.import.off)
+            if want.is_empty() { a.m.failed = "Turn on something to import first."; return }
+            a.import.run = .Some(ImportRun { want, before: [t.id for t in a.m.tabs] })
+        }
+        .Stop => if a.import.run is .Some(r) { let last = r.clone(); a.finish_import(last) }
+        .Again => { a.import.came = ""; a.import.seen = false; a.import.read = false }
+    }
+}
+
+fn Brought.is_empty(b: Brought) -> bool { b.tabs.is_empty() && b.highlights.is_empty() && b.ignores.is_empty() && b.commands.is_empty() }
+
+/// Only what the user wants.
+fn Brought.without(b: Brought, off: Vec<Bring>) -> Brought {
+    let out = b.clone()
+    if off.contains(.Tabs) { out.tabs = [] }
+    if off.contains(.Highlights) { out.highlights = [] }
+    if off.contains(.Ignores) { out.ignores = [] }
+    if off.contains(.Commands) { out.commands = [] }
+    out.behind = [x.clone() for x in b.behind if !off.contains(x.from)]
+    out
+}
+
+// ---- Adding
+
+fn Model.named(m: Model, x: Address) -> Option<i64> {
+    for r in m.rooms { if r.info.name == x.name && r.info.platform == x.platform { return .Some(r.info.id) } }
+    .None
+}
+
+/// Does what can be done now, and says whether something changed.
+fn ImportRun.step(mut r: ImportRun, mut m: Model, now: u64) -> bool {
+    if !m.online { r.lost = true; r.asked = .None; return false }
+    // What was sent last may never have arrived, so everything is looked at again. What is there stays.
+    if r.lost { r.lost = false; r.tab = 0; r.made = []; r.sent = false; r.moved = false; r.late = Brought {} }
+    if r.asked is .Some(x) {
+        if m.named(x).is_some() { r.silent = 0 }
+        else if !m.failed.is_empty() { r.refused.push((x.clone(), m.failed.clone())); m.failed = ""; r.silent = 0 }
+        else if now - r.since > ADD_WAIT_NS { r.refused.push((x.clone(), "")); r.silent += 1 }
+        else { return false }
+        r.asked = .None
+    }
+    while r.tab < r.want.tabs.len() {
+        if r.missing(m) is .Some(x) {
+            if r.silent >= 3 { r.refused.push((x, "")); continue }
+            r.tell(mut m)
+            m.failed = ""
+            m.ask(.Add { platform: x.platform.clone(), name: x.name.clone() })
+            r.added.push(x.clone())
+            r.asked = .Some(x)
+            r.since = now
+            return true
+        }
+        r.place(mut m)
+        r.tab += 1
+    }
+    if !r.sent {
+        // Those with one channel got their tabs here, and only now on the server.
+        if !r.made.is_empty() { r.moved = true }
+        r.tell(mut m)
+        m.failed = ""
+        r.send_rules(mut m)
+        r.send_commands(mut m)
+        r.sent = true
+        r.since = now
+        return true
+    }
+    if m.failed.is_empty() && now - r.since < SENT_WAIT_NS { return false }
+    r.done = true
+    true
+}
+
+fn ImportRun.tell(mut r: ImportRun, mut m: Model) { if r.moved { r.moved = false; m.ask(.Arrange { tabs: m.tabs.clone() }) } }
+
+/// A channel in the tab at hand that isn't here and may still come.
+fn ImportRun.missing(r: ImportRun, m: Model) -> Option<Address> {
+    for c in r.want.tabs[r.tab] { for s in c.splits { for x in s.channels {
+        if m.named(x).is_some() { continue }
+        let gone = false
+        for (y, _) in r.refused { if y == x { gone = true } }
+        if !gone { return .Some(x.clone()) }
+    } } }
+    .None
+}
+
+fn whole_share(part: f32) -> u64 { std.num.max<u64>(std.f32.round(part * 10000.0).to_u64(), 1) }
+
+/// Makes the tab at hand with the channels that are here, unless there is one like it.
+fn ImportRun.place(mut r: ImportRun, mut m: Model) {
+    let columns: Vec<protocol.Column> = []
+    let ids: Vec<i64> = []
+    for c in r.want.tabs[r.tab] {
+        let splits: Vec<protocol.Split> = []
+        for s in c.splits {
+            let here: Vec<i64> = []
+            for x in s.channels { if m.named(x) is .Some(id) { here.push(id); ids.push(id) } }
+            if split_of(whole_share(s.share), here) is .Some(split) { splits.push(split) }
+        }
+        if !splits.is_empty() { columns.push(protocol.Column { share: whole_share(c.share), splits }) }
+    }
+    if ids.is_empty() { return }
+    // A new channel gets a tab of its own at once, which goes when it is in another.
+    let left: Vec<protocol.Tab> = []
+    let id: i64 = 1
+    let from = false
+    for t in m.tabs {
+        let there = channels_in(t)
+        let all = true
+        for x in ids { if !there.contains(x) { all = false } }
+        let old = r.before.contains(t.id)
+        if all && (old || there.len() == ids.len()) { if !old && !r.made.contains(t.id) { r.made.push(t.id) }; return }
+        id = std.num.max<i64>(id, t.id + 1)
+        if !old && !r.made.contains(t.id) && there.len() == 1 && ids.contains(there[0]) && r.brought(m, there[0]) { if t.id == m.tab { from = true } } else { left.push(t.clone()) }
+    }
+    left.push(protocol.Tab { id, columns })
+    if std.json.encode(protocol.Request.Arrange { tabs: left.clone() }).len() > MOST_BYTES {
+        r.late.leave(.Tabs, "tab", "that there was no more room for", std.text.join([m.rooms[m.at(x) ?? 0].info.name.clone() for x in ids], " "))
+        return
+    }
+    m.arrange(left)
+    if from { m.go(id, 0) }
+    r.made.push(id)
+    r.moved = true
+}
+
+fn ImportRun.brought(r: ImportRun, m: Model, id: i64) -> bool {
+    for x in r.added { if m.named(x) == .Some(id) { return true } }
+    false
+}
+
+fn ImportRun.send_rules(mut r: ImportRun, mut m: Model) {
+    let next = m.rules.clone()
+    for (from, list) in [(Bring.Highlights, r.want.highlights.clone()), (Bring.Ignores, r.want.ignores.clone())] {
+        for x in list {
+            let here = false
+            for y in next { if y.channel == 0 && y.chatter == x.chatter && y.hide == x.hide && std.text.lower(y.text) == std.text.lower(x.text) { here = true } }
+            if here { continue }
+            if next.len() >= protocol.MAX_RULES { r.late.leave(from, if from == .Ignores { "ignored phrase" } else { "highlight" }, TOO_MANY, x.text); continue }
+            next.push(x.clone())
+            r.rules.push(x.clone())
+        }
+    }
+    if next.len() == m.rules.len() { return }
+    m.rules = move next
+    m.ask(.SetRules { rules: m.rules.clone() })
+    m.sift()
+}
+
+fn ImportRun.send_commands(mut r: ImportRun, mut m: Model) {
+    let next = m.own.clone()
+    let bytes = std.json.encode(next).len()
+    for x in r.want.commands {
+        let same: Option<str> = .None
+        for y in next { if y.name == x.name { same = .Some(y.text.clone()) } }
+        if same is .Some(text) { if text != x.text { r.late.leave(.Commands, "command", "with a name that you use for another in Coven", "/${x.name}") }; continue }
+        bytes += std.json.encode(x).len() + 1
+        if next.len() >= protocol.MAX_OWN || bytes > MOST_BYTES { r.late.leave(.Commands, "command", NO_ROOM, "/${x.name}"); continue }
+        next.push(x.clone())
+        r.commands.push(x.clone())
+    }
+    if next.len() == m.own.len() { return }
+    m.own = move next
+    m.ask(.SetCommands { commands: m.own.clone() })
+}
+
+/// Says what came of it.
+fn App.finish_import(mut a: App, r: ImportRun) {
+    let came: Vec<str> = []
+    let stayed: Vec<str> = []
+    let tabs: u64 = 0
+    for id in r.made { if tab_at(a.m.tabs, id).is_some() { tabs += 1 } }
+    let channels: u64 = 0
+    for x in r.added { if a.m.named(x).is_some() { channels += 1 } }
+    if tabs > 0 { came.push(many(tabs, "tab")) }
+    if channels > 0 { came.push(many(channels, "channel")) }
+    // When the server didn't take them, it sent the old ones.
+    let marks = [x.clone() for x in r.rules if !x.hide && a.m.rules.contains(x)].len()
+    let hides = [x.clone() for x in r.rules if x.hide && a.m.rules.contains(x)].len()
+    let commands = [x.clone() for x in r.commands if a.m.own.contains(x)].len()
+    if marks > 0 { came.push(many(marks, "highlight")) }
+    if hides > 0 { came.push(many(hides, "ignored phrase")) }
+    if commands > 0 { came.push(many(commands, "command")) }
+    if !r.done { stayed.push("You stopped it before the end. Import again to go on.") }
+    let quiet: Vec<str> = []
+    for (x, why) in r.refused {
+        if a.m.named(x).is_some() { continue }
+        if why.is_empty() { quiet.push(x.name.clone()) } else { stayed.push("${x.name}: $why") }
+    }
+    if !quiet.is_empty() { stayed.push("Channels that the server didn't answer about: ${quiet.len()} (${some_of(quiet)})") }
+    if r.sent && !a.m.failed.is_empty() { stayed.push(a.m.failed.clone()); a.m.failed = "" }
+    for l in r.late.lines() { stayed.push(l.clone()) }
+    for l in r.want.lines() { stayed.push(l.clone()) }
+    a.import.came = if !came.is_empty() { "New in Coven: ${listed(came)}." } else if stayed.is_empty() || r.done { "There was nothing new to add. What Coven can have from Chatterino is here already." } else { "Nothing was added." }
+    a.import.stayed = move stayed
+    a.import.run = .None
+    a.import.seen = false
+    // Whoever had tabs here is used to where they are.
+    if r.done && !r.want.tabs.is_empty() && r.before.is_empty() { a.take_side(r.want.side) }
+}
+
+// ---- In words
+
+/// Such as `1 tab` and `2 tabs`.
+fn many(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
+
+/// The first few names, and how many more there are.
+fn some_of(names: Vec<str>) -> str {
+    let shown: Vec<str> = []
+    // One more name takes no more room than saying that there is one.
+    let most = if names.len() <= 9 { 9 } else { 8 }
+    for x in names { if shown.len() < most && !x.is_empty() && !shown.contains(x) { shown.push(x.clone()) } }
+    if shown.is_empty() { return "" }
+    if names.len() > most { shown.push("${names.len() - shown.len()} more") }
+    listed(shown)
+}
+
+/// What stays behind and why, a line for each reason.
+fn Brought.lines(b: Brought) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in b.behind {
+        let names = some_of(x.names)
+        out.push("${std.text.upper(x.what[0..1])}${x.what[1..x.what.len()]}s ${x.why}: ${x.names.len()}${if names.is_empty() { "" } else { " ($names)" }}")
+    }
+    out
+}
+
+/// What comes over in another way than it was.
+fn Brought.notes(b: Brought) -> Vec<str> {
+    let out: Vec<str> = []
+    if !b.tabs.is_empty() {
+        if b.named > 0 { out.push("Coven calls tabs after their channels, so the names you gave them stay behind.") }
+        if b.bent > 0 { out.push("Coven puts splits in columns, so ${if b.bent == 1 { "1 tab looks" } else { "${b.bent} tabs look" }} a little different.") }
+        if b.filtered > 0 { out.push("Splits with a filter show all messages in Coven.") }
+    }
+    if !b.highlights.is_empty() { out.push("Highlights all get the same colour, that of your theme.") }
+    for c in b.commands { if c.text.contains("{user}") || c.text.contains("{message}") { out.push("For commands about a message, press Reply on it first."); break } }
+    out
+}
+
+// ---- The page
+
+fn draw_import(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let m = a.import
+    say(mut v, "title", IMPORT, 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "why", "Adds your tabs, highlights, ignored phrases and commands to Coven, for all your devices. What you have in Coven stays, and Chatterino is left as it is.", 13.0, ui.FACE_REGULAR, l.muted)
+    v.row("logins", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        say(mut v, "say", "Logins don't move. Log in to Twitch again in Coven.", 13.0, ui.FACE_REGULAR, l.text)
+        chip(a, mut v, "accounts", ACCOUNTS, l.text, paging(.Open { page: ACCOUNTS }))
+    }
+    if m.run is .Some(r) { draw_import_run(a, mut v, r); return }
+    if !m.came.is_empty() {
+        say(mut v, "came", m.came, 13.0, ui.FACE_SEMIBOLD, l.text)
+        draw_stays(a, mut v, "What stayed behind", m.stayed)
+        v.row("buttons", ui.Box {}) { mut v => button(a, mut v, "again", "Look again", false, importing(.Again)) }
+        return
+    }
+    if m.dir.is_empty() {
+        say(mut v, "none", "Chatterino's files aren't where they usually are on this ${computer()}. If you have them somewhere else, choose ${OLD_FILES[0]}, ${OLD_FILES[1]} or ${OLD_FILES[2]} in Chatterino's Settings folder. Coven then reads all three.", 13.0, ui.FACE_REGULAR, l.text)
+        v.row("buttons", ui.Box {}) { mut v => button(a, mut v, "pick", "Choose a file", true, importing(.Pick)) }
+        return
+    }
+    say(mut v, "found", "Found Chatterino in ${m.dir}", 12.0, ui.FACE_REGULAR, l.muted)
+    for i in 0..m.problems.len() { v.row_at("problem", i, ui.Box {}) { mut v => say(mut v, "say", m.problems[i], 13.0, ui.FACE_REGULAR, l.warn) } }
+    let b = m.brought
+    let channels = [x.name.clone() for x in b.channels()]
+    if b.is_empty() { say(mut v, "empty", "There is nothing in these files that Coven can take over.", 13.0, ui.FACE_REGULAR, l.text) }
+    draw_bring(a, mut v, .Tabs, b.tabs.len(), "${many(b.tabs.len(), "tab")} with ${many(channels.len(), "channel")}", some_of(channels))
+    draw_bring(a, mut v, .Highlights, b.highlights.len(), many(b.highlights.len(), "highlight"), some_of([x.text.clone() for x in b.highlights]))
+    draw_bring(a, mut v, .Ignores, b.ignores.len(), many(b.ignores.len(), "ignored phrase"), some_of([x.text.clone() for x in b.ignores]))
+    draw_bring(a, mut v, .Commands, b.commands.len(), many(b.commands.len(), "command"), some_of(["/${x.name}" for x in b.commands]))
+    v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+        if !b.is_empty() { button(a, mut v, "start", "Import", true, importing(.Start)) }
+        button(a, mut v, "pick", "Choose another file", false, importing(.Pick))
+    }
+    let want = b.without(m.off)
+    let notes = want.notes()
+    if !notes.is_empty() { say(mut v, "notes", std.text.join(notes, " "), 12.0, ui.FACE_REGULAR, l.muted) }
+    draw_stays(a, mut v, "What stays behind", want.lines())
+}
+
+/// One kind of thing with its switch.
+fn draw_bring(a: App, mut v: ui.View<Msg>, what: Bring, n: u64, label: str, names: str) {
+    if n == 0 { return }
+    v.col("$what", ui.Box { gap: 2.0 }) { mut v =>
+        switch(a, mut v, "on", label, !a.import.off.contains(what), importing(.Switch { what }))
+        say(mut v, "names", names, 12.0, ui.FACE_REGULAR, a.look.muted)
+    }
+}
+
+fn draw_stays(a: App, mut v: ui.View<Msg>, title: str, lines: Vec<str>) {
+    if lines.is_empty() { return }
+    v.col("stays", ui.Box { gap: 4.0 }) { mut v =>
+        say(mut v, "title", title, 13.0, ui.FACE_SEMIBOLD, a.look.text)
+        for i in 0..lines.len() { v.row_at("line", i, ui.Box {}) { mut v => say(mut v, "say", lines[i], 12.0, ui.FACE_REGULAR, a.look.muted) } }
+    }
+}
+
+fn draw_import_run(a: App, mut v: ui.View<Msg>, r: ImportRun) {
+    let all = r.want.channels()
+    let at: u64 = r.refused.len()
+    for x in all { if a.m.named(x).is_some() { at += 1 } }
+    let text = if !a.m.online { "Waiting for the server…" } else if at < all.len() { "Adding channel ${at + 1} of ${all.len()}…" } else { "Adding the rest…" }
+    v.row("run", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        say(mut v, "say", text, 13.0, ui.FACE_REGULAR, a.look.text)
+        chip(a, mut v, "stop", "Stop", a.look.text, importing(.Stop))
+    }
+}
+
+/// A quiet word to someone without channels who has Chatterino.
+fn draw_offer(a: App, mut v: ui.View<Msg>) { if a.import.offer { button(a, mut v, "import", IMPORT, false, paging(.Open { page: IMPORT })) } }

@@ -13,6 +13,8 @@
 #   try.sh DIR seven PATH         makes the pretend 7TV do something; seven.mjs lists the paths
 #   try.sh DIR emotes PATH        the same for the pretend 7TV, BetterTTV, FrankerFaceZ and Kick website;
 #                                 emotes.mjs says how to have thousands of emotes
+#   try.sh DIR chatterino [N]     makes a Chatterino with settings for the app to find, with N channels
+#   try.sh DIR tokens             says which files under DIR have one of the made-up tokens in them
 #   try.sh DIR down               stops what `up` started
 #
 # Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY [DX], text ..., enter, tab, shifttab, escape,
@@ -40,7 +42,8 @@
 # FILM=1 build makes the app stand still between frames; film/film.mjs films it.
 # GOOGLE= up starts a server without a Google app; google.mjs also knows one a user could add.
 # "Add from clipboard" and "Add from a file" for plugins both take DIR/home/plugin instead, and
-# plugins fetch from the pretend web in web.mjs, whatever the host.
+# plugins fetch from the pretend web in web.mjs, whatever the host. The app's home folder is
+# DIR/home/me, and "Choose a file" for Chatterino takes the path in DIR/home/chosen.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)
@@ -89,7 +92,7 @@ up|alone)
   node "$here/join.mjs" "$port" "$(sed -n 's#.*/i/\([^ ]*\).*#\1#p' server.log | head -1)" ${CHANNELS:-modded other https://kick.com/kicker} || exit 1
   (umask 077; python3 -c "import json; json.dump({'host':'localhost','port':$port,'tls':False,'token':open('token').read()},open('home/account.json','w'))")
   fi
-  COVEN_HOME=$dir/home ./app > app.log 2>&1 & echo $! >> pids
+  HOME=$dir/home/me COVEN_HOME=$dir/home ./app > app.log 2>&1 & echo $! >> pids
   sleep 2; "$here/try.sh" "$dir" do 'size 1000 720' 1 ;;
 do)
   printf '%b' "$3" > "$dir/home/cmd.t"; mv "$dir/home/cmd.t" "$dir/home/cmd"
@@ -100,6 +103,8 @@ browse)
 twitch) ports; curl -s "http://localhost:$api$3" ;;
 seven) ports; curl -s "http://localhost:$seven$3" ;;
 emotes) ports; curl -s "http://localhost:$emotes$3" ;;
+chatterino) node "$here/chatterino.mjs" "$dir/home/me" ${3:-} ;;
+tokens) grep -rlF made-up-token "$dir" --exclude-dir=src ;;
 down)
   # The one the app started outlives it.
   python3 - "$dir/home/server/state.json" 2> /dev/null <<'PY'
@@ -107,6 +112,6 @@ import json,sys,urllib.request
 s=json.load(open(sys.argv[1])); urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{s['port']}/v1/local/{s['key']}",data=b''),timeout=2)
 PY
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,39p' "$0" ;;
+*) sed -n '2,40p' "$0" ;;
 esac
 exit 0

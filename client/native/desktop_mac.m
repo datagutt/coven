@@ -1,4 +1,4 @@
-// Opening a page, choosing a plugin's file, and the number in the Dock. Main thread only.
+// Opening a page, choosing a file, and the number in the Dock. Main thread only.
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include "coven_mac.h"
 
@@ -22,12 +22,12 @@ void coven_desktop_badge(uint64_t number) {
 }
 
 // Returns once the user has chosen, or closed the dialog.
-void coven_file_pick(void) {
+void coven_file_pick(uint32_t what) {
     @autoreleasepool {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
-        UTType *script = [UTType typeWithFilenameExtension:@"js"];
-        panel.prompt = @"Add";
-        if (script != nil) panel.allowedContentTypes = @[script];
+        UTType *type = [UTType typeWithFilenameExtension:what == 1 ? @"json" : @"js"];
+        panel.prompt = what == 1 ? @"Choose" : @"Add";
+        if (type != nil) panel.allowedContentTypes = @[type];
         picked = [panel runModal] == NSModalResponseOK ? panel.URL.path : nil;
     }
 }

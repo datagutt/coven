@@ -6,7 +6,7 @@ Twitch, Kick and YouTube chat in one native app for Mac, Linux and Windows, with
 
 It has tabs, splits and merged channels, emotes and badges, search, themes and translation. Log in, and you can write, reply and moderate too.
 
-**There is no stable release yet.** You build it yourself, things change without warning, the Linux app is new and hasn't been on many computers, and the Windows app hasn't been on a real one yet. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you need to build them.
+**There is no stable release yet.** You build it yourself, things change without warning, the Linux app is new and hasn't been on many computers, and the Windows app has only been tried on GitHub's computers. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you need to build them.
 
 ## Use it on your own computer
 
@@ -55,7 +55,7 @@ On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Translation
 | ⌘1 to ⌘9, ⌃Tab | Go to a tab |
 | ⌘F, ⇧⌘F | Search this channel, or all your channels |
 | ⌘E | Find an emote or emoji to write |
-| ⌘B | Show or hide the channel list |
+| ⌘B | Show or hide the tabs |
 | ⌘+, ⌘−, ⌘0 | Text size |
 | Tab, ⇧Tab | Complete an emote, a name or a command, and go to the next or the one before |
 | ↑, ↓, Enter, Esc | In the list above the message box: choose, take, close |
@@ -65,6 +65,12 @@ On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Translation
 | ⌘R | Answer the last one who mentioned you; again for the one before |
 
 A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merged channels it looks through all of them. Click a message to see it in its chat.
+
+## Coming from Chatterino
+
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their splits, highlights, ignored phrases and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
+
+What Coven can't do the same way stays behind, and the page says what and why. That goes for names of tabs, patterns (regex) and filters. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
 
 ## Themes
 
