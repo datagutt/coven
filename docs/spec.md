@@ -25,7 +25,7 @@ Each step ends in something usable.
 3. Twitch login, sending, replies, user cards and mod actions. Needs a registered Twitch app.
 4. Highlights, mentions, filters, search and notifications.
 5. Kick and merged channels. Needs a registered Kick app. Version 1 is done.
-6. YouTube, then mod tools on private APIs (unban requests, polls, predictions, raids), then paints, themes, translation, read-only TikTok and plugins.
+6. YouTube, then mod tools on private APIs (unban requests, polls, predictions, raids), then paints, themes, translation and plugins. Read-only TikTok waits: a plain client is [refused](tests.md#tiktok-live-chat-reading-not-possible-for-a-plain-client-so-not-built).
 
 Linux, Windows and web clients follow the Mac app. An IRC gateway may come later. `/selfbot`, which posts from your account by itself, will not be built.
 

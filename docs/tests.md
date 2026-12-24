@@ -181,7 +181,9 @@ Run on 24 December 2026 with the app driven by a script, and a small program tha
 - The login still worked after the server started again. Logging out removed it from the database and told Kick to end it.
 - The logs of the server and the app had no tokens and no client secret.
 
-Not covered: the real Kick at all, including its login pages, its limits and what its refusals say; several Kick accounts in the real app; and sent messages coming back through chat, which needs the Kick reader.
+Later the same day the owner logged in to the real Kick, chatted and moderated, and all three worked.
+
+Not covered: the real Kick's limits and what its refusals say; several Kick accounts in the real app; and sent messages coming back through chat, which needs the Kick reader.
 
 ## Mod tools: passed against a made-up Twitch
 
