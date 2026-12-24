@@ -25,6 +25,7 @@ pub linear enum ToHub {
     Overheard(Overheard)
     Worn(Vec<Worn>)
     Played(Played)
+    Recalled(Recalled)
     /// A connection that finished its WebSocket handshake, and bytes that came with it.
     Socket { fd: std.os.Fd, early: std.bytes.Bytes }
     Stop
@@ -141,7 +142,7 @@ fn keep_up(mut h: Hub, mut l: Link, now: i64) -> bool needs { std.sys.Net } {
 }
 
 /// Runs until `Stop`. Hands out through `wakes` the way to wake it.
-pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, plugged: std.sync.Channel<ToSockets>, can_log_in: bool, extras: bool, kick_page: str, google_app: Google, google_back: str, images: str, keep: Option<i64>)
+pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, plugged: std.sync.Channel<ToSockets>, earlier: std.sync.Channel<Asked>, can_log_in: bool, extras: bool, kick_page: str, google_app: Google, google_back: str, images: str, keep: Option<i64>, recent: bool)
     needs { sql.Db, wire.NativeWire, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.os.Errno } {
     let poller = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poller)?
@@ -160,6 +161,7 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
     h.extras = extras
     h.google = google_app.clone()
     h.google_back = google_back.clone()
+    h.earlier = Earlier { on: recent, keep }
     let links = Vec.new_linear<Link>()
     defer { for l in move links { let Link { fd, .. } = move l; std.sys.Net.close_quiet(move fd) } }
     let next_id: u64 = 1
@@ -179,6 +181,7 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
                     .Overheard(o) => h.overheard(o, now)?
                     .Worn(w) => h.worn(w)
                     .Played(p) => h.played(p, now)?
+                    .Recalled(t) => h.recalled(move t, now)
                     .Socket { fd, early } => {
                         let strangers: u64 = 0
                         for s in h.seats { if s.session.is_none() { strangers += 1 } }
@@ -209,6 +212,8 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
             }
         }
         h.tend(now)?
+        h.tend_earlier(now)?
+        if h.earlier.ask is .Some(q) { let _ = earlier.send(q.clone()); h.earlier.ask = .None }
         h.direct(plugins, letters, plugged, now)?
         let sleep = h.tend_searches(now)?
         for e in std.mem.replace(mut h.errands, []) { let _ = if e.platform == "kick" { kick.send(e.clone()) } else if e.platform == "youtube" { google.send(h.with_google(e)) } else if e.platform == TV { extra.send(e.clone()) } else if e.prompt() { quick.send(e.clone()) } else { slow.send(e.clone()) } }
