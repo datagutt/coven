@@ -1,0 +1,61 @@
+// The pretend Twitch's EventSub over WebSockets, and AutoMod. It is as strict as Twitch: whoever
+// sends anything but pongs, or doesn't subscribe within 10 seconds, is cut off.
+//
+// To make things happen, ask the API port for /try/hold?user=ada&text=...&why=swearing (or
+// why=blocked_term), /try/flood?n=60, /try/decide (another moderator denies the oldest),
+// /try/expire (forgets all without a word, as Twitch does), /try/move (asks clients to reconnect),
+// /try/drop, /try/revoke, and /try/old (the login lacks AutoMod's scope from the next check on).
+import crypto from 'crypto';
+export function eventsub({ port, find, users, say, allowed }) {
+  const socks = new Map(), held = new Map(), ends = new Map(); let n = 0;
+  const frame = (op, data) => { const b = Buffer.from(data); const h = b.length < 126 ? Buffer.from([0x80 | op, b.length]) : Buffer.from([0x80 | op, 126, b.length >> 8, b.length & 255]); return Buffer.concat([h, b]); };
+  const send = (c, type, payload, extra = {}) => { c.quiet = Date.now(); c.sock.write(frame(1, JSON.stringify({ metadata: { message_id: crypto.randomUUID(), message_type: type, message_timestamp: new Date().toISOString(), ...extra }, payload }))); };
+  const close = (c, code) => { console.log('ES close', c.id, code); c.sock.end(frame(8, Buffer.from([code >> 8, code & 255]))); };
+  const about = s => ({ id: s.id, status: s.status || 'enabled', type: s.type, version: s.version, cost: 0, condition: s.condition, transport: { method: 'websocket', session_id: s.session } });
+  const tell = (type, event) => { for (const c of socks.values()) for (const s of c.subs) if (s.type === type && s.condition.broadcaster_user_id === event.broadcaster_user_id) for (let i = 0; i < 2; i++) send(c, 'notification', { subscription: about(s), event }, { subscription_type: type, subscription_version: s.version }); };
+  const hold = (login, text, why) => {
+    const u = users[login] ??= { id: String(9000 + ++n), login, display_name: login }, term = why.startsWith('blocked');
+    const e = { broadcaster_user_id: '2000', broadcaster_user_login: 'modded', broadcaster_user_name: 'Modded', user_id: u.id, user_login: u.login, user_name: u.display_name, message_id: crypto.randomUUID(), message: { text, fragments: [{ type: 'text', text, cheermote: null, emote: null }] }, held_at: new Date().toISOString(), reason: term ? why : 'automod', automod: term ? null : { category: why, level: 1 + ++n % 4, boundaries: [{ start_pos: 0, end_pos: 3 }] }, blocked_term: term ? { terms_found: [] } : null };
+    held.set(e.message_id, e); tell('automod.message.hold', e);
+  };
+  const decide = (e, status, by) => { held.delete(e.message_id); tell('automod.message.update', { ...e, status, moderator_user_id: by.id, moderator_user_login: by.login, moderator_user_name: by.display_name }); if (status === 'approved') say('modded', find(e.user_id), e.message.text); };
+  return {
+    upgrade(q, sock) {
+      const u = new URL(q.url, 'http://x'); const old = socks.get(u.searchParams.get('from'));
+      const c = { id: old ? old.id : crypto.randomUUID(), sock, subs: old ? old.subs : [], every: +u.searchParams.get('keepalive_timeout_seconds') || 10, quiet: Date.now(), asked: 0 };
+      console.log('ES open', q.url, c.id);
+      sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${crypto.createHash('sha1').update(q.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')}\r\n\r\n`);
+      if (old) { clearTimeout(ends.get(old.id)); old.subs = []; }
+      socks.set(c.id, c);
+      send(c, 'session_welcome', { session: { id: c.id, status: 'connected', keepalive_timeout_seconds: c.every, reconnect_url: null, connected_at: new Date().toISOString() } });
+      const unused = setTimeout(() => { if (!c.subs.length) close(c, 4003); }, 10000);
+      const beat = setInterval(() => { if (c.asked && Date.now() - c.asked > 8000) return close(c, 4002); if (!c.asked) c.asked = Date.now(); sock.write(frame(9, 'x')); if (Date.now() - c.quiet > c.every * 900) send(c, 'session_keepalive', {}); }, 3000);
+      sock.on('data', d => { const op = d[0] & 15; if (op === 10) { c.asked = 0; if (!c.ponged) { c.ponged = true; console.log('ES pong', c.id); } } else if (op !== 8) { console.log('!!! ES client spoke', op); close(c, 4001); } });
+      sock.on('close', () => { console.log('ES closed', c.id); clearTimeout(unused); clearInterval(beat); if (socks.get(c.id) === c) socks.delete(c.id); }); sock.on('error', () => {});
+    },
+    // Answers what is about EventSub or AutoMod; false when it isn't.
+    answer(p, P, body, out) {
+      if (p === '/try/hold') { hold(P.get('user') || 'ada', P.get('text') || 'something rude', P.get('why') || 'swearing'); return out(200, {}), true; }
+      if (p === '/try/flood') { for (let i = 0; i < +(P.get('n') || 60); i++) hold(['ada', 'bertil', 'cleo'][i % 3], `flood ${i} ` + 'spam '.repeat(i % 40), 'swearing'); return out(200, {}), true; }
+      if (p === '/try/decide') { const e = held.values().next().value; if (e) decide(e, 'denied', users.bertil); return out(200, {}), true; }
+      if (p === '/try/expire') { held.clear(); return out(200, {}), true; }
+      if (p === '/try/move') { for (const c of socks.values()) { send(c, 'session_reconnect', { session: { id: c.id, status: 'reconnecting', keepalive_timeout_seconds: null, reconnect_url: `ws://localhost:${port}/moved?from=${c.id}&keepalive_timeout_seconds=10`, connected_at: '' } }); ends.set(c.id, setTimeout(() => close(c, 4004), 30000)); } return out(200, {}), true; }
+      if (p === '/try/drop') { for (const c of socks.values()) c.sock.destroy(); return out(200, {}), true; }
+      if (p === '/try/revoke') { for (const c of socks.values()) for (const s of c.subs.splice(0)) send(c, 'revocation', { subscription: about({ ...s, status: 'authorization_revoked' }) }, { subscription_type: s.type, subscription_version: s.version }); return out(200, {}), true; }
+      if (p === '/helix/eventsub/subscriptions') {
+        const s = JSON.parse(body), c = socks.get(s.transport.session_id);
+        if (!allowed()) return out(403, { message: 'subscription missing proper authorization' }), true;
+        if (!c) return out(400, { message: 'websocket transport session does not exist or has already disconnected' }), true;
+        if (c.subs.some(x => x.type === s.type && x.condition.broadcaster_user_id === s.condition.broadcaster_user_id)) return out(409, { message: 'subscription already exists' }), true;
+        const sub = { ...s, id: crypto.randomUUID(), session: c.id }; c.subs.push(sub); return out(202, { data: [about(sub)], total: 1, total_cost: 0, max_total_cost: 10 }), true;
+      }
+      if (p === '/helix/moderation/automod/message') {
+        const d = JSON.parse(body), e = held.get(d.msg_id);
+        if (!allowed()) return out(401, { message: 'Missing scope: moderator:manage:automod' }), true;
+        if (!e) return out(404, { message: 'The message was not found.' }), true;
+        out(204); decide(e, d.action === 'ALLOW' ? 'approved' : 'denied', users.me); return true;
+      }
+      return false;
+    },
+  };
+}

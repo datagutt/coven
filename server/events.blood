@@ -1,0 +1,232 @@
+/// Listens to Twitch's EventSub for what only some accounts may hear, such as what AutoMod holds
+/// back. Each account has a connection of its own, because Twitch lets one carry the subscriptions
+/// of a single user. Subscribing is an errand, so no token ever comes here.
+///
+/// Twitch allows a user 3 connections to one app, with 300 subscriptions each.
+namespace coven_server
+
+const EVENTS_PATH: str = "/ws?keepalive_timeout_seconds=30"
+/// How long one round over all connections takes when nothing happens.
+const ROUND_MS: u64 = 500
+const WELCOME_NS: u64 = 10000000000
+const FIRST_PAUSE_MS: u64 = 1000
+const LONGEST_PAUSE_MS: u64 = 120000
+
+/// Hub to listener: every account that needs a connection.
+pub struct Ears { accounts: Vec<i64> }
+
+/// Listener to hub.
+pub enum Overheard {
+    /// A connection can take subscriptions. `kept` means it continues the one before and has its subscriptions.
+    Ready { account: i64, session: str, kept: bool }
+    /// `body` is everything Twitch said about it.
+    Event { kind: str, body: str }
+    /// Twitch ended a subscription.
+    Revoked { account: i64, kind: str, room: str }
+}
+
+linear struct Ear {
+    account: i64
+    w: wire.Wire
+    ws: http.WsClient
+    heard: u64
+    /// How long it may stay silent.
+    patience: u64
+    /// Takes over from the connection before it.
+    next: bool
+    over: bool
+}
+
+@derive(std.Json) struct EventMeta { message_type: str, subscription_type: str = "" }
+@derive(std.Json) struct EventSession { id: str, keepalive_timeout_seconds: Option<u64> = .None, reconnect_url: Option<str> = .None }
+@derive(std.Json) struct EventCondition { broadcaster_user_id: str = "" }
+@derive(std.Json) struct EventSubscription { condition: EventCondition = EventCondition {} }
+@derive(std.Json) struct EventPayload { session: Option<EventSession> = .None, subscription: Option<EventSubscription> = .None }
+@derive(std.Json) struct EventMessage { metadata: EventMeta, payload: EventPayload }
+
+fn event_mask() -> [u8; 4] needs { std.sys.Random } fails { std.os.Errno } {
+    let b = std.sys.Random.bytes(4)?
+    [b[0], b[1], b[2], b[3]]
+}
+
+/// Cuts `wss://host:port/path` into the host and the path; the port and TLS are always the app's.
+fn event_address(url: str) -> (str, str) {
+    let (_, rest) = cut(url, "://")
+    let end = rest.len()
+    for i in 0..rest.len() { if rest.byte(i) == '/' || rest.byte(i) == '?' { end = i; break } }
+    let path = rest[end..rest.len()].clone()
+    let name = rest[0..end].clone()
+    let (host, _) = cut(name, ":")
+    (move host, if path.starts_with("/") { path } else { "/$path" })
+}
+
+fn Ear.dial(account: i64, app: TwitchApp, host: str, path: str, next: bool) -> Ear needs { wire.NativeWire, std.sys.Clock, std.sys.Random } fails { wire.Fault, http.WsError, std.os.Errno } {
+    let r = std.sys.Random.bytes(16)?
+    let nonce: [u8; 16] = [0; 16]
+    for i in 0..16u64 { nonce[i] = r[i] }
+    let plain: u64 = if app.tls { 443 } else { 80 }
+    let ws = http.WsClient.connect(if app.port == plain { host.clone() } else { "$host:${app.port}" }, path, nonce, [], .None, http.WsClientConfig { max_frame_bytes: MAX_ANSWER, max_message_bytes: MAX_ANSWER })?
+    let w = wire.Wire.open(host, app.port, app.tls, 5000)?
+    Ear { account, w: move w, ws: move ws, heard: std.sys.Clock.now(), patience: WELCOME_NS, next, over: false }
+}
+
+fn Ear.close(move e: Ear) needs { wire.NativeWire } {
+    let Ear { w, .. } = move e
+    wire.Wire.close(move w)
+}
+
+/// Collects what Twitch says within `ms`. Nothing but answers to pings may ever be sent.
+fn Ear.listen(mut e: Ear, ms: u64, mut said: Vec<str>) needs { wire.NativeWire, std.sys.Clock, std.sys.Random } fails { wire.Fault, http.WsError, std.os.Errno } {
+    while e.ws.has_pending_reply() { let _ = e.ws.encode_next_reply(event_mask()?) }
+    let n = e.ws.tx_view().len()
+    if n > 0 { e.w.send(e.ws.tx_view())?; e.ws.consume_tx(n) }
+    let rx = std.bytes.Bytes.new()
+    e.w.read(mut rx, ms)?
+    let events: Vec<http.WsEvent> = []
+    e.ws.receive(rx.view_of(), mut events)?
+    let now = std.sys.Clock.now()
+    for x in events {
+        match x {
+            .Message(.Text(text)) => { e.heard = now; said.push(text.clone()) }
+            .Closed(_) => fail wire.Fault.Closed
+            _ => {}
+        }
+    }
+    if now - e.heard > e.patience { fail wire.Fault.Timeout }
+}
+
+/// Runs until `asked` closes.
+pub fn listen_events(asked: std.sync.Channel<Ears>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, app: TwitchApp) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let ears = Vec.new_linear<Ear>()
+    let wanted: Vec<i64> = []
+    // When each account may dial again, and the pause after that.
+    let waits: Map<i64, (u64, u64)> = Map.new()
+    while !asked.is_closed() {
+        if wanted.is_empty() { match (try asked.recv()) { .Ok(next) => wanted = next.accounts.clone(), .Err(_) => break } }
+        while asked.try_recv() is .Ok(next) { wanted = next.accounts.clone() }
+        let i: u64 = 0
+        while i < ears.len() {
+            if !ears[i].over && wanted.contains(ears[i].account) { i += 1; continue }
+            if (try ears.swap_remove(i)) is .Ok(e) { Ear.close(move e) }
+        }
+        for account in wanted {
+            let here = false
+            for k in 0..ears.len() { if ears[k].account == account { here = true } }
+            let now = std.sys.Clock.now()
+            let (due, pause) = waits.lookup(account) ?? (0, FIRST_PAUSE_MS)
+            if here || now < due { continue }
+            waits.insert(account, (now + pause * 1000000, std.num.min<u64>(pause * 2, LONGEST_PAUSE_MS)))
+            let ear: Option<Ear> = try Ear.dial(account, app, app.events, EVENTS_PATH, false)
+            if move ear is .Some(e) { ears.push_linear(move e) }
+        }
+        if ears.is_empty() {
+            if !wanted.is_empty() && asked.recv_timeout(ROUND_MS * 1000000) is .Ok(next) { wanted = next.accounts.clone() }
+            continue
+        }
+        let each = std.num.max<u64>(ROUND_MS / ears.len(), 10)
+        for k in 0..ears.len() {
+            let said: Vec<str> = []
+            let fine: Option<()> = try ears[k].listen(each, mut said)
+            if fine.is_none() { ears[k].over = true }
+            for text in said {
+                // What this version can't read it can do without.
+                let .Ok(m) = (try std.json.decode<EventMessage>(text)) else { continue }
+                let account = ears[k].account
+                match m.metadata.message_type {
+                    "session_welcome" => if m.payload.session is .Some(s) {
+                        ears[k].patience = ((s.keepalive_timeout_seconds ?? 30) + 5) * 1000000000
+                        // Only now may the connection before it go.
+                        if ears[k].next { for o in 0..ears.len() { if o != k && ears[o].account == account { ears[o].over = true } } }
+                        overhear(hub, wake, .Ready { account, session: s.id.clone(), kept: ears[k].next })
+                    }
+                    "session_reconnect" => if m.payload.session is .Some(s) && s.reconnect_url is .Some(url) {
+                        let (host, path) = event_address(url)
+                        // If this fails, Twitch closes the old connection soon and we start afresh.
+                        let ear: Option<Ear> = try Ear.dial(account, app, host, path, true)
+                        if move ear is .Some(e) { ears.push_linear(move e) }
+                    }
+                    "session_keepalive" => { let _ = waits.remove(account) }
+                    "notification" => { let _ = waits.remove(account); overhear(hub, wake, .Event { kind: m.metadata.subscription_type.clone(), body: text.clone() }) }
+                    "revocation" => if m.payload.subscription is .Some(s) { overhear(hub, wake, .Revoked { account, kind: m.metadata.subscription_type.clone(), room: s.condition.broadcaster_user_id.clone() }) }
+                    _ => {}
+                }
+            }
+        }
+    }
+    for e in move ears { Ear.close(move e) }
+}
+
+fn overhear(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, move o: Overheard) needs { std.sys.Net } {
+    if hub.send(.Overheard(move o)) is .Err(e) { discard(move e) }
+    wake.wake()
+}
+
+/// What an account is subscribed to, each written as `kind room`.
+pub struct Subscribed { session: str = "", to: Set<str> = Set.new(), failed: Set<str> = Set.new(), retry: i64 = 0 }
+
+/// How long after a failure we ask again.
+const RESUBSCRIBE_MS: i64 = 60000
+
+/// What an account is told about a room, and Twitch's version of it.
+fn Key.events(k: Key) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if k.allows(AUTOMOD) { for kind in AUTOMOD_EVENTS { out.push((kind.clone(), "2")) } }
+    out
+}
+
+/// Keeps every account subscribed in the user's channels that it moderates. Runs about once a second.
+fn Hub.subscribe(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    for i in 0..h.keys.len() {
+        if h.keys[i].subscribed.retry == 0 || now_ms < h.keys[i].subscribed.retry { continue }
+        for f in std.mem.replace(mut h.keys[i].subscribed.failed, Set.new()).items_view() { let _ = h.keys[i].subscribed.to.remove(f) }
+        h.keys[i].subscribed.retry = 0
+        h.resubscribe = true
+    }
+    if !h.resubscribe { return }
+    h.resubscribe = false
+    let ears: Vec<i64> = []
+    for i in 0..h.keys.len() {
+        let user = h.keys[i].user
+        let needed: Vec<(str, str, str)> = []
+        for r in h.listed {
+            if !h.keys[i].can_moderate(r.id) || !has_channel(user, r.channel)? { continue }
+            for (kind, version) in h.keys[i].events() { needed.push((kind.clone(), version.clone(), r.id.clone())) }
+        }
+        // The connection goes, and its subscriptions with it.
+        if needed.is_empty() { h.keys[i].subscribed = Subscribed {}; continue }
+        ears.push(h.keys[i].account)
+        let session = h.keys[i].subscribed.session.clone()
+        if session.is_empty() { continue }
+        for (kind, version, room) in needed {
+            if !h.keys[i].subscribed.to.insert("$kind $room") { continue }
+            h.run(i, Errand { task: .Subscribe { kind: kind.clone(), version: version.clone(), room: room.clone(), session: session.clone() }, user, seat: 0, born: now_ms })
+        }
+    }
+    if ears != h.ears { h.ears = move ears; h.relisten = true }
+}
+
+/// Notes that a subscription is missing, to try again in a while.
+fn Hub.unsubscribed(mut h: Hub, k: u64, kind: str, room: str, now_ms: i64) {
+    let _ = h.keys[k].subscribed.failed.insert("$kind $room")
+    if h.keys[k].subscribed.retry == 0 { h.keys[k].subscribed.retry = now_ms + RESUBSCRIBE_MS }
+}
+
+/// Takes what the listener heard.
+pub fn Hub.overheard(mut h: Hub, o: Overheard, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    match o {
+        .Ready { account, session, kept } => {
+            // The user may have logged out meanwhile.
+            let k = h.key(account) ?? return
+            if !kept { h.keys[k].subscribed = Subscribed {} }
+            h.keys[k].subscribed.session = session.clone()
+            h.resubscribe = true
+        }
+        .Revoked { account, kind, room } => {
+            let k = h.key(account) ?? return
+            h.unsubscribed(k, kind, room, now_ms)
+            // Most likely the login ended or the account no longer moderates there. Ask now.
+            h.keys[k].checked = 0
+        }
+        .Event { kind, body } => if AUTOMOD_EVENTS.contains(kind) { h.automod(kind, body, now_ms)? }
+    }
+}

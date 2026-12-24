@@ -8,7 +8,7 @@
 # `xcrun stapler staple`). Without those macOS refuses to open a downloaded copy.
 set -eu
 # macOS remembers permissions by this name, so changing it makes it ask for them again.
-id=app.coven.desktop
+id=im.coven.desktop
 root=$(cd "$(dirname "$0")/.." && pwd); out=$(cd "${1:-$root}" && pwd)
 icon=$root/client/icon.svg; [ -f "$icon" ] || icon=$root/client/icon.png
 version=$(sed -n 's/^ *version: "\(.*\)"/\1/p' "$root/client/package.blood")

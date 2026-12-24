@@ -92,7 +92,21 @@ How it behaves:
 - **A chat you point at stays put for 2 seconds** after the pointer last moved, so a message can't slide away from under a click on Ban. After that the buttons hide until the pointer moves again.
 - **The server keeps to Twitch's limits on messages** and says so instead of sending, because going over them gets the account ignored for an hour.
 
-Not covered: a real account, whether Twitch's API treats `/me` as chat does, several accounts in the real app (only in tests), and AutoMod, which isn't built.
+Not covered: a real account, whether Twitch's API treats `/me` as chat does, and several accounts in the real app (only in tests).
+
+## AutoMod: passed against a made-up Twitch
+
+Run on 24 December 2026 with the app driven by a script. `tools/try` now also pretends to be Twitch's EventSub, sends every event twice, and cuts off whoever breaks its rules.
+
+- Held messages appeared above the message box with who, what and why. Allow put the message in chat, Deny didn't, and a message Twitch had already given up on said so.
+- When another moderator decided, the message went away. With the pointer on the strip it only turned dim, and nothing moved until the pointer left.
+- A flood of 100 kept the strip at its greatest height, and it scrolled.
+- When the strip grew under a pointer at rest, its buttons stayed hidden until the pointer moved.
+- The server followed when Twitch moved the connection, came back when it was cut, subscribed again a minute after Twitch ended the subscriptions, and stayed connected through 100 quiet seconds.
+- A login without the new permission kept working. Settings asked to log in again, and that brought AutoMod back.
+- After a restart, with `BLOOD_THREADS=2`, new held messages came in. Those from before were gone from Coven.
+
+Not covered: a real account and real AutoMod events (the tests use the examples in Twitch's documentation), how long Twitch keeps a held message (we drop it after 5 minutes), and several accounts at once in the real app.
 
 ## Mod slider: passed against a made-up Twitch
 

@@ -21,3 +21,5 @@ Settled on 23 and 24 December 2026.
 | Translation: Apple's own in the Mac app, LibreTranslate beside the server for Linux and web | Asked for by the owner. Chat text goes to no outside service. Apple's needs macOS 26. |
 | The mascot and icon is a black cat in a witch's hat | Picked by the owner. "Chat" is French for cat. The drawing is `client/icon.svg`. |
 | Plugins are JavaScript files that run in a sandbox on the server, with [PsychoScript](https://github.com/anomalyco/psychoscript) | They work on every device, get only the rights the user gives them and never see a login. PsychoScript has a version in Blood under the MIT licence; its 199 core tests pass with Blood 0.0.21. |
+| The app keeps drawing while its window is covered, at most 15 times a second | Streamers capture it with OBS. It stops only while minimised or hidden. |
+| The domain is coven.im | Picked by the owner. The Mac app's id is `im.coven.desktop` to match. |

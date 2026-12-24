@@ -22,6 +22,7 @@ pub linear enum ToHub {
     Ran(Ran)
     /// A browser came back from logging in to Kick.
     CameBack { state: str, code: str }
+    Overheard(Overheard)
     /// A connection that finished its WebSocket handshake, and bytes that came with it.
     Socket { fd: std.os.Fd, early: std.bytes.Bytes }
     Stop
@@ -137,7 +138,7 @@ fn keep_up(mut h: Hub, mut l: Link, now: i64) -> bool needs { std.sys.Net } {
 }
 
 /// Runs until `Stop`. Hands out through `wakes` the way to wake it.
-pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, can_log_in: bool, kick_page: str, images: str)
+pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, can_log_in: bool, kick_page: str, images: str)
     needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.os.Errno } {
     let poller = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poller)?
@@ -169,6 +170,7 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
                     .Offered(o) => h.offered(o)?
                     .Ran(r) => h.ran(r, now)?
                     .CameBack { state, code } => h.came_back(state, code, now)
+                    .Overheard(o) => h.overheard(o, now)?
                     .Socket { fd, early } => {
                         let strangers: u64 = 0
                         for s in h.seats { if s.session.is_none() { strangers += 1 } }
@@ -207,6 +209,10 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
         if h.relist {
             h.relist = false
             let _ = lists.send(Rooms { rooms: h.listed.clone() })
+        }
+        if h.relisten {
+            h.relisten = false
+            let _ = ears.send(Ears { accounts: h.ears.clone() })
         }
         let i: u64 = 0
         while i < links.len() {

@@ -26,7 +26,7 @@ fn App.speaks(a: App, channel: i64 = 0) -> bool { a.speaker(if channel == 0 { a.
 fn App.foot(a: App, channel: i64) -> f32 {
     let to = a.aim(channel)
     if !a.speaks(to) { return 0.0 }
-    BOX + (if a.quotes.contains(to) { QUOTE } else { 0.0 })
+    BOX + (if a.quotes.contains(to) { QUOTE } else { 0.0 }) + a.strip_height(channel)
 }
 
 /// Where the message box of a channel is in the window's tree, for giving it the keyboard.
@@ -97,10 +97,12 @@ fn App.moderate(mut a: App, channel: i64, act: protocol.Act) {
 fn App.wait(mut a: App) -> bool needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let changed = a.tend_slide(now)
+    if a.pane(a.on_strip).is_none() { a.on_strip = 0 }
     if a.pointed != 0 {
         a.held = a.pointed
         a.held_until = now + HOLD_NS
         if a.pane(a.pointed) is .Some(i) && a.panes[i].rows.slid { a.panes[i].rows.slid = false; changed = true }
+        if a.unslide(a.pointed) { changed = true }
         a.pointed = 0
     }
     if a.menu is .Some(o) { a.held = o.channel; a.held_until = now + HOLD_NS }
@@ -141,6 +143,7 @@ fn App.tell_person(mut a: App) -> bool needs { std.sys.Clock } {
 
 fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64, name: str) {
     let who = a.speaker(channel) ?? return
+    draw_held(a, mut v, channel)
     let l = a.look
     if a.quotes.lookup(channel) is .Some(q) {
         let st = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true }, clip_children: true })
@@ -269,6 +272,12 @@ fn chip(a: App, mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, move
     v.button_styled(key, label, st, move msg)
 }
 
+/// Such as `raids, polls and AutoMod`.
+fn listed(words: Vec<str>) -> str {
+    let last = words.len() - 1
+    if last == 0 { words[0].clone() } else { "${std.text.join([words[i].clone() for i in 0..last], ", ")} and ${words[last]}" }
+}
+
 /// The part of the settings about logins on one platform.
 fn draw_accounts(a: App, mut v: ui.View<Msg>, platform: str) {
     let l = a.look
@@ -284,6 +293,12 @@ fn draw_accounts(a: App, mut v: ui.View<Msg>, platform: str) {
             v.row_at("account", c.id.to_u64(), ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 say(mut v, "name", if c.broken { "${c.name}: $site ended this login. Log in again to use it." } else { c.name.clone() }, 13.0, ui.FACE_REGULAR, if c.broken { l.warn } else { l.text })
                 button(a, mut v, "out", "Log out", false, .Logout { account: c.id })
+            }
+            if !c.missing.is_empty() && !a.m.logging_in {
+                v.row_at("missing", c.id.to_u64(), ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    say(mut v, "why", "Log in again to use ${listed(c.missing)}. Everything else still works.", 13.0, ui.FACE_REGULAR, l.warn)
+                    button(a, mut v, "again", "Log in again", false, .Login { platform: platform.clone() })
+                }
             }
         }
         if !none && platform == "kick" { say(mut v, "mods", "Kick doesn't tell Coven where you are a moderator, so every Kick chat has the buttons.", 13.0, ui.FACE_REGULAR, l.muted) }

@@ -1,0 +1,102 @@
+/// Messages AutoMod holds back until a moderator decides. They are kept in memory only: they are no
+/// part of the shared history, Twitch gives up on them after a few minutes, and after a restart
+/// they can still be decided on Twitch.
+namespace coven_server
+
+const AUTOMOD_HOLD: str = "automod.message.hold"
+const AUTOMOD_EVENTS: Vec<str> = [AUTOMOD_HOLD, "automod.message.update"]
+/// Twitch lets nobody allow a message after about 5 minutes and doesn't tell us when it gives up.
+const HELD_MS: i64 = 300000
+/// Nobody reads this many. It keeps a flood from filling the memory.
+const MAX_HELD: u64 = 2000
+
+pub struct Waiting {
+    held: protocol.Held
+    since: i64
+    /// Decided. Kept for a while, because Twitch may tell us about the same message again.
+    over: bool = false
+    /// When somebody here last decided, so that a double click asks Twitch once.
+    asked: i64 = 0
+}
+
+@derive(std.Json) struct CaughtBy { category: str = "", level: i64 = 0 }
+@derive(std.Json) struct CaughtText { text: str = "" }
+@derive(std.Json) struct Caught { broadcaster_user_id: str, user_login: str = "", user_name: str = "", message_id: str, message: CaughtText = CaughtText {}, reason: str = "", automod: Option<CaughtBy> = .None }
+@derive(std.Json) struct CaughtPayload { event: Caught }
+@derive(std.Json) struct CaughtMessage { payload: CaughtPayload }
+
+/// Why a message was held, such as `Sex based terms, level 2`.
+fn reason_of(c: Caught) -> str {
+    if c.automod is .Some(by) && !by.category.is_empty() {
+        let words = std.text.join(by.category.split("_"), " ")
+        return "${upper(words[0..1])}${words[1..words.len()]}${if by.level > 0 { ", level ${by.level}" } else { "" }}"
+    }
+    match c.reason { "blocked_term" => "Blocked term", "blocked_link" => "Blocked link", _ => "No reason given" }
+}
+
+fn Hub.waiting(h: Hub, id: str) -> Option<u64> {
+    for i in 0..h.held.len() { if h.held[i].held.id == id { return .Some(i) } }
+    .None
+}
+
+/// Whether one of the user's accounts may decide what happens to held messages in a channel.
+fn Hub.decides(h: Hub, user: i64, channel: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let room = h.room(channel)
+    for k in h.keys { if k.user == user && k.allows(AUTOMOD) && k.can_moderate(room) { return has_channel(user, channel)? } }
+    false
+}
+
+fn Hub.tell_deciders(mut h: Hub, channel: i64, e: protocol.Event) needs { sql.Db } fails { sql.Error } {
+    let users: Vec<i64> = []
+    for u in h.key_users() { if h.decides(u, channel)? { users.push(u) } }
+    for u in users { h.tell_user(u, e) }
+}
+
+/// Everything that waits for this user.
+fn Hub.held_for(h: Hub, user: i64) -> Vec<protocol.Held> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<protocol.Held> = []
+    let asked: Map<i64, bool> = Map.new()
+    for w in h.held {
+        if w.over { continue }
+        let channel = w.held.channel
+        if !asked.contains(channel) { asked.insert(channel, h.decides(user, channel)?) }
+        if asked.lookup(channel) ?? false { out.push(w.held.clone()) }
+    }
+    out
+}
+
+/// Takes one of Twitch's events about a held message.
+fn Hub.automod(mut h: Hub, kind: str, body: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let .Ok(m) = (try std.json.decode<CaughtMessage>(body)) else { return }
+    let c = m.payload.event.clone()
+    let channel: i64 = 0
+    for r in h.listed { if r.id == c.broadcaster_user_id { channel = r.channel } }
+    if channel == 0 { return }
+    if h.waiting(c.message_id).is_none() {
+        if h.held.len() >= MAX_HELD { return }
+        let held = protocol.Held { channel, id: c.message_id.clone(), login: c.user_login.clone(), name: c.user_name.clone(), text: c.message.text.clone(), why: reason_of(c) }
+        // A decision can come before the message, over another account's connection.
+        h.held.push(Waiting { held: held.clone(), since: now_ms, over: kind != AUTOMOD_HOLD })
+        if kind == AUTOMOD_HOLD { h.tell_deciders(channel, .Held { held: [held] })? }
+        return
+    }
+    if kind != AUTOMOD_HOLD { h.settle(c.message_id)? }
+}
+
+/// Notes that a held message was decided, and tells everyone who was asked.
+fn Hub.settle(mut h: Hub, id: str) needs { sql.Db } fails { sql.Error } {
+    let i = h.waiting(id) ?? return
+    if h.held[i].over { return }
+    h.held[i].over = true
+    let channel = h.held[i].held.channel
+    h.tell_deciders(channel, .Settled { channel, id: id.clone() })?
+}
+
+/// Forgets messages Twitch has given up on.
+fn Hub.expire_held(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    // The oldest comes first.
+    if h.held.is_empty() || now_ms - h.held[0].since < HELD_MS { return }
+    let late: Vec<str> = [w.held.id.clone() for w in h.held if now_ms - w.since >= HELD_MS]
+    for id in late { h.settle(id)? }
+    h.held = [w.clone() for w in h.held if now_ms - w.since < HELD_MS]
+}

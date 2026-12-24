@@ -68,6 +68,9 @@ pub struct App {
     told: Told = Told {}
     menu: Option<Menu> = .None
     slide: Slide = Slide {}
+    /// What AutoMod holds back, by split, and the channel whose strip the pointer is on.
+    strips: Vec<Strip> = []
+    on_strip: i64 = 0
     device: str = "Mac"
     /// For the connection.
     tell: Vec<ToNet> = []
@@ -140,6 +143,10 @@ pub enum Msg {
     /// A message is being dragged.
     Slide { channel: i64, seq: i64, user_id: str, e: ui.DragEvent }
     SlideSwitch
+    /// Allows or denies a message AutoMod holds.
+    Review { channel: i64, id: str, allow: bool }
+    /// The pointer is on a channel's strip of held messages, or left it.
+    OnStrip { channel: i64 }
     /// Opens a user card.
     Look { channel: i64, user_id: str }
     CloseCard
@@ -171,6 +178,7 @@ pub fn refusal(why: protocol.Refusal) -> str {
 /// Handles what the connection reports; false means nothing on screen changes.
 pub fn App.hear(mut a: App, n: FromNet) -> bool {
     // `arrange` finds out what changed in the chats on screen; here only a tab may light up.
+    if n is .Heard { event } && a.m.unseen(event) { a.m.hear(event.clone()); return false }
     if n is .Heard { event } && a.m.lit_by(event) is .Some(was) {
         a.m.hear(event.clone())
         a.alerts.append_move(std.mem.replace(mut a.m.alerts, []))
@@ -237,11 +245,11 @@ fn App.pane(a: App, channel: i64) -> Option<u64> {
 pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     // Whatever the user does next closes the menu.
     let had_menu = a.menu.is_some()
-    if !(msg is .Point { .. }) { a.menu = .None }
+    if !(msg is .Point { .. }) && !(msg is .OnStrip { .. }) { a.menu = .None }
     // It also ends a drag, but the wheel does nothing then, so the chat stays still.
     let had_slide = !(a.slide.stage is .Idle)
     if had_slide && msg is .Wheel { .. } { return move cmds }
-    if had_slide && !(msg is .Slide { .. }) { a.slide = Slide {} }
+    if had_slide && !(msg is .Slide { .. }) && !(msg is .OnStrip { .. }) { a.slide = Slide {} }
     match msg {
         .Wheel { channel, dy } => if a.pane(channel) is .Some(i) { a.panes[i].rows.scroll(dy) }
         .Page { screens } => if a.pane(a.m.current) is .Some(i) { let h = a.panes[i].rows.height; a.panes[i].rows.scroll(screens * h) }
@@ -301,6 +309,8 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Act { channel, act } => a.moderate(channel, act)
         .Slide { channel, seq, user_id, e } => { a.dragged(channel, seq, user_id, e); if e.kind is .End { a.m.choose(channel); if a.speaks() { cmds.focus(a.box_id(a.m.current)) } } }
         .SlideSwitch => { a.prefs.slide = !a.prefs.slide; a.save_prefs = true }
+        .Review { channel, id, allow } => a.review(channel, id, allow)
+        .OnStrip { channel } => { a.on_strip = channel; let _ = a.unslide(channel) }
         .Look { channel, user_id } => a.m.look(channel, user_id)
         .CloseCard => a.m.person = .None
         .Point { channel } => a.pointed = channel
@@ -369,10 +379,11 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         let all = a.m.mates(f.channel)
         let also = all.slice(1, all.len())
         for i in 0..old.len() { if old[i].frame.channel == f.channel && old[i].also == also { rows = std.mem.replace(mut old[i].rows, Rows {}); known = true } }
-        if !known { changed = true; for id in all { if a.m.at(id) is .Some(i) { a.m.rooms[i].change = Change { reset: true } } } }
+        if !known { changed = true; a.m.held_rev += 1; for id in all { if a.m.at(id) is .Some(i) { a.m.rooms[i].change = Change { reset: true } } } }
         a.panes.push(Pane { frame: f, also: move also, rows: move rows })
         let n = a.panes.len() - 1
         if known && a.slide.holds_any(all) { continue }
+        if a.update_strip(sh, f) { changed = true }
         if all.len() > 1 { if a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, f.h - HEAD - a.foot(f.channel)) { changed = true }; continue }
         if a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, f.h - HEAD - a.foot(f.channel)) { changed = true }
     }

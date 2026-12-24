@@ -1,0 +1,210 @@
+/// The messages AutoMod holds back, in a strip between a chat and its message box. The strip keeps
+/// its size and its rows while the pointer is on it or on the chat, so that nothing slides away
+/// from under a click.
+namespace coven
+
+const HELD_HEAD: f32 = 20.0
+/// The line with the name, the reason and the buttons.
+const HELD_WHO: f32 = 22.0
+const HELD_ACTS: f32 = 92.0
+/// In a strip narrower than this the reason gets a line of its own.
+const HELD_NARROW: f32 = 300.0
+const HELD_WHY: f32 = 15.0
+/// The strip grows no higher than this, or than this part of its split; then it scrolls.
+const HELD_MOST: f32 = 170.0
+const HELD_PART: f32 = 0.45
+/// Rows drawn at a time. In a flood the others follow as these are decided.
+const HELD_ROWS: u64 = 40
+
+/// A held message, cut into lines. One that was decided stays, without buttons, until the strip may move.
+struct HeldRow { held: protocol.Held, lines: Vec<str>, gone: bool = false }
+
+pub struct Strip {
+    channel: i64
+    rows: Vec<HeldRow> = []
+    waiting: u64 = 0
+    h: f32 = 0.0
+    /// It grew over the chat since the pointer last moved there, so its buttons may be under it.
+    slid: bool = false
+    /// What the rows were made for.
+    rev: u64 = 0
+    width: f32 = 0.0
+    size: f32 = 0.0
+}
+
+/// The account that can decide about held messages in a channel, `liked` before others.
+pub fn Model.decider(m: Model, liked: i64, channel: i64) -> Option<i64> {
+    let first: Option<i64> = .None
+    for c in m.accounts {
+        if c.broken || !c.mods.contains(channel) || c.missing.contains("AutoMod") { continue }
+        if c.id == liked { return .Some(c.id) }
+        if first.is_none() { first = .Some(c.id) }
+    }
+    first
+}
+
+fn Model.hold(mut m: Model, held: Vec<protocol.Held>) {
+    for x in held {
+        let known = false
+        for y in m.held { if y.id == x.id { known = true } }
+        if !known { m.held.push(x.clone()) }
+    }
+    m.held_rev += 1
+}
+
+fn Model.settled(mut m: Model, id: str) { m.held = [x.clone() for x in m.held if x.id != id]; m.held_rev += 1 }
+
+/// Forgets the held messages the user's accounts no longer decide about.
+fn Model.recheck_held(mut m: Model) { m.held = [x.clone() for x in m.held if m.decider(0, x.channel).is_some()]; m.held_rev += 1 }
+
+/// Strips go by the same channel as their split.
+fn App.strip_of(a: App, channel: i64) -> Option<u64> {
+    let home = a.m.home(channel)
+    for i in 0..a.strips.len() { if a.strips[i].channel == home { return .Some(i) } }
+    .None
+}
+
+/// How much of a split its strip takes.
+fn App.strip_height(a: App, channel: i64) -> f32 { if a.strip_of(channel) is .Some(i) { a.strips[i].h } else { 0.0 } }
+
+fn line_height(size: f32) -> f32 { std.f32.ceil(size * 1.3) }
+
+fn HeldRow.height(r: HeldRow, size: f32, narrow: bool) -> f32 { HELD_WHO + (if narrow { HELD_WHY } else { 0.0 }) + r.lines.len().to_f32() * line_height(size) + 4.0 }
+
+/// Cuts text into lines `width` points wide.
+fn Ink.lines(mut k: Ink, sh: ui.Window, text: str, width: f32) -> Vec<str> needs { ui.WindowHost } {
+    let doc = ui.tokens.RichDoc.new()
+    for s in styles(k.size) { let _ = doc.push_style(s) }
+    k.learn(sh, text, BODY)
+    let _ = doc.push_text(text, BODY)
+    let lay = ui.tokens.RichLayout.new()
+    let _ = ui.tokens.layout_rich(doc, pt64(width), Advances { map: k.advances, size: k.size }, mut lay)
+    let out: Vec<str> = []
+    for line in lay.lines {
+        let from = text.len()
+        let to: u64 = 0
+        for n in line.run_start.to_u64()..(line.run_start + line.run_len).to_u64() {
+            let run = lay.runs[n]
+            from = std.num.min<u64>(from, run.byte_start.to_u64())
+            to = std.num.max<u64>(to, (run.byte_start + run.byte_len).to_u64())
+        }
+        if from < to { out.push(text[from..to].clone()) }
+    }
+    out
+}
+
+/// Brings a split's strip up to date; false when it looks as it did.
+fn App.update_strip(mut a: App, sh: ui.Window, f: Frame) -> bool needs { ui.WindowHost } {
+    let i = match a.strip_of(f.channel) {
+        .Some(i) => i
+        .None => { if a.m.held.is_empty() { return false }; a.strips.push(Strip { channel: f.channel }); a.strips.len() - 1 }
+    }
+    let all = a.m.mates(f.channel)
+    let still = all.contains(a.held) || all.contains(a.on_strip)
+    let changed = false
+    if a.strips[i].width != f.w || a.strips[i].size != a.prefs.size {
+        a.strips[i].width = f.w
+        a.strips[i].size = a.prefs.size
+        for n in 0..a.strips[i].rows.len() { a.strips[i].rows[n].lines = a.ink.lines(sh, a.strips[i].rows[n].held.text, f.w - 2.0 * PAD_X) }
+        changed = true
+    }
+    let news = a.strips[i].rev != a.m.held_rev
+    if news {
+        changed = true
+        for n in 0..a.strips[i].rows.len() {
+            let gone = true
+            for x in a.m.held { if x.id == a.strips[i].rows[n].held.id { gone = false; break } }
+            a.strips[i].rows[n].gone = gone
+        }
+    }
+    let gone: u64 = 0
+    for r in a.strips[i].rows { if r.gone { gone += 1 } }
+    if gone > 0 && !still { a.strips[i].rows = [r.clone() for r in a.strips[i].rows if !r.gone]; changed = true }
+    if news || (gone > 0 && !still) {
+        a.strips[i].rev = a.m.held_rev
+        a.strips[i].waiting = 0
+        for x in a.m.held {
+            if !all.contains(x.channel) { continue }
+            a.strips[i].waiting += 1
+            if a.strips[i].rows.len() >= HELD_ROWS { continue }
+            let known = false
+            for r in a.strips[i].rows { if r.held.id == x.id { known = true } }
+            if !known { let lines = a.ink.lines(sh, x.text, f.w - 2.0 * PAD_X); a.strips[i].rows.push(HeldRow { held: x.clone(), lines }) }
+        }
+    }
+    if still { return changed }
+    let h: f32 = if a.strips[i].rows.is_empty() { 0.0 } else { HELD_HEAD + 1.0 }
+    for r in a.strips[i].rows { h += r.height(a.prefs.size, f.w < HELD_NARROW) }
+    h = std.f32.round(std.f32.min(h, std.f32.min(HELD_MOST, f.h * HELD_PART)))
+    if h > a.strips[i].h { a.strips[i].slid = true }
+    if h != a.strips[i].h { a.strips[i].h = h; changed = true }
+    changed
+}
+
+/// The pointer moved in a split, so what is under it now is what the user sees there.
+fn App.unslide(mut a: App, channel: i64) -> bool {
+    let i = a.strip_of(channel) ?? return false
+    std.mem.replace(mut a.strips[i].slid, false)
+}
+
+fn App.review(mut a: App, channel: i64, id: str, allow: bool) {
+    if !a.m.online { a.m.failed = "Nothing was done: the server is out of reach."; return }
+    let account = a.m.decider(a.liked(channel), channel) ?? return
+    a.m.failed = ""
+    a.m.ask(.Moderate { channel, account, act: .Review { id: id.clone(), allow } })
+}
+
+fn draw_held(a: App, mut v: ui.View<Msg>, channel: i64) {
+    let i = a.strip_of(channel) ?? return
+    if a.strips[i].h == 0.0 { return }
+    let l = a.look
+    let all = a.m.mates(channel)
+    let origins = if all.len() > 1 { a.origins(all) } else { [] }
+    // The window learns what is under a pointer only when it moves, so until then it is still on the chat.
+    let slid = a.strips[i].slid && !all.contains(a.on_strip) && v.hover_within(v.scope_id().child("messages"))
+    let st = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(l.bg, l.warn, 0.08)), clip_children: true })
+    v.col("held", ui.Box { h: .Fixed(a.strips[i].h), style: st }) { mut v =>
+        v.rect("edge", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.line) }) })
+        v.row("head", ui.Box { h: .Fixed(HELD_HEAD), align: .Center, pad: ui.Insets.xy(PAD_X, 0.0) }) { mut v =>
+            let n = a.strips[i].waiting
+            say(mut v, "count", match n { 0 => "AutoMod holds nothing", 1 => "AutoMod holds a message", _ => "AutoMod holds $n messages" }, 11.0, ui.FACE_MEDIUM, l.warn)
+        }
+        v.scroll("rows", ui.Box { h: .Fill }) { mut v =>
+            for r in a.strips[i].rows { draw_held_row(a, mut v, origins, r, slid, a.strips[i].width < HELD_NARROW) }
+        }
+    }
+    v.on_input() { move e =>
+        match e.kind { .Move => .Send(Msg.OnStrip { channel }), .Leave => .Send(Msg.OnStrip { channel: 0 }), _ => .Pass }
+    }
+}
+
+fn draw_held_row(a: App, mut v: ui.View<Msg>, origins: Vec<Origin>, r: HeldRow, slid: bool, narrow: bool) {
+    let l = a.look
+    let size = a.prefs.size
+    let st = v.style(ui.Style { opacity: if r.gone { 0.38 } else { 1.0 } })
+    v.col(r.held.id, ui.Box { h: .Fixed(r.height(size, narrow)), pad: ui.Insets.xy(PAD_X, 0.0), style: st }) { mut v =>
+        let why = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(l.muted) })
+        let clip = v.style(ui.Style { clip_children: true })
+        v.row("who", ui.Box { h: .Fixed(HELD_WHO), gap: 8.0, align: .Center, style: clip }) { mut v =>
+            let name = if r.held.name.is_empty() { r.held.login.clone() } else { r.held.name.clone() }
+            // Twitch doesn't say the chatter's colour here, and another would mislead.
+            let bold = v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_SEMIBOLD), color: .Some(l.text) })
+            for o in origins { if o.id == r.held.channel { draw_origin(a, mut v, "mark", o, 13.0) } }
+            if narrow { v.row("fill", ui.Box { w: .Fill }) { mut v => v.text("name", name, bold) } } else {
+                v.text("name", name, bold)
+                // What doesn't fit wraps out of sight.
+                v.text_box("why", r.held.why, .Fill, .Fixed(HELD_WHY), why)
+            }
+            v.row("acts", ui.Box { w: .Fixed(HELD_ACTS), gap: 2.0, align: .Center, justify: .End }) { mut v =>
+                if r.gone || slid { return }
+                tiny(a, mut v, "allow", "Allow", l.text, .Review { channel: r.held.channel, id: r.held.id.clone(), allow: true })
+                tiny(a, mut v, "deny", "Deny", l.warn, .Review { channel: r.held.channel, id: r.held.id.clone(), allow: false })
+            }
+        }
+        if narrow { v.text_box("why", r.held.why, .Fill, .Fixed(HELD_WHY), why) }
+        for n in 0..r.lines.len() {
+            let text = v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_REGULAR), color: .Some(l.text), skip_text_measure: true })
+            v.text_box("line$n", r.lines[n], .Fill, .Fixed(line_height(size)), text)
+        }
+    }
+}

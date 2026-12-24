@@ -6,6 +6,7 @@
 #   try.sh DIR do 'COMMANDS' [S]  gives the app commands, \n between them, then waits S seconds
 #   try.sh DIR browse [no]        does what the user does in the browser when logging in to Kick,
 #                                 once "Open Kick" was clicked; `no` refuses
+#   try.sh DIR twitch PATH        makes the pretend Twitch do something; eventsub.mjs lists the paths
 #   try.sh DIR down               stops what `up` started
 #
 # Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY, text ..., enter, escape, cmd KEY,
@@ -20,7 +21,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)
 ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); kick=$((base + 3)); }
-case $2 in
+case ${2:-} in
 build)
   [ -f "$dir/port" ] || echo $((20000 + RANDOM % 20000)) > "$dir/port"; ports
   mkdir -p "$dir/src"; rsync -a --delete --exclude .git --exclude spikes --exclude .blood "$root/" "$dir/src/"
@@ -28,7 +29,7 @@ build)
   python3 -c "p='workspace.blood'; s=open(p).read(); open(p,'w').write(s.replace(', \"spikes/*\"',''))"
   python3 tools/try/app.py || exit 1
   sed -i.bak "s/\"irc.chat.twitch.tv\"/\"localhost\"/; s/TWITCH_PORT: u64 = 6697/TWITCH_PORT: u64 = $irc/; s/TWITCH_PORT, true, 10000/TWITCH_PORT, false, 10000/" server/reader.blood
-  sed -i.bak "s/secret: env(\"COVEN_TWITCH_SECRET\", \"\") }/secret: env(\"COVEN_TWITCH_SECRET\", \"\"), api: \"localhost\", auth: \"localhost\", port: $api, tls: false }/" server/main.blood
+  sed -i.bak "s/secret: env(\"COVEN_TWITCH_SECRET\", \"\") }/secret: env(\"COVEN_TWITCH_SECRET\", \"\"), api: \"localhost\", auth: \"localhost\", events: \"localhost\", port: $api, tls: false }/" server/main.blood
   sed -i.bak "s/back: \"\$url\$KICK_BACK\" }/back: \"\$url\$KICK_BACK\", api: \"localhost\", auth: \"localhost\", port: $kick, tls: false }/" server/main.blood
   rm -f server/*.bak; blood pkg lock > /dev/null 2>&1
   blood build coven_server.main --release -o "$dir/server" 2>&1 | grep -v '^  '
@@ -49,8 +50,9 @@ do)
   for _ in $(seq 60); do [ -e "$dir/home/cmd" ] || break; sleep 0.05; done; sleep "${4:-0.4}" ;;
 browse)
   ports; KICK_PORT=$kick node "$here/kick.mjs" browse "$(sed -n 's/^browse //p' "$dir/app.log" | tail -1)" "${3:-}" ;;
+twitch) ports; curl -s "http://localhost:$api$3" ;;
 down)
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,20p' "$0" ;;
+*) sed -n '2,21p' "$0" ;;
 esac
 exit 0
