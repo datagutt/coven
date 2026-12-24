@@ -19,9 +19,12 @@ The server keeps everything in `coven.db` in the folder you start it from, and u
 | ⌘T, ⌘D, ⇧⌘D | Add a channel in a new tab, beside or below |
 | ⌘W, ⇧⌘W | Close the split, or the window |
 | ⌘1 to ⌘9, ⌃Tab | Go to a tab |
+| ⌘F, ⇧⌘F | Search this channel, or all your channels |
 | ⌘B | Show or hide the channel list |
 | ⌘+, ⌘−, ⌘0 | Text size |
-| Enter, Esc | Send; stop answering, close the user card or go to the newest message |
+| Enter, Esc | Send; stop answering, close the search or the user card, or go to the newest message |
+
+A search finds whole words, `"a phrase"` and `from:NAME`, newest first. Click a message to see it in its chat.
 
 ## Sending and moderating
 

@@ -94,6 +94,31 @@ How it behaves:
 
 Not covered: a real account, whether Twitch's API treats `/me` as chat does, several accounts in the real app (only in tests), and AutoMod, which isn't built.
 
+## Search: passed against a made-up Twitch
+
+Run on 24 December 2026 with the app driven by a script and made-up chat.
+
+- Searched one channel and all channels, for words, a phrase and `from:`, and loaded older hits. Messages marked as removed were found and shown as removed. They were marked by hand in the database.
+- Clicked a hit far older than the loaded messages. The chat showed it, marked, with its neighbours. Live messages stayed out until the newest was reached, by scrolling, with the button or with Esc.
+- Scrolled from message 58 of a channel to the newest while more arrived. No gap showed where we looked, and the model's tests check it.
+- With the server gone the search says so. After it started again it worked.
+- In a window of 340 by 400 with two splits, the number of hits is cut short.
+- Only in tests: Japanese, two people searching at once, a search closed while it runs, late answers, and searching only the user's own channels.
+
+What it costs, on an M-series Mac that was busy with other work, release build, 300,000 messages in 16 channels:
+
+| | Without | With |
+|---|---|---|
+| Size of the database | 136 MB | 158 MB |
+| Disk writes for 30,000 new messages, 3 at a time | 1161 MB | 1183 MB |
+| Instructions for the same | 19.7 G | 25.4 G |
+
+- **An existing database is made searchable in the background.** The server listened after 0.02 seconds and was done after 31, using 5 seconds of processor time. It works in steps of 500 messages. Half take under 8 ms, one in a hundred over 56 ms, and the longest took 127 ms. Chat waits that long.
+- **A search works in turns with chat in between.** A common word took 6 ms, a phrase of two common words 14 ms, and a common word with a rare one 30 ms in all. The longest turn was 31 ms, for 12 words. With 3 million messages the slowest search took 0.9 seconds in all, with one turn of 73 ms.
+- Removing the index of 100,000 messages that are too old takes 88 ms, once.
+
+Not covered: real chat, a real keyboard, Linux, and how much live chat is delayed while an existing database is made searchable. That is only known from the length of the steps.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.
