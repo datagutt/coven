@@ -94,6 +94,27 @@ How it behaves:
 
 Not covered: a real account, whether Twitch's API treats `/me` as chat does, several accounts in the real app (only in tests), and AutoMod, which isn't built.
 
+## Reading Kick: passed
+
+Run on 24 December 2026 against public Kick channels without an account, and against a small program that answers like Kick, with the app driven by a script.
+
+- Kick's website tells a plain client the numbers of a channel, from the Mac and from the Linux image.
+- The server read 14 busy channels while a separate script listened to the same ones. In 293 seconds both got the same 17,899 messages, and all 18 deleted ones were marked.
+- The Linux image, with one CPU and 256 MB, and the Mac server got the same 4,855 messages in one minute. The image used 32 MB. The Mac server used 2% of a core and stayed at 44 MB, with about 3,500 messages a minute.
+- All 868 different pictures those chats used were fetched, and the app's decoder could read every one.
+- A second recording of 270,000 messages on 64 channels had every kind of event we show: replies, deletions, bans, a cleared chat, subs, gifted subs, Kicks and raids. The tests use recorded events with the names changed.
+- Against the made-up Kick, the app showed all of those, a dropped connection came back with a notice of the gap, and a refused key was logged and tried again after 10 minutes.
+
+How it behaves:
+
+- **Kick has no official way to read chat without an account.** We use the public Pusher service, whose address Kick changed in October 2026 and may change again. `COVEN_KICK_CHAT` is for then.
+- **Some of Kick's badges are 3840 pixels wide**, which the app won't draw. The server asks for them 64 wide.
+- **Kick has no pictures of its role badges**, like moderator and VIP, so `tools/badges/kick.py` draws ours.
+
+Found on the way: the test "a login is made, kept over a restart and ended" fails by chance about once in 45 runs, because it looks for `t1` and `r1` in text that also holds a random sign-in token. The Docker build runs it.
+
+Not covered: gifted subs that Kick splits over several events, which never came; clicking "Open on Kick", which would open a browser; x86-64; runs longer than 20 minutes.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.

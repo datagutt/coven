@@ -1,7 +1,7 @@
 # Coven
 
 A self-hosted, always-on chat server for Twitch, Kick, YouTube and TikTok, with native clients.
-Written in [Blood](https://github.com/anomalyco/blood) 0.0.21. So far the Mac app can read Twitch chat through the server, with history, tabs, splits, emotes and badges, and once you log in to Twitch, send, reply and moderate.
+Written in [Blood](https://github.com/anomalyco/blood) 0.0.21. So far the Mac app can read Twitch and Kick chat through the server, with history, tabs, splits, emotes and badges, and once you log in to Twitch, send, reply and moderate.
 
 ## Try it on one Mac
 
@@ -23,6 +23,12 @@ The server keeps everything in `coven.db` in the folder you start it from, and u
 | ⌘+, ⌘−, ⌘0 | Text size |
 | Enter, Esc | Send; stop answering, close the user card or go to the newest message |
 
+## Kick
+
+Add a Kick channel by its link, like `kick.com/NAME`. A name alone means Twitch. Reading needs no account.
+
+Kick has no official way to read chat without one, so the server listens to the public service Kick's own site used. If Kick moves it, the server's log says that Kick has probably changed its chat service. Update Coven, or put the new address in `COVEN_KICK_CHAT` as `CLUSTER/KEY`.
+
 ## Sending and moderating
 
 Reading needs no Twitch account. To let people log in, the host registers an app with Twitch once:
@@ -39,7 +45,7 @@ Point at a message for its buttons, right-click it for a menu, or click a name f
 
 To host it for other devices, use `compose.yaml`, which puts Caddy in front for HTTPS.
 
-Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app against a pretend Twitch, without a window, and takes pictures of it.
+Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app against a pretend Twitch and Kick, without a window, and takes pictures of it.
 
 ## Read more
 
