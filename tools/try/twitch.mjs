@@ -3,6 +3,7 @@
 // `&emotes=25:0-4` is what Twitch says of its own emotes in it.
 // EMOTE_WORDS=1 puts emotes in the chat.
 // `&tags=first-msg=1;badges=vip/1` puts tags of Twitch's on a message, and on a sub, where msg-id=announcement;msg-param-color=BLUE makes it another notice.
+// MANY=N has N more channels, `many_0` and so on, as in chatterino.mjs. `/flood?each=200&every=10` has 200 messages said in each of them, one of every 10 ms.
 // `/sub?notice=Ada subscribed&text=hi` is a sub. RATE is how often someone chats by themselves, in ms; 0 is never.
 // What is exported is for film/film.mjs, which puts its own people and channels here.
 // `/room?room=other&slow=30&followers-only=10` changes who may write there, and
@@ -13,6 +14,7 @@ const names=['ada','bertil','cleo','dorthe','erik','freja'];
 names.forEach((n,i)=>users[n]={id:String(5000+i),login:n,display_name:n[0].toUpperCase()+n.slice(1),created_at:`201${i}-0${i+1}-12T10:00:00Z`});
 users.other={id:'3000',login:'other',display_name:'Other',created_at:'2016-02-03T10:00:00Z'};
 export const rooms={modded:'2000',other:'3000',coventester:'1000'}, byRoom={2000:'modded',3000:'other',1000:'coventester'};
+const many=Array.from({length:+(process.env.MANY??0)},(_,i)=>`many_${i}`); many.forEach((n,i)=>{rooms[n]=`${5000+i}`; byRoom[5000+i]=n});
 export const msgs=new Map(); const find=id=>Object.values(users).find(u=>u.id===id);
 const conns=new Set(); let polls=0, rate=+(process.env.RATE??800);
 const esc=s=>s.replace(/\\/g,'\\\\').replace(/;/g,'\\:').replace(/ /g,'\\s');
@@ -51,6 +53,7 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(p==='/oauth2/revoke') return out(200);
  if(p==='/sub'){const w=users[P.get('who')||'ada'], r=P.get('room')||'modded'; all(r,`@badges=;color=;display-name=${w.display_name};emotes=;id=${crypto.randomUUID()};login=${w.login};${P.get('tags')||'msg-id=resub'};room-id=${rooms[r]};system-msg=${esc(P.get('notice'))};tmi-sent-ts=${Date.now()};user-id=${w.id} :tmi.twitch.tv USERNOTICE #${r}${P.get('text')?` :${P.get('text')}`:''}`); return out(200,{})}
  if(p==='/say') return out(200,{id:say(P.get('room')||'modded',users[P.get('who')||'ada'],P.get('text'),P.get('answers')||undefined,P.get('emotes')||'',P.get('tags')||'')});
+ if(p==='/flood'){let left=+P.get('each')*many.length; const t=setInterval(()=>{if(!left--) return clearInterval(t); const k=left%23; say(many[left%many.length],users[names[left%6]],words.slice(left%5,left%5+k+2).join(' ')+` ${left}`)},+P.get('every')); return out(200,{})}
  if(p==='/room'){const r=P.get('room')||'modded'; P.delete('room'); all(r,`@${[...P].map(([k,v])=>`${k}=${v};`).join('')}room-id=${rooms[r]} :tmi.twitch.tv ROOMSTATE #${r}`); return out(200,{})}
  if(p==='/silence'){const r=P.get('room')||'modded'; all(r,`@${P.get('seconds')?`ban-duration=${P.get('seconds')};`:''}room-id=${rooms[r]};target-user-id=1000;tmi-sent-ts=${Date.now()} :tmi.twitch.tv CLEARCHAT #${r} :coventester`); return out(200,{})}
  if(p==='/try/old'){granted=granted.filter(x=>x!==NEEDS); return out(200,{})}
