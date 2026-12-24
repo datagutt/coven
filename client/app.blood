@@ -64,6 +64,7 @@ pub struct App {
     done_said: str = ""
     told: Told = Told {}
     menu: Option<Menu> = .None
+    slide: Slide = Slide {}
     device: str = "Mac"
     /// For the connection.
     tell: Vec<ToNet> = []
@@ -80,7 +81,7 @@ pub struct App {
 
 /// What this device remembers about how it looks.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0 }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0, slide: bool = true }
 
 pub struct Pane { frame: Frame, rows: Rows = Rows {} }
 
@@ -123,6 +124,9 @@ pub enum Msg {
     StopReply { channel: i64 }
     NextAccount
     Act { channel: i64, act: protocol.Act }
+    /// A message is being dragged.
+    Slide { channel: i64, seq: i64, user_id: str, e: ui.DragEvent }
+    SlideSwitch
     /// Opens a user card.
     Look { channel: i64, user_id: str }
     CloseCard
@@ -213,12 +217,16 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     // Whatever the user does next closes the menu.
     let had_menu = a.menu.is_some()
     if !(msg is .Point { .. }) { a.menu = .None }
+    // It also ends a drag, but the wheel does nothing then, so the chat stays still.
+    let had_slide = !(a.slide.stage is .Idle)
+    if had_slide && msg is .Wheel { .. } { return move cmds }
+    if had_slide && !(msg is .Slide { .. }) { a.slide = Slide {} }
     match msg {
         .Wheel { channel, dy } => if a.pane(channel) is .Some(i) { a.panes[i].rows.scroll(dy) }
         .Page { screens } => if a.pane(a.m.current) is .Some(i) { let h = a.panes[i].rows.height; a.panes[i].rows.scroll(screens * h) }
         .Latest { channel } => {
             // Escape first puts away what is open.
-            if channel == 0 && had_menu { return move cmds }
+            if channel == 0 && (had_menu || had_slide) { return move cmds }
             if channel == 0 && a.adding.is_some() { a.adding = .None; return move cmds }
             if channel == 0 && a.m.person.is_some() { a.m.person = .None; return move cmds }
             if channel == 0 && a.quotes.contains(a.m.current) { let _ = a.quotes.remove(a.m.current); return move cmds }
@@ -267,6 +275,8 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .StopReply { channel } => { let _ = a.quotes.remove(channel) }
         .NextAccount => a.next_account()
         .Act { channel, act } => a.moderate(channel, act)
+        .Slide { channel, seq, user_id, e } => { a.dragged(channel, seq, user_id, e); if e.kind is .End { a.m.choose(channel); if a.speaks() { cmds.focus(a.box_id(a.m.current)) } } }
+        .SlideSwitch => { a.prefs.slide = !a.prefs.slide; a.save_prefs = true }
         .Look { channel, user_id } => a.m.look(channel, user_id)
         .CloseCard => a.m.person = .None
         .Point { channel } => a.pointed = channel
@@ -321,7 +331,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         if !known { changed = true; if a.m.at(f.channel) is .Some(i) { a.m.rooms[i].change = Change { reset: true } } }
         a.panes.push(Pane { frame: f, rows: move rows })
         let n = a.panes.len() - 1
-        if a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, f.h - HEAD - a.foot(f.channel)) { changed = true }
+        if !(known && a.slide.holds(f.channel)) && a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, f.h - HEAD - a.foot(f.channel)) { changed = true }
     }
     changed
 }

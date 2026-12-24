@@ -38,6 +38,11 @@ r('pub fn main()','''fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str 
                 for i in 1..11u64 { w.input_with(mut a, .Move { x: n[1] + (n[3] - n[1]) * i.to_f32() / 10.0, y: n[2] + (n[4] - n[2]) * i.to_f32() / 10.0 }, draw, on) }
                 w.input_with(mut a, .Up { x: n[3], y: n[4] }, draw, on)
             }
+            "press" => {
+                w.input_with(mut a, .Move { x: (std.num.parse_u64(p[1]) ?? 0).to_f32(), y: (std.num.parse_u64(p[2]) ?? 0).to_f32() }, draw, on)
+                w.input_with(mut a, .Down { x: (std.num.parse_u64(p[1]) ?? 0).to_f32(), y: (std.num.parse_u64(p[2]) ?? 0).to_f32() }, draw, on)
+            }
+            "release" => w.input_with(mut a, .Up { x: (std.num.parse_u64(p[1]) ?? 0).to_f32(), y: (std.num.parse_u64(p[2]) ?? 0).to_f32() }, draw, on)
             "wheel" => w.input_with(mut a, .Wheel { x: (std.num.parse_u64(p[1]) ?? 0).to_f32(), y: (std.num.parse_u64(p[2]) ?? 0).to_f32(), dy: (std.num.parse_i64(p[3]) ?? 0).to_f32() }, draw, on)
             "cmdshift" => w.input_with(mut a, .Key { key: .Char { ch: p[1].byte(0).to_u32() }, mods: ui.Mods { cmd: true, shift: true } }, draw, on)
             "pageup" => w.input_with(mut a, .Key { key: .PageUp }, draw, on)

@@ -1,0 +1,149 @@
+/// Dragging a message to the right to moderate it: the further, the harsher.
+namespace coven
+
+/// How far the pointer goes before a press becomes a drag.
+const SLOP: f32 = 8.0
+/// Where each act begins, in points whatever the split's width, so a narrow one is no easier to
+/// ban in.
+const DELETE_AT: f32 = 48.0
+const TIMES_AT: f32 = 100.0
+const TIME_STEP: f32 = 44.0
+const TIMES: [(str, u64); 5] = [("1 min", 60), ("10 min", 600), ("1 hour", 3600), ("1 day", 86400), ("1 week", 604800)]
+const BAN_AT: f32 = 320.0
+/// How long the pointer must stay at the far end before letting go bans, so a flick never does.
+const BAN_NS: u64 = 400000000
+/// The most that counts between two looks at the clock. After a hiccup the release may still be on
+/// its way to us.
+const LOOK_NS: u64 = 100000000
+const NO_RIGHTS: str = "Nothing was done: none of your accounts can moderate here now."
+
+@derive(std.Eq, Copy, std.Show) pub enum Step { Nothing, Delete, Timeout { which: u64 }, Ban }
+
+/// What letting go does after dragging `by` points.
+pub fn step_at(by: f32) -> Step {
+    if by >= BAN_AT { return .Ban }
+    if by >= TIMES_AT { return .Timeout { which: std.num.min<u64>(((by - TIMES_AT) / TIME_STEP).to_u64(), TIMES.len() - 1) } }
+    if by >= DELETE_AT { .Delete } else { .Nothing }
+}
+
+/// `Pressed` may still become either a click or a drag; `Other` is a drag that went another way.
+@derive(std.Eq, Copy, std.Show) pub enum Stage { Idle, Pressed, Sliding, Other }
+
+/// What a press that moved this far has become.
+pub fn stage_after(dx: f32, dy: f32) -> Stage {
+    let up = std.f32.abs(dy)
+    if up >= SLOP && dx < 2.0 * up || dx <= -SLOP { .Other } else if dx >= SLOP && dx >= 2.0 * up { .Sliding } else { .Pressed }
+}
+
+/// The message being dragged. Its split stands still until it is let go.
+pub struct Slide { stage: Stage = .Idle, channel: i64 = 0, seq: i64 = 0, user_id: str = "", by: f32 = 0.0, far_ns: u64 = 0, looked_ns: u64 = 0 }
+
+fn Slide.holds(s: Slide, channel: i64) -> bool { !(s.stage is .Idle) && s.channel == channel }
+
+/// How far a message is drawn from its place.
+fn Slide.offset(s: Slide, channel: i64, seq: i64) -> f32 {
+    if s.stage is .Sliding && s.seq == seq && s.channel == channel { std.num.clamp<f32>(s.by, 0.0, BAN_AT) } else { 0.0 }
+}
+
+fn Slide.to(mut s: Slide, dx: f32, dy: f32) {
+    if s.stage is .Pressed { s.stage = stage_after(dx, dy) }
+    s.by = dx
+    if step_at(dx) != .Ban { s.far_ns = 0; s.looked_ns = 0 }
+}
+
+/// Counts the time at the far end.
+fn Slide.look(mut s: Slide, now: u64) {
+    if !s.is_far() { return }
+    if s.looked_ns != 0 { s.far_ns += std.num.min<u64>(now - s.looked_ns, LOOK_NS) }
+    s.looked_ns = now
+}
+
+fn Slide.is_far(s: Slide) -> bool { s.stage is .Sliding && step_at(s.by) == .Ban }
+
+fn Slide.bans(s: Slide) -> bool { s.is_far() && s.far_ns >= BAN_NS }
+
+/// The clock has to be looked at soon, though nothing else happens.
+fn Slide.counting(s: Slide) -> bool { s.is_far() && !s.bans() }
+
+/// Keeps the chat still during a drag; false when nothing changed.
+fn App.tend_slide(mut a: App, now: u64) -> bool {
+    if a.slide.stage is .Idle { return false }
+    // Either takes the message's handler away, and then no release is ever heard.
+    let why = if a.pane(a.slide.channel).is_none() { "Nothing was done: that chat was closed." } else if a.m.moderator(a.prefs.account, a.slide.channel).is_none() { NO_RIGHTS } else { "" }
+    if !why.is_empty() {
+        if a.slide.stage is .Sliding { a.m.failed = why.clone() }
+        a.slide = Slide {}
+        return true
+    }
+    a.held = a.slide.channel
+    a.held_until = now + HOLD_NS
+    let could = a.slide.bans()
+    a.slide.look(now)
+    a.slide.bans() != could
+}
+
+/// Follows a drag of a message.
+fn App.dragged(mut a: App, channel: i64, seq: i64, user_id: str, e: ui.DragEvent) {
+    match e.kind {
+        .Start => a.slide = Slide { stage: .Pressed, channel, seq, user_id: user_id.clone() }
+        // After Escape the pointer may go on, but the drag doesn't.
+        .Move => if !(a.slide.stage is .Idle) { a.slide.to(e.dx, e.dy) }
+        .End => { if !(a.slide.stage is .Idle) { a.slide.to(e.dx, e.dy) }; a.let_go() }
+        .Cancel => a.slide = Slide {}
+    }
+}
+
+fn App.let_go(mut a: App) {
+    let s = std.mem.replace(mut a.slide, Slide {})
+    let step = step_at(s.by)
+    if !(s.stage is .Sliding) || step == .Nothing { return }
+    if a.m.moderator(a.prefs.account, s.channel).is_none() { a.m.failed = NO_RIGHTS.clone(); return }
+    match step {
+        .Nothing => {}
+        .Delete => if a.is_deleted(s.channel, s.seq) { a.m.done = "That message was already deleted." } else { a.moderate(s.channel, .Delete { seq: s.seq }) }
+        .Timeout { which } => a.moderate(s.channel, .Timeout { user_id: s.user_id.clone(), seconds: TIMES[which].1 })
+        .Ban => if s.bans() { a.moderate(s.channel, .Ban { user_id: s.user_id.clone() }) } else { a.m.done = "Not banned. Hold at the far end to ban." }
+    }
+}
+
+/// Whether we know that a message was deleted; one that is no longer loaded is the server's to judge.
+fn App.is_deleted(a: App, channel: i64, seq: i64) -> bool {
+    let i = a.m.at(channel) ?? return false
+    let (at, here) = place(a.m.rooms[i].messages, seq)
+    here && a.m.rooms[i].messages[at].deleted
+}
+
+/// Lets the node just opened or closed drag its message. Such a node never sends its own click, so
+/// `click` is sent from here.
+fn drags(a: App, mut v: ui.View<Msg>, channel: i64, row: Row, move click: Msg) {
+    let pressed = a.slide.stage is .Pressed || a.slide.stage is .Other
+    v.on_drag() { e =>
+        let inside = e.x >= e.rect.x && e.x < e.rect.x + e.rect.w && e.y >= e.rect.y && e.y < e.rect.y + e.rect.h
+        if e.kind is .End && pressed && inside && !(stage_after(e.dx, e.dy) is .Sliding) { .Some(click.clone()) }
+        else { .Some(Msg.Slide { channel, seq: row.seq, user_id: row.user_id.clone(), e }) }
+    }
+}
+
+/// The room a dragged message leaves, saying what letting go would do now.
+fn draw_slide(a: App, mut v: ui.View<Msg>, wide: f32, tall: f32) {
+    let l = a.look
+    let s = a.slide
+    let (words, bg, ink) = match step_at(s.by) {
+        .Nothing => ("", l.line, l.text)
+        .Delete => (if a.is_deleted(s.channel, s.seq) { "Deleted" } else { "Delete" }, l.muted, l.bar)
+        .Timeout { which } => ("Time out ${TIMES[which].0}", l.warn, l.bar)
+        .Ban => if s.bans() { ("Ban", l.danger, l.text) } else { ("Hold to ban", ui.Color.mix_srgb(l.bg, l.danger, 0.45), l.text) }
+    }
+    let st = v.style(ui.Style { bg: .Some(bg), clip_children: true })
+    v.row("room", ui.Box { w: .Fixed(wide), h: .Fixed(tall), align: .Center, justify: .Center, style: st }) { mut v =>
+        if !words.is_empty() { v.text("words", words, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(ink) })) }
+    }
+}
+
+/// The part of the settings about dragging messages.
+fn draw_slide_switch(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "slide", "Dragging messages", 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "slide_how", "Where you moderate, drag a message to the right to delete it, or further to time its writer out. To ban them, hold it at the far end for a moment. Drag it back or press Escape to do nothing.", 13.0, ui.FACE_REGULAR, l.muted)
+    v.row("slide_row", ui.Box { gap: 8.0 }) { mut v => button(a, mut v, "slide_switch", if a.prefs.slide { "Turn off" } else { "Turn on" }, false, .SlideSwitch) }
+}

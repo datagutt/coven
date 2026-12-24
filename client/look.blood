@@ -2,13 +2,13 @@
 namespace coven
 
 /// The colours everything is drawn in.
-pub struct Look { bg: ui.Color, side: ui.Color, bar: ui.Color, raised: ui.Color, line: ui.Color, text: ui.Color, muted: ui.Color, accent: ui.Color, on_accent: ui.Color, warn: ui.Color }
+pub struct Look { bg: ui.Color, side: ui.Color, bar: ui.Color, raised: ui.Color, line: ui.Color, text: ui.Color, muted: ui.Color, accent: ui.Color, on_accent: ui.Color, warn: ui.Color, danger: ui.Color }
 
 pub fn dark() -> Look {
     Look {
         bg: ui.Color.from_rgb(0x1a1b1e, 1.0), side: ui.Color.from_rgb(0x141518, 1.0), bar: ui.Color.from_rgb(0x111214, 1.0), raised: ui.Color.from_rgb(0x26282d, 1.0)
         line: ui.Color.from_rgb(0x3a3c43, 1.0), text: ui.Color.from_rgb(0xececef, 1.0), muted: ui.Color.from_rgb(0xa0a2ab, 1.0)
-        accent: ui.Color.from_rgb(0xff8552, 1.0), on_accent: ui.Color.from_rgb(0x1f0a02, 1.0), warn: ui.Color.from_rgb(0xffb454, 1.0)
+        accent: ui.Color.from_rgb(0xff8552, 1.0), on_accent: ui.Color.from_rgb(0x1f0a02, 1.0), warn: ui.Color.from_rgb(0xffb454, 1.0), danger: ui.Color.from_rgb(0xc62828, 1.0)
     }
 }
 
@@ -319,14 +319,18 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
     let channel = a.panes[i].frame.channel
     let speaks = a.speaks()
     let slid = a.panes[i].rows.slid
+    let mods = a.prefs.slide && a.m.moderator(a.prefs.account, channel).is_some()
     v.list("list", ui.Box { h: .Fill }, at) { mut v =>
         for i2 in at.first..at.end {
             let row = a.panes[i].rows.rows[i2]
             let st = v.style(ui.Style { opacity: if row.deleted { 0.38 } else { 1.0 }, bg: if row.notice { .Some(ui.Color.mix_srgb(l.bg, l.accent, 0.13)) } else { .None } })
             let mine = v.scope_id().index(row.seq.to_u64())
+            let slides = mods && !row.notice && !row.user_id.is_empty()
+            let off = a.slide.offset(channel, row.seq)
             v.stack_ix(row.seq.to_u64(), ui.Box { h: .Hug }) { mut v =>
               if speaks { v.on_click(.Choose { id: channel }) }
-              v.col("lines", ui.Box { h: .Hug, pad: ui.Insets.xy(PAD_X, PAD_Y / 2.0), style: st }) { mut v =>
+              if slides { drags(a, mut v, channel, row, .Choose { id: channel }) }
+              v.col("lines", ui.Box { h: .Hug, pad: ui.Insets { left: PAD_X + off, top: PAD_Y / 2.0, right: PAD_X, bottom: PAD_Y / 2.0, specified: true }, style: st }) { mut v =>
                 for n in 0..row.lay.lines.len() {
                     let line = row.lay.lines[n]
                     v.row_ix(n, ui.Box { h: .Fixed(line.height.to_f32() / 64.0), align: .Center }) { mut v =>
@@ -349,13 +353,15 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                             if row.mixed { v.text_box("$k", "\u{200e}$part", .Fixed(w), h, look) } else { v.text_box("$k", part, .Fixed(w), h, look) }
                             if run.style_ix == NAME && !row.user_id.is_empty() {
                                 v.on_click(.Look { channel, user_id: row.user_id.clone() })
+                                if slides { drags(a, mut v, channel, row, .Look { channel, user_id: row.user_id.clone() }) }
                                 v.on_input() { move e => asks_menu(channel, row.seq, e) }
                             }
                         }
                     }
                 }
               }
-              if speaks && !slid && !row.user_id.is_empty() && v.hover_within(mine) { draw_acts(a, mut v, channel, row) }
+              if off > 0.0 { draw_slide(a, mut v, std.f32.min(off, a.panes[i].frame.w), row.h) }
+              if speaks && !slid && !(a.slide.stage is .Sliding) && !row.user_id.is_empty() && v.hover_within(mine) { draw_acts(a, mut v, channel, row) }
             }
             v.on_input() { move e => asks_menu(channel, row.seq, e) }
         }
@@ -372,6 +378,7 @@ fn draw_settings(a: App, mut v: ui.View<Msg>) {
         draw_banner(a, mut v)
         say(mut v, "who", "Signed in as ${a.m.user}${if a.m.host { ", the host" } else { "" }}.", 13.0, ui.FACE_REGULAR, l.muted)
         draw_accounts(a, mut v)
+        draw_slide_switch(a, mut v)
         say(mut v, "devices", "Your devices", 15.0, ui.FACE_SEMIBOLD, l.text)
         for d in a.m.devices {
             v.row_ix(d.id.to_u64(), ui.Box { gap: 10.0, align: .Center }) { mut v =>

@@ -1,0 +1,86 @@
+namespace coven
+
+test "the further, the harsher, and the ban takes a deliberate distance" {
+    assert step_at(-400.0) == .Nothing && step_at(0.0) == .Nothing && step_at(47.0) == .Nothing
+    assert step_at(48.0) == .Delete && step_at(99.0) == .Delete
+    assert [step_at(100.0 + 44.0 * n.to_f32()) for n in 0..5u64] == [Step.Timeout { which: n } for n in 0..5u64]
+    assert step_at(319.0) == .Timeout { which: 4 } && step_at(320.0) == .Ban && step_at(9000.0) == .Ban
+    for n in 1..TIMES.len() { assert TIMES[n].1 > TIMES[n - 1].1 }
+}
+
+test "a shake, a vertical drag or one to the left starts nothing" {
+    assert stage_after(7.0, 0.0) is .Pressed && stage_after(-5.0, 5.0) is .Pressed
+    assert stage_after(8.0, 0.0) is .Sliding && stage_after(60.0, 20.0) is .Sliding
+    assert stage_after(3.0, 9.0) is .Other && stage_after(20.0, 20.0) is .Other && stage_after(-9.0, 0.0) is .Other
+}
+
+fn pull(kind: ui.DragKind, dx: f32) -> ui.DragEvent { ui.DragEvent { kind, x: dx, y: 0.0, start_x: 0.0, start_y: 0.0, dx, dy: 0.0, rect: ui.Rect.zero() } }
+
+/// Drags message 4 of channel 1 through `stops`, looking at the clock for `wait_ms` at the last.
+fn dragging(stops: Vec<f32>, wait_ms: u64) -> App {
+    let a = talking()
+    a.dragged(1, 4, "a", pull(.Start, 0.0))
+    for dx in stops { a.dragged(1, 4, "a", pull(.Move, dx)) }
+    for n in 0..wait_ms / 50 + 1 { a.slide.look(1000000000 + n * 50000000) }
+    a
+}
+
+fn asked(mut a: App) -> Vec<protocol.Act> { [act.clone() for r in a.m.out if r is .Moderate { act, .. }] }
+
+test "letting go does what the distance says, to the message that was grabbed" {
+    let a = dragging([30.0, 60.0], 0)
+    a.dragged(1, 4, "a", pull(.End, 60.0))
+    assert asked(mut a) == [.Delete { seq: 4 }] && a.slide.stage is .Idle
+    let b = dragging([30.0, 150.0], 0)
+    b.m.rooms[0].messages = []
+    b.dragged(1, 4, "a", pull(.End, 150.0))
+    assert asked(mut b) == [.Timeout { user_id: "a", seconds: 600 }]
+}
+
+test "going back, Escape or a lost pointer does nothing" {
+    let a = dragging([200.0, 10.0], 0)
+    a.dragged(1, 4, "a", pull(.End, 10.0))
+    let b = dragging([200.0], 0)
+    b.slide = Slide {}
+    b.dragged(1, 4, "a", pull(.Move, 210.0))
+    b.dragged(1, 4, "a", pull(.End, 210.0))
+    let c = dragging([200.0], 0)
+    c.dragged(1, 4, "a", pull(.Cancel, 200.0))
+    c.dragged(1, 4, "a", pull(.End, 200.0))
+    assert asked(mut a).is_empty() && asked(mut b).is_empty() && asked(mut c).is_empty()
+}
+
+test "only staying at the far end bans" {
+    let flick = dragging([400.0], 0)
+    flick.dragged(1, 4, "a", pull(.End, 400.0))
+    assert asked(mut flick).is_empty() && flick.m.done.contains("Not banned")
+    let a = dragging([400.0], 450)
+    assert a.slide.bans()
+    a.dragged(1, 4, "a", pull(.End, 400.0))
+    assert asked(mut a) == [.Ban { user_id: "a" }]
+    let back = dragging([400.0], 450)
+    back.dragged(1, 4, "a", pull(.Move, 300.0))
+    back.dragged(1, 4, "a", pull(.End, 400.0))
+    assert asked(mut back).is_empty()
+}
+
+test "one slow look at the clock isn't staying" {
+    let a = dragging([400.0], 0)
+    a.slide.look(9000000000)
+    assert !a.slide.bans() && a.slide.counting()
+}
+
+test "it says so when nothing could be done" {
+    let a = dragging([60.0], 0)
+    let (at, _) = place(a.m.rooms[0].messages, 4)
+    a.m.rooms[0].messages[at].deleted = true
+    a.dragged(1, 4, "a", pull(.End, 60.0))
+    assert asked(mut a).is_empty() && a.m.done.contains("already deleted")
+    let b = dragging([150.0], 0)
+    b.m.accounts = []
+    b.dragged(1, 4, "a", pull(.End, 150.0))
+    assert asked(mut b).is_empty() && !b.m.failed.is_empty()
+    // Without its split or its rights a message can't be let go, so the drag ends by itself.
+    let c = dragging([150.0], 0)
+    assert c.tend_slide(1) && c.slide.stage is .Idle && !c.m.failed.is_empty()
+}

@@ -7,10 +7,10 @@
 #   try.sh DIR down               stops what `up` started
 #
 # Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY, text ..., enter, escape, cmd KEY,
-# cmdshift KEY, size W H, shot FILE.png (twice the size in points). A second click soon after the
-# first counts as a right-click. The pretend Twitch has the channels `modded`, where its user is a
-# moderator, and `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log`
-# has the requests.
+# cmdshift KEY, size W H, shot FILE.png (twice the size in points), and press X Y and release X Y
+# for a drag in parts, with move between. A second click soon after the first counts as a
+# right-click. The pretend Twitch has the channels `modded`, where its user is a moderator, and
+# `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log` has the requests.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)

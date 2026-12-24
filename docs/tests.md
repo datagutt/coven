@@ -94,6 +94,19 @@ How it behaves:
 
 Not covered: a real account, whether Twitch's API treats `/me` as chat does, several accounts in the real app (only in tests), and AutoMod, which isn't built.
 
+## Mod slider: passed against a made-up Twitch
+
+Run on 24 December 2026 with the app driven by a script, against the pretend Twitch in `tools/try`.
+
+- Dragged messages to Delete, to a 10 minute timeout and to a ban. The pretend Twitch got the right act for the right message or chatter each time. Starting on a name works too.
+- Nothing was sent after a flick to the far end, dragging back to the start, Escape, a drag that began vertically, a drag in a channel the account can't moderate, or with the switch off.
+- With about 7 new messages a second in that channel, the chat stood still through a 3 second drag, and the wheel didn't move it.
+- When a message was deleted in the middle of its drag, or the server was gone, nothing was sent and the app said why.
+- Clicking a message or a name, right-clicking and the buttons on a message work as before.
+- In a 166 point wide split the words fit, and a ban still takes 320 points and a moment's wait.
+
+Not covered: a real mouse or trackpad, dragging past the window's edge, notices (the pretend Twitch sends none), and a real Twitch account.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.
