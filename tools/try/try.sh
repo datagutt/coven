@@ -4,6 +4,7 @@
 #   try.sh DIR build              builds both, changed for testing, into DIR
 #   try.sh DIR up                 starts Twitch, a fresh server and the app on ports chosen by `build`
 #   try.sh DIR do 'COMMANDS' [S]  gives the app commands, \n between them, then waits S seconds
+#   try.sh DIR twitch PATH        makes the pretend Twitch do something; eventsub.mjs lists the paths
 #   try.sh DIR down               stops what `up` started
 #
 # Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY, text ..., enter, escape, cmd KEY,
@@ -15,7 +16,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)
 ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); }
-case $2 in
+case ${2:-} in
 build)
   [ -f "$dir/port" ] || echo $((20000 + RANDOM % 20000)) > "$dir/port"; ports
   mkdir -p "$dir/src"; rsync -a --delete --exclude .git --exclude spikes --exclude .blood "$root/" "$dir/src/"
@@ -23,7 +24,7 @@ build)
   python3 -c "p='workspace.blood'; s=open(p).read(); open(p,'w').write(s.replace(', \"spikes/*\"',''))"
   python3 tools/try/app.py || exit 1
   sed -i.bak "s/\"irc.chat.twitch.tv\"/\"localhost\"/; s/TWITCH_PORT: u64 = 6697/TWITCH_PORT: u64 = $irc/; s/TWITCH_PORT, true, 10000/TWITCH_PORT, false, 10000/" server/reader.blood
-  sed -i.bak "s/secret: env(\"COVEN_TWITCH_SECRET\", \"\") }/secret: env(\"COVEN_TWITCH_SECRET\", \"\"), api: \"localhost\", auth: \"localhost\", port: $api, tls: false }/" server/main.blood
+  sed -i.bak "s/secret: env(\"COVEN_TWITCH_SECRET\", \"\") }/secret: env(\"COVEN_TWITCH_SECRET\", \"\"), api: \"localhost\", auth: \"localhost\", events: \"localhost\", port: $api, tls: false }/" server/main.blood
   rm -f server/*.bak; blood pkg lock > /dev/null 2>&1
   blood build coven_server.main --release -o "$dir/server" 2>&1 | grep -v '^  '
   blood build coven.main --release -o "$dir/app" 2>&1 | grep -v '^  ' ;;
@@ -40,8 +41,9 @@ up)
 do)
   printf '%b' "$3" > "$dir/home/cmd.t"; mv "$dir/home/cmd.t" "$dir/home/cmd"
   for _ in $(seq 60); do [ -e "$dir/home/cmd" ] || break; sleep 0.05; done; sleep "${4:-0.4}" ;;
+twitch) ports; curl -s "http://localhost:$api$3" ;;
 down)
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,16p' "$0" ;;
+*) sed -n '2,17p' "$0" ;;
 esac
 exit 0

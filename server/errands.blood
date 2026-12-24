@@ -3,13 +3,13 @@
 namespace coven_server
 
 /// What we ask users to allow.
-const SCOPES: str = "user:write:chat user:read:moderated_channels moderator:manage:banned_users moderator:manage:chat_messages moderator:read:followers"
+const SCOPES: str = "user:write:chat user:read:moderated_channels moderator:manage:banned_users moderator:manage:chat_messages moderator:read:followers moderator:manage:automod"
 /// Nobody wants to say something this long after they pressed Enter.
 pub const PROMPT_MS: i64 = 10000
 const MAX_ANSWER: u64 = 1048576
 
 /// The app the host registered with Twitch, and where Twitch is.
-pub struct TwitchApp { id: str, secret: str, api: str = "api.twitch.tv", auth: str = "id.twitch.tv", port: u64 = 443, tls: bool = true }
+pub struct TwitchApp { id: str, secret: str, api: str = "api.twitch.tv", auth: str = "id.twitch.tv", events: str = "eventsub.wss.twitch.tv", port: u64 = 443, tls: bool = true }
 
 /// A chatter; without an `id` it is looked up.
 @derive(std.Eq, std.Show) pub struct Whom { id: str, login: str }
@@ -29,6 +29,10 @@ pub enum Task {
     Unban { room: str, whom: Whom }
     Delete { room: str, message: str }
     Look { room: str, whom: Whom, mod: bool }
+    /// Decides about a message AutoMod holds.
+    Review { message: str, allow: bool }
+    /// Has an EventSub connection told about something in a room.
+    Subscribe { kind: str, version: str, room: str, session: str }
 }
 
 pub struct Errand {
@@ -58,6 +62,7 @@ pub struct Grant {
     name: str
     /// Rooms it can moderate, or none when Twitch didn't say.
     mods: Option<Vec<str>>
+    scopes: Vec<str> = []
 }
 
 pub enum Answer {
@@ -69,8 +74,10 @@ pub enum Answer {
     Fresh { access: str, refresh: str, seconds: i64 }
     /// The login or its token is no good.
     Denied
-    Checked { mods: Option<Vec<str>> }
+    Checked { mods: Option<Vec<str>>, scopes: Vec<str> }
     Fine
+    /// The message is no longer held.
+    TooLate
     /// Twitch said no, in its words.
     Refused { why: str }
     Profile { made_ms: i64, follow: protocol.Follow }
@@ -81,7 +88,8 @@ pub enum Answer {
 pub struct Ran { errand: Errand, answer: Answer }
 
 @derive(std.Json) struct CodeBody { device_code: str, user_code: str, verification_uri: str, expires_in: i64, interval: i64 }
-@derive(std.Json) struct TokenBody { access_token: str, refresh_token: str, expires_in: i64 }
+@derive(std.Json) struct TokenBody { access_token: str, refresh_token: str, expires_in: i64, scope: Option<Vec<str>> = .None }
+@derive(std.Json) struct Validated { scopes: Option<Vec<str>> = .None }
 @derive(std.Json) struct Trouble { message: str = "" }
 @derive(std.Json) struct Person { id: str, login: str, display_name: str, created_at: str = "" }
 @derive(std.Json) struct People { data: Vec<Person> }
@@ -95,6 +103,10 @@ pub struct Ran { errand: Errand, answer: Answer }
 @derive(std.Json) struct Followers { data: Vec<Followed> }
 @derive(std.Json) struct BanData { user_id: str, duration: u64, reason: str }
 @derive(std.Json) struct BanBody { data: BanData }
+@derive(std.Json) struct ReviewBody { user_id: str, msg_id: str, action: str }
+@derive(std.Json) struct SubscribeTo { broadcaster_user_id: str, moderator_user_id: str }
+@derive(std.Json) struct SubscribeVia { method: str = "websocket", session_id: str }
+@derive(std.Json) struct SubscribeBody { type: str, version: str, condition: SubscribeTo, transport: SubscribeVia }
 
 fn escaped(s: str) -> str { let out = ""; std.enc.push_percent(mut out, s, .Component); out }
 
@@ -159,7 +171,7 @@ fn Desk.grant(mut d: Desk, r: fetch.Reply) -> Answer needs { wire.NativeWire, st
     if people.data.is_empty() || !safe(people.data[0].id) { fail wire.Fault.Failed }
     let p = people.data[0].clone()
     let mods = d.rooms(t.access_token, p.id)
-    .Granted { grant: Grant { access: t.access_token.clone(), refresh: t.refresh_token.clone(), seconds: t.expires_in, id: p.id.clone(), login: p.login.clone(), name: p.display_name.clone(), mods } }
+    .Granted { grant: Grant { access: t.access_token.clone(), refresh: t.refresh_token.clone(), seconds: t.expires_in, id: p.id.clone(), login: p.login.clone(), name: p.display_name.clone(), mods, scopes: t.scope ?? [] } }
 }
 
 /// Twitch's number for a chatter, or none when there is no such user.
@@ -201,7 +213,8 @@ fn Desk.run(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.C
             let r = d.auth.ask("/oauth2/validate", "Authorization: OAuth ${e.token}\r\n", "", MAX_ANSWER)?
             if r.status == 401 { return .Denied }
             if r.status != 200 { return .Unreached }
-            .Checked { mods: d.rooms(e.token, e.me) }
+            let v = std.json.decode<Validated>(body_of(r))?
+            .Checked { mods: d.rooms(e.token, e.me), scopes: v.scopes ?? [] }
         }
         .Revoke => { let _ = d.sign_in("/oauth2/revoke", form([("client_id", d.app.id.clone()), ("token", e.token.clone())]))?; .Fine }
         .Send { room, text, reply } => {
@@ -250,10 +263,19 @@ fn Desk.run(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.C
             }
             .Profile { made_ms: millis_of(people.data[0].created_at), follow }
         }
+        .Review { message, allow } => {
+            let r = d.helix(e.token, "moderation/automod/message", std.json.encode(ReviewBody { user_id: e.me.clone(), msg_id: message.clone(), action: if allow { "ALLOW" } else { "DENY" } }))?
+            if r.status == 204 { .Fine } else if r.status == 400 || r.status == 404 { .TooLate } else { no(r) }
+        }
+        .Subscribe { kind, version, room, session } => {
+            let r = d.helix(e.token, "eventsub/subscriptions", std.json.encode(SubscribeBody { type: kind.clone(), version: version.clone(), condition: SubscribeTo { broadcaster_user_id: room.clone(), moderator_user_id: e.me.clone() }, transport: SubscribeVia { session_id: session.clone() } }))?
+            // 409: it already is.
+            if r.status == 202 || r.status == 409 { .Fine } else { no(r) }
+        }
     }
 }
 
-fn Errand.prompt(e: Errand) -> bool { match e.task { .Send { .. } | .Ban { .. } | .Unban { .. } | .Delete { .. } => true, _ => false } }
+fn Errand.prompt(e: Errand) -> bool { match e.task { .Send { .. } | .Ban { .. } | .Unban { .. } | .Delete { .. } | .Review { .. } => true, _ => false } }
 
 /// Runs until `todo` closes.
 pub fn run_errands(todo: std.sync.Channel<Errand>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, app: TwitchApp) needs { wire.NativeWire, std.sys.Net, std.sys.Clock } {

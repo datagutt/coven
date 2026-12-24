@@ -1,0 +1,29 @@
+namespace coven
+
+fn holds(id: str, channel: i64) -> protocol.Held { protocol.Held { channel, id: id.clone(), login: "x", name: "X", text: "t", why: "Swearing, level 1" } }
+
+test "held messages are those the user's accounts decide about" {
+    let a = talking()
+    a.m.hear(.Held { held: [holds("a", 1), holds("b", 1)] })
+    a.m.hear(.Held { held: [holds("a", 1), holds("c", 1)] })
+    assert [x.id.clone() for x in a.m.held] == ["a", "b", "c"]
+    a.m.hear(.Settled { channel: 1, id: "b" })
+    assert a.m.held.len() == 2
+    a.review(1, "a", false)
+    assert a.m.out == [.Moderate { channel: 1, account: 3, act: .Review { id: "a", allow: false } }]
+    // It still moderates, but no longer with AutoMod.
+    let old = account(3, false, [1])
+    old.missing = ["AutoMod"]
+    a.m.hear(.Accounts { accounts: [old] })
+    assert a.m.held.is_empty() && a.m.moderator(0, 1) == .Some(3) && a.m.decider(0, 1).is_none()
+}
+
+test "held messages in a channel off screen redraw nothing" {
+    let a = talking()
+    assert !a.m.unseen(.Held { held: [holds("a", 1)] }) && a.m.unseen(.Held { held: [holds("a", 2)] })
+    assert !a.m.unseen(.Settled { channel: 1, id: "a" }) && a.m.unseen(.Settled { channel: 2, id: "a" })
+}
+
+test "naming what a login lacks" {
+    assert listed(["AutoMod"]) == "AutoMod" && listed(["raids", "polls", "AutoMod"]) == "raids, polls and AutoMod"
+}

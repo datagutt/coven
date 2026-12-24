@@ -31,6 +31,9 @@ pub struct Key {
     checked: i64 = 0
     /// Rooms it can moderate besides its own.
     mods: Set<str> = Set.new()
+    /// What the user allowed, or none until Twitch has said.
+    scopes: Option<Set<str>> = .None
+    subscribed: Subscribed = Subscribed {}
     /// When it said something lately, and in which channel.
     said: Vec<(i64, i64)> = []
     /// Waiting for a token.
@@ -48,6 +51,8 @@ pub fn stored_keys() -> Vec<Key> needs { sql.Db } fails { sql.Error } {
 }
 
 fn store_refresh(account: i64, refresh: str) needs { sql.Db } fails { sql.Error } { let _ = sql"UPDATE accounts SET refresh = $refresh WHERE id = $account".exec()? }
+
+fn set_of(items: Vec<str>) -> Set<str> { let out: Set<str> = Set.new(); for i in items { let _ = out.insert(i.clone()) }; out }
 
 fn Hub.key(h: Hub, account: i64) -> Option<u64> {
     for i in 0..h.keys.len() { if h.keys[i].account == account { return .Some(i) } }
@@ -73,7 +78,7 @@ fn Hub.accounts_of(h: Hub, user: i64) -> Vec<protocol.Account> needs { sql.Db } 
     let out: Vec<protocol.Account> = []
     for k in h.keys {
         if k.user != user { continue }
-        let a = protocol.Account { id: k.account, platform: "twitch", login: k.login.clone(), name: k.name.clone(), broken: k.refresh.is_empty() }
+        let a = protocol.Account { id: k.account, platform: "twitch", login: k.login.clone(), name: k.name.clone(), broken: k.refresh.is_empty(), missing: k.missing() }
         for r in h.listed { if k.can_moderate(r.id) && has_channel(user, r.channel)? { a.mods.push(r.channel) } }
         out.push(move a)
     }
@@ -83,6 +88,9 @@ fn Hub.accounts_of(h: Hub, user: i64) -> Vec<protocol.Account> needs { sql.Db } 
 fn Hub.tell_accounts(mut h: Hub, user: i64) needs { sql.Db } fails { sql.Error } {
     let accounts = h.accounts_of(user)?
     h.tell_user(user, .Accounts { accounts })
+    let held = h.held_for(user)?
+    if !held.is_empty() { h.tell_user(user, .Held { held }) }
+    h.resubscribe = true
 }
 
 fn Hub.tell_seat(mut h: Hub, id: u64, move e: protocol.Event) { if h.seat(id) is .Some(at) { h.seats[at].out.push(move e) } }
@@ -124,6 +132,8 @@ fn Hub.undone(mut h: Hub, e: Errand, why: str) {
     if !e.typed.is_empty() { h.tell_seat(e.seat, .Unsent { channel: e.channel, text: e.typed.clone(), reply: e.reply, why: why.clone() }); return }
     match e.task {
         .Ban { .. } | .Unban { .. } | .Delete { .. } => h.tell_seat(e.seat, .Failed { what: why.clone() })
+        .Review { message, .. } => { if h.waiting(message) is .Some(i) { h.held[i].asked = 0 }; h.tell_seat(e.seat, .Failed { what: why.clone() }) }
+        .Subscribe { kind, room, .. } => if h.key(e.account) is .Some(k) { h.unsubscribed(k, kind, room, e.born) }
         _ => {}
     }
 }
@@ -193,6 +203,14 @@ fn Hub.try_moderate(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64
             if message.is_empty() { return "That message can't be deleted." }
             .Delete { room, message }
         }
+        .Review { id, allow } => {
+            if !h.keys[k].allows(AUTOMOD) { return "Log in again in Settings to use AutoMod." }
+            let i = h.waiting(id) ?? return "It is too late to decide about this message."
+            // The strip shows that it was decided, so there is nothing to say.
+            if h.held[i].over || h.held[i].held.channel != channel || now_ms - h.held[i].asked < PROMPT_MS { return "" }
+            h.held[i].asked = now_ms
+            .Review { message: id.clone(), allow }
+        }
     }
     let nobody = match task { .Ban { whom, .. } => whom.id.is_empty(), .Unban { whom, .. } => whom.id.is_empty(), _ => false }
     if nobody { return "Coven doesn't know this user." }
@@ -253,6 +271,8 @@ pub fn Hub.tend(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
         h.keys[i].parked = move parked
         for e in late { h.undone(e, "Twitch can't be reached right now. Nothing was done.") }
     }
+    h.expire_held(now_ms)?
+    h.subscribe(now_ms)?
 }
 
 /// Takes the answer to an errand.
@@ -293,19 +313,20 @@ pub fn Hub.ran(mut h: Hub, r: Ran, now_ms: i64) needs { sql.Db } fails { sql.Err
             once_more.again = true
             h.run(k, move once_more)
         }
-        .Checked { mods } => if mods is .Some(rooms) {
-            let now: Set<str> = Set.new()
-            for m in rooms { let _ = now.insert(m.clone()) }
-            h.keys[k].mods = move now
+        .Checked { mods, scopes } => {
+            if mods is .Some(rooms) { h.keys[k].mods = set_of(rooms) }
+            h.keys[k].scopes = .Some(set_of(scopes))
             h.tell_accounts(h.keys[k].user)?
         }
         .Fine => match e.task {
             .Ban { whom, seconds, .. } => h.tell_seat(e.seat, .Done { what: if seconds == 0 { "${whom.login} is banned." } else { "${whom.login} is timed out for ${long(seconds)}." } })
             .Unban { whom, .. } => h.tell_seat(e.seat, .Done { what: "${whom.login} can chat again." })
+            .Review { message, .. } => h.settle(message)?
             _ => {}
         }
         .Profile { made_ms, follow } => if e.task is .Look { whom, .. } { h.tell_seat(e.seat, .Profile { user_id: whom.id.clone(), made_ms, follow }) }
         .Refused { why } => h.undone(e, why)
+        .TooLate => if e.task is .Review { message, .. } { h.settle(message)?; h.tell_seat(e.seat, .Failed { what: "It is too late: someone else decided, or Twitch gave up on this message." }) }
         .Unreached => {
             if e.task is .Refresh { .. } { h.keys[k].asking = false; h.keys[k].next_try = now_ms + RETRY_MS }
             else { h.undone(e, "Twitch didn't answer, so this may not have been done.") }
@@ -352,7 +373,8 @@ fn Hub.login_answered(mut h: Hub, r: Ran, now_ms: i64) needs { sql.Db } fails { 
 fn Hub.keep(mut h: Hub, user: i64, g: Grant, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     let account = sql"INSERT INTO accounts(user_id, platform, platform_id, login, name, refresh) VALUES($user, 'twitch', ${g.id}, ${g.login}, ${g.name}, ${g.refresh}) ON CONFLICT(user_id, platform, platform_id) DO UPDATE SET login = excluded.login, name = excluded.name, refresh = excluded.refresh RETURNING id".scalar<i64>()?
     let key = Key { account, user, id: g.id.clone(), login: g.login.clone(), name: g.name.clone(), refresh: g.refresh.clone(), token: g.access.clone(), ends: now_ms + g.seconds * 1000, next_try: now_ms + 60000 }
-    if g.mods is .Some(rooms) { key.checked = now_ms; for m in rooms { let _ = key.mods.insert(m.clone()) } }
-    if h.key(account) is .Some(k) { h.keys[k] = move key } else { h.keys.push(move key) }
+    if g.mods is .Some(rooms) { key.checked = now_ms; key.mods = set_of(rooms) }
+    key.scopes = .Some(set_of(g.scopes))
+    if h.key(account) is .Some(k) { key.subscribed = h.keys[k].subscribed.clone(); h.keys[k] = move key } else { h.keys.push(move key) }
     h.tell_accounts(user)?
 }

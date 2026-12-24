@@ -64,6 +64,9 @@ pub struct App {
     done_said: str = ""
     told: Told = Told {}
     menu: Option<Menu> = .None
+    /// What AutoMod holds back, by split, and the channel whose strip the pointer is on.
+    strips: Vec<Strip> = []
+    on_strip: i64 = 0
     device: str = "Mac"
     /// For the connection.
     tell: Vec<ToNet> = []
@@ -123,6 +126,10 @@ pub enum Msg {
     StopReply { channel: i64 }
     NextAccount
     Act { channel: i64, act: protocol.Act }
+    /// Allows or denies a message AutoMod holds.
+    Review { channel: i64, id: str, allow: bool }
+    /// The pointer is on a channel's strip of held messages, or left it.
+    OnStrip { channel: i64 }
     /// Opens a user card.
     Look { channel: i64, user_id: str }
     CloseCard
@@ -212,7 +219,7 @@ fn App.pane(a: App, channel: i64) -> Option<u64> {
 pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     // Whatever the user does next closes the menu.
     let had_menu = a.menu.is_some()
-    if !(msg is .Point { .. }) { a.menu = .None }
+    if !(msg is .Point { .. }) && !(msg is .OnStrip { .. }) { a.menu = .None }
     match msg {
         .Wheel { channel, dy } => if a.pane(channel) is .Some(i) { a.panes[i].rows.scroll(dy) }
         .Page { screens } => if a.pane(a.m.current) is .Some(i) { let h = a.panes[i].rows.height; a.panes[i].rows.scroll(screens * h) }
@@ -267,6 +274,8 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .StopReply { channel } => { let _ = a.quotes.remove(channel) }
         .NextAccount => a.next_account()
         .Act { channel, act } => a.moderate(channel, act)
+        .Review { channel, id, allow } => a.review(channel, id, allow)
+        .OnStrip { channel } => { a.on_strip = channel; let _ = a.unslide(channel) }
         .Look { channel, user_id } => a.m.look(channel, user_id)
         .CloseCard => a.m.person = .None
         .Point { channel } => a.pointed = channel
@@ -321,6 +330,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         if !known { changed = true; if a.m.at(f.channel) is .Some(i) { a.m.rooms[i].change = Change { reset: true } } }
         a.panes.push(Pane { frame: f, rows: move rows })
         let n = a.panes.len() - 1
+        if a.update_strip(sh, f) { changed = true }
         if a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, f.h - HEAD - a.foot(f.channel)) { changed = true }
     }
     changed

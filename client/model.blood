@@ -66,6 +66,9 @@ pub struct Model {
     person_new: bool = false
     /// Messages to give back to the user.
     unsent: Vec<Unsent> = []
+    /// What AutoMod holds back in the channels the user moderates, the oldest first, and a number that changes with it.
+    held: Vec<protocol.Held> = []
+    held_rev: u64 = 0
     /// Requests to send.
     out: Vec<protocol.Request> = []
     /// A channel being added, to show once it is there.
@@ -94,6 +97,8 @@ pub fn Room.unread(r: Room) -> bool { r.info.newest > r.info.read }
 
 /// Whether `e` would change nothing on screen: more news for a channel already marked unread.
 pub fn Model.unseen(m: Model, e: protocol.Event) -> bool {
+    if e is .Held { held } { for x in held { if m.shows(x.channel) { return false } }; return true }
+    if e is .Settled { channel, .. } { return !m.shows(channel) }
     let id = match e { .Messages { channel, .. } => channel, .Cleared { channel, .. } => channel, _ => return false }
     if m.shows(id) { return false }
     let i = m.at(id) ?? return true
@@ -359,6 +364,8 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
             m.host = host
             m.online = true
             m.failed = ""
+            m.held = []
+            m.held_rev += 1
             // Before the channels, which make the tabs fit them.
             if !tabs.is_empty() { m.tabs = tabs }
             m.set_channels(move channels, true)
@@ -398,7 +405,9 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Code { code, invite, expires_ms } => m.code = .Some(Code { text: code, invite, expires_ms })
         .Devices { devices } => m.devices = devices
         .Failed { what } => { m.failed = what; m.adding = "" }
-        .Accounts { accounts } => m.accounts = accounts
+        .Accounts { accounts } => { m.accounts = accounts; m.recheck_held() }
+        .Held { held } => m.hold(held)
+        .Settled { id, .. } => m.settled(id)
         .LoginCode { url, code, .. } => if m.logging_in { m.coming = .Some(Coming { url, code }) }
         .LoginOver { problem } => { m.logging_in = false; m.coming = .None; m.login_problem = problem }
         .Unsent { channel, text, reply, why } => { m.failed = why; m.unsent.push(Unsent { channel, text, reply }) }
