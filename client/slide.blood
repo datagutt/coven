@@ -26,6 +26,14 @@ pub fn step_at(by: f32) -> Step {
     if by >= DELETE_AT { .Delete } else { .Nothing }
 }
 
+/// What letting go of the dragged message does; the last time is shorter where a week isn't allowed.
+fn App.step(a: App, s: Slide) -> Step {
+    match step_at(s.by) {
+        .Timeout { which } if TIMES[which].1 > longest_timeout(a.m.platform(s.channel)) => .Timeout { which: which - 1 }
+        step => step
+    }
+}
+
 /// `Pressed` may still become either a click or a drag; `Other` is a drag that went another way.
 @derive(std.Eq, Copy, std.Show) pub enum Stage { Idle, Pressed, Sliding, Other }
 
@@ -95,7 +103,7 @@ fn App.dragged(mut a: App, channel: i64, seq: i64, user_id: str, e: ui.DragEvent
 
 fn App.let_go(mut a: App) {
     let s = std.mem.replace(mut a.slide, Slide {})
-    let step = step_at(s.by)
+    let step = a.step(s)
     if !(s.stage is .Sliding) || step == .Nothing { return }
     if a.m.moderator(a.liked(s.channel), s.channel).is_none() { a.m.failed = NO_RIGHTS.clone(); return }
     match step {
@@ -128,7 +136,7 @@ fn drags(a: App, mut v: ui.View<Msg>, channel: i64, row: Row, move click: Msg) {
 fn draw_slide(a: App, mut v: ui.View<Msg>, wide: f32, tall: f32) {
     let l = a.look
     let s = a.slide
-    let (words, bg) = match step_at(s.by) {
+    let (words, bg) = match a.step(s) {
         .Nothing => ("", l.line)
         .Delete => (if a.is_deleted(s.channel, s.seq) { "Deleted" } else { "Delete" }, l.delete)
         .Timeout { which } => ("Time out ${TIMES[which].0}", l.timeout)

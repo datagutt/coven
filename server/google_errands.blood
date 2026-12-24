@@ -1,0 +1,136 @@
+/// Does things on YouTube in a user's name, over the official API. Like `kick_errands.blood`; the
+/// hub has counted what a task costs before it comes here.
+namespace coven_server
+
+/// Where Google is. `back` is the whole address of `TUBE_BACK`, exactly as registered.
+pub struct GoogleSite { back: str, api: str = "youtube.googleapis.com", auth: str = "oauth2.googleapis.com", port: u64 = 443, tls: bool = true }
+
+/// Google sends a `refresh_token` only for a new login.
+@derive(std.Json) struct GoogleToken { access_token: str, refresh_token: str = "", expires_in: i64, scope: str = "" }
+@derive(std.Json) struct TubeText { messageText: str }
+@derive(std.Json) struct TubeSay { liveChatId: str, r#type: str = "textMessageEvent", textMessageDetails: TubeText }
+@derive(std.Json) struct TubeSayBody { snippet: TubeSay }
+@derive(std.Json) struct TubeWhom { channelId: str }
+@derive(std.Json) struct TubeBan { liveChatId: str, r#type: str = "permanent", bannedUserDetails: TubeWhom }
+@derive(std.Json) struct TubeBanBody { snippet: TubeBan }
+@derive(std.Json) struct TubeTimeout { liveChatId: str, r#type: str = "temporary", banDurationSeconds: str, bannedUserDetails: TubeWhom }
+@derive(std.Json) struct TubeTimeoutBody { snippet: TubeTimeout }
+
+linear struct GoogleDesk { site: GoogleSite, api: fetch.Site, auth: fetch.Site }
+
+fn GoogleDesk.new(site: GoogleSite) -> GoogleDesk { GoogleDesk { site: site.clone(), api: fetch.Site.new(site.api, site.port, site.tls), auth: fetch.Site.new(site.auth, site.port, site.tls) } }
+
+fn GoogleDesk.close(move d: GoogleDesk) needs { wire.NativeWire } {
+    let GoogleDesk { api, auth, .. } = move d
+    fetch.Site.close(move api)
+    fetch.Site.close(move auth)
+}
+
+fn GoogleDesk.youtube(mut d: GoogleDesk, token: str, path: str, body: str, method: str = "") -> fetch.Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    let json = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" }
+    d.api.ask("/youtube/v3/$path", "Authorization: Bearer $token\r\nAccept: application/json\r\n$json", body, MAX_ANSWER, method)?
+}
+
+fn GoogleDesk.sign_in(mut d: GoogleDesk, app: Google, body: str) -> fetch.Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    d.auth.ask("/token", "Content-Type: application/x-www-form-urlencoded\r\n", "$body&${form([("client_id", app.id.clone()), ("client_secret", app.secret.clone())])}", MAX_ANSWER)?
+}
+
+fn google_tokens(r: fetch.Reply) -> GoogleToken fails { wire.Fault, std.json.Bad } {
+    let t = std.json.decode<GoogleToken>(body_of(r))?
+    if !fits_header(t.access_token) || !(t.refresh_token.is_empty() || fits_header(t.refresh_token)) { fail wire.Fault.Failed }
+    t
+}
+
+fn parsed(r: fetch.Reply) -> std.json.Value { match (try std.json.Value.parse(body_of(r))) { .Ok(v) => v, .Err(_) => .Null } }
+
+/// What an answer that isn't a success means.
+fn google_no(r: fetch.Reply) -> Answer {
+    if r.status >= 500 { return .Unreached }
+    let v = parsed(r)
+    let why = match dig_str(v, "error.errors.0.reason") {
+        "quotaExceeded" | "dailyLimitExceeded" => return .NoUnits
+        "rateLimitExceeded" | "userRateLimitExceeded" => "YouTube wants fewer requests for now. Try again in a moment."
+        "youtubeSignupRequired" => "This Google account has no YouTube channel to write as. Make one on YouTube, then log in again."
+        "accessNotConfigured" => "This Google app can't use YouTube yet. Turn on the YouTube Data API v3 for it in Google's console."
+        "liveChatEnded" => "This stream is over, and its chat with it."
+        "liveChatDisabled" => "The chat of this stream is turned off."
+        "liveChatNotFound" => "YouTube can't find the chat of this stream."
+        "liveChatMessageNotFound" => "YouTube can't find that message."
+        "liveChatUserNotFound" => "YouTube can't find this user."
+        "liveChatBanInsertionNotAllowed" => "YouTube doesn't let this account ban the streamer or another moderator."
+        _ => ""
+    }
+    if !why.is_empty() { return .Refused { why } }
+    if r.status == 401 { return .Denied }
+    if r.status == 403 { return .Refused { why: "YouTube doesn't let this account do that here." } }
+    // Some of its messages are written for a web page.
+    let said = dig_str(v, "error.message")
+    .Refused { why: if said.is_empty() || said.contains("<") { "YouTube refused (${r.status})." } else { "YouTube says: $said" } }
+}
+
+/// Finds out which of the user's YouTube channels they picked while logging in.
+fn GoogleDesk.grant(mut d: GoogleDesk, app: Google, t: GoogleToken) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let r = d.youtube(t.access_token, "channels?part=snippet&mine=true", "")?
+    if r.status != 200 { return match google_no(r) { .Denied => .Refused { why: "Google didn't accept the login. Start again." }, a => a } }
+    let v = std.json.Value.parse(body_of(r))?
+    let id = dig_str(v, "items.0.id")
+    if id.is_empty() { return .Refused { why: "This Google account has no YouTube channel to write as. Make one on YouTube, then log in again." } }
+    if !url_safe(id, 24, 24) { fail wire.Fault.Failed }
+    let at = dig_str(v, "items.0.snippet.customUrl")
+    .Granted { grant: Grant { access: t.access_token.clone(), refresh: t.refresh_token.clone(), seconds: t.expires_in, id, login: if at.starts_with("@") { at[1..at.len()].clone() } else { at }, name: dig_str(v, "items.0.snippet.title"), mods: .None, app: app.id.clone() } }
+}
+
+fn GoogleDesk.run(mut d: GoogleDesk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    match e.task {
+        .Trade { code, verifier, .. } => {
+            let r = d.sign_in(e.google, form([("grant_type", "authorization_code"), ("code", code.clone()), ("code_verifier", verifier.clone()), ("redirect_uri", d.site.back.clone())]))?
+            if r.status >= 500 || r.status == 429 { return .Unreached }
+            if r.status != 200 { return .Refused { why: if body_of(r).contains("_client") { "Google doesn't accept the ID and secret of this Google app. Check them, or ask the host to." } else { "Google didn't accept the login. Start again." } } }
+            let t = google_tokens(r)?
+            if t.refresh_token.is_empty() || !t.scope.contains(GOOGLE_SCOPE) { return .Refused { why: "Google didn't get your permission for YouTube. Start again and allow it." } }
+            d.grant(e.google, t)?
+        }
+        .Refresh { refresh } => {
+            let r = d.sign_in(e.google, form([("grant_type", "refresh_token"), ("refresh_token", refresh.clone())]))?
+            if r.status == 200 {
+                let t = google_tokens(r)?
+                return .Fresh { access: t.access_token.clone(), refresh: if t.refresh_token.is_empty() { refresh.clone() } else { t.refresh_token.clone() }, seconds: t.expires_in }
+            }
+            // Anything else is about the app, and must not end everybody's login.
+            if r.status == 400 && body_of(r).contains("invalid_grant") { .Denied } else { .Unreached }
+        }
+        .Revoke => { let _ = d.auth.ask("/revoke", "Content-Type: application/x-www-form-urlencoded\r\n", form([("token", e.token.clone())]), MAX_ANSWER)?; .Fine }
+        .Send { room, text, .. } => {
+            let r = d.youtube(e.token, "liveChat/messages?part=snippet", std.json.encode(TubeSayBody { snippet: TubeSay { liveChatId: chat_id(room), textMessageDetails: TubeText { messageText: text.clone() } } }))?
+            if r.status == 200 { .Fine } else { google_no(r) }
+        }
+        .Ban { room, whom, seconds, .. } => {
+            let one = TubeWhom { channelId: whom.id.clone() }
+            let body = if seconds == 0 { std.json.encode(TubeBanBody { snippet: TubeBan { liveChatId: chat_id(room), bannedUserDetails: one } }) } else { std.json.encode(TubeTimeoutBody { snippet: TubeTimeout { liveChatId: chat_id(room), banDurationSeconds: "$seconds", bannedUserDetails: one } }) }
+            let r = d.youtube(e.token, "liveChat/bans?part=snippet", body)?
+            if r.status != 200 { return google_no(r) }
+            .Banned { ban: dig_str(parsed(r), "id") }
+        }
+        // `whom` has the ban's own id, see `youtube_task`.
+        .Unban { whom, .. } => {
+            let r = d.youtube(e.token, "liveChat/bans?id=${escaped(whom.id)}", "", "DELETE")?
+            if r.status == 204 { .Fine } else { google_no(r) }
+        }
+        .Delete { message, .. } => {
+            let r = d.youtube(e.token, "liveChat/messages?id=${escaped(message)}", "", "DELETE")?
+            if r.status == 204 { .Fine } else { google_no(r) }
+        }
+        _ => .Unreached
+    }
+}
+
+/// Runs until `todo` closes.
+pub fn run_google_errands(todo: std.sync.Channel<Errand>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, site: GoogleSite) needs { wire.NativeWire, std.sys.Net, std.sys.Clock } {
+    let d = GoogleDesk.new(site)
+    while (try todo.recv()) is .Ok(e) {
+        let answer: Answer = if e.prompt() && now_ms() - e.born > PROMPT_MS { .Unreached } else { try { d.run(e)? } catch { _ => .Unreached } }
+        if hub.send(.Ran(Ran { errand: e.clone(), answer })) is .Err(x) { discard(move x) }
+        wake.wake()
+    }
+    GoogleDesk.close(move d)
+}

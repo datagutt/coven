@@ -1,0 +1,180 @@
+/// Users' logins on YouTube, their own Google apps, and YouTube's rules for writing and moderating.
+/// What the reader knows is never asked for, because every question costs, see `google.blood`.
+namespace coven_server
+
+/// YouTube's longest timeout, a day.
+const TUBE_TIMEOUT: u64 = 86400
+
+@derive(sql.Row) struct GoogleRow { user_id: i64, id: str, secret: str }
+
+fn stored_googles() -> Map<i64, Google> needs { sql.Db } fails { sql.Error } {
+    let out: Map<i64, Google> = Map.new()
+    for r in sql"SELECT user_id, id, secret FROM google_apps".query_as<GoogleRow>()? { out.insert(r.user_id, Google { id: r.id.clone(), secret: r.secret.clone() }) }
+    out
+}
+
+/// The app a user's next login is made with: their own, or else the host's.
+fn Hub.google_for(h: Hub, user: i64) -> Google { h.googles.lookup(user) ?? h.google.clone() }
+
+/// The app a login was made with, which alone can renew it, or an empty one when it is gone.
+fn Hub.google_of(h: Hub, k: Key) -> Google {
+    let mine = h.google_for(k.user)
+    if mine.id == k.app { mine } else if h.google.id == k.app { h.google.clone() } else { Google {} }
+}
+
+fn Hub.google_event(h: Hub, user: i64) -> protocol.Event { .Google { host: h.google.is_set(), own: h.googles.contains(user), back: h.google_back.clone() } }
+
+/// Gives an errand for YouTube the app it needs, on its way out.
+fn Hub.with_google(h: Hub, e: Errand) -> Errand {
+    let out = e.clone()
+    out.google = if h.key(e.account) is .Some(k) { h.google_of(h.keys[k]) } else { h.google_for(e.user) }
+    out
+}
+
+/// Keeps a user's own app, or with "" forgets it. Logins end with the app they were made with.
+fn Hub.set_google(mut h: Hub, at: u64, user: i64, id: str, secret: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let new = Google { id: id.trim().clone(), secret: secret.trim().clone() }
+    if !new.id.is_empty() && !(new.id.ends_with(".apps.googleusercontent.com") && url_safe(new.id, 30, 200) && url_safe(new.secret, 1, 200)) {
+        h.seats[at].out.push(.Failed { what: "That isn't the client ID and client secret of a Google app. The ID ends in .apps.googleusercontent.com." })
+        return
+    }
+    let old = h.googles.lookup(user) ?? Google {}
+    if !old.id.is_empty() && old.id != new.id && old.id != h.google.id {
+        for account in [k.account for k in h.keys if k.user == user && k.app == old.id] { h.log_out(user, account, now_ms)? }
+    }
+    h.stop_login(user)
+    if new.id.is_empty() {
+        let _ = sql"DELETE FROM google_apps WHERE user_id = $user".exec()?
+        let _ = h.googles.remove(user)
+    } else {
+        let _ = sql"INSERT INTO google_apps(user_id, id, secret) VALUES($user, ${new.id}, ${new.secret}) ON CONFLICT(user_id) DO UPDATE SET id = excluded.id, secret = excluded.secret".exec()?
+        h.googles.insert(user, new)
+    }
+    h.tell_user(user, h.google_event(user))
+    h.tell_accounts(user)?
+}
+
+fn Hub.log_in_to_youtube(mut h: Hub, at: u64, user: i64, now_ms: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let app = h.google_for(user)
+    let seat = h.seats[at].id
+    if !app.is_set() { h.tell_seat(seat, .LoginOver { problem: "This server has no Google app yet. Add your own in Settings, or ask the host." }); return }
+    let why = spend(app, h.googles.contains(user), LOGIN_UNITS, now_ms)?
+    if !why.is_empty() { h.tell_seat(seat, .LoginOver { problem: why }); return }
+    h.open_page(at, user, "youtube", app.page(h.google_back), now_ms)?
+}
+
+/// Whether another login may be of the same Google account through the same app: Google ends all of
+/// those together, so then none may be ended there. One Google account can have several channels.
+fn Hub.shares_login(h: Hub, user: i64, platform: str, id: str, app: str, besides: i64 = 0) -> bool {
+    if platform != "youtube" { return false }
+    for k in h.keys { if k.platform == platform && (k.user == user || k.id == id) && k.app == app && k.account != besides { return true } }
+    false
+}
+
+/// Why nothing can be said in a channel that has no `room`.
+fn Hub.unjoined(h: Hub, channel: i64) -> str {
+    if h.off.contains(channel) { "This channel isn't streaming, so YouTube has no chat for it." } else { "Coven is still joining this channel." }
+}
+
+/// Whether an account's newest message in a channel shows that it isn't a moderator there. YouTube
+/// tells nobody but the streamer who is, and a refused ban costs as much as one that works.
+fn is_plain(channel: i64, id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let badges = sql"SELECT badges FROM messages WHERE channel_id = $channel AND user_id = $id ORDER BY seq DESC LIMIT 1".scalar_opt<str>()? ?? return false
+    !badges.contains(OWNER_BADGE) && !badges.contains(MOD_BADGE)
+}
+
+/// The user's channels on YouTube where an account may be a moderator.
+fn Hub.youtube_mods(h: Hub, k: Key) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<i64> = []
+    for key in h.names.keys_view() { if key.starts_with("youtube ") && h.names.lookup(key) is .Some(id) && has_channel(k.user, id)? && !is_plain(id, k.id)? { out.push(id) } }
+    out
+}
+
+fn Hub.youtube_account(h: Hub, k: Key, mut a: protocol.Account) needs { sql.Db } fails { sql.Error } {
+    let app = h.google_of(k)
+    if k.refresh.is_empty() || !app.is_set() { a.broken = true; return }
+    a.mods = h.youtube_mods(k)?
+    if h.google_for(k.user).id != app.id { a.missing = ["your own Google app"] }
+}
+
+/// The users who wrote some of these messages on YouTube themselves. Their badges may be new.
+fn Hub.youtube_writers(h: Hub, batch: Vec<Incoming>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for k in h.keys {
+        if k.platform != "youtube" || out.contains(k.user) { continue }
+        for i in batch { if i.what is .Said { message, .. } && message.user_id == k.id { out.push(k.user); break } }
+    }
+    out
+}
+
+/// The name of a chatter as somebody typed it, without the @.
+fn youtube_login(typed: str) -> Option<str> {
+    let name = protocol.youtube_name("@${typed.replace("@", "")}") ?? return .None
+    .Some(name[1..name.len()].clone())
+}
+
+/// Fits what a user wants done to YouTube and counts what it costs, or says why it can't be done.
+fn Hub.youtube_task(h: Hub, k: u64, channel: i64, move task: Task, now_ms: i64) -> Result<Task, str> needs { sql.Db } fails { sql.Error } {
+    let units = match task { .Ban { .. } | .Unban { .. } => BAN_UNITS, _ => MESSAGE_UNITS }
+    if !(task is .Send { .. }) && is_plain(channel, h.keys[k].id)? { return .Err("This account isn't a moderator here. If that changed, write here first.") }
+    let fit: Task = match move task {
+        .Send { room, text, reply } => {
+            if text.starts_with("/me ") { return .Err("Coven can't use /me on YouTube. Nothing was sent.") }
+            if !reply.is_empty() { return .Err("On YouTube a message can't be answered. Nothing was sent.") }
+            .Send { room, text, reply }
+        }
+        .Ban { room, whom, seconds, reason } => {
+            if seconds > TUBE_TIMEOUT { return .Err("A timeout on YouTube lasts up to a day.") }
+            if !reason.is_empty() { return .Err("YouTube takes no reason for a ban or timeout. Leave it out.") }
+            .Ban { room, whom: match known_on_youtube(channel, whom)? { .Ok(w) => w, .Err(why) => return .Err(why) }, seconds, reason }
+        }
+        .Unban { room, whom } => {
+            let w = match known_on_youtube(channel, whom)? { .Ok(w) => w, .Err(why) => return .Err(why) }
+            let ban = sql"SELECT ban FROM youtube_bans WHERE channel_id = $channel AND user_id = ${w.id}".scalar_opt<str>()? ?? ""
+            if ban.is_empty() { return .Err("Coven can only lift bans that it made. Lift this one on YouTube.") }
+            .Unban { room, whom: Whom { id: ban, login: w.login.clone() } }
+        }
+        .Delete { room, message } => {
+            let id = message_id(room, message)
+            if id.is_empty() { return .Err("That message can't be deleted.") }
+            .Delete { room, message: id }
+        }
+        t => t
+    }
+    let app = h.google_of(h.keys[k])
+    if !app.is_set() { return .Err("The Google app of this login is gone. Log in again in Settings.") }
+    let why = spend(app, app.id != h.google.id, units, now_ms)?
+    if why.is_empty() { .Ok(fit) } else { .Err(why) }
+}
+
+/// Looking somebody up by name costs, so it must be someone who has written here.
+fn known_on_youtube(channel: i64, w: Whom) -> Result<Whom, str> needs { sql.Db } fails { sql.Error } {
+    if !w.id.is_empty() { return .Ok(w.clone()) }
+    let id = sql"SELECT user_id FROM messages WHERE channel_id = $channel AND user_id != '' AND lower(login) = lower(${w.login}) ORDER BY seq DESC LIMIT 1".scalar_opt<str>()? ?? ""
+    if id.is_empty() { return .Err("Coven has no message from ${w.login} here, so it doesn't know who that is.") }
+    .Ok(Whom { id, login: w.login.clone() })
+}
+
+/// Notes what only YouTube's answers have, and turns them into what the hub knows.
+fn Hub.youtube_ran(mut h: Hub, r: Ran, now_ms: i64) -> Ran needs { sql.Db } fails { sql.Error } {
+    let e = r.errand
+    let answer: Answer = match r.answer {
+        .NoUnits => {
+            // Others may spend from the same project, so Google's word counts.
+            set_units(e.google, UNITS_A_DAY, now_ms)?
+            .Refused { why: no_units(e.google.id != h.google.id, now_ms) }
+        }
+        .Banned { ban } => {
+            if e.task is .Ban { whom, seconds, .. } && seconds == 0 && !ban.is_empty() { let _ = sql"INSERT INTO youtube_bans(channel_id, user_id, ban) VALUES(${e.channel}, ${whom.id}, $ban) ON CONFLICT(channel_id, user_id) DO UPDATE SET ban = excluded.ban".exec()? }
+            .Fine
+        }
+        .Fine => {
+            if e.task is .Unban { whom, .. } { let _ = sql"DELETE FROM youtube_bans WHERE ban = ${whom.id}".exec()? }
+            // The reader gets chat every ten seconds or so, and nobody should send it twice meanwhile.
+            if e.task is .Send { .. } { h.tell_seat(e.seat, .Done { what: "Sent to YouTube. It shows here in a few seconds." }) }
+            .Fine
+        }
+        a => a.clone()
+    }
+    Ran { errand: e.clone(), answer }
+}

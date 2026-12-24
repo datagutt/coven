@@ -1,7 +1,7 @@
 # Coven
 
 A self-hosted, always-on chat server for Twitch, Kick, YouTube and TikTok, with native clients.
-Written in [Blood](https://github.com/anomalyco/blood) 0.0.21. So far the Mac app can read Twitch, Kick and YouTube chat through the server, with history, tabs, splits, emotes and badges, and once you log in to Twitch or Kick, send, reply and moderate.
+Written in [Blood](https://github.com/anomalyco/blood) 0.0.21. So far the Mac app can read Twitch, Kick and YouTube chat through the server, with history, tabs, splits, emotes and badges, and once you log in to Twitch, Kick or YouTube, send, reply and moderate.
 
 ## Try it on one Mac
 
@@ -36,7 +36,7 @@ Settings, *Colours and fonts* changes how Coven looks: colours, fonts, spacing a
 
 Add a Kick channel by its link, like `kick.com/NAME`. A name alone means Twitch. Reading needs no account. Under Settings you can have each channel's platform shown as an icon instead of its name.
 
-Add a YouTube channel by its link or `@NAME`. Its chat shows while it streams. Coven can't send to YouTube yet.
+Add a YouTube channel by its link or `@NAME`. Its chat shows while it streams, and only then can you write there.
 
 Kick has no official way to read chat without one, so the server listens to the public service Kick's own site used. If Kick moves it, the server's log says that Kick has probably changed its chat service. Update Coven, or put the new address in `COVEN_KICK_CHAT` as `CLUSTER/KEY`.
 
@@ -55,11 +55,28 @@ For Kick the host registers an app too:
 3. Let the app read user and channel information, write to chat, and moderate: ban users and delete messages.
 4. Start the server with the client ID and the secret in `COVEN_KICK_ID` and `COVEN_KICK_SECRET`, or put them in `.env` too.
 
+For YouTube there are two ways, and both can be used. Either the host makes one Google app for everybody, or each person makes their own, see below. For the host's:
+
+1. Make a project in [Google's console](https://console.cloud.google.com/projectcreate) and turn on the [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com) in it.
+2. Fill in the [consent screen](https://console.cloud.google.com/auth/overview) and choose *External*. Then press *Publish app* under Audience. Until you do, only people you list there can log in, and every login ends after 7 days.
+3. Make a [client](https://console.cloud.google.com/auth/clients) of the type *Web application*. Its authorised redirect URI is your server's address and `/v1/youtube/callback`, such as `https://chat.example.com/v1/youtube/callback`. It must match `COVEN_URL` exactly. Google takes only HTTPS, or `http://localhost:8080/v1/youtube/callback` on one Mac.
+4. Start the server with the client ID and the secret in `COVEN_GOOGLE_ID` and `COVEN_GOOGLE_SECRET`, or put them in `.env` too.
+
+What you accept with that:
+
+- Google hasn't checked your app, so it warns everybody who logs in. They get past it with *Advanced*. At most 100 people can ever log in through the app, and Google never gives a place back. Both end only if Google verifies the app.
+- Google asks people to let the app "manage your YouTube account". There is no smaller permission for writing in live chat. Coven uses it only for live chat, and to read the channel's name.
+- Everybody shares 10,000 units a day: a message or a deleted message costs 20, a ban, timeout or unban 200, so 500 messages or 50 bans. When they are gone Coven says so, and goes on after midnight in California. Reading costs nothing and never stops.
+
+**Your own Google app** gives you those units for yourself. Make it like the host's, with the address Settings shows you, but if Google offers the user type *Personal*, choose that instead of *External*: then only your own Google account can log in, without the warning and without publishing. Google doesn't let you change that type later. Under Settings, choose to use your own Google app and enter the ID and the secret. The server keeps them like a login and never sends them back. Its host could still read them. Removing the app there logs out the channels that use it.
+
 Then each person logs in under Settings in the app. The server keeps the login. The app never sees it.
 
 Point at a message for its buttons, right-click it for a menu, or click a name for the user card. The message box also takes `/me`, `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]`, `/unban NAME` and `/untimeout NAME`. Any other command is refused, never said in chat.
 
 On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and commands only find people who have written in that chat while Coven kept it. Kick doesn't say where an account is a moderator, so every Kick chat has the buttons, and Kick refuses where it isn't.
+
+On YouTube, a message is at most 200 characters, and there are no answers, no `/me` and no reasons. A timeout lasts up to a day and can't be ended early, and Coven can only lift bans that it made. If your Google account has several channels, Google asks which one to log in as. Add each one you want, and the message box says which it writes as. YouTube doesn't say where you are a moderator, so a chat has the buttons until something you wrote there shows that you aren't one.
 
 Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, Shield Mode, announcements, shoutouts, clearing the chat, unban requests and blocked terms. In your own channel it also has polls, predictions, raids, ad breaks, moderators and VIPs. Twitch's commands for these work too, such as `/slow 30`, `/followers 10m`, `/shield`, `/announce TEXT`, `/warn NAME REASON` and `/raid NAME`. Polls and predictions are written `/poll 2m | Question | yes | no`. Someone who logged in before Coven had these tools has to log in again in Settings.
 

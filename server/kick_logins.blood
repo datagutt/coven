@@ -1,4 +1,4 @@
-/// Logging in to Kick, and Kick's own rules for accounts. Kick has no code to type in, so the
+/// Logging in to Kick, and Kick's own rules for accounts. YouTube uses the same login. Kick has no code to type in, so the
 /// user's browser comes back to this server, where nothing tells us whose browser it is. Hence:
 ///
 /// - `state`, which no one can guess and which works once, says whose login it is. It is made when
@@ -19,25 +19,31 @@ fn url64(b: [u8]) -> str { std.enc.base64_str(b, .UrlNoPad) }
 fn Hub.log_in_to_kick(mut h: Hub, at: u64, user: i64, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
     let seat = h.seats[at].id
     if h.kick_page.is_empty() { h.tell_seat(seat, .LoginOver { problem: "The host hasn't given this server a Kick app yet. The README says how." }); return }
+    h.open_page(at, user, "kick", h.kick_page.clone(), now_ms)?
+}
+
+/// Starts a login on a platform's own page.
+fn Hub.open_page(mut h: Hub, at: u64, user: i64, platform: str, page: str, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
+    let seat = h.seats[at].id
     let name = if h.seats[at].session is .Some(s) { s.user.clone() } else { "" }
     let state = "${secret(32)?}.${url64(std.bytes.of_str(name))}"
     let verifier = secret(32)?
-    let url = "${h.kick_page}&state=$state&code_challenge=${url64(std.crypto.sha256(verifier))}"
+    let url = "$page&state=$state&code_challenge=${url64(std.crypto.sha256(verifier))}"
     h.stop_login(user)
-    h.logins.push(Login { platform: "kick", user, seat, device: state, verifier, ends: now_ms + KICK_LOGIN_MS })
+    h.logins.push(Login { platform: platform.clone(), user, seat, device: state, verifier, ends: now_ms + KICK_LOGIN_MS })
     h.tell_seat(seat, .LoginCode { url, code: "", expires_ms: now_ms + KICK_LOGIN_MS })
 }
 
-/// A browser came back from Kick with `code`, or with "" when the user said no.
+/// A browser came back from a platform with `code`, or with "" when the user said no.
 pub fn Hub.came_back(mut h: Hub, state: str, code: str, now_ms: i64) {
     for i in 0..h.logins.len() {
         let l = h.logins[i].clone()
         if l.verifier.is_empty() || now_ms > l.ends || !std.crypto.ct_eq(l.device, state) { continue }
-        if code.is_empty() { h.stop_login(l.user); h.tell_seat(l.seat, .LoginOver { problem: "Kick didn't get your permission. Start again if you want to log in." }); return }
+        if code.is_empty() { h.stop_login(l.user); h.tell_seat(l.seat, .LoginOver { problem: "${protocol.platform_name(l.platform)} didn't get your permission. Start again if you want to log in." }); return }
         // Without its verifier the login can't be used again.
         h.logins[i].verifier = ""
         h.logins[i].ends = now_ms + 60000
-        h.errands.push(Errand { platform: "kick", task: .Trade { state: state.clone(), code: code.clone(), verifier: l.verifier.clone() }, user: l.user, seat: l.seat, born: now_ms })
+        h.errands.push(Errand { platform: l.platform.clone(), task: .Trade { state: state.clone(), code: code.clone(), verifier: l.verifier.clone() }, user: l.user, seat: l.seat, born: now_ms })
         return
     }
 }
@@ -85,28 +91,35 @@ fn Hub.kick_channels(h: Hub, user: i64) -> Vec<i64> needs { sql.Db } fails { sql
 fn url_safe(s: str, least: u64, most: u64) -> bool { made_of(s, least, most, { b => is_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_' || b == '.' || b == '~' }) }
 
 /// The page a browser comes back to: first a question, then, once the button is pressed, the end.
-fn kick_page(req: http.Request, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) -> http.Response needs { std.sys.Net } {
+fn login_page(req: http.Request, platform: str, back: str, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) -> http.Response needs { std.sys.Net } {
     let fields = http.Form.parse(std.text.from_utf8_slice(req.query()) ?? "")
     let state = http.Form.get_cloned(fields, "state") ?? ""
     let code = http.Form.get_cloned(fields, "code") ?? ""
     let name: Option<str> = try { std.text.from_utf8(std.enc.base64_decode_vec(std.bytes.of_str(cut(state, ".").1), .UrlNoPad)?)? }
+    let on = protocol.platform_name(platform)
     let page = http.HtmlBuf.new()
     page.raw(KICK_TOP)
     let status: u16 = 200
-    if !url_safe(state, 45, 128) || name.is_none() || !(code.is_empty() || url_safe(code, 1, 1024)) {
+    if !url_safe(state, 45, 128) || name.is_none() || !(code.is_empty() || url_safe(code.replace("/", ""), 1, 1024)) {
         status = 400
-        page.raw("<h1>Nothing to do here</h1><p>Kick opens this page when you log in from the Coven app. Start there.</p>")
+        page.raw("<h1>Nothing to do here</h1><p>This page opens when you log in to ")
+        page.text(on)
+        page.raw(" from the Coven app. Start there.</p>")
     } else if req.method() == .Post || code.is_empty() {
         if hub.send(.CameBack { state, code: code.clone() }) is .Err(e) { discard(move e) }
         wake.wake()
-        page.raw(if code.is_empty() { "<h1>Not logged in</h1><p>Kick didn't get your permission. You can close this page.</p>" } else { "<h1>Go back to Coven</h1><p>The app says whether the login worked. You can close this page.</p>" })
+        page.raw(if code.is_empty() { "<h1>Not logged in</h1><p>Coven didn't get your permission. You can close this page.</p>" } else { "<h1>Go back to Coven</h1><p>The app says whether the login worked. You can close this page.</p>" })
     } else {
         page.raw("<h1>Let ")
         page.text(name ?? "")
-        page.raw(" use your Kick account?</h1><p>The Coven user <b>")
+        page.raw(" use your ")
+        page.text(on)
+        page.raw(" account?</h1><p>The Coven user <b>")
         page.text(name ?? "")
-        page.raw("</b> will be able to write and moderate on Kick as you. Go on only if that is you, and you pressed the login button in Coven yourself. If someone sent you here, close this page.</p><form method=\"post\" action=\"")
-        page.text("$KICK_BACK?state=$state&code=$code")
+        page.raw("</b> will be able to write and moderate on ")
+        page.text(on)
+        page.raw(" as you. Go on only if that is you, and you pressed the login button in Coven yourself. If someone sent you here, close this page.</p><form method=\"post\" action=\"")
+        page.text("$back?state=$state&code=$code")
         page.raw("\"><button>Yes, that's me</button></form>")
     }
     page.raw("</html>")

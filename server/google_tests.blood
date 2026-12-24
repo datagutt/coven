@@ -1,0 +1,262 @@
+namespace coven_server
+
+/// A public stream of 2020 and one of its messages: as YouTube's API gave their ids, and as the
+/// website does, which was put together from that.
+const PLACE: str = "UCvjgXvBlbQiydffZU7m1_aw/6p_JM-I7FUg"
+const CHAT: str = "Cg0KCzZwX0pNLUk3RlVnKicKGFVDdmpnWHZCbGJRaXlkZmZaVTdtMV9hdxILNnBfSk0tSTdGVWc"
+const THEIRS: str = "LCC.CjgKDQoLNnBfSk0tSTdGVWcqJwoYVUN2amdYdkJsYlFpeWRmZlpVN20xX2F3Egs2cF9KTS1JN0ZVZxI6ChpDS3pyeFp6c3d1b0NGUkNHd2dFZHk0a0tIdxIcQ01PVjdPN1Z3dW9DRlJuMldBb2RuNFVDN0E2MA"
+const OURS: str = "CjoKGkNLenJ4Wnpzd3VvQ0ZSQ0d3Z0VkeTRrS0h3EhxDTU9WN083Vnd1b0NGUm4yV0FvZG40VUM3QTYw"
+const KAIA: str = "UCkaiakaiakaiakaiakaiaka"
+const ZORK: str = "UCzorkzorkzorkzorkzorkzo"
+const SPAM: str = "UCspamspamspamspamspamsp"
+
+fn google_app(name: str) -> Google { Google { id: "$name-abc.apps.googleusercontent.com", secret: "GOCSPX-$name" } }
+
+test "YouTube's ids for a chat and a message are worked out, not asked for" {
+    assert tube_place(cut(PLACE, "/").0, cut(PLACE, "/").1) == PLACE && tube_place("", "6p_JM-I7FUg").is_empty()
+    assert chat_id(PLACE) == CHAT
+    assert message_id(PLACE, OURS) == THEIRS && message_id(PLACE, "$OURS%3D") == THEIRS
+    for bad in ["", "msg-1", "%%%", "AAAA"] { assert message_id(PLACE, bad).is_empty() }
+}
+
+test "Google's day starts at midnight in California, summer or winter" {
+    let days: Vec<(str, i64)> = [("2026-12-24T07:59:59Z", 20810), ("2026-12-24T08:00:00Z", 20811), ("2026-07-01T06:59:59Z", 20634), ("2026-07-01T07:00:00Z", 20635), ("2026-03-08T09:59:59Z", 20520), ("2026-03-09T07:00:00Z", 20521), ("2026-11-01T07:00:00Z", 20758), ("2026-11-02T07:59:59Z", 20758), ("2026-11-02T08:00:00Z", 20759)]
+    for (time, day) in days {
+        assert google_day(millis_of(time)).0 == day
+    }
+    assert google_day(millis_of("2026-12-24T05:00:00Z")).1 == 3 * HOUR_MS
+}
+
+/// Runs `tasks` one after the other against `answers`; what Google was asked, and the last answer.
+fn try_google(tasks: Vec<Task>, answers: Vec<str>, then: Vec<str> = []) -> (Vec<str>, Answer) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    defer std.sys.Net.close_quiet(move listener)
+    let site = GoogleSite { back: "http://localhost:8080$TUBE_BACK", api: "127.0.0.1", auth: "127.0.0.1", port: std.sys.Net.local_port(listener)?.to_u64(), tls: false }
+    scope {
+        let google = fork { let all = play_twitch(listener, answers)?; if !then.is_empty() { for a in play_twitch(listener, then)? { all.push(a.clone()) } }; all }
+        let d = GoogleDesk.new(site)
+        let answer: Answer = .Unreached
+        for t in tasks { answer = try { d.run(Errand { platform: "youtube", task: t.clone(), token: "tok", user: 1, seat: 1, born: 0, google: google_app("1") })? } catch { _ => .Unreached } }
+        GoogleDesk.close(move d)
+        let asked: Vec<str> = match google.join() { .Ok(a) => a, .Err(_) => [] }
+        (asked, answer)
+    }
+}
+
+fn error_of(reason: str) -> str { "403 {\"error\":{\"code\":403,\"message\":\"See <a href=x>this</a>\",\"errors\":[{\"message\":\"x\",\"domain\":\"youtube.liveChat\",\"reason\":\"$reason\"}]}}" }
+
+test "sending and moderating on YouTube, and what Google may answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let say = Task.Send { room: PLACE, text: "hé", reply: "" }
+        let spam = Whom { id: SPAM, login: "spam" }
+        let (asked, a) = try_google([say.clone(), .Ban { room: PLACE, whom: spam.clone(), seconds: 600, reason: "" }, .Delete { room: PLACE, message: THEIRS }, .Unban { room: PLACE, whom: Whom { id: "b/1", login: "spam" } }, .Ban { room: PLACE, whom: spam.clone(), seconds: 0, reason: "" }], ["200 {\"id\":\"x\"}", "200 {\"id\":\"b0\"}", "204 ", "204 ", "200 {\"id\":\"b2\"}"])?
+        assert a is .Banned { ban } && ban == "b2"
+        assert asked[0].starts_with("POST /youtube/v3/liveChat/messages?part=snippet ") && asked[0].contains("Authorization: Bearer tok\r\n")
+        assert asked[0].ends_with("{\"snippet\":{\"liveChatId\":\"$CHAT\",\"type\":\"textMessageEvent\",\"textMessageDetails\":{\"messageText\":\"hé\"}}}")
+        assert asked[1].starts_with("POST /youtube/v3/liveChat/bans?part=snippet ") && asked[1].ends_with("{\"snippet\":{\"liveChatId\":\"$CHAT\",\"type\":\"temporary\",\"banDurationSeconds\":\"600\",\"bannedUserDetails\":{\"channelId\":\"$SPAM\"}}}")
+        assert asked[2].starts_with("DELETE /youtube/v3/liveChat/messages?id=$THEIRS ") && asked[3].starts_with("DELETE /youtube/v3/liveChat/bans?id=b%2F1 ")
+        assert asked[4].ends_with("{\"snippet\":{\"liveChatId\":\"$CHAT\",\"type\":\"permanent\",\"bannedUserDetails\":{\"channelId\":\"$SPAM\"}}}")
+        assert try_google([say.clone()], [error_of("quotaExceeded")])?.1 is .NoUnits
+        for (reason, why) in [("liveChatEnded", "stream is over"), ("rateLimitExceeded", "fewer requests"), ("accessNotConfigured", "YouTube Data API v3"), ("somethingNew", "doesn't let this account")] { assert try_google([say.clone()], [error_of(reason)])?.1 is .Refused { why: said } && said.contains(why) }
+        assert try_google([say.clone()], ["401 {}"])?.1 is .Denied
+        assert try_google([say.clone()], ["503 {}"])?.1 is .Unreached
+    }
+}
+
+test "Google's tokens: getting, renewing and ending them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let tokens = "200 {\"access_token\":\"new\",\"expires_in\":3599,\"refresh_token\":\"r/2\",\"scope\":\"$GOOGLE_SCOPE\",\"token_type\":\"Bearer\"}"
+        let trade = Task.Trade { state: "s", code: "4/0A", verifier: "v" }
+        let (asked, a) = try_google([trade.clone()], [tokens.clone()], ["200 {\"items\":[{\"id\":\"$KAIA\",\"snippet\":{\"title\":\"Kaia plays\",\"customUrl\":\"@kaia\"}}]}"])?
+        assert a is .Granted { grant } && grant.id == KAIA && grant.name == "Kaia plays" && grant.login == "kaia" && grant.refresh == "r/2" && grant.app == google_app("1").id
+        assert asked[0].starts_with("POST /token ") && asked[0].ends_with("grant_type=authorization_code&code=4%2F0A&code_verifier=v&redirect_uri=http%3A%2F%2Flocalhost%3A8080%2Fv1%2Fyoutube%2Fcallback&client_id=1-abc.apps.googleusercontent.com&client_secret=GOCSPX-1")
+        assert asked[1].starts_with("GET /youtube/v3/channels?part=snippet&mine=true ") && asked[1].contains("Bearer new\r\n")
+        assert try_google([trade.clone()], [tokens.clone()], ["200 {\"items\":[]}"])?.1 is .Refused { why } && why.contains("no YouTube channel")
+        // Google lets people take a permission off the list.
+        assert try_google([trade.clone()], [tokens.replace(GOOGLE_SCOPE, "openid")])?.1 is .Refused { why } && why.contains("permission")
+        assert try_google([trade.clone()], ["401 {\"error\":\"invalid_client\"}"])?.1 is .Refused { why } && why.contains("ID and secret")
+        // Only a new login brings a new refresh token.
+        assert try_google([.Refresh { refresh: "r" }], ["200 {\"access_token\":\"t2\",\"expires_in\":3599}"])?.1 is .Fresh { access, refresh, .. } && access == "t2" && refresh == "r"
+        assert try_google([.Refresh { refresh: "r" }], ["400 {\"error\":\"invalid_grant\"}"])?.1 is .Denied
+        // A wrong secret must not end everybody's login.
+        assert try_google([.Refresh { refresh: "r" }], ["401 {\"error\":\"invalid_client\"}"])?.1 is .Unreached
+        assert try_google([.Revoke], ["200 {}"])?.0[0].ends_with("\r\ntoken=tok")
+    }
+}
+
+/// Something a chatter with these badges wrote.
+fn tube_line(who: str, login: str, id: str, badges: Vec<protocol.Badge> = []) -> (str, Happening) {
+    ("@lofi", .Said { platform_id: id.clone(), tags: "", message: protocol.Message { seq: 0, kind: .Chat, user_id: who.clone(), login: login.clone(), name: login.clone(), text: "x", sent_ms: 2000, badges: badges.clone() } })
+}
+
+/// Kaia and Zork have a channel that streams now, where Spam.Er has written.
+fn on_youtube() -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let h = Hub.new()?
+    h.google = google_app("1")
+    h.google_back = "https://chat.example.com$TUBE_BACK"
+    joined(mut h, "kaia", 1000)?
+    joined(mut h, "zork", 1000)?
+    for user in 1..3i64 { add_channel(user, "youtube", "@lofi")? }
+    h.refresh_channels(1000)?
+    h.hear(.In { platform: "youtube", name: "@lofi", id: PLACE }, 1500)?
+    h.hear(.Heard { platform: "youtube", heard: [tube_line(SPAM, "Spam.Er", OURS)] }, 2000)?
+    for at in 0..2u64 { let _ = heard(mut h, at) }
+    h
+}
+
+fn tube_grant(id: str, app: str) -> Grant { Grant { access: "t1", refresh: "r1", seconds: 3599, id: id.clone(), login: "kaia", name: "Kaia plays", mods: .None, app: google_app(app).id } }
+
+/// Asks from Kaia's seat, and gives what they hear.
+fn asks(mut h: Hub, r: protocol.Request, now: i64 = 4000) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    h.ask(0, r.clone(), now)?
+    std.text.join(heard(mut h, 0), "\n")
+}
+
+test "a login on YouTube uses the user's own Google app, or else the host's" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = on_youtube()?
+        let told = asks(mut h, .Login { platform: "youtube" })?
+        for part in ["https://accounts.google.com/o/oauth2/v2/auth?", "client_id=1-abc.apps", "access_type=offline", "&state=", "&code_challenge="] { assert told.contains(part) }
+        h.came_back(h.logins[0].device.clone(), "4/0A", 4000)
+        assert h.errands[0].platform == "youtube" && h.with_google(h.errands[0]).google.id == google_app("1").id
+        done(mut h, .Granted { grant: tube_grant(KAIA, "1") }, 4000)?
+        assert heard(mut h, 0)[0].contains("\"name\":\"Kaia plays\",\"broken\":false,\"mods\":[1],\"missing\":[]")
+        // Their own from now on. Nobody hears its secret, not even they.
+        assert asks(mut h, .SetGoogle { id: "nonsense", secret: "x" })?.contains("client ID") && h.googles.is_empty()
+        let own = asks(mut h, .SetGoogle { id: " ${google_app("2").id}\n", secret: google_app("2").secret })?
+        assert own.contains("\"own\":true") && own.contains("your own Google app") && !own.contains("GOCSPX") && !own.contains("2-abc")
+        assert heard(mut h, 1).is_empty() && h.google_for(1).id == google_app("2").id && h.google_for(2).id == google_app("1").id
+        assert asks(mut h, .Login { platform: "youtube" })?.contains("client_id=2-abc.apps")
+        // The old login still goes through the app it was made with, also after a restart.
+        let again = Hub.new()?
+        again.google = google_app("1")
+        again.tend(20000)?
+        assert again.errands[0].task is .Refresh { .. } && again.with_google(again.errands[0]).google.id == google_app("1").id && again.google_for(1).secret == google_app("2").secret
+        // Without the app nothing is renewed, and the user must log in again.
+        again.google = Google {}
+        again.errands = []
+        again.keys[0].asking = false
+        again.tend(90000)?
+        assert again.errands.is_empty() && again.accounts_of(1)?[0].broken
+        h.keep(1, "youtube", tube_grant(ZORK, "2"), 5000)?
+        h.errands = []
+        let gone = asks(mut h, .SetGoogle { id: "", secret: "" })?
+        assert gone.contains("\"own\":false") && h.keys.len() == 1 && h.keys[0].id == KAIA && h.errands[0].task is .Revoke
+        h.google = Google {}
+        assert asks(mut h, .Login { platform: "youtube" })?.contains("no Google app yet")
+    }
+}
+
+test "ending one login at Google leaves others through the same app alone" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = on_youtube()?
+        h.keep(1, "youtube", tube_grant(KAIA, "1"), 3000)?
+        h.keep(1, "youtube", tube_grant(ZORK, "1"), 3000)?
+        let _ = asks(mut h, .Logout { account: 1 })?
+        assert h.errands.is_empty()
+        let _ = asks(mut h, .Logout { account: 2 })?
+        assert h.errands[0].task is .Revoke && h.errands[0].token == "r1"
+    }
+}
+
+test "writing and moderating on YouTube follows YouTube's rules" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = on_youtube()?
+        h.keep(1, "youtube", tube_grant(KAIA, "1"), 3000)?
+        let _ = heard(mut h, 0)
+        assert asks(mut h, .Send { channel: 1, account: 1, text: "hi", reply: 0 })?.is_empty() && h.errands[0].task is .Send { room, .. } && room == PLACE
+        done(mut h, .Fine, 4000)?
+        assert heard(mut h, 0)[0].contains("Sent to YouTube")
+        for (typed, why) in [("/me waves", "/me on YouTube"), ("é".repeat(201), "YouTube allows 200"), ("/ban spam.er bye", "no reason"), ("/timeout spam.er 2d", "up to a day"), ("/ban nobody", "no message from nobody"), ("/unban spam.er", "lift bans that it made"), ("/clear", "only works on Twitch")] {
+            assert asks(mut h, .Send { channel: 1, account: 1, text: typed.clone(), reply: 0 })?.contains(why) && h.errands.is_empty()
+        }
+        assert asks(mut h, .Send { channel: 1, account: 1, text: "hi", reply: 1 })?.contains("can't be answered")
+        // A ban can be lifted, because its id was kept.
+        let _ = asks(mut h, .Send { channel: 1, account: 1, text: "/ban @Spam.Er", reply: 0 })?
+        assert h.errands[0].task is .Ban { whom, seconds, .. } && whom.id == SPAM && seconds == 0
+        done(mut h, .Banned { ban: "b1" }, 4000)?
+        assert heard(mut h, 0)[0].contains("Spam.Er is banned.")
+        let _ = asks(mut h, .Moderate { channel: 1, account: 1, act: .Unban { user_id: SPAM } })?
+        assert h.errands[0].task is .Unban { whom, .. } && whom.id == "b1"
+        done(mut h, .Fine, 4000)?
+        assert heard(mut h, 0)[0].contains("Spam.Er can chat again.")
+        assert asks(mut h, .Moderate { channel: 1, account: 1, act: .Unban { user_id: SPAM } })?.contains("lift bans that it made")
+        let _ = asks(mut h, .Moderate { channel: 1, account: 1, act: .Delete { seq: 1 } })?
+        assert h.errands[0].task is .Delete { message, .. } && message == THEIRS
+        h.errands = []
+        // Only what was sent on its way was counted: a message, a ban, its end and a deletion.
+        assert units_spent(h.google, 4000)? == 20 + 200 + 200 + 20
+        h.hear(.Off { platform: "youtube", name: "@lofi" }, 5000)?
+        assert asks(mut h, .Send { channel: 1, account: 1, text: "hi", reply: 0 })?.contains("isn't streaming")
+        assert asks(mut h, .Moderate { channel: 1, account: 1, act: .Ban { user_id: SPAM } })?.contains("isn't streaming") && h.errands.is_empty()
+        // The next stream has a chat of its own.
+        h.hear(.In { platform: "youtube", name: "@lofi", id: "UCvjgXvBlbQiydffZU7m1_aw/4t4AQ15yj1M" }, 6000)?
+        assert h.room(1).ends_with("/4t4AQ15yj1M")
+    }
+}
+
+test "what an account wrote shows whether it is a moderator" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = on_youtube()?
+        h.keep(1, "youtube", tube_grant(KAIA, "1"), 3000)?
+        assert h.accounts_of(1)?[0].mods == [1]
+        let _ = heard(mut h, 0)
+        h.hear(.Heard { platform: "youtube", heard: [tube_line(KAIA, "kaia", "k1")] }, 4000)?
+        assert heard(mut h, 0)[0].contains("\"mods\":[]") && heard(mut h, 1).is_empty()
+        // It is refused here, because at YouTube a refusal costs as much as a ban.
+        assert asks(mut h, .Moderate { channel: 1, account: 1, act: .Ban { user_id: SPAM } })?.contains("isn't a moderator") && h.errands.is_empty()
+        h.hear(.Heard { platform: "youtube", heard: [tube_line(KAIA, "kaia", "k2", [protocol.Badge { image: MOD_BADGE, title: "Moderator" }])] }, 4000)?
+        assert heard(mut h, 0)[0].contains("\"mods\":[1]")
+    }
+}
+
+test "when a Google app has nothing left, Coven stops asking until Google's next day" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = on_youtube()?
+        let now = millis_of("2026-12-24T05:10:00Z")
+        h.keep(1, "youtube", tube_grant(KAIA, "1"), now)?
+        let _ = heard(mut h, 0)
+        set_units(h.google, UNITS_A_DAY - 30, now)?
+        // Enough for a message but not for a ban.
+        assert asks(mut h, .Send { channel: 1, account: 1, text: "/ban spam.er", reply: 0 }, now)?.contains("This server's Google app is at YouTube's daily limit. Go on in 3 h.")
+        let _ = asks(mut h, .Send { channel: 1, account: 1, text: "hi", reply: 0 }, now)?
+        assert h.errands.len() == 1
+        let e = h.with_google(h.errands[0])
+        h.errands = []
+        // Google may have counted more than we did.
+        set_units(h.google, 0, now)?
+        h.ran(Ran { errand: e, answer: .NoUnits }, now)?
+        assert heard(mut h, 0)[0].contains("Unsent") && units_spent(h.google, now)? == UNITS_A_DAY
+        assert asks(mut h, .Send { channel: 1, account: 1, text: "hi", reply: 0 }, now)?.contains("Go on in 3 h") && h.errands.is_empty()
+        // Somebody with an app of their own isn't held up, and the next day nobody is.
+        h.googles.insert(2, google_app("2"))
+        h.keep(2, "youtube", tube_grant(ZORK, "2"), now)?
+        h.ask(1, .Send { channel: 1, account: 2, text: "hi", reply: 0 }, now)?
+        assert h.errands.len() == 1
+        let _ = asks(mut h, .Send { channel: 1, account: 1, text: "hi", reply: 0 }, now + 3 * HOUR_MS)?
+        assert h.errands.len() == 2
+    }
+}
+
+test "the page after Google takes a code with a slash in it" {
+    provide { std.sys.Net.Live, std.sys.Poll.Test } {
+        let p = std.sys.Poll.open()?
+        let wake = p.waker(std.sys.Token { raw: 0 })?
+        defer wake.release()
+        let hub = std.sync.Channel.unbounded<ToHub>()
+        defer empty(move hub)
+        provide { Web(hub, wake) } {
+            let s = http.TestServer.new()?
+            let to = "$TUBE_BACK?state=${"a".repeat(43)}.a2FpYQ&code=4%2F0Ab&scope=x"
+            let text = s.get(to).body_text()?
+            assert text.contains("use your YouTube account?") && text.contains("$TUBE_BACK?state=")
+            let _ = s.call(http.TestReq.post(to))
+            assert sent_back(hub) == "${"a".repeat(43)}.a2FpYQ 4/0Ab"
+        }
+    }
+}
