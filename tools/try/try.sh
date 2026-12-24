@@ -25,7 +25,7 @@
 # picker only), size W H, shot FILE.png (twice the size in points), and press X Y and release X Y
 # for a drag in parts, with move between. alert CHANNEL_ID TEXT acts as if a message deserved a
 # notification; app.log says what is shown. set hidden, set gone and set full act as if the window
-# was covered, minimised or in full screen, set light as if the Mac was light, set solid as if it reduced transparency, and `unset` undoes it.
+# was covered, minimised or in full screen, set light as if the Mac was light, set solid as if it reduced transparency, and `unset` undoes it. set obs acts as if OBS ran.
 # key left|right|up|down|home|end|backspace|delete|enter|LETTER with any of cmd, shift, opt, ctrl after
 # it; compose TEXT and composed TEXT are an input method at work; say writes to app.log what is in the
 # message box; typing N types N letters, one a frame, and app.log says how long each took to show.
@@ -60,7 +60,7 @@ build)
   python3 tools/try/app.py || exit 1
   sed -i.bak "s/\"irc.chat.twitch.tv\"/\"localhost\"/; s/TWITCH_PORT: u64 = 6697/TWITCH_PORT: u64 = $irc/; s/TWITCH_PORT, true, 10000/TWITCH_PORT, false, 10000/" server/reader.blood
   sed -i.bak "s/secret: set.get(\"twitch.secret\", \"\") }/secret: set.get(\"twitch.secret\", \"\"), api: \"localhost\", auth: \"localhost\", events: \"localhost\", gql: \"localhost\", port: $api, tls: false }/" server/main.blood
-  sed -i.bak "s/back: \"\$url\$KICK_BACK\" }/back: \"\$url\$KICK_BACK\", api: \"localhost\", auth: \"localhost\", port: $kick, tls: false }/" server/main.blood
+  sed -i.bak "s/back: \"\$url\$KICK_BACK\", /back: \"\$url\$KICK_BACK\", api: \"localhost\", auth: \"localhost\", port: $kick, tls: false, /" server/main.blood
   sed -i.bak "s/back: \"\$url\$TUBE_BACK\" }/back: \"\$url\$TUBE_BACK\", api: \"localhost\", auth: \"localhost\", port: $tube, tls: false }/" server/main.blood
   sed -i.bak "s/Site.new(TUBE_HOST, 443, true)/Site.new(\"localhost\", $tube, false)/" server/youtube_reader.blood
   sed -i.bak "s/kick.chat\", KICK_CHAT) }/kick.chat\", KICK_CHAT), site: \"localhost\", pusher: \"localhost\", port: $kick_chat, tls: false }/" server/main.blood
@@ -71,8 +71,14 @@ build)
     sed -i.bak "s/Site.new(q.host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/lists.blood
     sed -i.bak "s/Site.new(host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/pictures.blood
   fi
+  # What is on is asked for every few seconds, and a stream is over sooner.
+  sed -i.bak "s/Site.new(s.twitch, s.port, s.tls)/Site.new(\"localhost\", $api, false)/; s/Site.new(s.tube, s.port, s.tls)/Site.new(\"localhost\", $tube, false)/; s/AIR_NS: u64 = 60000000000/AIR_NS: u64 = 3000000000/; s/AIR_EACH_NS: u64 = 120000000000/AIR_EACH_NS: u64 = 3000000000/; s/AIR_GONE_MS: i64 = 45000/AIR_GONE_MS: i64 = 4000/" server/on_air.blood
   sed -i.bak "s/Site.new(EARLIER_HOST, 443, true)/Site.new(\"localhost\", $earlier, false)/" server/earlier.blood
   sed -i.bak "s/id: COVEN_TWITCH, secret: \"\" }/id: \"fakeid\", secret: \"\", api: \"localhost\", auth: \"localhost\", events: \"localhost\", gql: \"localhost\", port: $api, tls: false }/; s/chat: KICK_CHAT }/chat: KICK_CHAT, site: \"localhost\", pusher: \"localhost\", port: $kick_chat, tls: false }/" server/local.blood
+  # A changed line in the source must not leave one of these at the real platform.
+  for app in "TwitchApp { id" "KickApp { id" "GoogleSite { back"; do grep -o "$app: [^}]*}" server/main.blood | grep -q localhost || { echo "no pretend service for $app"; exit 1; }; done
+  grep -q 'site: "localhost", pusher: "localhost"' server/main.blood || { echo "no pretend chat of Kick"; exit 1; }
+  [ "$(grep -o 'Site.new("localhost"' server/on_air.blood | wc -l)" -eq 2 ] || { echo "no pretend service for what is on"; exit 1; }
   sed -i.bak "s/LOCAL_PORT: u16 = [0-9]*/LOCAL_PORT: u16 = $((base + 9))/" libs/protocol/local.blood
   rm -f server/*.bak libs/protocol/*.bak; [ -z "${FILM:-}" ] || python3 tools/try/film/film.py $((base + 8)) || exit 1
   blood pkg lock > /dev/null 2>&1

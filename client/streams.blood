@@ -1,13 +1,13 @@
 /// Which of the user's channels stream now, and which others they follow on Twitch, in a split of its
-/// own. The server is asked once a minute while a tab has that split, on screen or not, so that the tab
-/// can light when somebody goes live.
+/// own. The first the server tells by itself (on_air.blood). For the others it is asked once a minute
+/// while a tab has that split, on screen or not, so that the tab can light when somebody goes live.
 namespace coven
 
 const STREAMS_NS: u64 = 60000000000
 const STREAM_ROW: f32 = 42.0
 
 pub struct Streams {
-    /// From Twitch and Kick, as they last answered.
+    /// Whom the user follows, as the platforms last answered.
     all: Vec<protocol.Stream> = []
     /// The platforms that have answered. What the first answer brings isn't news.
     heard: Vec<str> = []
@@ -47,22 +47,38 @@ fn Model.take_streams(mut m: Model, platform: str, all: Vec<protocol.Stream>) {
     m.streams.rev += 1
 }
 
-/// Who streams, the last to start first, and at the end those of whom it isn't known.
-fn Model.stream_rows(m: Model, now_ms: i64) -> Vec<StreamRow> {
-    let out: Vec<StreamRow> = []
-    let used: Vec<i64> = []
-    let order: Vec<(i64, u64)> = [(0 - m.streams.all[i].since_ms, i) for i in 0..m.streams.all.len()]
-    order.sort()
-    for (_, i) in order {
-        let s = m.streams.all[i]
+/// Who streams, the last to start first: the user's own channels as the server told of them, and those
+/// that only a login on Twitch knows of.
+fn Model.stream_rows(m: Model, now_ms: i64, count: bool = true) -> Vec<StreamRow> {
+    let all: Vec<(protocol.Stream, i64)> = []
+    let names: Map<str, str> = Map.new()
+    let own: Set<str> = Set.new()
+    for s in m.streams.all { names.insert("${s.platform} ${s.login}", s.name.clone()) }
+    for r in m.rooms {
+        let c = r.info
+        let live = m.live(c.id) ?? continue
+        let key = "${c.platform} ${c.name}"
+        let _ = own.insert(key.clone())
+        if !live { continue }
+        let on = m.airs.lookup(c.id) ?? protocol.OnAir { channel: c.id }
+        all.push((protocol.Stream { platform: c.platform.clone(), login: c.name.clone(), name: names.lookup(key) ?? c.name, title: on.title.clone(), game: on.game.clone(), viewers: if on.live.is_some() { on.viewers } else { -1 }, since_ms: on.since_ms }, c.id))
+    }
+    for s in m.streams.all {
+        if own.contains("${s.platform} ${s.login}") { continue }
         let channel: i64 = 0
         for r in m.rooms { if r.info.platform == s.platform && r.info.name == s.login { channel = r.info.id } }
-        let long = std.num.max<i64>(now_ms - s.since_ms, 0) / 60000
-        let since = if s.since_ms == 0 { "" } else if long < 60 { " · $long min" } else { " · ${long / 60} h ${long % 60} min" }
-        out.push(StreamRow { stream: s.clone(), channel, about: "${grouped(std.num.max<i64>(s.viewers, 0).to_u64())} watching$since" })
+        all.push((s.clone(), channel))
     }
-    // YouTube has a chat only while the channel streams.
-    for r in m.rooms { if r.info.platform == "youtube" && r.info.live { out.push(StreamRow { stream: protocol.Stream { platform: "youtube", login: r.info.name.clone(), name: r.info.name.clone() }, channel: r.info.id, about: "" }) } }
+    let order: Vec<(i64, u64)> = [(0 - all[i].0.since_ms, i) for i in 0..all.len()]
+    order.sort()
+    let out: Vec<StreamRow> = []
+    for (_, i) in order {
+        let s = all[i].0.clone()
+        let about: Vec<str> = []
+        if count && s.viewers >= 0 { about.push(watched(s.viewers)) }
+        if s.since_ms != 0 { about.push(lasted(now_ms - s.since_ms)) }
+        out.push(StreamRow { stream: s, channel: all[i].1, about: std.text.join(about, " · ") })
+    }
     out
 }
 
@@ -72,26 +88,20 @@ fn App.fill_streams(mut a: App) -> bool needs { std.sys.Clock } {
     if (a.m.streams.made == a.m.streams.rev && a.m.streams.minute == now / 60000) || (a.over == protocol.STREAMS && !a.m.streams.rows.is_empty()) { return false }
     a.m.streams.made = a.m.streams.rev
     a.m.streams.minute = now / 60000
-    a.m.streams.rows = a.m.stream_rows(now)
+    a.m.streams.rows = a.m.stream_rows(now, !a.hidden(.Viewers))
     true
 }
 
-/// Why some of the user's channels can't be here, or "".
+/// What only a login adds here, or "".
 fn App.streams_lack(a: App) -> str {
-    let out: Vec<str> = []
-    for platform in ["twitch", "kick"] {
-        let has = false
-        for r in a.m.rooms { if r.info.platform == platform { has = true } }
-        for c in a.m.accounts { if c.platform == platform && !c.broken { has = false } }
-        if has { out.push(protocol.platform_name(platform)) }
-    }
-    if out.is_empty() { "" } else { "Log in to ${listed(out)} to see who is live there." }
+    for c in a.m.accounts { if c.platform == "twitch" && !c.broken { return "" } }
+    if a.m.rooms.any({ r => r.info.platform == "twitch" }) { "Log in to Twitch to see here whom else you follow." } else { "" }
 }
 
 fn draw_streams(a: App, mut v: ui.View<Msg>, i: u64) {
     let lack = a.streams_lack()
     if a.m.streams.rows.is_empty() {
-        draw_nothing(a, mut v, i, if !lack.is_empty() { lack } else if a.m.streams.heard.is_empty() && !a.m.accounts.is_empty() { "Asking who is live…" } else { "None of your channels is live." })
+        draw_nothing(a, mut v, i, if a.m.airs.is_empty() && !a.m.rooms.is_empty() { "Asking who is live…" } else if lack.is_empty() { "None of your channels is live." } else { "None of your channels is live. $lack" })
         return
     }
     let l = a.look_at(protocol.STREAMS)

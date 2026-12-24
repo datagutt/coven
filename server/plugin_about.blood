@@ -4,10 +4,6 @@ namespace coven_server
 /// For which plugin an errand is, and which question it answers; 0 is none.
 pub struct ForPlugin { plugin: i64, ask: u64 = 0 }
 
-/// What a platform says about a channel. None is what it didn't say.
-@derive(std.Eq, std.Show)
-pub struct Described { live: Option<bool> = .None, title: Option<str> = .None, game: Option<str> = .None, viewers: Option<i64> = .None, since: Option<i64> = .None, modes: Option<protocol.Modes> = .None }
-
 @derive(std.Json) struct ShownAccount { login: str, name: str, id: str }
 @derive(std.Json) struct ShownAbout {
     channel: str, platform: str, id: str
@@ -20,46 +16,14 @@ pub struct Described { live: Option<bool> = .None, title: Option<str> = .None, g
 /// What a plugin's `about` and `recent` are for.
 @derive(std.Json) struct AskedWhere { channel: str, platform: str, count: i64 = 0 }
 
-@derive(std.Json) struct TitleRow { title: str = "", game_name: str = "" }
-@derive(std.Json) struct TitlePage { data: Vec<TitleRow> }
-@derive(std.Json) struct StreamRow { viewer_count: i64 = 0, started_at: str = "" }
-@derive(std.Json) struct StreamPage { data: Vec<StreamRow> }
+/// Only Twitch says, and only to a login.
+fn Desk.describe(mut d: Desk, e: Errand, room: str, mod: bool) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let r = d.helix(e.token, "chat/settings?broadcaster_id=$room${if mod { "&moderator_id=${e.me}" } else { "" }}", "")?
+    if r.status == 401 { return no(r) }
+    .Described { modes: if r.status == 200 && read_found(.Modes, body_of(r))? is .Modes { modes } { .Some(modes) } else { .None } }
+}
 
 fn some_text(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
-
-fn Desk.describe(mut d: Desk, e: Errand, room: str, mod: bool) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
-    let r = d.helix(e.token, "channels?broadcaster_id=$room", "")?
-    if r.status != 200 { return no(r) }
-    let out = Described {}
-    for t in std.json.decode<TitlePage>(body_of(r))?.data { out.title = some_text(t.title); out.game = some_text(t.game_name) }
-    r = d.helix(e.token, "streams?user_id=$room", "")?
-    if r.status == 200 {
-        out.live = .Some(false)
-        for s in std.json.decode<StreamPage>(body_of(r))?.data { out.live = .Some(true); out.viewers = .Some(s.viewer_count); out.since = .Some(millis_of(s.started_at)) }
-    }
-    r = d.helix(e.token, "chat/settings?broadcaster_id=$room${if mod { "&moderator_id=${e.me}" } else { "" }}", "")?
-    if r.status == 200 && read_found(.Modes, body_of(r))? is .Modes { modes } { out.modes = .Some(modes) }
-    .Described { about: out }
-}
-
-@derive(std.Json) struct KickStream { is_live: bool = false, viewer_count: i64 = 0, start_time: str = "" }
-@derive(std.Json) struct KickCategory { name: str = "" }
-@derive(std.Json) struct KickAbout { slug: str, stream_title: str = "", category: Option<KickCategory> = .None, stream: Option<KickStream> = .None }
-@derive(std.Json) struct KickAbouts { data: Vec<KickAbout> }
-
-/// Kick has no way to ask for a chat's modes.
-fn KickDesk.describe(mut d: KickDesk, e: Errand, room: str) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
-    let r = d.public(e.token, "channels?slug=${escaped(room)}", "")?
-    if r.status != 200 { return kick_no(r) }
-    let out = Described {}
-    for c in std.json.decode<KickAbouts>(body_of(r))?.data {
-        if c.slug != room { continue }
-        out.title = some_text(c.stream_title)
-        if c.category is .Some(g) { out.game = some_text(g.name) }
-        if c.stream is .Some(s) { out.live = .Some(s.is_live); if s.is_live { out.viewers = .Some(s.viewer_count); out.since = .Some(millis_of(s.start_time)) } }
-    }
-    .Described { about: out }
-}
 
 /// The account plugins act as on a platform: the user's first there, or with `room` their first that
 /// can moderate it.
@@ -89,15 +53,17 @@ fn Hub.plugin_asks(mut h: Hub, i: u64, what: str, about: str, f: ForPlugin, now_
     }
     if !info.rights.contains(.Channels) { h.refuse_runner(f, "it may not see your channels"); return }
     let room = h.room(channel)
-    let k = match h.plugin_key(user, w.platform, .None) { .Some(k) if !room.is_empty() && w.platform != "youtube" && h.has_app(h.keys[k]) => k, _ => { h.describe_channel(user, channel, f, Described {})?; return } }
+    let k = match h.plugin_key(user, w.platform, .None) { .Some(k) if !room.is_empty() && w.platform == "twitch" && h.has_app(h.keys[k]) => k, _ => { h.describe_channel(user, channel, f, .None)?; return } }
     h.run(k, Errand { task: .Describe { room, mod: h.keys[k].can_moderate(room) }, user, seat: 0, born: now_ms, channel, plugin: .Some(f.clone()) })
 }
 
-/// Tells a plugin all we know of a channel, with what the platform said.
-fn Hub.describe_channel(mut h: Hub, user: i64, channel: i64, f: ForPlugin, d: Described) needs { sql.Db } fails { sql.Error } {
+/// Tells a plugin all we know of a channel.
+fn Hub.describe_channel(mut h: Hub, user: i64, channel: i64, f: ForPlugin, modes: Option<protocol.Modes>) needs { sql.Db } fails { sql.Error } {
     let (platform, name) = h.place(channel)
     let room = h.room(channel)
-    let out = ShownAbout { channel: name, platform: platform.clone(), id: room.clone(), live: d.live, title: d.title.clone(), game: d.game.clone(), viewers: d.viewers, since: d.since, modes: d.modes }
+    let on = h.air.all.lookup(channel) ?? protocol.OnAir { channel }
+    let out = ShownAbout { channel: name, platform: platform.clone(), id: room.clone(), live: on.live, title: some_text(on.title), game: some_text(on.game), modes }
+    if on.live == .Some(true) { out.viewers = .Some(on.viewers); if on.since_ms > 0 { out.since = .Some(on.since_ms) } }
     if h.plugin_key(user, platform, .None) is .Some(k) {
         let me = h.keys[k].clone()
         out.account = .Some(ShownAccount { login: me.login.clone(), name: me.name.clone(), id: me.id.clone() })

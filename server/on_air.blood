@@ -1,0 +1,321 @@
+/// What is on in the channels somebody has: whether they stream, since when, the title, the game and
+/// how many watch. One task asks for all of them and needs nobody's login, and everything in Coven
+/// that shows such things or tells of them has them from here.
+namespace coven_server
+
+const AIR_NS: u64 = 60000000000
+/// Where one question is about one channel only: YouTube, and Kick without an app.
+const AIR_EACH_NS: u64 = 120000000000
+/// After trouble with a platform.
+const AIR_AGAIN_NS: u64 = 300000000000
+/// After this many times in a row nobody knows any more what is on there.
+const AIR_TRIES: u64 = 3
+/// How many channels fit in one question.
+const AIR_TWITCH: u64 = 100
+const AIR_KICK: u64 = 50
+/// A stream is over when it was gone this long, because many come back at once.
+const AIR_GONE_MS: i64 = 45000
+/// One that comes back within this is the same to those who want to be told.
+const AIR_SOON_MS: i64 = 600000
+const TUBE_AIR: str = "videoDetails(title,isLive),microformat.playerMicroformatRenderer(category,liveBroadcastDetails)"
+const TUBE_WATCHED: str = "actions(updateViewershipAction.viewCount.videoViewCountRenderer.originalViewCount,updateTitleAction.title)"
+
+@derive(std.Json) struct AirGame { displayName: str = "" }
+@derive(std.Json) struct AirStream { createdAt: Option<str> = .None, viewersCount: Option<i64> = .None }
+@derive(std.Json) struct AirSettings { title: Option<str> = .None, game: Option<AirGame> = .None }
+@derive(std.Json) struct AirUser { login: str = "", broadcastSettings: Option<AirSettings> = .None, stream: Option<AirStream> = .None }
+@derive(std.Json) struct AirUsers { users: Vec<Option<AirUser>> }
+@derive(std.Json) struct AirReply { data: AirUsers }
+
+fn twitch_air_question(rooms: Vec<Listed>) -> str {
+    std.json.encode(GqlQuery { query: "{ users(logins: [${std.text.join(["\"${r.login}\"" for r in rooms], ",")}]) { login broadcastSettings { title game { displayName } } stream { createdAt viewersCount } } }" })
+}
+
+/// Everybody who was asked about gets an answer: a name that Twitch doesn't know streams nothing.
+fn read_twitch_air(rooms: Vec<Listed>, body: str) -> Vec<protocol.OnAir> fails { std.json.Bad } {
+    let known: Map<str, AirUser> = Map.new()
+    for u in std.json.decode<AirReply>(body)?.data.users { if u is .Some(x) { known.insert(std.text.lower(x.login), x.clone()) } }
+    let out: Vec<protocol.OnAir> = []
+    for r in rooms {
+        let a = protocol.OnAir { channel: r.channel, live: .Some(false) }
+        if known.lookup(r.login) is .Some(u) {
+            if u.broadcastSettings is .Some(s) {
+                a.title = s.title ?? ""
+                if s.game is .Some(g) { a.game = g.displayName.clone() }
+            }
+            if u.stream is .Some(s) { a.live = .Some(true); a.viewers = s.viewersCount ?? 0; a.since_ms = millis_of(s.createdAt ?? "") }
+        }
+        out.push(move a)
+    }
+    out
+}
+
+@derive(std.Json) struct KickStream { is_live: bool = false, viewer_count: i64 = 0, start_time: str = "" }
+@derive(std.Json) struct KickCategory { name: str = "" }
+@derive(std.Json) struct KickAbout { slug: str, stream_title: str = "", category: Option<KickCategory> = .None, stream: Option<KickStream> = .None }
+@derive(std.Json) struct KickAbouts { data: Vec<KickAbout> }
+
+/// The names a channel on Kick may have in links: someone called A_B is at `a-b` or at `a_b`.
+fn slugs_of(name: str) -> Vec<str> { if name.contains("_") { [name.clone(), name.replace("_", "-")] } else { [name.clone()] } }
+
+/// The answer of Kick's API, about many.
+fn read_kick_air(rooms: Vec<Listed>, body: str) -> Vec<protocol.OnAir> fails { std.json.Bad } {
+    let all = std.json.decode<KickAbouts>(body)?.data
+    let out: Vec<protocol.OnAir> = []
+    for r in rooms {
+        let a = protocol.OnAir { channel: r.channel, live: .Some(false) }
+        for c in all {
+            if !slugs_of(r.login).contains(c.slug) { continue }
+            a.title = c.stream_title.clone()
+            if c.category is .Some(g) { a.game = g.name.clone() }
+            if c.stream is .Some(s) && s.is_live { a.live = .Some(true); a.viewers = s.viewer_count; a.since_ms = millis_of(s.start_time) }
+            break
+        }
+        out.push(move a)
+    }
+    out
+}
+
+@derive(std.Json) struct KickShown { session_title: Option<str> = .None, created_at: str = "", viewers: i64 = 0, category: Option<KickCategory> = .None }
+@derive(std.Json) struct KickPageAir { data: Option<KickShown> = .None }
+
+/// The answer of Kick's website, which says nothing about a channel that doesn't stream.
+fn read_kick_page(channel: i64, body: str) -> protocol.OnAir fails { std.json.Bad } {
+    let a = protocol.OnAir { channel, live: .Some(false) }
+    if std.json.decode<KickPageAir>(body)?.data is .Some(s) {
+        a = protocol.OnAir { channel, live: .Some(true), title: s.session_title ?? "", game: if s.category is .Some(g) { g.name.clone() } else { "" }, viewers: s.viewers, since_ms: millis_of(s.created_at) }
+    }
+    a
+}
+
+/// `about` is what YouTube's player says of a stream, and `now` how many watch it. A stream that is only
+/// announced has a chat already, but isn't live.
+fn read_tube_air(channel: i64, about: std.json.Value, now: std.json.Value) -> protocol.OnAir {
+    let shown = "microformat.playerMicroformatRenderer"
+    let live = if dig(about, "$shown.liveBroadcastDetails.isLiveNow") is .Some(x) { x.as_bool() ?? false } else { false }
+    let a = protocol.OnAir { channel, live: .Some(live), title: dig_str(about, "videoDetails.title"), game: dig_str(about, "$shown.category") }
+    if live { a.since_ms = millis_of(dig_str(about, "$shown.liveBroadcastDetails.startTimestamp")) }
+    for x in dig_list(now, "actions") {
+        let n = dig_str(x, "updateViewershipAction.viewCount.videoViewCountRenderer.originalViewCount")
+        if live && !n.is_empty() { a.viewers = std.num.parse_i64(n) ?? 0 }
+        // The player keeps the title from when the stream began.
+        let title = tube_words(x, "updateTitleAction.title")
+        if !title.is_empty() { a.title = title }
+    }
+    a
+}
+
+/// Where the platforms are. With an app of the host's, Kick is asked for many channels at once.
+pub struct AirSites { twitch: str = GQL_HOST, kick: KickSite, app: KickApp, tube: str = TUBE_HOST, port: u64 = 443, tls: bool = true }
+
+linear struct AirDesk { twitch: fetch.Site, page: fetch.Site, tube: fetch.Site, kick: KickDesk, token: str, ends: i64 }
+
+fn AirDesk.new(s: AirSites) -> AirDesk {
+    AirDesk { twitch: fetch.Site.new(s.twitch, s.port, s.tls), page: fetch.Site.new(s.kick.site, s.kick.port, s.kick.tls), tube: fetch.Site.new(s.tube, s.port, s.tls), kick: KickDesk.new(s.app), token: "", ends: 0 }
+}
+
+fn AirDesk.close(move d: AirDesk) needs { wire.NativeWire } {
+    let AirDesk { twitch, page, tube, kick, .. } = move d
+    fetch.Site.close(move twitch)
+    fetch.Site.close(move page)
+    fetch.Site.close(move tube)
+    KickDesk.close(move kick)
+}
+
+@derive(std.Json) struct KickOwnToken { access_token: str, expires_in: i64 = 0 }
+
+/// Asks Kick's API in the app's own name.
+fn AirDesk.kick_many(mut d: AirDesk, rooms: Vec<Listed>) -> Vec<protocol.OnAir> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let now = now_ms()
+    if d.token.is_empty() || now >= d.ends {
+        let t = std.json.decode<KickOwnToken>(body_of(right(d.kick.sign_in("grant_type=client_credentials")?)?))?
+        if !fits_header(t.access_token) { fail wire.Fault.Failed }
+        d.token = t.access_token.clone()
+        d.ends = now + std.num.max<i64>(t.expires_in * 1000 - EARLY_MS, 60000)
+    }
+    let names: Vec<str> = []
+    for r in rooms { for s in slugs_of(r.login) { names.push(s.clone()) } }
+    let r = d.kick.public(d.token, "channels?${std.text.join(["slug=${escaped(n)}" for n in names], "&")}", "")?
+    // It may have ended early; the next round gets another.
+    if r.status == 401 { d.token = "" }
+    read_kick_air(rooms, body_of(right(r)?))?
+}
+
+fn right(r: fetch.Reply) -> fetch.Reply fails { wire.Fault } { if r.status == 200 { r.clone() } else { fail .Failed } }
+
+/// Asks about channels of one platform, no more than `air_batches` puts together.
+fn AirDesk.ask(mut d: AirDesk, rooms: Vec<Listed>, api: bool) -> Vec<protocol.OnAir> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let r = rooms[0].clone()
+    match r.platform {
+        "twitch" => read_twitch_air(rooms, body_of(right(d.twitch.ask("/gql", GQL_HEADERS, twitch_air_question(rooms), MAX_ANSWER)?)?))?
+        "kick" => {
+            if api { return d.kick_many(rooms)? }
+            for name in slugs_of(r.login) {
+                let a = d.page.ask("/api/v2/channels/$name/livestream", "", "", MAX_ANSWER)?
+                if a.status != 404 { return [read_kick_page(r.channel, body_of(right(a)?))?] }
+            }
+            [protocol.OnAir { channel: r.channel, live: .Some(false) }]
+        }
+        _ => {
+            let video = "\"videoId\":${quoted(cut(r.id, "/").1)}"
+            let all = try { [read_tube_air(r.channel, tube_ask(mut d.tube, "player", video, TUBE_AIR)?, tube_ask(mut d.tube, "updated_metadata", video, TUBE_WATCHED)?)] } catch { Unread { all, .. } => { if all { fail wire.Fault.Failed }; [] } }
+            all
+        }
+    }
+}
+
+/// A platform's channels, as many together as one question can be about.
+fn air_batches(rooms: Vec<Listed>, platform: str, api: bool) -> Vec<Vec<Listed>> {
+    let most = if platform == "twitch" { AIR_TWITCH } else if platform == "kick" && api { AIR_KICK } else { 1 }
+    let out: Vec<Vec<Listed>> = []
+    let room: u64 = 0
+    for r in rooms {
+        // One longer than Kick's longest would spoil the whole question.
+        if r.platform != platform || (platform == "kick" && r.login.len() > 25) { continue }
+        let size = if platform == "kick" && api { slugs_of(r.login).len() } else { 1 }
+        if size > room { out.push([]); room = most }
+        out[out.len() - 1].push(r.clone())
+        room = if size > room { 0 } else { room - size }
+    }
+    out
+}
+
+struct AirRound { platform: str, next: u64 = 0, fails: u64 = 0 }
+
+/// Runs until `asked` closes. One question at a time, so a closing server never waits for more than one.
+pub fn watch_air(asked: std.sync.Channel<Rooms>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, sites: AirSites) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let api = !sites.app.page().is_empty()
+    let d = AirDesk.new(sites)
+    let rooms: Vec<Listed> = []
+    let todo: Vec<Vec<Listed>> = []
+    let rounds = [AirRound { platform: p.clone() } for p in READS]
+    let news: Option<Rooms> = .None
+    loop {
+        if news is .Some(next) {
+            // What is new needn't wait for the next round.
+            let fresh = [r.clone() for r in next.rooms if !rooms.contains(r)]
+            rooms = next.rooms.clone()
+            let first: Vec<Vec<Listed>> = []
+            for p in READS { for b in air_batches(fresh, p, api) { first.push(b.clone()) } }
+            for b in todo { first.push(b.clone()) }
+            todo = move first
+            news = .None
+        }
+        match asked.try_recv() { .Ok(next) => { news = .Some(next.clone()); continue }, .Err(.Closed) => break, .Err(_) => {} }
+        let now = std.sys.Clock.now()
+        if todo.is_empty() {
+            let soonest = now + AIR_AGAIN_NS
+            for i in 0..rounds.len() {
+                if rounds[i].next <= now {
+                    let p = rounds[i].platform.clone()
+                    rounds[i].next = now + (if p == "twitch" || (p == "kick" && api) { AIR_NS } else { AIR_EACH_NS })
+                    for b in air_batches(rooms, p, api) { todo.push(b.clone()) }
+                }
+                soonest = std.num.min<u64>(soonest, rounds[i].next)
+            }
+            if todo.is_empty() { match asked.recv_timeout(soonest - now) { .Ok(next) => news = .Some(next.clone()), .Err(.Closed) => break, .Err(_) => {} } }
+            continue
+        }
+        let batch = todo[0].clone()
+        todo = [todo[i].clone() for i in 1..todo.len()]
+        let platform = batch[0].platform.clone()
+        let at: u64 = 0
+        for i in 0..rounds.len() { if rounds[i].platform == platform { at = i } }
+        let found: Option<Vec<protocol.OnAir>> = try d.ask(batch, api)
+        let tell = found.clone() ?? []
+        if found.is_some() { rounds[at].fails = 0 } else {
+            rounds[at].fails += 1
+            rounds[at].next = std.sys.Clock.now() + AIR_AGAIN_NS
+            todo = [b.clone() for b in todo if b[0].platform != platform]
+            if rounds[at].fails == 1 { std.sys.Stdio.eprintln("$platform: can't find out what is on, trying again in 5 minutes") }
+            if rounds[at].fails == AIR_TRIES { tell = [protocol.OnAir { channel: r.channel } for r in rooms if r.platform == platform] }
+        }
+        if tell.is_empty() { continue }
+        if hub.send(.Aired(tell)) is .Err(e) { discard(move e) }
+        wake.wake()
+    }
+    AirDesk.close(move d)
+}
+
+/// What the hub knows of it, by channel.
+pub struct Air {
+    all: Map<i64, protocol.OnAir> = Map.new()
+    /// When a stream was first gone that may come back at once, and when one ended.
+    gone: Map<i64, i64> = Map.new()
+    over: Map<i64, i64> = Map.new()
+    /// The task must be told which channels there are.
+    moved: bool = false
+}
+
+/// The channels to ask about. On YouTube only those with a stream, which its reader finds.
+fn Hub.air_rooms(h: Hub) -> Vec<Listed> {
+    let out: Vec<Listed> = []
+    for key in h.names.keys_view() {
+        let id = h.names.lookup(key) ?? continue
+        let (platform, name) = cut(key, " ")
+        let video = h.tubes.lookup(id) ?? ""
+        if platform != "youtube" || !video.is_empty() { out.push(Listed { channel: id, id: video, login: name, platform }) }
+    }
+    out
+}
+
+fn Hub.air_event(h: Hub, user: i64, all: Vec<protocol.OnAir>) -> Option<protocol.Event> needs { sql.Db } fails { sql.Error } {
+    let theirs: Vec<protocol.OnAir> = []
+    for a in all { if has_channel(user, a.channel)? { theirs.push(a.clone()) } }
+    if theirs.is_empty() { .None } else { .Some(.OnAir { all: move theirs }) }
+}
+
+/// Tells one device all we know, after `Welcome`.
+fn Hub.show_air(mut h: Hub, at: u64, user: i64) needs { sql.Db } fails { sql.Error } {
+    let all: Vec<protocol.OnAir> = []
+    for id in h.air.all.keys_view() { if h.air.all.lookup(id) is .Some(a) { all.push(a) } }
+    if h.air_event(user, all)? is .Some(e) { h.seats[at].out.push(e) }
+}
+
+/// Takes what the task found, or with `sure` what the channel's reader knows by itself. A stream that
+/// starts or ends while we look is worth a line in the chat.
+pub fn Hub.aired(mut h: Hub, found: Vec<protocol.OnAir>, now_ms: i64, sure: bool = false) needs { sql.Db } fails { sql.Error } {
+    let news: Vec<protocol.OnAir> = []
+    let lines: Vec<Incoming> = []
+    for f in found {
+        let (platform, name) = h.place(f.channel)
+        // The channel may have gone while the answer was on the way.
+        if name.is_empty() || (platform == "youtube" && !sure && !h.tubes.contains(f.channel)) { continue }
+        let a = f.clone()
+        let was = h.air.all.lookup(a.channel)
+        let before = if was is .Some(w) { w.live } else { Option<bool>.None }
+        if before == .Some(true) && a.live == .Some(false) && !sure {
+            let since = h.air.gone.lookup(a.channel) ?? { h.air.gone.insert(a.channel, now_ms); continue }
+            if now_ms - since < AIR_GONE_MS { continue }
+        }
+        let _ = h.air.gone.remove(a.channel)
+        if before == .Some(true) && a.live == .Some(false) {
+            h.air.over.insert(a.channel, now_ms)
+            lines.push(Incoming { channel: a.channel, what: system_message("$name is no longer live.", now_ms) })
+        }
+        if a.live == .Some(true) {
+            if before == .Some(false) { lines.push(Incoming { channel: a.channel, what: system_message("$name is live${if a.title.is_empty() { "." } else { ": ${a.title}" }}", now_ms) }) }
+            a.again = if before == .Some(true) { if was is .Some(w) { w.again } else { false } } else if h.air.over.lookup(a.channel) is .Some(end) { now_ms - end < AIR_SOON_MS } else { false }
+        }
+        if was == .Some(a.clone()) { continue }
+        h.air.all.insert(a.channel, a.clone())
+        news.push(move a)
+    }
+    if !lines.is_empty() { for e in record(lines, now_ms)? { if e is .Messages { channel, .. } { h.tell_channel(channel, e) } } }
+    if news.is_empty() { return }
+    for i in 0..h.seats.len() {
+        if h.seats[i].session is .Some(s) && h.air_event(s.user_id, news)? is .Some(e) { h.seats[i].out.push(e) }
+    }
+}
+
+/// Forgets channels nobody has any more.
+fn Hub.trim_air(mut h: Hub) {
+    let kept = Air { moved: true }
+    for key in h.names.keys_view() {
+        let id = h.names.lookup(key) ?? continue
+        if h.air.all.lookup(id) is .Some(a) { kept.all.insert(id, a) }
+        if h.air.gone.lookup(id) is .Some(t) { kept.gone.insert(id, t) }
+        if h.air.over.lookup(id) is .Some(t) { kept.over.insert(id, t) }
+    }
+    h.air = move kept
+}

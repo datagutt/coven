@@ -1,0 +1,50 @@
+namespace coven
+
+test "streamer mode hides what its switches say, and only while it is on" {
+    let a = talking()
+    assert !a.on_stream() && !a.hidden(.Alerts)
+    a.streamer.runs = true
+    assert a.on_stream() && a.hidden(.Private) && a.hidden(.Pictures) && !a.hidden(.Viewers)
+    a.on_cover(.Switch { what: .Private })
+    assert !a.hidden(.Private) && a.hidden(.Held) && a.save_prefs
+    a.on_cover(.When { when: .Off })
+    assert !HIDES.any({ w => a.hidden(w) })
+    a.streamer.runs = false
+    a.on_cover(.When { when: .On })
+    assert a.hidden(.Alerts)
+}
+
+test "no notification and no sound comes in streamer mode" {
+    let a = at_one()
+    a.prefs.streamer.when = .On
+    a.alerts = [alert(2, 1), Alert { show: false, ..alert(2, 2) }]
+    let _ = a.hush(false)
+    // They are still counted.
+    assert next(mut a, 100 * S) == "" && a.bell.play.is_none() && unread(a) == 1
+    a.prefs.streamer.alerts = false
+    a.alerts = [alert(2, 3), alert(protocol.WHISPERS, 1)]
+    let _ = a.hush(false)
+    assert next(mut a, 100 * S) == "2:3+0" && next(mut a, 200 * S) == ""
+}
+
+test "private parts of the settings are covered until the user shows them" {
+    let a = in_settings(true)
+    a.prefs.streamer.when = .On
+    let devices = Part { topic: .Devices, page: "Devices", words: "" }
+    assert a.written(devices).contains("hidden while you stream") && !a.written(devices).contains("Signed in as")
+    a.on_cover(.Uncover { key: "Topic.Devices" })
+    assert a.written(devices).contains("Signed in as") && a.written(Part { topic: .Twitch, page: "", words: "" }).contains("hidden while you stream")
+    let whole = a.parts()
+    for p in whole { if !private_topic(p.topic) { assert !a.written(p).contains("hidden while you stream") } }
+}
+
+test "lines about what moderators did are left out while the mode is on" {
+    let a = talking()
+    a.prefs.without = [.Deletions]
+    a.prefs.streamer.when = .On
+    a.tend_between()
+    assert a.ink.skips(line_of(6, .Timeout, "b was timed out by c: spam.")) && a.ink.skips(line_of(7, .Delete, "A message from b was deleted."))
+    a.on_cover(.When { when: .Off })
+    a.tend_between()
+    assert !a.ink.skips(line_of(6, .Timeout, "b was timed out by c: spam.")) && a.ink.skips(line_of(7, .Delete, "A message from b was deleted.")) && a.prefs.without == [.Deletions]
+}

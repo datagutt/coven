@@ -3,6 +3,9 @@
 namespace coven_server
 
 const KICK_SCOPES: str = "user:read channel:read chat:write moderation:ban moderation:chat_message:manage"
+/// For `/settitle` and `/setgame`. The host must have allowed the app this first, or Kick might refuse every
+/// login that asks for it.
+const KICK_STREAM: str = "channel:write"
 /// Kick has limits but won't say what they are. After "too many" nobody asks for this long.
 const KICK_REST_MS: i64 = 10000
 /// Where Kick sends the browser after a login.
@@ -10,12 +13,12 @@ pub const KICK_BACK: str = "/v1/kick/callback"
 
 /// The app the host registered with Kick, and where Kick is. `back` is the whole address of
 /// `KICK_BACK`, exactly as registered.
-pub struct KickApp { id: str, secret: str, back: str, api: str = "api.kick.com", auth: str = "id.kick.com", port: u64 = 443, tls: bool = true }
+pub struct KickApp { id: str, secret: str, back: str, api: str = "api.kick.com", auth: str = "id.kick.com", port: u64 = 443, tls: bool = true, stream: bool = false }
 
 /// The page a user logs in on, to which each login adds its own part; "" without an app.
 pub fn KickApp.page(k: KickApp) -> str {
     if k.id.is_empty() || k.secret.is_empty() { return "" }
-    "https://id.kick.com/oauth/authorize?${form([("response_type", "code"), ("client_id", k.id.clone()), ("redirect_uri", k.back.clone()), ("scope", KICK_SCOPES.clone()), ("code_challenge_method", "S256")])}"
+    "https://id.kick.com/oauth/authorize?${form([("response_type", "code"), ("client_id", k.id.clone()), ("redirect_uri", k.back.clone()), ("scope", if k.stream { "$KICK_SCOPES $KICK_STREAM" } else { KICK_SCOPES.clone() }), ("code_challenge_method", "S256")])}"
 }
 
 /// Unlike Twitch's, its `scope` is one string, which we don't need.
@@ -50,9 +53,9 @@ fn KickDesk.close(move d: KickDesk) needs { wire.NativeWire } {
     fetch.Site.close(move auth)
 }
 
-fn KickDesk.public(mut d: KickDesk, token: str, path: str, body: str, method: str = "") -> fetch.Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+fn KickDesk.public(mut d: KickDesk, token: str, path: str, body: str, method: str = "", version: u64 = 1) -> fetch.Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
     let json = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" }
-    let r = d.api.ask("/public/v1/$path", "Authorization: Bearer $token\r\nAccept: application/json\r\n$json", body, MAX_ANSWER, method)?
+    let r = d.api.ask("/public/v$version/$path", "Authorization: Bearer $token\r\nAccept: application/json\r\n$json", body, MAX_ANSWER, method)?
     if r.status == 429 { d.rest_until = now_ms() + KICK_REST_MS }
     r
 }
@@ -147,8 +150,7 @@ fn KickDesk.run(mut d: KickDesk, e: Errand) -> Answer needs { wire.NativeWire, s
             let r = d.public(e.token, "chat/${escaped(message)}", "", "DELETE")?
             if r.status == 204 || r.status == 200 { .Fine } else { kick_no(r) }
         }
-        .Describe { room, .. } => d.describe(e, room)?
-        .Streams { names, .. } => d.streams(e, names)?
+        .Chore { chore, .. } => d.do_chore(e, chore)?
         _ => .Unreached
     }
 }

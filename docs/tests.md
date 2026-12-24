@@ -849,3 +849,18 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x400, 
 - Tests: the same act told twice or over two connections, who and why kept from those who don't moderate there, lines from messages fetched from before, names of rewards and channels that come late, a merged split whose messages come in either order, the reading line while one reads, and what Chatterino had turned off.
 
 Not covered: real accounts, so whether Twitch's `channel.moderate` says it as in its documentation, and whether it names deleted messages of a shared chat by the same id as the chat does; a real shared chat in a merged split; a watch streak, a message effect and a gigantified emote in a picture; two real devices at once; YouTube in a picture; Linux and Windows.
+
+## What is on, going live and streamer mode: passed, partly against the real platforms
+
+Run on 24 December 2026 on an M3 Pro. The app was driven by a script with `tools/try`, mostly at 1000x720 in Dark, with some pictures in Light, at 340x400 and with the tabs at the left. No window was opened.
+
+- Without a login or a registered app, the server read what is on from the real platforms: 8 Twitch channels, two of them live, `@LofiGirl` on YouTube, and 6 Kick channels, three of them live. Titles, games, viewers and starts came within 3 seconds. After 85 seconds with 13 channels it used 42 MB, and 0.46 seconds of processor time in all.
+- A stream that began on the made-up Twitch gave one notification with its title and game, and a line in the chat. Going off and on again within seconds gave neither. The end gave a line. With streamer mode on, the next stream gave only the line.
+- Titles showed as much as fitted, and a card under the pointer the rest. The red dot was on tabs, in titles and in a merged split. *Show only live tabs* left the live channel and *Whispers*.
+- `/settitle` and `/setgame` changed the made-up Twitch's channel, and `/uptime` answered.
+- Streamer mode covered accounts, devices, whispers and what AutoMod holds, and its sign stood beside the gear with the tabs at the top, at the left and hidden.
+- The code that looks for OBS found a program of that name on macOS and on Linux, and compiled for Windows. One look takes 0.6 ms on the Mac, every 20 seconds.
+- The import from a made-up Chatterino brought a channel to tell about, what a title says, and streamer mode's setting.
+- With 100 messages a second, 41 channels and 159 highlights, the app used 333 million instructions a second and 322 before this. With 41 live channels it used 336, and 325 before. The server used 41 to 45 million, and 42 to 44 before. Here the server asked every 3 seconds, which is normally a minute.
+
+Not covered: `/settitle` and `/setgame` with a real Twitch or Kick account; Kick's official API for what is on, which is used with a registered app; a real notification; real OBS or another real program for streaming; a real person's Chatterino files; the app on Linux and Windows. A YouTube stream with its chat turned off counts as not live, because the server only follows streams with a chat.

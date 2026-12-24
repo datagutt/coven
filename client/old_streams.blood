@@ -1,0 +1,77 @@
+/// What Chatterino has set for streams: which channels it tells of when they go live, what stands in
+/// the title of a split, and streamer mode.
+namespace coven
+
+const NOT_HERE: str = "for channels that you don't have in Coven"
+
+/// `sound` is the path of a file, "" for Chatterino's own, or none. Of the rest only what the file says.
+@derive(std.Eq, std.Show) pub struct OldStreams {
+    tells: Vec<Address> = []
+    all: bool = false
+    sound: Option<str> = .None
+    /// What isn't in a title: uptime, viewers, game and title.
+    less: Vec<AirPart> = []
+    mode: Option<StreamerPrefs> = .None
+}
+
+fn OldStreams.is_empty(o: OldStreams) -> bool { o == (OldStreams {}) }
+
+fn old_said(c: std.json.Cursor, key: str) -> Option<bool> { if old_flag(c, key, true) == old_flag(c, key, false) { .Some(old_flag(c, key, true)) } else { .None } }
+
+/// Takes them from settings.json.
+fn Brought.take_streams(mut b: Brought, c: std.json.Cursor) {
+    if old_in(c, "notifications") is .Some(n) {
+        let all = old_list(n, "twitch")
+        while old_next(mut all) is .Some(x) {
+            let name = match (try x.as_str()) { .Ok(s) => s, .Err(_) => "" }
+            if name.trim().is_empty() { continue }
+            match protocol.channel_name("twitch", name) { .Some(known) => { let at = Address { platform: "twitch", name: known }; if !b.streams.tells.contains(at) { b.streams.tells.push(at) } }, .None => b.leave(.Streams, "live notification", "for names that Twitch doesn't have", old_name(name)) }
+        }
+        // It only makes a sound for the others.
+        b.streams.all = old_flag(n, "onAnyChannel", false)
+        if old_flag(n, "enablePlaySound", false) { b.streams.sound = .Some(if old_flag(n, "customPlaySound", false) { old_text(n, "highlightSoundPath") } else { "" }) }
+    }
+    if old_in(c, "appearance") is .Some(look) && old_in(look, "splitheader") is .Some(head) {
+        for (key, part) in [("showUptime", AirPart.Uptime), ("showViewerCount", AirPart.Viewers), ("showGame", AirPart.Game), ("showTitle", AirPart.Title)] { if old_said(head, key) == .Some(false) { b.streams.less.push(part) } }
+    }
+    if old_in(c, "streamerMode") is .Some(s) {
+        let usual = StreamerPrefs {}
+        let mode = StreamerPrefs {
+            when: if old_number(s, "enabled") == .Some(0.0) { .Off } else if old_number(s, "enabled") == .Some(1.0) { .On } else { .Auto }
+            alerts: old_flag(s, "muteMentions", true)
+            private: old_flag(s, "suppressInlineWhispers", true)
+            // One switch has these here, so one that hides any of them hides all.
+            held: old_flag(s, "hideModActions", true) || old_flag(s, "hideRestrictedUsers", true) || old_flag(s, "hideBlockedTermText", true)
+            viewers: old_flag(s, "hideViewerCountAndDuration", false)
+            pictures: old_flag(s, "hideLinkThumbnails", true) || old_flag(s, "hideUsercardAvatars", true)
+        }
+        if mode != usual { b.streams.mode = .Some(mode) }
+    }
+}
+
+/// How many things there are, and in words.
+fn OldStreams.words(o: OldStreams) -> (u64, str, str) {
+    let out: Vec<str> = []
+    if o.all { out.push("notifications when any channel goes live") } else if !o.tells.is_empty() { out.push("${many(o.tells.len(), "channel")} to tell you of when ${if o.tells.len() == 1 { "it goes" } else { "they go" }} live") }
+    if !o.less.is_empty() { out.push("what a split's title says") }
+    if o.mode.is_some() { out.push("streamer mode") }
+    if out.is_empty() { return (0, "", "") }
+    let all = listed(out)
+    (out.len(), "${std.text.upper(all[0..1])}${all[1..all.len()]}", some_of([x.name.clone() for x in o.tells]))
+}
+
+/// Sets on this device what came over, and returns the channels to be told of that aren't here.
+fn App.take_old_streams(mut a: App, o: OldStreams) -> Vec<str> {
+    let gone: Vec<str> = []
+    if o.is_empty() { return gone }
+    let had = a.prefs.air.all || !a.prefs.air.chosen.is_empty()
+    for x in o.tells { match a.m.named(x) { .Some(id) => if !a.prefs.air.chosen.contains(id) { a.prefs.air.chosen.push(id) }, .None => gone.push(x.name.clone()) } }
+    if o.all { a.prefs.air.all = true }
+    if !had && (o.all || !o.tells.is_empty()) {
+        a.prefs.air.sound = match o.sound { .None => .None, .Some(path) => if !path.is_empty() && is_sound(path) { .File { name: keep_sound(mut a.prefs.sounds, path) } } else { .Usual } }
+    }
+    for part in o.less { match part { .Uptime => a.prefs.air.uptime = false, .Viewers => a.prefs.air.viewers = false, .Game => a.prefs.air.game = false, .Title => a.prefs.air.title = false } }
+    if o.mode is .Some(mode) && a.prefs.streamer == (StreamerPrefs {}) { a.prefs.streamer = mode; a.streamer.asked_ns = 0 }
+    a.save_prefs = true
+    gone
+}

@@ -81,13 +81,21 @@ Drag a split by its name to a side of another one, to an edge of the window or t
 While you add a channel, *Or show* has splits that aren't one channel's chat:
 
 - *Mentions* has the messages from all your channels that mention you or that a highlight shows there, also from while the app was closed.
-- *Live* says which of your channels are live, and which others that you follow on Twitch. If you logged in to Twitch before Coven had this, log in again to see those you follow.
+- *Live* says which of your channels are live on Twitch, Kick and YouTube, and which others you follow on Twitch. Only those you follow need a login on Twitch, and a login from before Coven had this must be made again.
 - *AutoMod* has what Twitch holds back in all channels where you are a moderator.
 - *Whispers* has the whispers of your Twitch accounts.
 
+## What is on
+
+A red dot says that a channel is live, in the title of its split and on its tab. After the name stands for how long, how many watch, the game and the stream's title, as much as fits; point there for all of it. You choose what stands there in Settings, under *Chat*. *Show only live tabs* in the menu of a tab hides the others, but never the one you are on. None of this needs a login. The server asks once a minute for all channels on Twitch, and for each channel every two minutes on YouTube, and on Kick unless the host has an app there.
+
+Coven can tell you when a channel goes live: right-click a split's title, or choose channels or all of them in Settings, under *Notifications*. It has a sound of its own if you like. The chat gets a line when a stream starts and ends.
+
+**Streamer mode** hides from your viewers what isn't theirs to see. It comes on by itself while OBS, Streamlabs, Twitch Studio, XSplit, PRISM or vMix is open, and a crossed-out eye beside the gear says so. Then there are no notifications or sounds, and whispers, accounts, devices, links, whom you ignore and what AutoMod holds are covered until you press *Show*. Lines about timeouts, bans and deleted messages are left out. Each of these has a switch in Settings, and one more hides how many watch.
+
 ## Coming from Chatterino
 
-In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them, and lines about moderators and marks on the scrollbar that you had turned off there are off here; *Chat* in Settings changes that.
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters and your own commands, and on this computer also which channels to tell you of when they go live, what stands in the titles of splits, and streamer mode. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them, and lines about moderators and marks on the scrollbar that you had turned off there are off here; *Chat* in Settings changes that.
 
 What Coven can't do the same way stays behind, and the page says what and why. That goes for the split that follows what you watch in the browser. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
 
@@ -152,6 +160,7 @@ For Kick the host registers an app too:
 2. Set the redirect URL to your server's address and `/v1/kick/callback`, such as `https://chat.example.com/v1/kick/callback`. It must match the `url` setting exactly. On one Mac use `http://localhost:8080/v1/kick/callback`, not `127.0.0.1`.
 3. Let the app read user and channel information, write to chat, and moderate: ban users and delete messages.
 4. Put the client ID and the secret under `[kick]` in `coven.toml` and restart the server.
+5. If people should be able to change the title and category of their own stream from Coven, let the app change channel information too, and set `stream = true` under `[kick]`. Whoever logged in before that must do it again for these commands.
 
 For YouTube there are two ways, and both can be used. Either the host makes one Google app for everybody, or each person makes their own, see below. For the host's:
 
@@ -174,7 +183,7 @@ Point at a message for its buttons, right-click it for a menu, or click a name f
 
 While you write, a list above the message box suggests emotes after `:` and two letters, people after `@`, and commands after `/` at the start, with what each does. It has only the commands that you can use in that chat. **Enter sends what you wrote**, unless you chose something in the list with the arrow keys. Tab takes the first. Tab also completes the start of any word without the list. After a name at the start of a message comes a comma, which you can turn off under Settings, Chat.
 
-Everywhere you have `/user NAME`, `/popout` and `/clearmessages`, which empties the chat for you alone. Moderators have `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]` and `/unban NAME`. Twitch has more, such as `/me`, `/block NAME`, `/color COLOR` and, in your own channel, `/mods`, `/vips` and `/marker`. A command Coven doesn't know is refused, never said in chat.
+Everywhere you have `/user NAME`, `/uptime`, `/popout` and `/clearmessages`, which empties the chat for you alone. Moderators have `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]` and `/unban NAME`. Twitch has more, such as `/me`, `/block NAME`, `/color COLOR` and, in your own channel, `/mods`, `/vips`, `/marker`, `/settitle TITLE` and `/setgame GAME`. The last two also work on Kick if the host allows it, see above. A command Coven doesn't know is refused, never said in chat.
 
 Under Settings, *Commands* you can make your own: `/hug` with the text `/me hugs {1}` says what you would otherwise type. They are on all your devices.
 

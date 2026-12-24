@@ -22,6 +22,7 @@ const acts={delete:()=>tell(v2,app+'MessageDeletedEvent',{id:'x',message:{id:las
 http.createServer((q,s)=>{console.log(q.method,q.url); const [,first,what]=q.url.split('/'), out=(c,o)=>{s.writeHead(c,{'Content-Type':'application/json'}); s.end(JSON.stringify(o))};
  if(first==='do'){acts[what]?.(); return out(acts[what]?200:404,{})}
  if(q.url==='/api/v2/channels/'+kick.slug) return out(200,{id:12,user_id:13,slug:kick.slug,subscriber_badges:kick.badges||[],chatroom:{id:11}});
+ if(q.url==='/api/v2/channels/'+kick.slug+'/livestream') return out(200,{data:{session_title:'Hello from Kick',created_at:'2026-12-24T01:00:00Z',viewers:77,category:{name:'Just Chatting'}}});
  out(404,{message:'Channel not found.'})})
 .on('upgrade',(q,sock)=>{console.log('UPGRADE',q.url); const c={sock,feeds:new Set()}; let buf=Buffer.alloc(0); sock.on('error',()=>{}); sock.on('close',()=>conns.delete(c));
  sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+crypto.createHash('sha1').update(q.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')+'\r\n\r\n');
