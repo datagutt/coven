@@ -19,7 +19,7 @@
 #   try.sh DIR tokens             says which files under DIR have one of the made-up tokens in them
 #   try.sh DIR down               stops what `up` started
 #
-# Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY [DX], text ..., enter, tab, shifttab, escape,
+# Commands: click X Y, doubleclick X Y, move X Y, drag X Y X Y, wheel X Y DY [DX], text ..., enter, tab, shifttab, escape,
 # home, end, pageup, pagedown, arrowup, arrowdown, cmd KEY,
 # arrowleft, arrowright, cmdshift KEY, shiftenter, shiftclick X Y, rightclick X Y (both in the emote
 # picker only), size W H, shot FILE.png (twice the size in points), and press X Y and release X Y

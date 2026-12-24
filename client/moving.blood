@@ -1,0 +1,259 @@
+/// Moving tabs and splits by dragging them.
+namespace coven
+
+/// Until the pointer has gone this far it is a click.
+const DRAG_FROM: f32 = 8.0
+/// So near a side of all the splits, one goes along the whole of it.
+const ALONG: f32 = 20.0
+
+/// What letting go would do.
+@derive(std.Eq, std.Show, Copy) pub enum Goal {
+    Nowhere
+    /// A tab goes before the `n`th, as they are now.
+    Before { n: u64 }
+    /// A split gets a tab of its own.
+    Apart
+    Beside { channel: i64, edge: Edge }
+    Along { edge: Edge }
+    /// Changes places with another split in the tab.
+    Swap { channel: i64 }
+}
+
+/// A tab or, with a `channel`, the split in it that goes by that. `off` means it was dragged, not only pressed.
+@derive(Copy) pub struct Moving { tab: i64, channel: i64 = 0, x: f32 = 0.0, y: f32 = 0.0, off: bool = false, goal: Goal = .Nowhere }
+
+/// A tab's place in the window; it is the `n`th.
+@derive(Copy) struct Spot { tab: i64, n: u64, x: f32, y: f32, w: f32, h: f32 }
+
+/// The split that shows a channel.
+fn split_in(t: protocol.Tab, id: i64) -> Option<protocol.Split> {
+    for s in leaves(t.columns) { if channels_of(s).contains(id) { return .Some(s.clone()) } }
+    .None
+}
+
+/// Moves the split that goes by `channel` from a tab to the one on screen, or to a tab of its own.
+fn Model.move_split(mut m: Model, from: i64, channel: i64, goal: Goal) {
+    let f = tab_at(m.tabs, from) ?? return
+    let what = split_in(m.tabs[f], channel) ?? return
+    let ids = channels_of(what)
+    let next = m.tabs.clone()
+    let to = m.tab
+    match goal {
+        .Nowhere | .Before { .. } => return
+        .Swap { channel: other } => {
+            let with = split_in(m.tabs[f], other) ?? return
+            let all: Vec<Option<protocol.Split>> = [.Some(if s.channel == what.channel { protocol.Split { share: s.share, ..with.clone() } } else if s.channel == with.channel { protocol.Split { share: s.share, ..what.clone() } } else { s.clone() }) for s in leaves(m.tabs[f].columns)]
+            next[f] = with_leaves(m.tabs[f], all) ?? return
+        }
+        .Apart => {
+            for id in ids { take(mut next, from, id) }
+            if tab_at(next, from).is_none() { return }
+            to = next_id(next)
+            next.push(protocol.Tab { id: to, columns: [protocol.Column { splits: [protocol.Split { share: 100, ..what.clone() }] }] })
+        }
+        .Beside { .. } | .Along { .. } => {
+            // The other tab may show some of these already.
+            for id in ids { take(mut next, from, id); take(mut next, to, id) }
+            let t = tab_at(next, to) ?? return
+            match goal {
+                .Beside { channel: by, edge } => if !insert_at(mut next[t].columns, by, what, edge) { return }
+                .Along { edge } => insert_along(mut next[t].columns, what, edge)
+                _ => {}
+            }
+            // Nothing stays nested without need.
+            next[t] = with_leaves(next[t], [.Some(s.clone()) for s in leaves(next[t].columns)]) ?? return
+        }
+    }
+    m.tabs = next
+    m.go(to, channel)
+    m.ask(.Arrange { tabs: m.tabs.clone() })
+}
+
+/// Puts a tab before the `n`th.
+fn Model.move_tab(mut m: Model, id: i64, n: u64) {
+    let i = tab_at(m.tabs, id) ?? return
+    let t = m.tabs[i].clone()
+    let _ = try m.tabs.remove(i)
+    let _ = try m.tabs.insert(std.num.min<u64>(if n > i { n - 1 } else { n }, m.tabs.len()), t)
+    m.choose_tab(id)
+    m.ask(.Arrange { tabs: m.tabs.clone() })
+}
+
+/// Where the tabs on screen are.
+fn App.spots(a: App) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let at = a.tabs_at() ?? return out
+    let y = match at { .Bottom => a.top + a.tall, .Top => a.title, _ => a.title + a.side_head() }
+    for n in 0..a.strip.len() {
+        if !a.strip_shows(n) { continue }
+        let x = match at { .Right => a.window_w - a.side, .Top => if n == 0 { a.lights() } else { 0.0 }, _ => 0.0 }
+        for k in 0..a.strip[n].len() {
+            let w = if a.upright() { a.side } else { a.strip_w[n][k] }
+            if tab_at(a.m.tabs, a.strip[n][k]) is .Some(i) { out.push(Spot { tab: a.strip[n][k], n: i, x, y, w, h: a.strip_line() }) }
+            x += w
+        }
+        y += a.strip_line()
+    }
+    out
+}
+
+/// Whether a place in the window is among the tabs or in the room beside them.
+fn App.over_strip(a: App, x: f32, y: f32) -> bool {
+    match a.tabs_at() ?? return false {
+        .Left => x < a.side
+        .Right => x >= a.window_w - a.side
+        .Top => y >= a.title && y < a.top - a.bars
+        .Bottom => y >= a.top + a.tall
+    }
+}
+
+fn App.goal(a: App, m: Moving) -> Goal {
+    let f = tab_at(a.m.tabs, m.tab) ?? return .Nowhere
+    if a.over_strip(m.x, m.y) {
+        let spots = a.spots()
+        if m.channel != 0 {
+            for s in spots { if s.has(m.x, m.y) { return .Nowhere } }
+            return if leaves(a.m.tabs[f].columns).len() > 1 { .Apart } else { .Nowhere }
+        }
+        if spots.is_empty() { return .Nowhere }
+        let n = spots[spots.len() - 1].n + 1
+        for s in spots {
+            let passed = if a.upright() { m.y > s.y + s.h / 2.0 } else { m.y >= s.y + s.h || (m.y >= s.y && m.x > s.x + s.w / 2.0) }
+            if !passed { n = s.n; break }
+        }
+        return if n == f || n == f + 1 { .Nowhere } else { .Before { n } }
+    }
+    let (x, y) = (m.x - a.left, m.y - a.top)
+    if m.channel == 0 || x < 0.0 || y < 0.0 || x >= a.wide || y >= a.tall { return .Nowhere }
+    let ids = channels_of(split_in(a.m.tabs[f], m.channel) ?? return .Nowhere)
+    let others: u64 = 0
+    for p in a.panes { if !shares_any(p.all(), ids) { others += 1 } }
+    let (far, side) = nearest(x, y, a.wide, a.tall)
+    if others > 1 && far < ALONG { return .Along { edge: side } }
+    for p in a.panes {
+        let g = p.frame
+        if x < g.x || y < g.y || x >= g.x + g.w || y >= g.y + g.h { continue }
+        if shares_any(p.all(), ids) { return .Nowhere }
+        let (across, down) = ((x - g.x) / g.w, (y - g.y) / g.h)
+        if m.tab == a.m.tab && across > 0.25 && across < 0.75 && down > 0.25 && down < 0.75 { return .Swap { channel: g.channel } }
+        return .Beside { channel: g.channel, edge: nearest(across, down, 1.0, 1.0).1 }
+    }
+    .Nowhere
+}
+
+fn shares_any(a: Vec<i64>, b: Vec<i64>) -> bool { for id in a { if b.contains(id) { return true } }; false }
+
+/// The side of a `w` by `h` box that a place in it is nearest to, and how far that is.
+fn nearest(x: f32, y: f32, w: f32, h: f32) -> (f32, Edge) {
+    let best = (x, Edge.Left)
+    for other in [(w - x, Edge.Right), (y, Edge.Above), (h - y, Edge.Below)] { if other.0 < best.0 { best = other } }
+    best
+}
+
+fn Spot.has(s: Spot, x: f32, y: f32) -> bool { x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h }
+
+/// Follows a drag of a tab or a split's title.
+fn App.carry(mut a: App, tab: i64, channel: i64, e: ui.DragEvent) {
+    if e.kind is .Start { a.moving = .Some(Moving { tab, channel }); return }
+    if e.kind is .Cancel { a.let_down(); return }
+    let m = a.moving ?? return
+    if m.off || !is_click(e) {
+        m = Moving { x: e.x, y: e.y, off: true, ..m }
+        // Over another tab a split goes there, to be put among what that one shows.
+        if m.channel != 0 { for s in a.spots() { if s.tab != a.m.tab && s.has(e.x, e.y) { a.m.go(s.tab, 0) } } }
+        m.goal = a.goal(m)
+        a.moving = .Some(m)
+    }
+    if e.kind is .End {
+        a.let_down()
+        if m.goal is .Before { n } { a.m.move_tab(m.tab, n) } else if !(m.goal is .Nowhere) {
+            a.m.move_split(m.tab, m.channel, m.goal)
+        }
+        if a.speaks() { a.to_box = a.m.current }
+    }
+}
+
+/// Ends a drag without doing anything.
+fn App.let_down(mut a: App) {
+    let m = a.moving ?? return
+    a.moving = .None
+    if m.channel != 0 && a.m.tab != m.tab && m.goal is .Nowhere { a.m.go(m.tab, m.channel) }
+}
+
+fn is_click(e: ui.DragEvent) -> bool { std.f32.abs(e.dx) + std.f32.abs(e.dy) < DRAG_FROM }
+
+/// What dragging a tab or, with `channel`, a split sends. Something that can be dragged never sends its
+/// own click, so `click` is sent from here.
+fn dragged(a: App, tab: i64, channel: i64, e: ui.DragEvent, move click: Msg) -> Option<Msg> {
+    let off = a.moving is .Some(m) && m.off
+    if e.kind is .End && !off && is_click(e) { .Some(move click) } else { .Some(Msg.Lay { what: .Drag { tab, channel, e } }) }
+}
+
+fn dragged_title(a: App, channel: i64, e: ui.DragEvent, move click: Msg) -> Option<Msg> { dragged(a, a.m.tab, channel, e, move click) }
+
+/// Lets the name of a split that was just drawn move the split and open its menu.
+fn head_does(a: App, mut v: ui.View<Msg>, channel: i64) {
+    v.on_drag() { e => dragged_title(a, channel, e, .Choose { id: channel }) }
+    v.on_input() { move e => on_title(channel, e) }
+}
+
+/// The library ends a drag when what is dragged is gone. While its tab isn't on screen there is
+/// something without a size in its place, which must take clicks at the same levels.
+fn draw_ghost(a: App, mut v: ui.View<Msg>) {
+    let m = a.moving ?? return
+    if m.channel == 0 || !m.off { return }
+    for p in a.panes { if p.frame.channel == m.channel { return } }
+    let none = ui.Box { w: .Fixed(0.0), h: .Fixed(0.0) }
+    let t = tab_at(a.m.tabs, m.tab) ?? return
+    let ids = channels_of(split_in(a.m.tabs[t], m.channel) ?? return)
+    v.row_at("at", split_key(m.channel), none) { mut v => v.col("in", none) { mut v =>
+        v.col_at("split", split_key(m.channel), none) { mut v => v.row("head", none) { mut v =>
+            v.on_click(.CloseMenu)
+            if ids.len() == 1 { v.rect("name", none) } else { v.row("sources", none) { mut v => for id in ids { v.row_ix(id.to_u64(), none) { mut v => v.spacer("x", .Fixed(0.0), .Fixed(0.0)) }; v.on_drag() { e => .Some(laying(.Drag { tab: m.tab, channel: m.channel, e })) } } } }
+            v.on_drag() { e => .Some(laying(.Drag { tab: m.tab, channel: m.channel, e })) }
+        } }
+        v.on_input() { move e => .Pass }
+    } }
+}
+
+/// Where what is dragged would go, and its name beside the pointer.
+fn draw_moving(a: App, mut v: ui.View<Msg>) {
+    let m = a.moving ?? return
+    if !m.off { return }
+    let l = a.look
+    let area: Option<Frame> = match m.goal {
+        .Before { n } => a.gap_before(n)
+        .Along { edge } => .Some(side_of(Frame { channel: 0, x: a.left, y: a.top, w: a.wide, h: a.tall }, edge, 0.33))
+        .Beside { channel, edge } => if a.pane(channel) is .Some(i) { let g = a.panes[i].frame; .Some(side_of(Frame { x: a.left + g.x, y: a.top + g.y, ..g }, edge, 0.5)) } else { .None }
+        .Swap { channel } => if a.pane(channel) is .Some(i) { let g = a.panes[i].frame; .Some(Frame { x: a.left + g.x, y: a.top + g.y, ..g }) } else { .None }
+        _ => .None
+    }
+    if area is .Some(f) {
+        let st = v.style(ui.Style { overlay: true, bg: .Some(if m.goal is .Before { .. } { l.text } else { l.accent.with_alpha(0.3) }) })
+        v.row("goal", placed(f)) { mut v => v.rect("area", ui.Box { w: .Fixed(f.w), h: .Fixed(f.h), style: st }) }
+    }
+    let t = tab_at(a.m.tabs, m.tab) ?? return
+    let own = split_in(a.m.tabs[t], m.channel)
+    let what = if own is .Some(s) { a.title(protocol.Tab { id: 0, columns: [protocol.Column { splits: [s.clone()] }] }) } else { a.title(a.m.tabs[t]) }
+    let x = std.f32.max(4.0, std.f32.min(m.x + 14.0, a.window_w - 200.0))
+    let y = std.f32.max(4.0, std.f32.min(m.y + 12.0, a.window_h - 30.0))
+    let st = v.style(ui.Style { overlay: true, bg: .Some(l.raised), border_w: 1.0, border: .Some(if m.goal is .Nowhere { l.line } else { l.accent }), radius: 4.0, pad: ui.Insets.xy(8.0, 4.0) })
+    v.row("carried", placed(Frame { channel: 0, x, y, w: 0.0, h: 0.0 })) { mut v => v.row("card", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v =>
+        v.text("what", "${short(what, 24)}${if m.goal is .Apart { " in a new tab" } else { "" }}", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if m.goal is .Nowhere { l.muted } else { l.text }) }))
+    } }
+}
+
+/// A part of a box along one of its sides.
+fn side_of(f: Frame, edge: Edge, part: f32) -> Frame {
+    let (w, h) = (std.f32.round(f.w * part), std.f32.round(f.h * part))
+    match edge { .Left => Frame { w, ..f }, .Right => Frame { x: f.x + f.w - w, w, ..f }, .Above => Frame { h, ..f }, .Below => Frame { y: f.y + f.h - h, h, ..f } }
+}
+
+/// The line between two tabs, where the `n`th begins.
+fn App.gap_before(a: App, n: u64) -> Option<Frame> {
+    let spots = a.spots()
+    for s in spots { if s.n == n { return .Some(if a.upright() { Frame { channel: 0, x: s.x, y: std.f32.max(s.y - 1.0, 0.0), w: s.w, h: 2.0 } } else { Frame { channel: 0, x: std.f32.max(s.x - 1.0, 0.0), y: s.y, w: 2.0, h: s.h } }) } }
+    if spots.is_empty() { return .None }
+    let s = spots[spots.len() - 1]
+    .Some(if a.upright() { Frame { channel: 0, x: s.x, y: s.y + s.h - 1.0, w: s.w, h: 2.0 } } else { Frame { channel: 0, x: s.x + s.w - 1.0, y: s.y, w: 2.0, h: s.h } })
+}

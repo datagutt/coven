@@ -20,7 +20,7 @@ const TITLE_LEAST: f32 = 180.0
 /// The gear is small, but as easy to hit as a word.
 const GEAR: f32 = 46.0
 /// With less room the form for adding a channel takes more lines.
-const ADD_NARROW: f32 = 330.0
+const ADD_NARROW: f32 = 400.0
 
 /// Before tabs could be at the left there was a list of channels, and whoever had it open has them there now.
 fn moved_in(move p: Prefs) -> Prefs { if p.channels { p.channels = false; p.tabs = .Left }; p }
@@ -47,6 +47,7 @@ fn App.lay_tabs(mut a: App, sh: ui.Window, w: f32, h: f32) needs { ui.WindowHost
     let most = if upright { std.f32.max(least, std.f32.min(SIDE_MOST, std.f32.round(w * SIDE_PART))) } else { w - BAR }
     let first_line = w - (if a.prefs.tabs == .Top { a.lights() } else { 0.0 }) - STRIP_ENDS * a.widen - envelope - (if a.must_log_in() { 40.0 * a.widen } else { 0.0 })
     a.strip = [[]]
+    a.strip_w = [[]]
     a.cut = []
     let used: f32 = 0.0
     let widest = least
@@ -55,10 +56,11 @@ fn App.lay_tabs(mut a: App, sh: ui.Window, w: f32, h: f32) needs { ui.WindowHost
         if wide > most { a.cut.push(a.m.tabs[n].id); wide = most }
         widest = std.f32.max(widest, wide)
         let first = a.strip.len() == 1
-        if if upright { n > 0 } else { (first || used > 0.0) && used + wide > (if first { first_line } else { w - BAR }) } { a.strip.push([]); used = 0.0 }
+        if if upright { n > 0 } else { (first || used > 0.0) && used + wide > (if first { first_line } else { w - BAR }) } { a.strip.push([]); a.strip_w.push([]); used = 0.0 }
         used += wide
         let line = a.strip.len() - 1
         a.strip[line].push(a.m.tabs[n].id)
+        a.strip_w[line].push(wide)
     }
     a.fit_strip(h)
     let lines = STRIP * (1 + a.strip_most).to_f32()
@@ -67,8 +69,8 @@ fn App.lay_tabs(mut a: App, sh: ui.Window, w: f32, h: f32) needs { ui.WindowHost
     a.wide = std.num.max<f32>(w - a.side, 1.0)
     a.lid = false
     let corner = a.over_chats() + (if at.is_none() { TABS_BUTTON * a.widen + GEAR } else { 0.0 })
-    if corner > 0.0 && tab_at(a.m.tabs, a.m.tab) is .Some(t) {
-        a.lid = frames(a.m.tabs[t], a.wide, 1.0, GRIP)[0].w < corner + TITLE_LEAST * a.widen
+    if corner > 0.0 && tab_at(a.m.tabs, a.m.tab).is_some() {
+        a.lid = a.frames_now(a.wide, 1.0).0[0].w < corner + TITLE_LEAST * a.widen
     }
     a.bars = (if a.lid { STRIP } else { 0.0 }) + (if a.adding.is_some() { a.add_h() } else { 0.0 }) + (if a.m.online { 0.0 } else { a.say_h() }) + (if a.m.failed.is_empty() { 0.0 } else { a.say_h() })
     a.top = a.title + (if at == .Some(.Top) { lines } else { 0.0 }) + a.bars
@@ -141,6 +143,8 @@ fn draw_tab(a: App, mut v: ui.View<Msg>, id: i64, wide: bool) {
         v.spacer("gap", .Fixed(TAB_DOT - 7.0), .Fixed(1.0))
         v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
     }
+    v.on_drag() { e => dragged(a, id, 0, e, .ChooseTab { id }) }
+    v.on_input() { move e => on_tab(id, e) }
 }
 
 fn draw_login_button(a: App, mut v: ui.View<Msg>) {

@@ -789,3 +789,19 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x400, 
 - Tests: the language as Chatterino has it, slow patterns, filters that are broken or gone, two filters at once, whispers among the messages of a filtered chat, ignoring before filtering, one user's filters kept from another.
 
 Not covered: a real account; two real devices at once; what real Twitch, Kick and YouTube messages say of subs, rewards and shared chats, beyond examples in tests; filters that others made for Chatterino, beyond those in its help; Linux and Windows.
+
+## Mentions, live channels, AutoMod, and tabs and splits as in Chatterino: passed, against made-up platforms
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, mostly at 1000x720 in Dark, with some pictures in Light and at 340x400. No window was opened.
+
+- *Mentions* had what named the user in every channel, with the channel's name before it. A message that came while the app was closed was there when it started, and lit the tab until it was looked at. A whisper that named the user was there too, and one that didn't wasn't. A filter on it showed only what a mod had said, and *Show everything* the rest.
+- *Live* listed who streams, also somebody the user follows but hasn't added. *AutoMod* had what was held in all channels.
+- Splits were dragged beside, above and below one other split, along a whole edge, to another tab, and to the room beside the tabs, each with a tint where they would go. Dropped in the middle of another they changed places. A line between splits in a split could be dragged. Tabs were dragged with the tabs at the top, left, right and bottom.
+- A tab got a name with a double-click, and one without a name goes by its channels. Escape and a click elsewhere left it as it was. Tabs were copied, and set to light up for highlights only.
+- ⌘W and then ⇧⌘T put a split back where it was with its size, also one of a channel that nobody else had, with its history. ⌘L put another channel in a split. ⇧⌘Enter showed one split alone, and all again. ⌥⌘ and the arrows went from split to split.
+- The import from a made-up Chatterino brought names of tabs, a tab that stays dark, a row in a column, and splits with mentions, whispers, live channels and AutoMod, with a filter on the mentions. It left out the split that follows the browser, and said so.
+- With 100 messages a second, 41 channels and 150 highlights, the app used 148 and 151 million instructions a second, and 143 and 145 before this; with 3 channels and no highlights 117 to 118, and 116 before. The server used as much as before, 150 to 154 million. With *Mentions* beside a chat the app used 136 to 139.
+- Looking for mentions through 50,000 stored messages took 26 ms without highlights, 45 with 10 and 299 with 150, in turns with chat between them.
+- Tests: tabs stored by older versions, splits in splits, channels that go while they are shown or closed, what is ignored, messages from before joining, filters on splits that move, and two devices.
+
+Not covered: real accounts, so real lists of whom somebody follows and what AutoMod really holds; two real devices at once; 40 busy channels; a real person's Chatterino files; Linux and Windows. A mention that is one only because an ignored phrase was replaced, or because a plugin highlighted it, is found as it comes but not in what was said while the app was closed.

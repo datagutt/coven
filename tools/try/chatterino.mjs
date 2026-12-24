@@ -7,14 +7,15 @@ const [home, many] = process.argv.slice(2);
 const dir = path.join(home, process.platform === 'darwin' ? 'Library/Application Support' : '.local/share', 'chatterino/Settings');
 const split = (name, more = {}) => ({ type: 'split', moderationMode: false, data: { type: 'twitch', name }, filters: [], flexh: 1, flexv: 1, ...more });
 const box = (type, ...items) => ({ type, flexh: 1, flexv: 1, items });
-const tab = (root, title) => ({ ...(title ? { title } : {}), highlightsEnabled: true, splits2: root });
+const tab = (root, title, lights = true) => ({ ...(title ? { title } : {}), highlightsEnabled: lights, splits2: root });
 const window = (type, ...tabs) => ({ type, x: 0, y: 0, width: 800, height: 600, emotePopup: { x: 0, y: 0 }, tabs });
 const tabs = many
   ? Array.from({ length: Math.ceil(many / 2) }, (_, i) => tab(box('horizontal', split(`many_${2 * i}`), split(`many_${2 * i + 1}`))))
   : [
       tab(box('horizontal', split('modded', { flexh: 2 }), box('vertical', split('other'), split('coventester'))), 'Friends'),
-      tab(box('horizontal', split('', { data: { type: 'mentions' } }), split('', { data: { type: 'whispers' } })), 'Mentions'),
-      tab(box('vertical', split('red'), box('horizontal', split('green'), split('blue')))),
+      tab(box('horizontal', split('', { data: { type: 'mentions' }, filters: ['{0b8a3c6e-7c1f-4c39-9a53-3f1f8cf2b9aa}'] }), split('', { data: { type: 'whispers' } }), split('', { data: { type: 'watching' } })), 'For me'),
+      tab(box('vertical', split('red'), box('horizontal', split('green'), split('blue'))), 'Colours', false),
+      tab(box('vertical', split('', { data: { type: 'live' } }), split('', { data: { type: 'automod' } }))),
       tab(split('yellow', { filters: ['{0b8a3c6e-7c1f-4c39-9a53-3f1f8cf2b9aa}'] })),
       tab(box('horizontal', split('kicker', { data: { type: 'kick', name: 'kicker', roomID: 1, userID: 2, channelID: 3 } }))),
     ];

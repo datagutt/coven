@@ -1,14 +1,11 @@
 namespace coven
 
-/// Tabs as text: `1:a|b/c` is tab 1 with a beside a column of b over c, and `a+b` is a merged split.
-fn drawn(tabs: Vec<protocol.Tab>) -> str {
-    let out: Vec<str> = []
-    for t in tabs {
-        let columns: Vec<str> = []
-        for c in t.columns { columns.push(std.text.join([std.text.join(["$id" for id in channels_of(s)], "+") for s in c.splits], "/")) }
-        out.push("${t.id}:${std.text.join(columns, "|")}")
-    }
-    std.text.join(out, " ")
+/// Tabs as text: `1:a|b/c` is tab 1 with a beside a column of b over c, `a+b` is a merged split, and
+/// `a/(b|c)` has columns in a split.
+fn drawn(tabs: Vec<protocol.Tab>) -> str { std.text.join(["${t.id}:${drawn_columns(t.columns)}" for t in tabs], " ") }
+
+fn drawn_columns(columns: Vec<protocol.Column>) -> str {
+    std.text.join([std.text.join([if s.inner.is_empty() { std.text.join(["$id" for id in channels_of(s)], "+") } else { "(${drawn_columns(s.inner)})" } for s in c.splits], "/") for c in columns], "|")
 }
 
 test "tabs follow the channels there are" {
@@ -42,7 +39,8 @@ test "splits share the room to the last point, and dragging moves one line only"
     let _ = put(mut tabs, 1, 1, 2, false)
     let _ = put(mut tabs, 1, 2, 3, false)
     let _ = put(mut tabs, 1, 2, 4, true)
-    let f = frames(tabs[0], 1000.0, 701.0, 4.0)
+    let (f, lines) = frames(tabs[0], 1000.0, 701.0, 4.0)
+    assert lines.len() == 3 && [g.across for g in lines] == [false, true, false] && lines[1].path == [1]
     assert f.len() == 4 && f[0].w == 329.0 && f[1].x == 333.0 && f[3].x + f[3].w == 1000.0
     assert f[1].h + f[2].h == 697.0 && f[2].y == f[1].h + 4.0
     let s = drag([100, 100, 200], 0, 0.3)
@@ -52,4 +50,35 @@ test "splits share the room to the last point, and dragging moves one line only"
     assert small[0] >= 1190 && small[0] <= 1210
     assert drag([100, 100], 1, 0.1) == [5000, 5000]
     assert parts([0, 0]) == [0.5, 0.5]
+}
+
+fn chat(id: i64) -> protocol.Split { protocol.Split { channel: id } }
+
+test "splits nest beside and below each other, and what is left alone moves up" {
+    let tabs: Vec<protocol.Tab> = [protocol.Tab { id: 1, columns: [one(1)], name: "All", quiet: true }]
+    assert insert_at(mut tabs[0].columns, 1, chat(2), .Below) && insert_at(mut tabs[0].columns, 2, chat(3), .Right) && drawn(tabs) == "1:1/(2|3)"
+    assert insert_at(mut tabs[0].columns, 3, chat(4), .Above) && insert_at(mut tabs[0].columns, 4, chat(5), .Left) && drawn(tabs) == "1:1/(2|(5|4)/3)"
+    assert channels_in(tabs[0]) == [1, 2, 5, 4, 3]
+    // Beside its column, as a new split goes.
+    assert put(mut tabs, 1, 3, 6, false) && drawn(tabs) == "1:1/(2|(5|4)/3|6)"
+    take(mut tabs, 1, 6)
+    let (f, lines) = frames(tabs[0], 804.0, 804.0, 4.0)
+    assert [x.channel for x in f] == [1, 2, 5, 4, 3] && f[0].h == 398.0 && f[1].y == 402.0 && f[3].x == 603.0 && f[3].w == 201.0 && f[3].h == 197.0
+    assert [std.text.join(["$n" for n in g.path], "") for g in lines] == ["0", "01", "0110", "011"]
+    for g in lines { if g.path.len() == 4 { assert g.from == 402.0 && g.size == 402.0; resize(mut tabs[0].columns, g.path, 0, g.n, 0.75) } }
+    assert frames(tabs[0], 804.0, 804.0, 4.0).0[2].w == 298.0
+    resize(mut tabs[0].columns, [7, 7, 7], 0, 0, 0.5)
+    // 5 and 4 stay as wide as they are when what is above and below them goes.
+    take(mut tabs, 1, 3)
+    assert drawn(tabs) == "1:1/(2|5|4)"
+    assert frames(tabs[0], 804.0, 804.0, 4.0).0[2].w == 298.0
+    take(mut tabs, 1, 1)
+    assert drawn(tabs) == "1:2|5|4" && tabs[0].name == "All" && tabs[0].quiet
+    insert_along(mut tabs[0].columns, chat(7), .Below)
+    insert_along(mut tabs[0].columns, chat(8), .Left)
+    assert drawn(tabs) == "1:8|(2|5|4)/7"
+    assert drawn(fit(tabs, [2, 4, 8])) == "1:8|2|4"
+    // Stored and read again, and tabs from before there were names.
+    assert std.json.decode<Vec<protocol.Tab>>(std.json.encode(tabs))? == tabs
+    assert std.json.decode<protocol.Tab>("{\"id\":1,\"columns\":[{\"share\":7,\"splits\":[{\"share\":100,\"channel\":3}]}]}")?.name.is_empty()
 }

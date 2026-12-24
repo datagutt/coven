@@ -35,6 +35,9 @@ let granted=[], wants=[], once='', old=!!process.env.OLD_LOGIN; const NEEDS='mod
 export const hooks={say};
 export const events=eventsub({port:+process.env.API_PORT,home:()=>byRoom[2000],find,users,say:(...a)=>hooks.say(...a),allowed:type=>granted.includes(type==='user.whisper.message'?'user:manage:whispers':NEEDS)});
 let n=0; if(rate) setInterval(()=>{const r=n%3?'modded':'other', u=users[names[n%6]]; n++; const k=2+n%23; const ids=[...msgs.keys()].filter(i=>msgs.get(i).room===r); say(r,u,(process.env.EMOTE_WORDS?`${emotes.name(n*5%1200)} ${emotes.name(n*3%700)} `:'')+words.slice(n%5,n%5+k).join(' ')+` ${n}`, n%9===0?ids.at(-2):undefined)},rate);
+const stream=(user_login,ago,title,followed)=>({user_login,user_name:user_login[0].toUpperCase()+user_login.slice(1),game_name:'Just Chatting',title,viewer_count:1234,started_at:new Date(Date.now()-ago*60000).toISOString(),followed});
+// Who streams now. `/live?who=other&title=Hi` starts one and `/live?who=other&off=1` ends it; the user follows those that aren't in `rooms`.
+let streams=[stream('modded',75,'Building a chat app, all day long and into the night with a very long title',false),stream('stranger',12,'Speedruns',true)];
 const lastSaid={};
 http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  const u=new URL(q.url,'http://x'), P=u.searchParams, a=q.headers.authorization||''; const p=u.pathname;
@@ -53,6 +56,7 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(p==='/say') return out(200,{id:say(P.get('room')||'modded',users[P.get('who')||'ada'],P.get('text'),P.get('answers')||undefined,P.get('emotes')||'',P.get('badges')||'',P.get('tags')?`${P.get('tags')};`:'')});
  if(p==='/room'){const r=P.get('room')||'modded'; P.delete('room'); all(r,`@${[...P].map(([k,v])=>`${k}=${v};`).join('')}room-id=${rooms[r]} :tmi.twitch.tv ROOMSTATE #${r}`); return out(200,{})}
  if(p==='/silence'){const r=P.get('room')||'modded'; all(r,`@${P.get('seconds')?`ban-duration=${P.get('seconds')};`:''}room-id=${rooms[r]};target-user-id=1000;tmi-sent-ts=${Date.now()} :tmi.twitch.tv CLEARCHAT #${r} :coventester`); return out(200,{})}
+ if(p==='/live'){const l=P.get('who'); streams=streams.filter(x=>x.user_login!==l); if(!P.has('off')) streams.push(stream(l,0,P.get('title')||'Just started',!rooms[l])); return out(200,{})}
  if(p==='/try/old'){granted=granted.filter(x=>x!==NEEDS); return out(200,{})}
  if(p.startsWith('/try/')){if(!events.answer(p,P,b,out)) out(404); return}
  if(!a.startsWith('Bearer access')) return out(401,{message:'Invalid OAuth token'});
@@ -65,6 +69,8 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(p==='/helix/users'){const id=P.get('id'),l=P.get('login'); const h=id?find(id):l?Object.values(users).find(x=>x.login===l):users.me; return out(200,{data:h?[h]:[]})}
  if(p==='/helix/moderation/channels') return out(200,{data:[{broadcaster_id:'2000',broadcaster_login:byRoom[2000],broadcaster_name:byRoom[2000]}],pagination:{}});
  if(p==='/helix/channels') return out(200,{data:[{broadcaster_id:P.get('broadcaster_id'),title:'Building a chat app',game_name:'Software and Game Development'}]});
+ if(p==='/helix/streams/followed') return granted.includes('user:read:follows')?out(200,{data:streams.filter(x=>x.followed),pagination:{}}):out(401,{message:'Missing scope: user:read:follows'});
+ if(p==='/helix/streams'&&P.has('user_login')) return out(200,{data:streams.filter(x=>P.getAll('user_login').includes(x.user_login)),pagination:{}});
  if(p==='/helix/streams') return out(200,{data:P.get('user_id')==='2000'?[{viewer_count:1234,started_at:new Date(Date.now()-3600000).toISOString()}]:[],pagination:{}});
  if(p==='/helix/channels/followers') return out(200,{total:9,data:P.get('user_id')==='5001'?[]:[{user_id:P.get('user_id'),followed_at:'2021-03-04T05:06:07Z'}],pagination:{}});
  if(p==='/helix/chat/messages'){const m=JSON.parse(b); if(lastSaid[m.broadcaster_id]===m.message) return out(200,{data:[{message_id:'',is_sent:false,drop_reason:{code:'msg_duplicate',message:'Your message is identical to the previous one you sent.'}}]}); lastSaid[m.broadcaster_id]=m.message;

@@ -1,0 +1,183 @@
+/// What can be done with tabs and splits: their menus and keys, and a tab's own name.
+namespace coven
+
+pub enum Laying {
+    /// Shows one of the special splits at the place a channel would have gone.
+    Show { id: i64 }
+    /// Adds a channel in a tab of its own.
+    Join { platform: str, name: str }
+    /// A tab or, with `channel`, a split in it is being dragged.
+    Drag { tab: i64, channel: i64, e: ui.DragEvent }
+    /// Asks for a tab's name, takes what is typed, and keeps it.
+    Rename { tab: i64 }
+    Named { text: str }
+    Name
+    /// Whether a tab stays dark for new messages that aren't highlighted.
+    Quiet { tab: i64, on: bool }
+    Copy { tab: i64 }
+    Sort
+    CloseTab { tab: i64 }
+    CloseOthers { tab: i64 }
+    /// Moves a split to a tab of its own.
+    Apart { channel: i64 }
+    /// Opens again what was closed last.
+    Reopen
+    /// Shows only one split, 0 for the current, or all again.
+    Zoom { channel: i64 }
+    /// To the split at that side.
+    Walk { to: Edge }
+}
+
+/// A tab's name while it is typed, and where in the window.
+pub struct Naming { tab: i64, text: str, x: f32, y: f32 }
+
+const NAME_MOST: u64 = 60
+const NAMING: f32 = 260.0
+
+fn laying(what: Laying) -> Msg { .Lay { what: what.clone() } }
+
+fn App.lay(mut a: App, what: Laying, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Show { id } => { let place = a.adding ?? .Tab; a.adding = .None; a.m.failed = ""; a.m.open(id, place) }
+        .Join { platform, name } => a.m.join(platform, name, .Tab)
+        .Drag { tab, channel, e } => a.carry(tab, channel, e)
+        .Rename { tab } => {
+            let i = tab_at(a.m.tabs, tab) ?? return
+            for s in a.spots() { if s.tab == tab { a.naming = .Some(Naming { tab, text: a.m.tabs[i].name.clone(), x: s.x, y: s.y }); cmds.focus(naming_id()) } }
+        }
+        .Named { text } => if a.naming is .Some(n) { a.naming = .Some(Naming { text: text.clone(), ..n.clone() }) }
+        .Name => if a.naming is .Some(n) {
+            let (tab, name) = (n.tab, short(n.text.trim(), NAME_MOST))
+            a.naming = .None
+            a.m.change_tab(tab) { move t => protocol.Tab { name: name.clone(), ..t } }
+            if a.speaks() { a.to_box = a.m.current }
+        }
+        .Quiet { tab, on } => a.m.change_tab(tab) { move t => protocol.Tab { quiet: on, ..t } }
+        .Copy { tab } => a.m.copy_tab(tab)
+        .Sort => {
+            let names: Vec<(str, u64)> = []
+            for i in 0..a.m.tabs.len() { names.push((upper(a.title(a.m.tabs[i])), i)) }
+            names.sort()
+            a.m.tabs = [a.m.tabs[i].clone() for (_, i) in names]
+            a.strip_tab = 0
+            a.m.ask(.Arrange { tabs: a.m.tabs.clone() })
+        }
+        .CloseTab { tab } => a.m.close_tab(tab)
+        .CloseOthers { tab } => { a.m.choose_tab(tab); for id in [t.id for t in a.m.tabs if t.id != tab] { a.m.close_tab(id) } }
+        .Apart { channel } => a.m.move_split(a.m.tab, channel, .Apart)
+        .Reopen => { a.screen = .Chat; a.m.reopen() }
+        .Zoom { channel } => { a.m.zoom_to(if channel == 0 { a.m.current } else { channel }); if a.speaks() { a.to_box = a.m.current } }
+        .Walk { to } => a.walk(to)
+    }
+}
+
+/// Changes something about a tab, on all the user's devices.
+fn Model.change_tab(mut m: Model, id: i64, change: |move protocol.Tab| -> protocol.Tab) {
+    let i = tab_at(m.tabs, id) ?? return
+    m.tabs[i] = change(m.tabs[i].clone())
+    m.ask(.Arrange { tabs: m.tabs.clone() })
+}
+
+/// Puts a tab with the same splits beside a tab, and goes there.
+fn Model.copy_tab(mut m: Model, id: i64) {
+    let i = tab_at(m.tabs, id) ?? return
+    let own = next_id(m.tabs)
+    let _ = try m.tabs.insert(i + 1, protocol.Tab { id: own, ..m.tabs[i].clone() })
+    m.go(own, 0)
+    m.ask(.Arrange { tabs: m.tabs.clone() })
+}
+
+// ---- Menus
+
+fn on_tab(tab: i64, e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { .. } if e.mods.ctrl => .Send(Msg.OpenMenu { menu: Menu { channel: 0, seq: 0, tab, x: e.rect.x + e.x, y: e.rect.y + e.y } })
+        .Down { button, .. } if button is .Middle => .Send(laying(.CloseTab { tab }))
+        .Down { clicks, .. } if clicks == 2 => .Send(laying(.Rename { tab }))
+        // A wheel event goes to the innermost handler only.
+        .Wheel { dy, .. } => .Send(Msg.WheelTabs { dy })
+        _ => .Pass
+    }
+}
+
+fn on_title(channel: i64, e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { .. } if e.mods.ctrl => .Send(Msg.OpenMenu { menu: Menu { channel, seq: 0, x: e.rect.x + e.x, y: e.rect.y + e.y } })
+        .Down { clicks, .. } if clicks == 2 => .Send(Msg.StartAdding { place: .Instead })
+        .Wheel { dx, dy, .. } => wheel(channel, dx, dy)
+        _ => .Pass
+    }
+}
+
+fn App.tab_choices(a: App, tab: i64) -> Vec<MenuLine> {
+    let out: Vec<MenuLine> = []
+    let i = tab_at(a.m.tabs, tab) ?? return out
+    let quiet = a.m.tabs[i].quiet
+    out.push(choice("Rename…", laying(.Rename { tab })))
+    out.push(choice("Duplicate", laying(.Copy { tab })))
+    out.push(choice(if quiet { "Light up for new messages" } else { "Light up for highlights only" }, laying(.Quiet { tab, on: !quiet })))
+    if a.m.tabs.len() > 1 { out.push(choice("Sort all tabs by name", laying(.Sort))) }
+    if !a.m.closing.shut.is_empty() { out.push(choice("Open the last closed again", laying(.Reopen))) }
+    out.push(MenuLine { label: "" })
+    out.push(choice("Close tab", laying(.CloseTab { tab })))
+    if a.m.tabs.len() > 1 { out.push(choice("Close all other tabs", laying(.CloseOthers { tab }), true)) }
+    out
+}
+
+/// What the menu of every split's title has.
+fn App.title_choices(a: App, channel: i64, mut out: Vec<MenuLine>) {
+    let home = a.m.home(channel)
+    out.push(choice("Change the channel…", .StartAdding { place: .Instead }))
+    if leaves(a.m.tab_now().columns).len() > 1 {
+        out.push(choice(if a.m.zoomed() { "Show all splits" } else { "Show only this split" }, laying(.Zoom { channel: home })))
+        out.push(choice("Move to a tab of its own", laying(.Apart { channel: home })))
+    }
+    if a.m.at(channel) is .Some(i) { out.push(choice("Open on ${protocol.platform_name(a.m.rooms[i].info.platform)}", .Browse { url: channel_page(a.m.rooms[i].info.platform, a.m.rooms[i].info.name) })) }
+    out.push(choice("Close split", .Close { channel }))
+}
+
+// ---- Naming
+
+fn naming_id() -> ui.Id { ui.Id.root().child("window").child("naming_place").child("naming").child("name") }
+
+fn draw_naming(a: App, mut v: ui.View<Msg>) {
+    let n = match a.naming { .Some(n) => n, .None => return }
+    let i = tab_at(a.m.tabs, n.tab) ?? return
+    let l = a.look
+    // A click anywhere else only closes it.
+    v.stack("naming_cover", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v => v.on_click(.Latest { channel: 0 }) }
+    let x = std.f32.max(4.0, std.f32.min(n.x, a.window_w - NAMING - 4.0))
+    let y = std.f32.max(4.0, std.f32.min(n.y, a.window_h - 44.0))
+    v.col("naming_place", placed(Frame { channel: 0, x, y, w: 0.0, h: 0.0 })) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.raised), radius: 7.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+        v.col("naming", ui.Box { w: .Fixed(NAMING), h: .Hug, pad: ui.Insets.all(5.0), style: st }) { mut v =>
+            let look = v.style(ui.Style {
+                pad: ui.Insets.xy(8.0, 6.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("name")
+                bg: .Some(l.bg), color: .Some(if n.text.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+            })
+            // Without a name it is called what stands there then.
+            v.field("name", a.title(protocol.Tab { name: "", ..a.m.tabs[i].clone() }), n.text, ui.FieldSpec { style: look }) { move text => laying(.Named { text }) }
+            v.on_key(.Enter, .{}, laying(.Name))
+            // What lies over the window keeps its own keys away.
+            v.on_key(.Escape, .{}, .Latest { channel: 0 })
+        }
+    }
+}
+
+// ---- Keys
+
+/// The way a key goes from split to split: ⌥⌘ and an arrow on a Mac, Alt and an arrow elsewhere.
+fn walks(key: ui.KeyIn, mods: ui.Mods) -> Option<Edge> {
+    if !mods.opt || mods.cmd != on_mac() || mods.ctrl || mods.shift { return .None }
+    match key { .Left => .Some(.Left), .Right => .Some(.Right), .Up => .Some(.Above), .Down => .Some(.Below), _ => .None }
+}
+
+fn lay_keys(mut v: ui.View<Msg>) {
+    let both = ui.Mods { cmd: true, shift: true }
+    v.key(.Char { ch: 'l' }, ui.Mods { cmd: true }, .StartAdding { place: .Instead })
+    v.key(.Char { ch: 't' }, both, laying(.Reopen))
+    v.key(.Enter, both, laying(.Zoom { channel: 0 }))
+    let arrows: Vec<ui.KeyIn> = [.Left, .Right, .Up, .Down]
+    let mods = ui.Mods { opt: true, cmd: on_mac() }
+    for key in arrows { if walks(key, mods) is .Some(to) { v.key(key, mods, laying(.Walk { to })) } }
+}
