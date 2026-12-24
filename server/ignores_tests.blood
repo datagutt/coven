@@ -1,0 +1,89 @@
+namespace coven_server
+
+test "what a user ignores reaches their other devices only, and bad lists change nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        joined(mut h, "zork", 1000)?
+        let (code, _) = make_device_code(1, 1000)?
+        let second = sit(mut h, 3)
+        h.ask(second, .Claim { version: protocol.VERSION, code, user: "", device: "phone" }, 1000)?
+        let told = heard(mut h, second)
+        for e in [protocol.Event.Ignores { ignores: protocol.Ignores {} }, .Nicknames { nicknames: [] }, .Blocks { blocked: [] }] { assert told.contains(std.json.encode(e)) }
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        let mine = protocol.Ignores { phrases: [protocol.Ignore { text: "(a", how: .Regex, hide: false, with: "\\1" }], spare: .Owner }
+        let nicknames: Vec<protocol.Nickname> = [protocol.Nickname { name: "ada", shown: "Boss" }]
+        h.ask(0, .SetIgnores { ignores: mine.clone() }, 1000)?
+        h.ask(0, .SetNicknames { nicknames: nicknames.clone() }, 1000)?
+        assert heard(mut h, 0).is_empty() && heard(mut h, 1).is_empty()
+        assert heard(mut h, second) == [std.json.encode(protocol.Event.Ignores { ignores: mine.clone() }), std.json.encode(protocol.Event.Nicknames { nicknames: nicknames.clone() })]
+        for bad in [[protocol.Ignore { text: "x" } for _ in 0..protocol.MAX_IGNORES + 1], [protocol.Ignore { text: " " }], [protocol.Ignore { text: "x".repeat(1000) } for _ in 0..70u64]] {
+            h.ask(0, .SetIgnores { ignores: protocol.Ignores { phrases: bad.clone() } }, 1000)?
+            let told = heard(mut h, 0)
+            assert told.len() == 2 && told[0].contains("Failed") && told[1] == std.json.encode(protocol.Event.Ignores { ignores: mine.clone() })
+        }
+        h.ask(0, .SetNicknames { nicknames: [protocol.Nickname { name: "ada", shown: "" }] }, 1000)?
+        assert heard(mut h, 0).len() == 2 && nicknames_of(1)? == nicknames && ignores_of(1)? == mine && ignores_of(2)? == protocol.Ignores {}
+    }
+}
+
+test "rules that hid messages before protocol 8 become ignored phrases, once" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        // As 0.1.0 wrote them.
+        let old = "[{\"text\":\"good game\",\"chatter\":false,\"hide\":false,\"channel\":2,\"notify\":true},{\"text\":\"ada\",\"chatter\":true,\"hide\":true,\"channel\":0,\"notify\":true},{\"text\":\"Spam\",\"chatter\":false,\"hide\":true,\"channel\":3,\"notify\":false}]"
+        let _ = sql"INSERT INTO rules(user_id, rules) VALUES(1, $old)".exec()?
+        for _ in 0..2u64 {
+            let _ = Hub.new()?
+            assert rules_of(1)? == [protocol.Rule { text: "good game", channel: 2 }]
+            assert ignores_of(1)? == protocol.Ignores { phrases: [protocol.Ignore { text: "ada", chatter: true }, protocol.Ignore { text: "Spam", channel: 3 }] }
+        }
+    }
+}
+
+test "an account's block list is read a page at a time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let (asked, a) = try_task(.Blocks, ["200 {\"data\":[{\"user_id\":\"9\",\"user_login\":\"zork\",\"display_name\":\"Zork\"}],\"pagination\":{\"cursor\":\"x=\"}}", "200 {\"data\":[{\"user_id\":\"8\",\"user_login\":\"ada\",\"display_name\":\"Ada\"}],\"pagination\":{}}"])?
+        assert a is .Blocks { people } && [p.name.clone() for p in people] == ["Zork", "Ada"]
+        assert asked[0].starts_with("GET /helix/users/blocks?broadcaster_id=7&first=100 ") && asked[1].contains("&after=x%3D ")
+        assert try_task(.Blocks, ["401 {\"message\":\"Missing scope: user:read:blocked_users\"}"])?.1 is .Refused { .. }
+    }
+}
+
+test "whom one blocks on Twitch is known, kept and followed" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        // A login from before Coven asked for this lacks it, and is not asked about.
+        h.keys[0].scopes = .Some(set_of([AUTOMOD]))
+        h.read_blocks(0, 20000)
+        assert h.errands.is_empty() && h.keys[0].missing().contains("your block list")
+        h.keys[0].checked = 0
+        h.tend(20000)?
+        done(mut h, .Checked { mods: .None, scopes: [READ_BLOCKS] }, 20000)?
+        assert h.errands[0].task is .Blocks
+        done(mut h, .Blocks { people: [protocol.Blocked { account: 0, user_id: "9", login: "spam", name: "Spam" }] }, 20000)?
+        let told = heard(mut h, 0)
+        assert told[told.len() - 1] == std.json.encode(protocol.Event.Blocks { blocked: [protocol.Blocked { account: 1, user_id: "9", login: "spam", name: "Spam" }] }) && heard(mut h, 1).is_empty()
+        // The same again is nothing new.
+        h.read_blocks(0, 20000)
+        done(mut h, .Blocks { people: [protocol.Blocked { account: 1, user_id: "9", login: "spam", name: "Spam" }] }, 20000)?
+        assert heard(mut h, 0).is_empty()
+        h.ask(0, .Block { account: 1, user_id: "9", login: "spam", on: false }, 20000)?
+        assert h.errands[0].task is .Chore { chore: .Shun { who, on, id }, .. } && who == "spam" && id == "9" && !on
+        done(mut h, .Shunned { who: Person { id: "9", login: "spam", display_name: "spam" }, on: false }, 20000)?
+        assert heard(mut h, 0) == ["{\"Done\":{\"what\":\"spam is no longer blocked.\"}}", std.json.encode(protocol.Event.Blocks { blocked: [] })]
+        // Nobody blocks with another's account, or themselves.
+        h.ask(1, .Block { account: 1, user_id: "9", login: "spam", on: true }, 20000)?
+        h.ask(0, .Block { account: 1, user_id: "7", login: "kaia", on: true }, 20000)?
+        assert h.errands.is_empty() && heard(mut h, 0)[0].contains("yourself")
+        h.shunned(1, 1, Person { id: "8", login: "ada", display_name: "Ada" }, true)?
+        // They are there again after a start, and go with the login.
+        let again = Hub.new()?
+        assert again.blocks_of(1)?.len() == 1 && again.blocks_of(2)?.is_empty()
+        h.ask(0, .Logout { account: 1 }, 20000)?
+        assert blocks_by(1)?.is_empty() && heard(mut h, 0).contains(std.json.encode(protocol.Event.Blocks { blocked: [] }))
+    }
+}

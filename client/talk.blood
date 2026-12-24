@@ -11,7 +11,8 @@ const HOLD_NS: u64 = 2000000000
 const DONE_NS: u64 = 4000000000
 
 /// The message being answered.
-pub struct Quote { seq: i64, name: str, text: str, sent_ms: i64 = 0 }
+/// `shown` is how the user sees it, with their nicknames and without what they ignore.
+pub struct Quote { seq: i64, name: str, text: str, sent_ms: i64 = 0, shown: str = "" }
 
 /// A user card in words.
 pub struct Told { name: str = "", color: ui.Color = ui.Color.clear(), login: str = "", facts: Vec<str> = [], lines: Vec<(str, str, bool)> = [] }
@@ -77,7 +78,7 @@ fn App.quote(mut a: App, channel: i64, seq: i64) {
     let (at, here) = place(a.m.rooms[i].messages, seq)
     if !here { return }
     let x = a.m.rooms[i].messages[at].clone()
-    a.quotes.insert(channel, Quote { seq, name: if x.name.is_empty() { x.login.clone() } else { x.name.clone() }, text: x.text.clone(), sent_ms: x.sent_ms })
+    a.quotes.insert(channel, Quote { seq, name: if x.name.is_empty() { x.login.clone() } else { x.name.clone() }, text: x.text.clone(), sent_ms: x.sent_ms, shown: "${a.m.called(x.login, x.name)}: ${a.m.wording(i, x).text}" })
 }
 
 /// Gives back messages that weren't sent. When the user is already writing another, the arrow up has it.
@@ -151,7 +152,9 @@ fn App.tell_person(mut a: App) -> bool needs { std.sys.Clock } {
     a.m.person_new = false
     let told = Told { color: a.look.text }
     if a.m.person is .Some(p) && p.card is .Some(c) {
-        told.name = if c.name.is_empty() { c.login.clone() } else { c.name.clone() }
+        let name = if c.name.is_empty() { c.login.clone() } else { c.name.clone() }
+        told.name = a.m.called(c.login, c.name)
+        if told.name != name { told.facts.push("Their name is $name") }
         told.login = c.login.clone()
         told.color = name_color(protocol.Message { seq: 0, kind: .Chat, login: c.login.clone(), color: c.color.clone(), sent_ms: 0 }, [a.look.side])
         if p.made_ms > 0 { told.facts.push("Account made ${a.ink.day(p.made_ms)}") }
@@ -161,7 +164,8 @@ fn App.tell_person(mut a: App) -> bool needs { std.sys.Clock } {
             .Unknown => {}
         }
         told.facts.push(if c.said == 1 { "1 message kept from this channel" } else { "${c.said} messages kept from this channel" })
-        for m in c.messages { told.lines.push((a.ink.clock(m.sent_ms), if m.text.is_empty() { m.notice.clone() } else { m.text.clone() }, m.deleted)) }
+        let i = a.m.at(p.channel)
+        for x in c.messages { let m = if i is .Some(n) { a.m.wording(n, x) } else { x.clone() }; told.lines.push((a.ink.clock(m.sent_ms), if m.text.is_empty() { m.notice.clone() } else { m.text.clone() }, m.deleted)) }
     }
     a.told = move told
     true
@@ -176,7 +180,7 @@ fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64) {
     if a.quotes.lookup(channel) is .Some(q) {
         let st = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true }, clip_children: true })
         v.row("quote", ui.Box { h: .Fixed(QUOTE), gap: 6.0, align: .Center, style: st }) { mut v =>
-            say(mut v, "to", short("Replying to ${q.name}: ${q.text}", 90), 12.0, ui.FACE_REGULAR, l.muted)
+            say(mut v, "to", short("Replying to ${q.shown}", 90), 12.0, ui.FACE_REGULAR, l.muted)
             small(a, mut v, "stop", "×", false, 14.0, .StopReply { channel })
         }
     }
@@ -312,6 +316,7 @@ fn draw_about(a: App, mut v: ui.View<Msg>, p: Person) {
     v.row("links", ui.Box { gap: 4.0 }) { mut v =>
         let platform = a.m.platform(p.channel)
         if !a.told.login.is_empty() { chip(a, mut v, "page", "Open on ${protocol.platform_name(platform)}", l.text, .Browse { url: protocol.page_of(platform, a.told.login) }) }
+        draw_card_choices(a, mut v, p)
         v.space()
     }
 }

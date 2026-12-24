@@ -1,6 +1,8 @@
 namespace coven
 
-fn tucked(mut m: Model, seqs: Vec<i64>) { m.hear(.Messages { channel: 1, rev: 9, fresh: false, messages: [said(s, "me", "$s") for s in seqs], old: true }) }
+fn fetched(seq: i64, by: str, text: str) -> protocol.Message { let x = said(seq, by, text); x.fetched = true; x }
+
+fn tucked(mut m: Model, seqs: Vec<i64>) { m.hear(.Messages { channel: 1, rev: 9, fresh: false, messages: [fetched(s, "me", "$s") for s in seqs] }) }
 
 test "messages from before go between the others, and are no news" {
     let m = joined()
@@ -16,6 +18,28 @@ test "messages from before go between the others, and are no news" {
     assert texts(m, 0) == "3 4 5 10 11 20 21" && m.alerts.is_empty() && m.rooms[0].change.added == 1
     m.hear(.Messages { channel: 1, rev: 10, fresh: false, messages: [said(22, "me", "22")] })
     assert m.alerts.len() == 1
+}
+
+test "messages from before are ignored like others, and never light a tab" {
+    let m = ignoring_all([protocol.Ignore { text: "spam", how: .Word }])
+    m.hear(.Messages { channel: 1, rev: 8, fresh: false, messages: [said(20, "a", "20")] })
+    m.rooms[0].info.read = 5
+    m.rules = [protocol.Rule { text: "ada", chatter: true }]
+    m.sift()
+    m.hear(.Messages { channel: 1, rev: 9, fresh: false, messages: [fetched(10, "ada", "spam"), fetched(11, "ada", "hi")] })
+    let hidden = [m.judge(0, x).hidden for x in m.rooms[0].messages if x.seq == 10 || x.seq == 11]
+    assert hidden == [true, false] && m.alerts.is_empty() && m.rooms[0].lit() is .Unread
+    // The chat still colours it.
+    assert m.weigh(0, fetched(11, "ada", "hi")).marked
+    // Nor when all is judged again, or comes anew after a restart.
+    m.veil_anew()
+    assert m.rooms[0].lit() is .Unread
+    m.hear(.Messages { channel: 1, rev: 9, fresh: true, messages: [fetched(11, "ada", "hi"), said(20, "a", "20")] })
+    assert m.rooms[0].lit() is .Unread && m.alerts.is_empty()
+    // Hidden ones that are the newest leave the tab as it was.
+    m.rooms[0].info.read = 20
+    m.hear(.Messages { channel: 1, rev: 10, fresh: false, messages: [fetched(21, "ada", "spam")] })
+    assert m.rooms[0].lit() is .Quiet
 }
 
 test "messages from before the first come at once only when none are between" {

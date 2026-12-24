@@ -74,6 +74,14 @@ pub struct Model {
     /// The commands the user made.
     own: Vec<protocol.OwnCommand> = []
     sieve: Sieve = Sieve {}
+    /// What the user ignores, what they call people and whom they blocked on Twitch, and that ready to be used.
+    ignores: protocol.Ignores = protocol.Ignores {}
+    nicknames: Vec<protocol.Nickname> = []
+    blocks: Vec<protocol.Blocked> = []
+    veil: Veil = Veil {}
+    /// Patterns that were tried: those to use, and those that take too long.
+    good: Set<str> = Set.new()
+    bad: Set<str> = Set.new()
     plugins: Vec<protocol.Plugin> = []
     /// The user just added one, and the one that came of it, or 0.
     adding_plugin: bool = false
@@ -387,10 +395,10 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
 
 fn Model.edited(mut m: Model, i: u64, seq: i64) { if m.shows(m.rooms[i].info.id) && !m.rooms[i].change.reset { m.rooms[i].change.edited.push(seq) } }
 
-fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Vec<protocol.Message>, old: bool = false) {
+fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Vec<protocol.Message>) {
     let id = m.rooms[i].info.id
     let on_screen = m.shows(id)
-    let live = !m.rooms[i].behind && !fresh && !old
+    let live = !m.rooms[i].behind && !fresh
     m.rooms[i].behind = false
     if fresh {
         m.rooms[i].messages = []
@@ -441,9 +449,9 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         }
         .Arranged { tabs } => m.arrange(tabs)
         .Channels { channels } => { m.set_channels(move channels, false); m.lists.keep([r.info.id for r in m.rooms]) }
-        .Messages { channel, rev, fresh, messages, old } => {
+        .Messages { channel, rev, fresh, messages } => {
             let i = m.at(channel) ?? return
-            m.messages(i, rev, fresh, move messages, old)
+            m.messages(i, rev, fresh, move messages)
         }
         .Older { channel, messages, more } => {
             let i = m.at(channel) ?? return
@@ -476,9 +484,12 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Devices { devices } => m.devices = devices
         .Paints { paints, wearers } => m.wardrobe.take(paints, wearers)
         .Failed { what } => { if !m.used(what) { m.failed = what }; m.adding = ""; m.adding_plugin = false }
-        .Accounts { accounts } => { m.lists.log_in(m.accounts, accounts); m.accounts = accounts; m.sift(); m.recheck_held() }
+        .Accounts { accounts } => { m.lists.log_in(m.accounts, accounts); m.accounts = accounts; m.sift(); if !(m.ignores.spare is .Nowhere) { m.veil_anew() }; m.recheck_held() }
         .Google { host, own, back } => m.google = Googles { host, own, back }
         .Rules { rules } => { m.rules = rules; m.sift() }
+        .Ignores { ignores } => { m.ignores = ignores; m.veil_anew() }
+        .Nicknames { nicknames } => { m.nicknames = nicknames; m.veil_anew() }
+        .Blocks { blocked } => { m.blocks = blocked; m.veil_anew() }
         .Themes { themes } => { m.themes = themes; m.themes_rev += 1 }
         .Offered { themes } => m.offered = themes
         .Picks { picks } => { m.lists.picks = picks; m.lists.rev += 1 }

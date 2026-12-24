@@ -21,7 +21,7 @@ fn App.rule(mut a: App, what: Ruling) {
             if r.chatter && r.text.starts_with("@") { r.text = r.text[1..r.text.len()].clone() }
             if a.m.put_rule(old, .Some(move r)) { a.ruling = .None }
         }
-        .Put { old, new } => if a.m.put_rule(old, new) && new is .Some(r) && r.hide { a.m.done = "Messages from ${r.text} are hidden. Settings can show them again." }
+        .Put { old, new } => { let _ = a.m.put_rule(old, new) }
     }
 }
 
@@ -33,25 +33,23 @@ fn App.rule_choices(a: App, channel: i64, x: protocol.Message, mut out: Vec<Menu
     let name = short(if x.name.is_empty() { x.login } else { x.name }, 14)
     let new = protocol.Rule { text: login, chatter: true }
     let old: Option<protocol.Rule> = .None
-    for r in a.m.rules { if r.chatter && !r.hide && r.channel == 0 && std.text.lower(r.text) == new.text { old = .Some(r.clone()) } }
+    for r in a.m.rules { if r.chatter && r.channel == 0 && std.text.lower(r.text) == new.text { old = .Some(r.clone()) } }
     if old.is_some() { out.push(choice("Stop highlighting $name", .Rules { what: .Put { old, new: .None } })) }
     else { out.push(choice("Highlight $name", .Rules { what: .Put { old: .None, new: .Some(new.clone()) } })) }
-    new.hide = true
-    out.push(choice("Hide messages from $name", .Rules { what: .Put { old: .None, new: .Some(new) } }))
 }
 
 /// A rule in words.
 fn App.rule_said(a: App, r: protocol.Rule) -> str {
     let what = if r.chatter { "messages from ${r.text}" } else { "\"${r.text}\"" }
     let place = if r.channel == 0 { "" } else if a.m.at(r.channel) is .Some(i) { " in ${a.m.rooms[i].info.name}" } else { " in a channel you no longer have" }
-    "${if r.hide { "Hide" } else { "Highlight" }} $what$place${if r.hide || !r.notify { "" } else { ", and notify" }}"
+    "Highlight $what$place${if r.notify { ", and notify" } else { "" }}"
 }
 
 /// The part of the settings about rules.
 fn draw_rules(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     say(mut v, "rules", "Highlights and filters", 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "rules_why", "Messages that say your account's name or answer you are always highlighted. Rules highlight or hide more. They are yours alone, on all your devices.", 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "rules_why", "Messages that say your account's name or answer you are always highlighted. Rules highlight more. They are yours alone, on all your devices.", 13.0, ui.FACE_REGULAR, l.muted)
     let old: Option<protocol.Rule> = if a.ruling is .Some(f) { f.old.clone() } else { .None }
     for i in 0..a.m.rules.len() {
         let r = a.m.rules[i].clone()
@@ -83,11 +81,6 @@ fn draw_rule_form(a: App, mut v: ui.View<Msg>) {
     let r = f.rule
     let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
     v.col("rule_form", ui.Box { gap: 10.0, style: card }) { mut v =>
-        v.row("does", ui.Box { gap: 4.0 }) { mut v =>
-            pick(a, mut v, "highlight", "Highlight", !r.hide, f, protocol.Rule { hide: false, ..r.clone() })
-            pick(a, mut v, "hide", "Hide", r.hide, f, protocol.Rule { hide: true, ..r.clone() })
-            v.space()
-        }
         v.row("by", ui.Box { gap: 4.0 }) { mut v =>
             pick(a, mut v, "word", "A word or phrase", !r.chatter, f, protocol.Rule { chatter: false, ..r.clone() })
             pick(a, mut v, "chatter", "A chatter", r.chatter, f, protocol.Rule { chatter: true, ..r.clone() })
@@ -109,13 +102,11 @@ fn draw_rule_form(a: App, mut v: ui.View<Msg>) {
                 v.space()
             }
         }
-        if !r.hide {
-            v.row("notify", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                v.text("label", "Notify me:", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) }))
-                pick(a, mut v, "yes", "Yes", r.notify, f, protocol.Rule { notify: true, ..r.clone() })
-                pick(a, mut v, "no", "No", !r.notify, f, protocol.Rule { notify: false, ..r.clone() })
-                v.space()
-            }
+        v.row("notify", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            v.text("label", "Notify me:", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) }))
+            pick(a, mut v, "yes", "Yes", r.notify, f, protocol.Rule { notify: true, ..r.clone() })
+            pick(a, mut v, "no", "No", !r.notify, f, protocol.Rule { notify: false, ..r.clone() })
+            v.space()
         }
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
             button(a, mut v, "save", if f.old.is_some() { "Save" } else { "Add" }, true, .Rules { what: .Save })
