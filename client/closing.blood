@@ -1,0 +1,148 @@
+/// Closing splits and tabs and getting them back, and showing one split in all the room of its tab.
+namespace coven
+
+const CLOSED_KEPT: u64 = 100
+
+/// What was closed: `split`, or all of the tab when that has no `after`. `at` is where the tab was.
+pub struct Shut { before: protocol.Tab, after: Option<protocol.Tab>, at: u64, split: protocol.Split, channels: Vec<(i64, Address)> }
+
+pub struct Closing {
+    /// The last one closed is the last here.
+    shut: Vec<Shut> = []
+    /// Channels that the server is taking off the user's list, and until then get no tab of their own.
+    leaving: Vec<i64> = []
+    /// One that comes back once its channels are there again.
+    back: Option<Shut> = .None
+}
+
+/// Whether a channel in the list needn't be in any tab now.
+fn Closing.between(c: Closing, id: i64) -> bool {
+    if c.leaving.contains(id) { return true }
+    if c.back is .Some(s) { for (x, _) in s.channels { if x == id { return true } } }
+    false
+}
+
+/// Takes channels out of a tab, and those no other tab shows off the user's list.
+fn Model.leave(mut m: Model, tab: i64, ids: Vec<i64>) {
+    let i = tab_at(m.tabs, tab) ?? return
+    let before = m.tabs[i].clone()
+    for id in ids { take(mut m.tabs, tab, id) }
+    let after: Option<protocol.Tab> = if tab_at(m.tabs, tab) is .Some(k) { .Some(m.tabs[k].clone()) } else { .None }
+    let split = protocol.Split { channel: 0 }
+    for s in leaves(before.columns) { if only(s, [x for x in channels_of(s) if ids.contains(x)]) is .Some(x) { split = x } }
+    let channels: Vec<(i64, Address)> = []
+    for id in ids { if m.at(id) is .Some(r) { channels.push((id, Address { platform: m.rooms[r].info.platform.clone(), name: m.rooms[r].info.name.clone() })) } }
+    // A whole lot of tabs can be closed at once.
+    if m.closing.shut.len() == CLOSED_KEPT { let _ = try m.closing.shut.remove(0) }
+    m.closing.shut.push(Shut { before, after: after.clone(), at: i, split, channels })
+    if after.is_none() && m.tab == tab && !m.tabs.is_empty() { let next = m.tabs[std.num.min<u64>(i, m.tabs.len() - 1)].id; m.go(next, 0) } else { m.settle() }
+    m.ask(.Arrange { tabs: m.tabs.clone() })
+    m.let_go(ids)
+}
+
+/// Takes those channels that no tab shows off the user's list.
+fn Model.let_go(mut m: Model, ids: Vec<i64>) {
+    if !m.online { return }
+    for id in ids { if !is_special(id) && !m.has_split(id) { m.closing.leaving.push(id); m.ask(.Remove { channel: id }) } }
+}
+
+pub fn Model.close_tab(mut m: Model, tab: i64) {
+    let i = tab_at(m.tabs, tab) ?? return
+    if !m.online { return }
+    let all = channels_in(m.tabs[i])
+    m.leave(tab, all)
+}
+
+/// The channels to fit the tabs to: all but those that wait outside them.
+fn Model.settled_channels(m: Model) -> Vec<i64> {
+    [r.info.id for r in m.rooms if !m.closing.between(r.info.id) || m.has_split(r.info.id)]
+}
+
+/// Brings back what was closed last. Its channels may have to be added again first.
+pub fn Model.reopen(mut m: Model) {
+    if !m.online { m.failed = "Nothing can be opened again while the server is out of reach."; return }
+    let last: Option<Shut> = (try m.closing.shut.pop()).ok()
+    let s = last ?? { m.done = "Nothing was closed since Coven started."; return }
+    for (id, x) in s.channels { if m.at(id).is_none() || m.closing.leaving.contains(id) { m.ask(.Add { platform: x.platform.clone(), name: x.name.clone() }) } }
+    m.closing.back = .Some(move s)
+    if m.bring_back() { m.ask(.Arrange { tabs: m.tabs.clone() }) }
+}
+
+/// Puts what comes back in its place; false while some of its channels aren't there.
+fn Model.bring_back(mut m: Model) -> bool {
+    let s = match m.closing.back { .Some(s) => s.clone(), .None => return false }
+    for (id, _) in s.channels { if m.at(id).is_none() || m.closing.leaving.contains(id) { return false } }
+    m.closing.back = .None
+    let id = s.before.id
+    match (tab_at(m.tabs, id), s.after) {
+        (.Some(i), .Some(after)) => {
+            // As it was, unless the tab changed since.
+            if channels_in(m.tabs[i]) == channels_in(after) { m.tabs[i].columns = s.before.columns.clone() }
+            else {
+                let here = channels_in(m.tabs[i])
+                if only(s.split, [x for x in channels_of(s.split) if !here.contains(x)]) is .Some(x) { insert_along(mut m.tabs[i].columns, x, .Right) }
+            }
+        }
+        (there, after) => {
+            if there.is_some() { id = next_id(m.tabs) }
+            let alone: Vec<protocol.Column> = [protocol.Column { splits: [s.split.clone()] }]
+            let columns = if after.is_none() { s.before.columns.clone() } else { alone }
+            let _ = try m.tabs.insert(std.num.min<u64>(s.at, m.tabs.len()), protocol.Tab { id, columns, ..s.before.clone() })
+        }
+    }
+    m.go(id, s.split.channel)
+    true
+}
+
+/// Forgets what waited for the server, which is gone or refused.
+fn Closing.lost(mut c: Closing) { c.back = .None; c.leaving = [] }
+
+// ---- One split in all the room
+
+/// The tab on screen shows only one of its splits.
+fn Model.zoomed(m: Model) -> bool {
+    if m.zoom == 0 { return false }
+    let t = tab_at(m.tabs, m.tab) ?? return false
+    channels_in(m.tabs[t]).contains(m.zoom) && leaves(m.tabs[t].columns).len() > 1
+}
+
+/// Gives a split all the room of its tab, or the others theirs again. Only this device does so.
+pub fn Model.zoom_to(mut m: Model, id: i64) {
+    let to = if m.zoomed() { 0 } else { id }
+    let tab = m.tab
+    m.go(tab, id)
+    m.zoom = to
+}
+
+/// Says that there are other splits, and brings them back.
+fn draw_zoomed(a: App, mut v: ui.View<Msg>, id: i64) {
+    if !a.m.zoomed() { return }
+    small(a, mut v, "zoomed", "Show all ${leaves(a.m.tab_now().columns).len()}", true, 12.0, .Lay { what: .Zoom { channel: id } })
+}
+
+/// Where the splits are now.
+fn App.frames_now(a: App, w: f32, h: f32) -> (Vec<Frame>, Vec<Grip>) {
+    if !a.m.zoomed() { return frames(a.m.tab_now(), w, h, GRIP) }
+    ([Frame { channel: a.m.home(a.m.zoom), x: 0.0, y: 0.0, w, h }], [])
+}
+
+/// Goes to the split beside, above or below the one at hand: of several the one level with its middle.
+fn App.walk(mut a: App, to: Edge) {
+    let i = a.pane(a.m.current) ?? return
+    let f = a.panes[i].frame
+    let best: Option<(f32, i64)> = .None
+    for p in a.panes {
+        let g = p.frame
+        let (gap, low, high, middle) = match to {
+            .Left => (f.x - g.x - g.w, g.y, g.y + g.h, f.y + f.h / 2.0)
+            .Right => (g.x - f.x - f.w, g.y, g.y + g.h, f.y + f.h / 2.0)
+            .Above => (f.y - g.y - g.h, g.x, g.x + g.w, f.x + f.w / 2.0)
+            .Below => (g.y - f.y - f.h, g.x, g.x + g.w, f.x + f.w / 2.0)
+        }
+        if gap < 0.0 { continue }
+        let far = gap * 10.0 + std.f32.max(0.0, std.f32.max(low - middle, middle - high) - GRIP)
+        if best is .Some(b) && b.0 <= far { continue }
+        best = .Some((far, g.channel))
+    }
+    if best is .Some(b) { a.m.choose(b.1); if a.speaks() { a.to_box = a.m.current } }
+}

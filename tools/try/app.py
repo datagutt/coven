@@ -6,7 +6,7 @@ for a,b in [('if e.mods.ctrl { .Like','if a.trying.ctrl { .Like'),('keep: e.mods
 open(p,'w').write(s)
 p='client/app.blood'; s=open(p).read(); a='    picker: Picker = Picker {}\n'; assert a in s; open(p,'w').write(s.replace(a,a+'    trying: ui.Mods = ui.Mods {}\n',1))
 # A script's right-click is a click a quarter of a point to the right.
-for p in ['client/menu.blood','client/mention.blood']:
+for p in ['client/menu.blood','client/mention.blood','client/laying.blood']:
     s=open(p).read(); assert 'e.mods.ctrl' in s; s=s.replace('e.mods.ctrl','right(e)')
     if 'menu' in p: s+='\nfn right(e: ui.InputEvent) -> bool { let x = e.rect.x + e.x; x - std.f32.floor(x) == 0.25 }\n'
     open(p,'w').write(s)
@@ -83,6 +83,11 @@ fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, s
                 w.input_with(mut a, .Down { x, y }, draw, on)
                 w.input_with(mut a, .Up { x, y }, draw, on)
                 a.trying = ui.Mods {}
+            }
+            "doubleclick" => for _ in 0..2u64 {
+                w.input_with(mut a, .Move { x: number(p[1]), y: number(p[2]) }, draw, on)
+                w.input_with(mut a, .Down { x: number(p[1]), y: number(p[2]) }, draw, on)
+                w.input_with(mut a, .Up { x: number(p[1]), y: number(p[2]) }, draw, on)
             }
             "shiftenter" => w.input_with(mut a, .Key { key: .Enter, mods: ui.Mods { shift: true } }, draw, on)
             "arrowleft" => w.input_with(mut a, .Key { key: .Left }, draw, on)

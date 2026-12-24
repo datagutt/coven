@@ -115,6 +115,9 @@ pub struct Model {
     held_rev: u64 = 0
     feed: Feed = Feed {}
     streams: Streams = Streams {}
+    closing: Closing = Closing {}
+    /// A split that has all the room of the tab on screen, or 0.
+    zoom: i64 = 0
     /// Requests to send.
     out: Vec<protocol.Request> = []
     /// A channel being added, to show once it is there.
@@ -164,7 +167,7 @@ pub fn Model.ask(mut m: Model, move r: protocol.Request) { if m.online { m.out.p
 fn Model.tab_now(m: Model) -> protocol.Tab { if tab_at(m.tabs, m.tab) is .Some(t) { m.tabs[t].clone() } else { protocol.Tab { id: 0, columns: [] } } }
 
 /// The channels on screen.
-pub fn Model.shown(m: Model) -> Vec<i64> { if tab_at(m.tabs, m.tab) is .Some(t) { channels_in(m.tabs[t]) } else { [] } }
+pub fn Model.shown(m: Model) -> Vec<i64> { if m.zoomed() { m.mates(m.zoom) } else if tab_at(m.tabs, m.tab) is .Some(t) { channels_in(m.tabs[t]) } else { [] } }
 
 fn Model.shows(m: Model, id: i64) -> bool { m.shown().contains(id) }
 
@@ -172,6 +175,7 @@ fn Model.shows(m: Model, id: i64) -> bool { m.shown().contains(id) }
 fn Model.go(mut m: Model, tab: i64, channel: i64) {
     let before = m.shown()
     m.tab = tab
+    m.zoom = 0
     let now = m.shown()
     for id in now { if !before.contains(id) && m.at(id) is .Some(i) { m.rooms[i].change = Change { reset: true } } }
     m.current = if now.contains(channel) { m.home(channel) } else if now.is_empty() { 0 } else { now[0] }
@@ -197,6 +201,7 @@ pub fn Model.turn(mut m: Model, by: i64) {
 
 /// Shows a channel the user has at `place`.
 pub fn Model.open(mut m: Model, id: i64, place: Place) {
+    let old = m.mates(m.current)
     let changed = match place {
         .Tab => { let own = false; for t in m.tabs { if channels_in(t) == [id] { own = true; let tab = t.id; m.go(tab, id); break } }; if own { false } else { let tab = new_tab(mut m.tabs, id); m.go(tab, id); true } }
         _ => put_at(mut m.tabs, m.tab, m.current, id, place)
@@ -205,14 +210,14 @@ pub fn Model.open(mut m: Model, id: i64, place: Place) {
         if changed && m.at(id) is .Some(i) { m.rooms[i].change = Change { reset: true } }
         m.choose(id)
     }
-    if changed { m.ask(.Arrange { tabs: m.tabs.clone() }) }
+    if changed { m.ask(.Arrange { tabs: m.tabs.clone() }); if place is .Instead { m.let_go(old) } }
 }
 
 /// Closes the split that shows a channel.
 pub fn Model.close(mut m: Model, id: i64) {
     if !m.online { return }
     let all = m.mates(id)
-    m.leave(all)
+    m.leave(m.tab, all)
 }
 
 /// Sizes what the `n`th line at `path` divides in the tab on screen, see `Grip`.
@@ -232,7 +237,8 @@ fn Model.settle(mut m: Model) {
 /// Takes tabs from the server.
 fn Model.arrange(mut m: Model, tabs: Vec<protocol.Tab>) {
     let before = m.shown()
-    m.tabs = fit(tabs, [r.info.id for r in m.rooms])
+    m.tabs = tabs.clone()
+    m.tabs = fit(tabs, m.settled_channels())
     for id in m.shown() { if !before.contains(id) && m.at(id) is .Some(i) { m.rooms[i].change = Change { reset: true } } }
     m.settle()
 }
@@ -340,6 +346,7 @@ pub fn Model.lost(mut m: Model) {
     m.lists.asked = Set.new()
     m.code = .None
     m.more.lost()
+    m.closing.lost()
     if m.find.looking { m.find.looking = false; m.find.note = "The server was lost before it answered. Search again." }
     for i in 0..m.rooms.len() { m.rooms[i].asked = false; m.rooms[i].past = Past { newer: m.rooms[i].past.newer } }
 }
@@ -372,10 +379,14 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
         // YouTube link's channel is called.
         if !known && !m.adding.is_empty() && (info.name == m.adding || (!fresh_start && info.platform == "youtube")) { m.adding = ""; added = info.id }
     }
+    let gone = m.mates(m.current)
     if added != 0 && m.adding_to != .Tab && put_at(mut m.tabs, m.tab, m.current, added, m.adding_to) {
         if m.at(added) is .Some(i) { m.rooms[i].change = Change { reset: true } }
         m.ask(.Arrange { tabs: m.tabs.clone() })
+        if m.adding_to is .Instead { m.let_go(gone) }
     }
+    m.closing.leaving = [id for id in m.closing.leaving if m.at(id).is_some()]
+    if m.bring_back() { m.ask(.Arrange { tabs: m.tabs.clone() }) }
     let tabs = m.tabs.clone()
     m.arrange(tabs)
     if added != 0 { m.choose(added) }
@@ -474,7 +485,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Code { code, invite, expires_ms } => m.code = .Some(Code { text: code, invite, expires_ms })
         .Devices { devices } => m.devices = devices
         .Paints { paints, wearers } => m.wardrobe.take(paints, wearers)
-        .Failed { what } => { if !m.used(what) { m.failed = what }; m.adding = ""; m.adding_plugin = false }
+        .Failed { what } => { if !m.used(what) { m.failed = what }; m.adding = ""; m.adding_plugin = false; m.closing.lost() }
         .Accounts { accounts } => { m.lists.log_in(m.accounts, accounts); m.accounts = accounts; m.sift(); m.recheck_held(); m.streams.asked_ns = 0 }
         .Google { host, own, back } => m.google = Googles { host, own, back }
         .Rules { rules } => { m.rules = rules; m.sift() }

@@ -1,0 +1,128 @@
+namespace coven
+
+fn lay(mut a: App, what: Laying) { let _ = on(mut a, laying(what), ui.Cmds.new<Msg>()) }
+
+/// The server's answer when channels came or went.
+fn told_of(mut m: Model, ids: Vec<i64>) { m.out = []; m.hear(.Channels { channels: [channel(id, "streamer$id", 0) for id in ids] }) }
+
+fn sent(m: Model) -> str {
+    std.text.join([match r { .Add { name, .. } => "add $name", .Remove { channel } => "remove $channel", .Arrange { .. } => "arrange", .Open { channel, .. } => "open $channel", _ => "?" } for r in m.out], ", ")
+}
+
+test "what was closed comes back where it was, last first" {
+    let m = four()
+    m.close(2)
+    assert drawn(m.tabs) == "1:1|3 2:4" && sent(m) == "arrange, remove 2"
+    // Until the server has taken it off the list it gets no tab.
+    told_of(mut m, [1, 2, 3, 4])
+    assert drawn(m.tabs) == "1:1|3 2:4"
+    told_of(mut m, [1, 3, 4])
+    m.close_tab(1)
+    assert drawn(m.tabs) == "2:4" && m.tab == 2
+    told_of(mut m, [4])
+    m.reopen()
+    assert sent(m) == "add streamer1, add streamer3" && drawn(m.tabs) == "2:4"
+    told_of(mut m, [1, 4])
+    assert drawn(m.tabs) == "2:4"
+    told_of(mut m, [1, 3, 4])
+    assert drawn(m.tabs) == "1:1|3 2:4" && m.tab == 1
+    told_of(mut m, [1, 3, 4])
+    m.reopen()
+    told_of(mut m, [1, 2, 3, 4])
+    assert drawn(m.tabs) == "1:1|2/3 2:4" && m.current == 2
+    m.reopen()
+    assert !m.done.is_empty()
+}
+
+test "one that comes back goes beside the others when the tab changed, and gets a tab when that is gone" {
+    let m = four()
+    m.close(2)
+    told_of(mut m, [1, 3, 4])
+    m.open(4, .Below)
+    m.reopen()
+    told_of(mut m, [1, 2, 3, 4])
+    assert drawn(m.tabs) == "1:1/4|3|2 2:4"
+    m.close(4)
+    // It is still in the other tab, so the server isn't asked.
+    m.tabs = [m.tabs[1].clone()]
+    m.go(2, 0)
+    m.out = []
+    m.reopen()
+    assert drawn(m.tabs) == "1:4 2:4" && sent(m) == "arrange"
+    // A refusal leaves nothing waiting.
+    m.close_tab(1)
+    m.close_tab(2)
+    told_of(mut m, [])
+    m.reopen()
+    m.hear(.Failed { what: "No." })
+    told_of(mut m, [4])
+    assert drawn(m.tabs) == "1:4"
+}
+
+test "a channel takes the place of another, which leaves the list" {
+    let m = four()
+    m.current = 2
+    m.open(4, .Instead)
+    assert drawn(m.tabs) == "1:1|4/3 2:4" && sent(m) == "arrange, remove 2" && m.current == 4
+    told_of(mut m, [1, 3, 4])
+    m.add("streamer5", .Instead)
+    told_of(mut m, [1, 3, 4, 5])
+    // 4 is still in a tab of its own.
+    assert drawn(m.tabs) == "1:1|5/3 2:4" && sent(m) == "open 5, arrange"
+    m.open(protocol.MENTIONS, .Instead)
+    assert drawn(m.tabs) == "1:1|-1/3 2:4"
+}
+
+test "one split takes all the room for a while" {
+    let a = App { m: four(), device: "test", screen: .Chat }
+    lay(mut a, .Zoom { channel: 3 })
+    assert a.m.shown() == [3] && a.m.current == 3 && a.frames_now(500.0, 400.0).0[0].w == 500.0 && a.m.out.is_empty()
+    lay(mut a, .Zoom { channel: 0 })
+    assert a.m.shown() == [1, 2, 3] && a.m.current == 3
+    // Going to another split shows that one, and the only split of a tab fills it already.
+    lay(mut a, .Zoom { channel: 3 })
+    a.m.choose(1)
+    assert !a.m.zoomed() && a.m.current == 1
+    lay(mut a, .Zoom { channel: 1 })
+    a.m.close(1)
+    assert a.m.shown() == [2, 3]
+    a.m.choose_tab(2)
+    lay(mut a, .Zoom { channel: 0 })
+    assert !a.m.zoomed()
+}
+
+test "keys go to the split at that side" {
+    let a = App { m: four(), device: "test", screen: .Chat }
+    let (all, _) = a.frames_now(1000.0, 700.0)
+    a.panes = [Pane { frame: f } for f in all]
+    for (to, now) in [(Edge.Left, 1i64), (.Right, 2), (.Below, 3), (.Below, 3), (.Right, 3), (.Left, 1), (.Above, 1)] {
+        lay(mut a, .Walk { to })
+        assert a.m.current == now
+    }
+    let mods = ui.Mods { opt: true, cmd: on_mac() }
+    assert walks(.Left, mods) == .Some(Edge.Left) && walks(.Home, mods).is_none() && !box_wants(.Left, mods, false) && box_wants(.Left, ui.Mods { opt: true, shift: true }, false)
+}
+
+test "tabs have names, stay dark, are copied and sorted" {
+    let a = App { m: four(), device: "test", screen: .Chat }
+    a.naming = .Some(Naming { tab: 2, text: "  Friends ", x: 0.0, y: 0.0 })
+    lay(mut a, .Name)
+    assert a.title(a.m.tabs[1]) == "Friends" && a.naming.is_none()
+    lay(mut a, .Copy { tab: 1 })
+    assert drawn(a.m.tabs) == "1:1|2/3 3:1|2/3 2:4" && a.m.tab == 3
+    lay(mut a, .Sort)
+    assert [t.id for t in a.m.tabs] == [2, 1, 3]
+    a.m.hear(.Messages { channel: 4, rev: 1, fresh: false, messages: [said(9, "a", "hello")] })
+    a.m.hear(.Messages { channel: 4, rev: 2, fresh: false, messages: [said(10, "a", "hello")] })
+    assert a.lit(a.m.tabs[0]) == .Unread
+    lay(mut a, .Quiet { tab: 2, on: true })
+    assert a.lit(a.m.tabs[0]) == .Quiet
+    a.m.rooms[3].marked = 11
+    a.m.rooms[3].shown = 11
+    assert a.lit(a.m.tabs[0]) == .Highlighted
+    a.naming = .Some(Naming { tab: 2, text: "", x: 0.0, y: 0.0 })
+    lay(mut a, .Name)
+    assert a.title(a.m.tabs[0]) == "streamer4"
+    lay(mut a, .CloseOthers { tab: 2 })
+    assert drawn(a.m.tabs) == "2:4" && a.m.closing.leaving == [1, 2, 3]
+}
