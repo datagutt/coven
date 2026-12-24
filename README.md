@@ -66,7 +66,7 @@ On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Translation
 | ⌘+, ⌘-, ⌘0 | Text size |
 | ⌘, | Settings |
 | Tab, ⇧Tab | Complete an emote, a name or a command, and go to the next or the one before |
-| Enter, Esc | Send; stop answering, close what thread, the is open, or go to the newest message |
+| Enter, Esc | Send; stop answering, close the thread or whatever else is open, or go to the newest message |
 | ⌃Enter | Send, and keep the text in the box |
 | ↑, ↓ | In the message box, what you sent before in this channel, and back to what you were writing. In a list above it, choose |
 | ⌘R | Answer the last one who mentioned you; again for the one before |
