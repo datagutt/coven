@@ -13,7 +13,7 @@ const tabs = many
   ? Array.from({ length: Math.ceil(many / 2) }, (_, i) => tab(box('horizontal', split(`many_${2 * i}`), split(`many_${2 * i + 1}`))))
   : [
       tab(box('horizontal', split('modded', { flexh: 2 }), box('vertical', split('other'), split('coventester'))), 'Friends'),
-      tab(box('horizontal', split('', { data: { type: 'mentions' } }), split('', { data: { type: 'whispers' } }), split('', { data: { type: 'watching' } })), 'For me'),
+      tab(box('horizontal', split('', { data: { type: 'mentions' }, filters: ['{0b8a3c6e-7c1f-4c39-9a53-3f1f8cf2b9aa}'] }), split('', { data: { type: 'whispers' } }), split('', { data: { type: 'watching' } })), 'For me'),
       tab(box('vertical', split('red'), box('horizontal', split('green'), split('blue'))), 'Colours', false),
       tab(box('vertical', split('', { data: { type: 'live' } }), split('', { data: { type: 'automod' } }))),
       tab(split('yellow', { filters: ['{0b8a3c6e-7c1f-4c39-9a53-3f1f8cf2b9aa}'] })),
