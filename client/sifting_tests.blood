@@ -1,0 +1,57 @@
+namespace coven
+
+/// Three channels with 2000 unread messages each, of which the 100th says "cake" and the 1990th "tea".
+fn flooded() -> Model {
+    let m = Model {}
+    m.hear(.Welcome { user: "me", host: true, channels: [channel(1, "one", 0), channel(2, "two", 0), channel(3, "three", 0)], tabs: [], images: "" })
+    for i in 0..3u64 { m.rooms[i].messages = [said(n, "a", if n == 100 { "cake" } else if n == 1990 { "tea" } else { "$n" }) for n in 1..2001i64]; m.rooms[i].shown = 2000 }
+    m.sifting = []
+    m
+}
+
+fn finish(mut m: Model) -> u64 { let steps: u64 = 0; while !m.sifting.is_empty() { let _ = m.sift_some(300); steps += 1 }; steps }
+
+fn lights(m: Model) -> Vec<(i64, i64)> { [(r.shown, r.marked) for r in m.rooms] }
+
+test "with many unread messages new highlights reach the tabs little by little" {
+    let m = flooded()
+    m.hear(.Rules { rules: [protocol.Rule { text: "cake" }] })
+    // Until it is known, a tab stays as it was.
+    assert m.sifting.len() == 3 && lights(m) == [(2000, 0), (2000, 0), (2000, 0)]
+    // What comes meanwhile counts at once, and what was found before doesn't undo it.
+    m.hear(.Messages { channel: 2, rev: 2001, fresh: false, messages: [said(2001, "a", "more cake")] })
+    m.hear(.Messages { channel: 3, rev: 2001, fresh: false, messages: [said(2001, "a", "plain")] })
+    assert m.rooms[1].marked == 2001
+    assert finish(mut m) > 10 && lights(m) == [(2000, 100), (2001, 2001), (2001, 100)]
+    // The newest one ends the search, so that is quick.
+    m.hear(.Rules { rules: [protocol.Rule { text: "tea" }] })
+    assert m.sifting.is_empty() && lights(m) == [(2000, 1990), (2001, 1990), (2001, 1990)]
+}
+
+test "what is being judged again may be read, emptied or changed once more meanwhile" {
+    let m = flooded()
+    m.hear(.Rules { rules: [protocol.Rule { text: "cake" }] })
+    m.hear(.Rules { rules: [protocol.Rule { text: "4", how: .Within }] })
+    assert m.rooms[0].marked == 1994
+    m.hear(.Rules { rules: [protocol.Rule { text: "cake" }] })
+    assert m.sifting.len() == 3
+    m.hear(.Read { channel: 1, seq: 2000 })
+    m.hear(.Messages { channel: 2, rev: 3, fresh: true, messages: [said(3, "a", "cake")] })
+    m.hear(.Welcome { user: "me", host: true, channels: [protocol.Channel { read: 2000, ..channel(1, "one", 2000) }, channel(2, "two", 0)], tabs: [], images: "" })
+    let _ = finish(mut m)
+    assert m.rooms[0].lit() is .Quiet && m.rooms[1].marked == 3
+    // Without rules every tab forgets its highlight.
+    let n = flooded()
+    n.hear(.Rules { rules: [protocol.Rule { text: "tea" }] })
+    n.hear(.Rules { rules: [] })
+    let _ = finish(mut n)
+    assert lights(n) == [(2000, 0), (2000, 0), (2000, 0)]
+    // The app does it by itself, a moment at a time.
+    provide { std.sys.Clock.Live } {
+        let o = flooded()
+        o.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "2000" }] } })
+        let ended = false
+        while !o.sifting.is_empty() { if o.tend_sifting() { ended = true } }
+        assert ended && o.rooms[2].shown == 1999
+    }
+}
