@@ -127,6 +127,20 @@ What is left when covered is receiving and laying out messages.
 
 Not covered: a real notification, its permission question and a click on one; the number on a real Dock icon; macOS reporting a real window as covered or in full screen; the cost of a real covered window; an Intel Mac.
 
+## Merged channels: passed with two channels of a made-up Twitch
+
+Run on 24 December 2026 with the app driven by a script. The messages were numbered across both channels, so a missing one would show.
+
+- Two channels merged from the add bar showed every message in order, also after starting the app again with 200 messages of each and scrolling back to the first.
+- After the server was stopped and started, both channels caught up in the right order, and the message being read stayed where it was.
+- Sending, answering, banning, the user card and the right-click menu each used the message's own channel. Answering a message moved the message box, and the text in it, to that channel.
+- One channel was moved to a split of its own, and another time closed.
+- With 50 messages a second, the app ran 97 million instructions a second for two splits before this change, 96 after, and 91 with the two merged.
+
+Messages go in the order in which the server got them. One that a platform delivers late is at the end, with its earlier time.
+
+Not covered: channels on different platforms, more than two channels in the real app, a merged split on two real devices, and sending to all channels at once, which isn't built.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.

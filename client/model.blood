@@ -114,12 +114,12 @@ fn Model.go(mut m: Model, tab: i64, channel: i64) {
     m.tab = tab
     let now = m.shown()
     for id in now { if !before.contains(id) && m.at(id) is .Some(i) { m.rooms[i].change = Change { reset: true } } }
-    m.current = if now.contains(channel) { channel } else if now.is_empty() { 0 } else { now[0] }
+    m.current = if now.contains(channel) { m.home(channel) } else if now.is_empty() { 0 } else { now[0] }
 }
 
 /// Goes to a channel: here if this tab shows it, or else in the first tab that does.
 pub fn Model.choose(mut m: Model, id: i64) {
-    if m.shows(id) { m.current = id; return }
+    if m.shows(id) { m.current = m.home(id); return }
     for t in m.tabs { if channels_in(t).contains(id) { let tab = t.id; m.go(tab, id); return } }
 }
 
@@ -139,7 +139,7 @@ pub fn Model.turn(mut m: Model, by: i64) {
 pub fn Model.open(mut m: Model, id: i64, place: Place) {
     let changed = match place {
         .Tab => { let own = false; for t in m.tabs { if channels_in(t) == [id] { own = true; let tab = t.id; m.go(tab, id); break } }; if own { false } else { let tab = new_tab(mut m.tabs, id); m.go(tab, id); true } }
-        .Beside | .Below => put(mut m.tabs, m.tab, m.current, id, place is .Below)
+        _ => put_at(mut m.tabs, m.tab, m.current, id, place)
     }
     if place != .Tab {
         if changed && m.at(id) is .Some(i) { m.rooms[i].change = Change { reset: true } }
@@ -148,15 +148,11 @@ pub fn Model.open(mut m: Model, id: i64, place: Place) {
     if changed { m.ask(.Arrange { tabs: m.tabs.clone() }) }
 }
 
-/// Closes a split. A channel that no other tab shows leaves this user's list.
+/// Closes the split that shows a channel.
 pub fn Model.close(mut m: Model, id: i64) {
     if !m.online { return }
-    take(mut m.tabs, m.tab, id)
-    let elsewhere = false
-    for t in m.tabs { if channels_in(t).contains(id) { elsewhere = true } }
-    m.settle()
-    m.ask(.Arrange { tabs: m.tabs.clone() })
-    if !elsewhere { m.ask(.Remove { channel: id }) }
+    let all = m.mates(id)
+    m.leave(all)
 }
 
 /// Sizes the columns of the tab on screen, or with `column` the splits in that one.
@@ -180,7 +176,7 @@ pub fn Model.sized(mut m: Model) { m.ask(.Arrange { tabs: m.tabs.clone() }) }
 
 /// Goes somewhere that exists after tabs or splits went away.
 fn Model.settle(mut m: Model) {
-    if tab_at(m.tabs, m.tab).is_some() { if !m.shows(m.current) { let tab = m.tab; m.go(tab, 0) }; return }
+    if tab_at(m.tabs, m.tab).is_some() { if m.shows(m.current) { m.current = m.home(m.current) } else { let tab = m.tab; m.go(tab, 0) }; return }
     let first = if m.tabs.is_empty() { 0 } else { m.tabs[0].id }
     m.tab = 0
     m.go(first, 0)
@@ -311,7 +307,7 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
         if fresh_start || !known { m.ask(.Open { channel: info.id, after: m.rooms[m.rooms.len() - 1].rev }) }
         if !m.adding.is_empty() && info.name == m.adding { m.adding = ""; added = info.id }
     }
-    if added != 0 && m.adding_to != .Tab && put(mut m.tabs, m.tab, m.current, added, m.adding_to is .Below) {
+    if added != 0 && m.adding_to != .Tab && put_at(mut m.tabs, m.tab, m.current, added, m.adding_to) {
         if m.at(added) is .Some(i) { m.rooms[i].change = Change { reset: true } }
         m.ask(.Arrange { tabs: m.tabs.clone() })
     }
