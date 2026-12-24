@@ -41,11 +41,14 @@ let n=0; if(rate) setInterval(()=>{const r=n%3?'modded':'other', u=users[names[n
 const stream=(user_login,ago,title,followed)=>({user_login,user_name:user_login[0].toUpperCase()+user_login.slice(1),game_name:'Just Chatting',title,viewer_count:1234,started_at:new Date(Date.now()-ago*60000).toISOString(),followed});
 // Who streams now. `/live?who=other&title=Hi` starts one and `/live?who=other&off=1` ends it; the user follows those that aren't in `rooms`.
 let streams=[stream('modded',75,'Building a chat app, all day long and into the night with a very long title',false),stream('stranger',12,'Speedruns',true)];
-const lastSaid={};
+const lastSaid={}, last={title:'The last one',game:'Chess'}, games=[{id:'33',name:'Chess 2'},{id:'44',name:'Chess'}];
 http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  const u=new URL(q.url,'http://x'), P=u.searchParams, a=q.headers.authorization||''; const p=u.pathname;
  const out=(c,o)=>{console.log(q.method,q.url,c,p.startsWith('/oauth2')?'':b); s.writeHead(c,{'Content-Type':'application/json'}); s.end(o===undefined?'':JSON.stringify(o))};
  const f=new URLSearchParams(b);
+ if(p==='/gql'&&b.includes('users(logins')){ // What is on, for everybody who is asked about.
+  const asked=JSON.parse(JSON.parse(b).query.match(/logins: (\[[^\]]*\])/)[1]);
+  return out(200,{data:{users:asked.map(l=>{const x=streams.find(x=>x.user_login===l); return rooms[l]?{login:l,broadcastSettings:{title:x?.title||last.title,game:{displayName:x?.game_name||last.game}},stream:x?{createdAt:x.started_at,viewersCount:x.viewer_count}:null}:null})}})}
  if(tv(p,q,P,f,b,out,users)) return;
  if(p==='/oauth2/device'){polls=0; wants=f.get('scopes').split(' '); return out(200,{device_code:'dev'+Date.now(),user_code:'ABCDWXYZ',verification_uri:'https://www.twitch.tv/activate?public=true&device-code=ABCDWXYZ',expires_in:1800,interval:2})}
  if(p==='/oauth2/token'&&!f.has('client_secret')&&f.get('grant_type')==='refresh_token'){ // An app without a secret can use each refresh token once.
@@ -72,6 +75,8 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(p==='/helix/users'&&P.getAll('id').length>1) return out(200,{data:[...emotes.streamers,...Object.values(users)].filter(x=>P.getAll('id').includes(x.id))});
  if(p==='/helix/users'){const id=P.get('id'),l=P.get('login'); const h=id?find(id):l?Object.values(users).find(x=>x.login===l):users.me; return out(200,{data:h?[h]:[]})}
  if(p==='/helix/moderation/channels') return out(200,{data:[{broadcaster_id:'2000',broadcaster_login:byRoom[2000],broadcaster_name:byRoom[2000]}],pagination:{}});
+ if(p==='/helix/channels'&&q.method==='PATCH'){const m=JSON.parse(b), x=streams.find(x=>x.user_login===byRoom[P.get('broadcaster_id')])||{}; if(m.title) x.title=last.title=m.title; if(m.game_id) x.game_name=last.game=games.find(g=>g.id===m.game_id).name; return out(204)}
+ if(p==='/helix/search/categories') return out(200,{data:games.filter(g=>g.name.toLowerCase().includes(P.get('query').toLowerCase()))});
  if(p==='/helix/channels') return out(200,{data:[{broadcaster_id:P.get('broadcaster_id'),title:'Building a chat app',game_name:'Software and Game Development'}]});
  if(p==='/helix/streams/followed') return granted.includes('user:read:follows')?out(200,{data:streams.filter(x=>x.followed),pagination:{}}):out(401,{message:'Missing scope: user:read:follows'});
  if(p==='/helix/streams'&&P.has('user_login')) return out(200,{data:streams.filter(x=>P.getAll('user_login').includes(x.user_login)),pagination:{}});

@@ -42,7 +42,8 @@ write('settings.json', {
   accounts: { uid1: { username: 'someone', userID: '1', clientID: token('client'), oauthToken: token('twitch') }, current: 'someone' },
   kickAccounts: { uid2: { username: 'someone', authToken: token('kick'), refreshToken: token('refresh') } },
   external: { imageUploader: { headers: `Authorization: ${token('uploader')}` } },
-  appearance: { tabDirection: 1 },
+  appearance: { tabDirection: 1, splitheader: { showTitle: true, showGame: false } },
+  notifications: { twitch: ['modded', 'nobody_here'], enablePlaySound: true }, streamerMode: { enabled: 0 },
   highlighting: {
     highlights: [mark('coven'), mark('good game', { sound: true }), mark('quiet', { alert: false }), mark('^gg+$', { regex: true }), mark('GG', { case: true }), mark('@someone')],
     users: [mark('friend')], badges: [{ name: 'broadcaster', displayName: 'Broadcaster' }], blacklist: [{ pattern: 'nightbot', regex: false }],
@@ -52,4 +53,4 @@ write('settings.json', {
   ignore: { phrases: [ignore('!drop!'), ignore('spoiler'), ignore('(ad)', { isBlock: false }), ignore('(\\w+)ing\\b', { regex: true, isBlock: false, replaceWith: '\\1in', caseSensitive: true }), ignore('(oops', { regex: true })], enableTwitchBlockedUsers: true, showBlockedUsers: 1 },
   nicknames: [{ name: 'bertil', replace: 'Bertie', isRegex: false, isCaseSensitive: false }, { name: '^(.+)_tv$', replace: '\\1', isRegex: true, isCaseSensitive: false }],
 });
-write('commands.json', { commands: [['/hug', '/me hugs {1}'], ['/hi', 'hello from {channel.name}'], ['/re', '@{user.name} {1+}'], ['/dm', '/w {1} hi'], ['/game', 'playing {stream.game}']].map(([name, func]) => ({ name, func, showInMsgContextMenu: false })) });
+write('commands.json', { commands: [['/hug', '/me hugs {1}'], ['/hi', 'hello from {channel.name}'], ['/re', '@{user.name} {1+}'], ['/dm', '/w {1} hi'], ['/game', 'playing {stream.game}'], ['/id', 'I am {my.id}']].map(([name, func]) => ({ name, func, showInMsgContextMenu: false })) });

@@ -29,6 +29,8 @@ http.createServer((q, s) => { let b = ''; q.on('data', d => b += d); q.on('end',
   if (trouble) return out(trouble, {});
   if (p === 'navigation/resolve_url') { const m = /@(streaming|resting)(\/live)?$/.exec(a.url.replace('@' + tube.handle, '@streaming')); if (!m) return out(404, { error: { code: 404 } });
     return out(200, { endpoint: m[1] === 'streaming' && m[2] && live ? { watchEndpoint: { videoId: video } } : { browseEndpoint: { browseId: m[1] === 'streaming' ? id : 'UCrestingrestingrestingaa' } } }); }
+  if (p === 'player') return out(200, { videoDetails: { title: 'Hello from YouTube' }, microformat: { playerMicroformatRenderer: { category: 'Gaming', liveBroadcastDetails: { isLiveNow: live, startTimestamp: '2026-12-24T01:00:00+00:00' } } } });
+  if (p === 'updated_metadata') return out(200, { actions: [{ updateViewershipAction: { viewCount: { videoViewCountRenderer: { originalViewCount: '321' } } } }] });
   if (p === 'browse') return out(200, { metadata: { channelMetadataRenderer: { vanityChannelUrl: 'http://www.youtube.com/@' + (a.browseId === id ? tube.handle : 'resting') } } });
   const owner = { videoSecondaryInfoRenderer: { owner: { videoOwnerRenderer: { navigationEndpoint: { browseEndpoint: { browseId: id } } } } } };
   if (p === 'next' && a.videoId !== video) return out(200, {});
