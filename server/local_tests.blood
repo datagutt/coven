@@ -1,0 +1,51 @@
+namespace coven_server
+
+test "the server on this computer lets the app in with its key, and never makes a second account" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        for now in [1000i64, 2000] { move_in("key", "kaia", "Mac", now)? }
+        let s = sign_in("key", 3000)? ?? fail sql.Error.NotFound
+        assert s.user == "kaia" && s.host && devices(s)?.len() == 1
+        // Signed out there, it comes back into the same account.
+        assert remove_device(s.user_id, s.device_id)
+        move_in("key", "someone", "Mac", 4000)?
+        assert (sign_in("key", 5000)? ?? fail sql.Error.NotFound).user == "kaia"
+    }
+}
+
+test "a database that a newer Coven has used is left alone" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        assert !is_newer()?
+        let _ = sql.migrate(migrations())?
+        assert !is_newer()?
+        let _ = sql"UPDATE schema_migrations SET version = 1000 WHERE version = 1".exec()?
+        assert is_newer()?
+    }
+}
+
+test "what macOS is asked to start names the server and its folder" {
+    let text = agent("/Applications/Coven.app/Contents/MacOS/coven-server", "/Users/k&a/Library/Application Support/Coven/server")
+    assert text.starts_with("<?xml") && text.contains("<string>/Applications/Coven.app/Contents/MacOS/coven-server</string><string>local</string><string>/Users/k&amp;a/Library/Application Support/Coven/server</string><string>login</string>")
+    assert !text.contains("KeepAlive")
+}
+
+test "only an app that has a secret sends one" {
+    assert TwitchApp { id: "app", secret: "" }.signed([("grant_type", "refresh_token")]) == "client_id=app&grant_type=refresh_token"
+    assert TwitchApp { id: "app", secret: "s" }.signed([]) == "client_id=app&client_secret=s"
+}
+
+test "a token that is being renewed is kept when the server stops" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let _ = logged_in([])?
+        let h = Hub.new()?
+        h.can_log_in = true
+        h.tend(20000)?
+        let inbox = std.sync.Channel.unbounded<ToHub>()
+        defer empty(move inbox)
+        if inbox.send(.CameBack { state: "", code: "" }) is .Err(e) { discard(move e) }
+        if inbox.send(.Ran(Ran { errand: h.errands[0].clone(), answer: .Fresh { access: "t2", refresh: "r2", seconds: 14000 } })) is .Err(e) { discard(move e) }
+        h.wait_for_tokens(inbox)?
+        assert stored_keys()?[0].refresh == "r2"
+    }
+}

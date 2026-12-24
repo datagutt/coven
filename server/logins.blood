@@ -322,6 +322,22 @@ pub fn Hub.tend(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     h.subscribe(now_ms)?
 }
 
+/// Before stopping, waits a little for tokens that are being renewed. Twitch takes the token of an app
+/// without a secret only once, so losing the new one would log the user out.
+fn Hub.wait_for_tokens(mut h: Hub, inbox: std.sync.Channel<ToHub>) needs { sql.Db, std.sys.Net, std.sys.Clock } fails { sql.Error } {
+    let until = std.sys.Clock.now() + 5000000000
+    loop {
+        let waiting = false
+        for k in h.keys { if k.asking { waiting = true } }
+        let now = std.sys.Clock.now()
+        if !waiting || now >= until { return }
+        match inbox.recv_timeout(until - now) {
+            .Ok(m) => match move m { .Ran(r) => h.ran(r, now_ms())?, other => discard(.Closed { item: move other }) }
+            .Err(_) => return
+        }
+    }
+}
+
 /// Takes the answer to an errand.
 pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     let r = if answered.errand.platform == "youtube" { h.youtube_ran(answered, now_ms)? } else { answered.clone() }
