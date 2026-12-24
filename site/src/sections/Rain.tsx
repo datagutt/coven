@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react"
 import { field } from "../lib/field.ts"
 import { play } from "../lib/sound.ts"
-import { calm, clamp, pick, sharpen, spot, whileSeen } from "../lib/stage.ts"
+import { calm, clamp, pick, spot, whileSeen } from "../lib/stage.ts"
 import { COLOR, MARK, NAME, line, first, type From, type Line } from "../lib/talk.ts"
 
 type Ball = { x: number; y: number; vx: number; vy: number; r: number; a: number; from: From; face: string; stuck: number }
@@ -15,13 +15,15 @@ export function Rain() {
   const box = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), pour = useRef((_: From, __: number) => {})
   const [lines, setLines] = useState<Line[]>(() => first(4))
   useEffect(() => {
-    const el = box.current!, c = canvas.current!
-    let W = 0, H = 0, k = 0.5, w = 0, h = 0, D: Float32Array = new Float32Array(0), walls: HTMLCanvasElement, neck = 60, over = false, soon = 0, mouse = { x: -999, y: -999, vx: 0, vy: 0 }
+    const el = box.current!, c = canvas.current!, g = c.getContext("2d")!
+    let W = 0, H = 0, dpr = 1, k = 0.5, w = 0, h = 0, D: Float32Array = new Float32Array(0), walls: HTMLCanvasElement, neck = 60, over = false, ready = false, soon = 0, mouse = { x: -999, y: -999, vx: 0, vy: 0 }
     let balls: Ball[] = []
     const marks = Object.fromEntries(PIPES.map((p) => [p, new Path2D(MARK[p])])) as Record<From, Path2D>
     const mouths = () => PIPES.map((_, i) => W * [0.17, 0.5, 0.83][i])
     const shape = () => {
-      W = el.clientWidth; H = el.clientHeight; k = Math.min(0.5, 620 / W); w = Math.ceil(W * k); h = Math.ceil(H * k); neck = Math.max(46, Math.min(70, W * 0.05))
+      W = el.clientWidth; H = el.clientHeight; if (!W || !H) return
+      dpr = Math.min(2, devicePixelRatio || 1); c.width = Math.round(W * dpr); c.height = Math.round(H * dpr)
+      k = Math.min(0.5, 620 / W); w = Math.ceil(W * k); h = Math.ceil(H * k); neck = Math.max(46, Math.min(70, W * 0.05))
       const m = document.createElement("canvas"); m.width = w; m.height = h
       const paint = (g: CanvasRenderingContext2D, rings: boolean) => {
         const slim = W < 760, rows = slim ? ["Three", "chats,", "one cat"] : ["Three chats,", "one cat"], room = W - (slim ? 108 : 150)
@@ -36,7 +38,7 @@ export function Rain() {
         for (const s of [-1, 1]) { g.beginPath(); g.moveTo(W / 2 + s * neck, H + 9); g.lineTo(W / 2 + s * neck, H - 34); g.quadraticCurveTo(W / 2 + s * (neck + 10), H - 58, W / 2 + s * (neck + 60), H - 66); g.lineTo(W / 2 + s * (W / 2 + 30), H - Math.min(170, W * 0.13)); g.lineTo(W / 2 + s * (W / 2 + 30), H + 9); g.fill() }
       }
       const mg = m.getContext("2d", { willReadFrequently: true })!; mg.scale(k, k); paint(mg, false); D = field(m)
-      walls = document.createElement("canvas"); const d = Math.min(2, devicePixelRatio || 1); walls.width = W * d; walls.height = H * d; const wg = walls.getContext("2d")!; wg.scale(d, d); paint(wg, true)
+      walls = document.createElement("canvas"); walls.width = Math.round(W * dpr); walls.height = Math.round(H * dpr); const wg = walls.getContext("2d")!; wg.scale(dpr, dpr); paint(wg, true)
       balls = balls.filter((b) => b.x < W)
     }
     const dist = (x: number, y: number) => D[clamp(Math.round(y * k), 0, h - 1) * w + clamp(Math.round(x * k), 0, w - 1)] / k
@@ -69,7 +71,8 @@ export function Rain() {
       mouse.vx *= 0.8; mouse.vy *= 0.8
     }
     const paint = () => {
-      const { g } = sharpen(c)
+      if (!W || !walls) return
+      g.setTransform(dpr, 0, 0, dpr, 0, 0)
       g.clearRect(0, 0, W, H)
       for (const b of balls) {
         g.save(); g.translate(b.x, b.y); g.rotate(b.a); g.fillStyle = "#0b090d"; g.beginPath(); g.arc(0, 0, b.r, 0, 7); g.moveTo(-b.r * 0.9, b.r * 0.3); g.lineTo(-b.r * 1.05, b.r * 1.05); g.lineTo(-b.r * 0.1, b.r * 0.95); g.fill()
@@ -79,18 +82,27 @@ export function Rain() {
       }
       g.drawImage(walls, 0, 0, W, H)
     }
-    let seen = () => {}
-    void document.fonts.load("100px Chango", "Thre").catch(() => {}).then(() => {
-      if (over) return
-      shape(); size.observe(el)
-      if (calm()) { for (let i = 0; i < 24; i++) drop(PIPES[i % 3]); for (let i = 0; i < 90; i++) step(0.016) }
-      seen = whileSeen(el, (dt) => { if (dt) { soon -= dt; if (soon < 0) { drop(pick(PIPES)); soon = 0.06 + Math.random() * 0.16 } step(dt / 2); step(dt / 2) } paint() })
+    let seen = () => {}, resizeTimer = 0
+    const size = new ResizeObserver(() => {
+      if (!ready || (el.clientWidth === W && el.clientHeight === H)) return
+      clearTimeout(resizeTimer); resizeTimer = window.setTimeout(shape, 120)
     })
-    const size = new ResizeObserver(() => { if (el.clientWidth !== W || el.clientHeight !== H) shape() })
+    const boot = () => {
+      if (ready || over) return
+      ready = true
+      void document.fonts.load("100px Chango", "Thre").catch(() => {}).then(() => {
+        if (over) return
+        shape(); size.observe(el)
+        if (calm()) { for (let i = 0; i < 24; i++) drop(PIPES[i % 3]); for (let i = 0; i < 90; i++) step(0.016) }
+        seen = whileSeen(el, (dt) => { if (dt) { soon -= dt; if (soon < 0) { drop(pick(PIPES)); soon = 0.06 + Math.random() * 0.16 } step(dt / 2); step(dt / 2) } paint() })
+      })
+    }
+    const near = new IntersectionObserver((all) => { if (all.some((e) => e.isIntersecting)) { near.disconnect(); boot() } }, { rootMargin: "400px" })
+    near.observe(el)
     const move = (e: PointerEvent) => { const m = spot(el, e); mouse = { ...m, vx: (m.x - mouse.x) * 6, vy: (m.y - mouse.y) * 6 }; if (Math.abs(mouse.vx) > 900) mouse.vx = 0 }, leave = () => { mouse = { x: -999, y: -999, vx: 0, vy: 0 } }
     const press = (e: PointerEvent) => { const m = spot(el, e); for (const b of balls) { const dx = b.x - m.x, dy = b.y - m.y, d = Math.hypot(dx, dy); if (d < 260) { b.vx += (dx / d) * (300 - d) * 4; b.vy += (dy / d) * (300 - d) * 4 - 240 } } play.bonk(2) }
     el.addEventListener("pointermove", move); el.addEventListener("pointerleave", leave); el.addEventListener("pointerdown", press)
-    return () => { over = true; seen(); size.disconnect(); el.removeEventListener("pointermove", move); el.removeEventListener("pointerleave", leave); el.removeEventListener("pointerdown", press) }
+    return () => { over = true; clearTimeout(resizeTimer); near.disconnect(); seen(); size.disconnect(); el.removeEventListener("pointermove", move); el.removeEventListener("pointerleave", leave); el.removeEventListener("pointerdown", press) }
   }, [])
   return (
     <section className="rain">

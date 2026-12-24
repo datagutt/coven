@@ -14,11 +14,12 @@ const clock = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")
 /** A moon or sun of dots, bigger where there is more light. */
 function halftone(c: HTMLCanvasElement, color: string, light: (x: number, y: number) => number, pitch: number) {
   const { g, w, h } = sharpen(c)
-  g.clearRect(0, 0, w, h); g.fillStyle = color
+  g.clearRect(0, 0, w, h); g.fillStyle = color; g.beginPath()
   for (let i = -1, y = 0; y < h + pitch; y += pitch * 0.86, i++) for (let x = (i % 2) * pitch * 0.5; x < w + pitch; x += pitch) {
     const v = light((x / w) * 2 - 1, (y / h) * 2 - 1)
-    if (v > 0.03) { g.beginPath(); g.arc(x, y, Math.min(1, v) * pitch * 0.62, 0, 7); g.fill() }
+    if (v > 0.03) { const r = Math.min(1, v) * pitch * 0.62; g.moveTo(x + r, y); g.arc(x, y, r, 0, 7) }
   }
+  g.fill()
 }
 
 // Houses along the bottom, with the windows that are lit. The server's is the last to go dark, which it never does.
@@ -57,7 +58,12 @@ export function Night() {
       soon -= dt || 1; tick += dt || 1
       if (n.on) { if (soon <= 0) { const l = n.late.shift() ?? line(); setLines((s) => [...s, l].slice(-22)); soon = n.late.length ? 0.07 : 0.5 + Math.random() * 1.1 } return }
       if (n.minute < END) n.minute = Math.min(END, n.minute + (dt || 1) * 46)
-      if (tick > 0.08) { tick = 0; n.waiting += n.minute < END ? Math.floor(Math.random() * 5) : Math.random() < 0.06 ? 1 : 0; setWaiting(n.waiting); setMinute(n.minute) }
+      if (tick > 0.08) {
+        tick = 0
+        const add = n.minute < END ? Math.floor(Math.random() * 5) : Math.random() < 0.06 ? 1 : 0
+        if (add) { n.waiting += add; setWaiting(n.waiting) }
+        setMinute((m) => (m === n.minute ? m : n.minute))
+      }
     })
     return () => { t.stop(); seen() }
   }, [])

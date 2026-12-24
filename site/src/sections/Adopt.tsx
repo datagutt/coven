@@ -8,16 +8,21 @@ import { whileSeen } from "../lib/stage.ts"
 
 /** The cat on a kitchen scale. Poke it. */
 export function Scale() {
-  const box = useRef<HTMLElement>(null), cat = useRef<SVGGElement>(null), hand = useRef<SVGGElement>(null), tray = useRef<SVGGElement>(null), s = useRef({ y: 0, v: 0, a: 0, w: 0, pokes: 0, off: 0, x: 0 })
+  const box = useRef<HTMLElement>(null), cat = useRef<SVGGElement>(null), hand = useRef<SVGGElement>(null), tray = useRef<SVGGElement>(null), s = useRef({ y: 0, v: 0, a: -41, w: 0, pokes: 0, off: 0, x: 0, still: true })
   useEffect(() => whileSeen(box.current!, (dt) => {
     const n = s.current
     if (dt) {
+      if (n.still) return
       if (n.y < 0 || n.v < 0) { n.v += 1500 * dt; n.y += n.v * dt; if (n.off) { n.x += 360 * dt; if (n.y > 700) { n.off = 0; n.x = 0; n.y = -620; n.v = 0 } } else if (n.y >= 0) { n.w += n.v * 0.012; n.y = 0; n.v = 0; play.bonk(2) } }
       const goal = n.y < -4 || n.off ? -118 : -41; n.w += ((goal - n.a) * 60 - n.w * 5) * dt; n.a += n.w * dt * 1.6
-    } else n.a = -41
+      if (n.y === 0 && n.v === 0 && !n.off && Math.abs(n.w) < 0.05 && Math.abs(n.a - -41) < 0.05) { n.a = -41; n.w = 0; n.still = true }
+    } else {
+      if (n.still) return
+      n.a = -41; n.still = true
+    }
     cat.current!.setAttribute("transform", `translate(${n.x} ${n.y}) rotate(${n.x * 0.5})`); hand.current!.setAttribute("transform", `rotate(${n.a})`); tray.current!.setAttribute("transform", `translate(0 ${n.y < -4 || n.off ? -7 : Math.max(-3, Math.min(5, n.w * 0.02))})`)
   }), [])
-  const poke = () => { const n = s.current; if (n.off) return; n.pokes++; play.meow(); n.v = -420 - Math.random() * 160; if (n.pokes >= 6) { n.pokes = 0; n.off = 1; n.v = -760; find("poke") } n.y -= 1 }
+  const poke = () => { const n = s.current; if (n.off) return; n.still = false; n.pokes++; play.meow(); n.v = -420 - Math.random() * 160; if (n.pokes >= 6) { n.pokes = 0; n.off = 1; n.v = -760; find("poke") } n.y -= 1 }
   return (
     <section className="scale" ref={box}>
       <div className="cols">

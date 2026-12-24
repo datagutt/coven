@@ -21,14 +21,20 @@ function Familiar() {
   const sky = useRef<HTMLCanvasElement>(null), latest = useLatest(), [loud, setLoud] = useState(false)
   useEffect(() => {
     loadSecrets(); setSkyline(sky.current)
-    const eyes = (e: PointerEvent) => {
-      for (const p of document.querySelectorAll<SVGGElement>("[data-pupils]")) {
+    let eyeRaf = 0, ex = 0, ey = 0
+    const flushEyes = () => {
+      eyeRaf = 0
+      const nodes = document.querySelectorAll<SVGGElement>("[data-pupils]")
+      const updates: [SVGGElement, number, number][] = []
+      for (const p of nodes) {
         const r = p.getBoundingClientRect()
-        if (r.bottom < -50 || r.top > innerHeight + 50) continue
-        const x = e.clientX - r.left - r.width / 2, y = e.clientY - r.top - r.height / 2, d = Math.max(60, Math.hypot(x, y))
-        p.setAttribute("transform", `translate(${(x / d) * 7} ${(y / d) * 4})`)
+        if (r.bottom < -50 || r.top > innerHeight + 50 || !r.width) continue
+        const x = ex - r.left - r.width / 2, y = ey - r.top - r.height / 2, d = Math.max(60, Math.hypot(x, y))
+        updates.push([p, (x / d) * 7, (y / d) * 4])
       }
+      for (const [p, tx, ty] of updates) p.setAttribute("transform", `translate(${tx} ${ty})`)
     }
+    const eyes = (e: PointerEvent) => { ex = e.clientX; ey = e.clientY; if (!eyeRaf) eyeRaf = requestAnimationFrame(flushEyes) }
     let typed = "", keys: string[] = []
     const key = (e: KeyboardEvent) => {
       keys = [...keys, e.key].slice(-10)
@@ -42,7 +48,7 @@ function Familiar() {
     const away = () => { clearInterval(t); if (document.hidden) { unread = 0; t = window.setInterval(() => { unread += Math.ceil(Math.random() * 3); document.title = `(${unread}) The cat is still reading` }, 1600) } else document.title = name }
     addEventListener("pointermove", eyes); addEventListener("keydown", key); document.addEventListener("visibilitychange", away)
     console.log("%cmeow", "font: 60px Chango, Impact; color: #ff5a1f; text-shadow: 3px 3px 0 #ffd21f, 6px 6px 0 #ff4c93")
-    return () => { clearInterval(t); removeEventListener("pointermove", eyes); removeEventListener("keydown", key); document.removeEventListener("visibilitychange", away) }
+    return () => { clearInterval(t); cancelAnimationFrame(eyeRaf); removeEventListener("pointermove", eyes); removeEventListener("keydown", key); document.removeEventListener("visibilitychange", away) }
   }, [])
   return <>
     <canvas className="falling" ref={sky} aria-hidden="true" />

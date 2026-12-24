@@ -26,7 +26,17 @@ export function Wardrobe() {
   const [look, setLook] = useState(LOOKS[0]), [spun, setSpun] = useState(0), strip = useRef<HTMLDivElement>(null)
   const wear = (l: Look) => { setLook(l); setSpun((n) => n + 1); play.pop(Math.random() * 5) }
   // Until someone picks, it tries things on by itself.
-  useEffect(() => { if (spun || calm()) return; let i = 0; const t = setInterval(() => { const r = strip.current?.getBoundingClientRect(); if (r && r.top < innerHeight && r.bottom > 0) setLook(LOOKS[++i % LOOKS.length]) }, 2600); return () => clearInterval(t) }, [spun])
+  useEffect(() => {
+    if (spun || calm() || !strip.current) return
+    let i = 0, t = 0
+    const eye = new IntersectionObserver((all) => {
+      const seen = all[all.length - 1].isIntersecting
+      clearInterval(t); t = 0
+      if (seen) t = window.setInterval(() => setLook(LOOKS[++i % LOOKS.length]), 2600)
+    })
+    eye.observe(strip.current)
+    return () => { eye.disconnect(); clearInterval(t) }
+  }, [spun])
   const v = { "--ground": look.ground, "--back": look.back, "--bar": look.bar, "--ink": look.ink, "--dim": look.dim, "--hot": look.hot, "--onhot": look.onHot, "--font": look.font, "--size": `${look.size}px`, "--gap": `${look.gap}px`, "--round": `${look.round}px`, "--edge": look.edge, "--shadow": look.shadow, "--head": `"${look.head}"` } as React.CSSProperties
   const tint = (name: string, from: keyof typeof COLOR) => (look.names ? look.names[[...name].reduce((n, c) => n + c.charCodeAt(0), 0) % look.names.length] : COLOR[from])
   return (

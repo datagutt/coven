@@ -1,12 +1,12 @@
 // The cat's tail, which is also the cable. A chain of points with some stiffness.
-import { calm, clamp, sharpen, spot, whileSeen } from "./stage.ts"
+import { calm, clamp, spot, whileSeen } from "./stage.ts"
 
 type P = { x: number; y: number; px: number; py: number }
 type Parts = { box: HTMLElement; canvas: HTMLCanvasElement; plug: HTMLElement; win: HTMLElement; on: () => boolean; set: (on: boolean) => void }
 
 export function growTail({ box, canvas, plug, win, on, set }: Parts) {
-  const N = 26
-  let P: P[] = [], W = 0, H = 0, slim = false, seg = 10, time = 0, flick = false, from = { x: 0, y: 0 }, to = { x: 0, y: 0 }
+  const N = 26, g = canvas.getContext("2d")!
+  let P: P[] = [], W = 0, H = 0, dpr = 1, slim = false, seg = 10, time = 0, flick = false, from = { x: 0, y: 0 }, to = { x: 0, y: 0 }, lastPx = NaN, lastPy = NaN
   let held: { x: number; y: number; sx: number; sy: number; far: number } | null = null
   const near = (i: number, k: number, least: number, give: number) => {
     const a = P[i], b = P[i + k], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1
@@ -30,17 +30,22 @@ export function growTail({ box, canvas, plug, win, on, set }: Parts) {
     }
   }
   const paint = () => {
-    const { g } = sharpen(canvas), last = P[N - 1]
+    if (!W || !H) return
+    const last = P[N - 1]
+    g.setTransform(dpr, 0, 0, dpr, 0, 0)
     g.clearRect(0, 0, W, H); g.lineCap = g.lineJoin = "round"
     g.beginPath(); g.moveTo(P[0].x, P[0].y)
     for (let i = 1; i < N - 1; i++) g.quadraticCurveTo(P[i].x, P[i].y, (P[i].x + P[i + 1].x) / 2, (P[i].y + P[i + 1].y) / 2)
     g.lineTo(last.x, last.y)
     for (const [c, w] of [["#0b090d", 50], ["#ff5a1f", 40], ["#ff4c93", 30], ["#ffd21f", 20], ["#0b090d", 10]] as const) { g.strokeStyle = c; g.lineWidth = w; g.stroke() }
-    plug.style.transform = `translate(${last.x - 32}px,${last.y - 32}px)`
+    const px = last.x - 32, py = last.y - 32
+    if (Math.abs(px - lastPx) > 0.1 || Math.abs(py - lastPy) > 0.1) { lastPx = px; lastPy = py; plug.style.transform = `translate(${px}px,${py}px)` }
   }
   const settle = () => { if (calm()) { for (let i = 0; i < 200; i++) move(); paint() } }
   const measure = () => {
-    W = box.clientWidth; H = box.clientHeight; slim = W < 860
+    W = box.clientWidth; H = box.clientHeight; if (!W || !H) return
+    dpr = Math.min(2, devicePixelRatio || 1); canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr)
+    slim = W < 860
     let x = 0, y = 0
     for (let e: HTMLElement | null = win; e && e !== box; e = e.offsetParent as HTMLElement | null) { x += e.offsetLeft; y += e.offsetTop }
     to = { x: x + win.offsetWidth + 6, y: y + win.offsetHeight * 0.62 }

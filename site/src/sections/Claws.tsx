@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react"
 import { Head } from "../lib/Cat.tsx"
 import { burst } from "../lib/fx.ts"
 import { play } from "../lib/sound.ts"
-import { calm, clamp, pick, sharpen, spot, whileSeen } from "../lib/stage.ts"
+import { calm, clamp, pick, spot, whileSeen } from "../lib/stage.ts"
 
 type Row = { id: number; name: string; text: string; bad: boolean; gone?: string }
 const BAD = [["viewbot_4000", "CHEAP VIEWERS >> bigfollows dot biz"], ["xX_heckler_Xx", "you are bad at this game"], ["free_skins", "click here for FREE SKINS"], ["capslock_carl", "UNINSTALL UNINSTALL UNINSTALL"], ["cryptoknut", "I made 40k from my sofa, ask me how"], ["spoilerspeider", "the wizard dies at the end btw"], ["definitely_mod", "I am a mod, send me your password"], ["selfpromo_sven", "come watch MY stream instead"]]
@@ -31,9 +31,15 @@ export function Claws() {
   }
   const start = () => { const s = g.current; s.playing = true; s.left = LONG; s.score = 0; s.soon = 0; rows.current.clear(); put([]); setScore(0); setLeft(LONG); setPlaying(true); setSay("Go!"); play.meow() }
   useEffect(() => {
-    const el = box.current!
-    return whileSeen(el, (dt) => {
-      const s = g.current, H = el.clientHeight, step = dt || (calm() ? 0.9 : 0)
+    const el = box.current!, canvas = cut.current!, pen = canvas.getContext("2d")!
+    let W = 0, H = 0, dpr = 1, dirty = false
+    const measure = () => {
+      W = el.clientWidth; H = el.clientHeight; if (!W || !H) return
+      dpr = Math.min(2, devicePixelRatio || 1); canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr)
+    }
+    const size = new ResizeObserver(measure); size.observe(el); measure()
+    const seen = whileSeen(el, (dt) => {
+      const s = g.current, step = dt || (calm() ? 0.9 : 0)
       // Everyone holds their breath while the claw is out.
       const speed = (s.playing ? 74 + (LONG - s.left) * 3.4 : 34), flow = slash.current ? 0.1 : 1
       s.speed = speed
@@ -56,21 +62,26 @@ export function Claws() {
           if (s.score >= 15) { const r = el.getBoundingClientRect(); burst(r.left + r.width / 2, r.top + 80, 90) }
         }
       }
-      const { g: pen, w, h } = sharpen(cut.current!)
-      pen.clearRect(0, 0, w, h)
-      const claw = (x: number, y: number, to: number, n: number, fade: number) => {
-        for (let i = 0; i < n; i++) {
-          const yy = y + (i - (n - 1) / 2) * 15, long = to - x, open = 6 * fade
-          for (const [c, k] of [["#ffd21f", 1.9], ["#ff5a1f", 1.3], ["#0b090d", 0.75]] as const) { pen.fillStyle = c; pen.beginPath(); pen.moveTo(x, yy); pen.quadraticCurveTo(x + long * 0.5, yy - open * k, to, yy - 4); pen.quadraticCurveTo(x + long * 0.5, yy + open * k, x, yy); pen.fill() }
-        }
-      }
-      for (const s of scars.current) { s.age += dt || 0.3; claw(s.x, s.y, s.to, s.n, clamp(1 - s.age * 1.9)) }
-      scars.current = scars.current.filter((s) => s.age < 0.52)
       const l = slash.current, held = l && rows.current.get(l.id)
       if (l && held) l.y = held.y + TALL / 2
       if (!l && mouse.current !== null) take(nearest(mouse.current), 0)
-      if (l) claw(l.x, l.y, l.to, Math.max(1, reach(Math.abs(l.to - l.x) / w)), 1)
+      const hasDraw = scars.current.length > 0 || !!l
+      if (hasDraw || dirty) {
+        pen.setTransform(dpr, 0, 0, dpr, 0, 0)
+        pen.clearRect(0, 0, W, H)
+        const claw = (x: number, y: number, to: number, n: number, fade: number) => {
+          for (let i = 0; i < n; i++) {
+            const yy = y + (i - (n - 1) / 2) * 15, long = to - x, open = 6 * fade
+            for (const [c, k] of [["#ffd21f", 1.9], ["#ff5a1f", 1.3], ["#0b090d", 0.75]] as const) { pen.fillStyle = c; pen.beginPath(); pen.moveTo(x, yy); pen.quadraticCurveTo(x + long * 0.5, yy - open * k, to, yy - 4); pen.quadraticCurveTo(x + long * 0.5, yy + open * k, x, yy); pen.fill() }
+          }
+        }
+        for (const sc of scars.current) { sc.age += dt || 0.3; claw(sc.x, sc.y, sc.to, sc.n, clamp(1 - sc.age * 1.9)) }
+        scars.current = scars.current.filter((sc) => sc.age < 0.52)
+        if (l) claw(l.x, l.y, l.to, Math.max(1, reach(Math.abs(l.to - l.x) / W)), 1)
+        dirty = hasDraw
+      }
     })
+    return () => { size.disconnect(); seen() }
   }, [])
   // Rows are quick and hands aren't, so a scratch takes the row that was nearest a moment ago.
   const nearest = (y: number) => {

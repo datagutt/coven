@@ -4,7 +4,7 @@ import { calm, clamp, pick, spot } from "../lib/stage.ts"
 import { play } from "../lib/sound.ts"
 import { PAINT } from "./poster.glsl.ts"
 
-type Word = { text: string; x: number; y: number; eye: number; age: number; life: number; mine: boolean; color: string; turn: number; out?: { vx: number; vy: number } }
+type Word = { text: string; x: number; y: number; eye: number; age: number; life: number; mine: boolean; color: string; turn: number; w24: number; out?: { vx: number; vy: number } }
 export type Mood = "eat" | "hiss" | "purr" | "spit"
 const SAID = ["first", "gg", "hello from Oslo", "song name?", "LET’S GO", "clip it", "hydrate", "what a save", "hi chat", "meow", "W", "lol", "is this live?", "raid!", "wait what", "one more game", "who is this cat"]
 const UNIFORMS = ["S", "R", "T", "s", "G", "B", "hop", "E", "L", "Z", "M", "N"] as const
@@ -17,13 +17,15 @@ export class Poster {
   private t = 6; private gulp = 0; private blink = 0; private hop = 0; private near = false; private slit = 0; private angry = 0; private happy = 0
   private ripple: [number, number, number] = [0, 0, -9]
   private gl: WebGL2RenderingContext | null = null
+  private inkCtx: CanvasRenderingContext2D | null = null
+  private purring = false
   private u = {} as Record<(typeof UNIFORMS)[number], WebGLUniformLocation | null>
   private off = { y: 0, vy: 0, r: 0, gone: false, back: 0 }
   private knocks = 0; private still = 0; private stared = false
   dive = 0
   onHat = () => {}; onStare = () => {}
 
-  constructor(private hero: HTMLElement, private sky: HTMLCanvasElement, private ink: HTMLCanvasElement, private chest: HTMLElement) { this.setup() }
+  constructor(private hero: HTMLElement, private sky: HTMLCanvasElement, private ink: HTMLCanvasElement, private chest: HTMLElement) { this.inkCtx = ink.getContext("2d"); this.setup() }
 
   // The cat, in the units of the app's icon.
   private cat(g: CanvasRenderingContext2D) {
@@ -42,14 +44,14 @@ export class Poster {
     const W = this.hero.clientWidth, H = this.hero.clientHeight
     if (!W || !H || (W === this.W && H === this.H)) return
     this.W = W; this.H = H; this.dpr = Math.min(2, devicePixelRatio || 1)
-    this.ink.width = W * this.dpr; this.ink.height = H * this.dpr
-    const sharp = Math.min(this.dpr, 1.5); this.sky.width = W * sharp; this.sky.height = H * sharp
+    this.ink.width = Math.round(W * this.dpr); this.ink.height = Math.round(H * this.dpr)
+    const sharp = Math.min(this.dpr, 1.5); this.sky.width = Math.round(W * sharp); this.sky.height = Math.round(H * sharp)
     const room = this.chest.offsetTop, s = Math.min(W / 760, room / 890), ox = W / 2 - 512 * s, oy = room - 878 * s
     this.place = { s, ox, oy, x: W / 2, eyeY: oy + 640 * s }
-    const k = Math.min(1, 900 / W), w = Math.round(W * k), h = Math.round(H * k)
+    const k = Math.min(1, 640 / W), w = Math.round(W * k), h = Math.round(H * k)
     const make = () => { const c = document.createElement("canvas"); c.width = w; c.height = h; return [c, c.getContext("2d", { willReadFrequently: true })!] as const }
     const paint = (g: CanvasRenderingContext2D, what: (g: CanvasRenderingContext2D) => void) => { g.save(); g.scale(k, k); g.translate(ox, oy); g.scale(s, s); what(g); g.restore() }
-    const [bodyC, bodyG] = make(), [hatC, hatG] = make(), [bothC, bothG] = make(), [textC, textG] = make(), [allC, allG] = make()
+    const [bodyC, bodyG] = make(), [hatC, hatG] = make(), [bothC, bothG] = make(), [textC, textG] = make()
     paint(bodyG, (g) => this.cat(g)); paint(hatG, (g) => this.hat(g)); bothG.drawImage(bodyC, 0, 0); bothG.drawImage(hatC, 0, 0)
     const px = bothG.getImageData(0, 0, w, h).data
     const roof = (x: number) => { let y = 0; while (y < h && px[(y * w + x) * 4 + 3] < 128) y++; return y }
@@ -64,7 +66,10 @@ export class Poster {
     ;[..."COVEN"].forEach((c, i) => {
       tg.clearRect(0, 0, 460, 420); tg.fillText(c, 30, 330)
       const td = tg.getImageData(0, 0, 460, 420).data; let x0 = 460, x1 = 0, y0 = 420, y1 = 0
-      for (let y = 0; y < 420; y++) for (let x = 0; x < 460; x++) if (td[(y * 460 + x) * 4 + 3] > 100) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y) }
+      for (let y = 0; y < 420; y++) {
+        const row = y * 460
+        for (let x = 0; x < 460; x++) if (td[(row + x) * 4 + 3] > 100) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
+      }
       const X = slots[i][0] * k, tw = Math.round(slots[i][1] * k)
       for (let x = 0; x < tw; x++) {
         const at = clamp(Math.round(X + x), 0, w - 1), bow = Math.sin((at / w) * Math.PI), t0 = (top + (1 - bow) * (beside ? 40 : 12)) * k
@@ -72,9 +77,12 @@ export class Poster {
         textG.drawImage(type, x0 + (x / tw) * (x1 - x0), y0, Math.max(1, (x1 - x0) / tw), y1 - y0 + 1, X + x, t0, 1.6, Math.max(8, low - t0))
       }
     })
-    allG.drawImage(bothC, 0, 0); allG.drawImage(textC, 0, 0)
-    const f = [allC, bodyC, hatC, textC].map(field), data = new Float32Array(w * h * 4)
-    for (let i = 0; i < w * h; i++) for (let j = 0; j < 4; j++) data[i * 4 + j] = f[j][i] / k
+    const fb = field(bodyC), fh = field(hatC), ft = field(textC), inv = 1 / k, total = w * h, data = new Float32Array(total * 4)
+    for (let i = 0, j = 0; i < total; i++, j += 4) {
+      const db = fb[i] * inv, dh = fh[i] * inv, dt = ft[i] * inv
+      data[j] = db < dh ? (db < dt ? db : dt) : (dh < dt ? dh : dt)
+      data[j + 1] = db; data[j + 2] = dh; data[j + 3] = dt
+    }
     if (this.gl) this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA16F, w, h, 0, this.gl.RGBA, this.gl.FLOAT, data)
     this.draw(0)
   }
@@ -116,8 +124,10 @@ export class Poster {
 
   /** Something said by nobody in particular, or by the visitor. */
   say(text?: string, x?: number, y?: number, thrown = false) {
-    const mine = text !== undefined, side = Math.random() < 0.5
-    this.words.push({ text: text ?? pick(SAID), x: x ?? (mine ? this.W / 2 : side ? -60 : this.W + 60), y: y ?? (mine ? this.chest.offsetTop - 24 : this.H * (0.15 + Math.random() * 0.5)), eye: Math.random() < 0.5 ? -1 : 1, age: 0, life: mine ? 1.7 : 3 + Math.random() * 1.4, mine, color: mine ? "#fff4d8" : pick(["#c9a2ff", "#7dff4f", "#ff7b7b"]), turn: (Math.random() - 0.5) * 2, out: thrown ? { vx: (Math.random() - 0.5) * 900, vy: -300 - Math.random() * 600 } : undefined })
+    const mine = text !== undefined, side = Math.random() < 0.5, label = text ?? pick(SAID)
+    let w24 = label.length * 14
+    if (this.inkCtx) { this.inkCtx.font = '700 24px "Familjen Grotesk", Arial, sans-serif'; w24 = this.inkCtx.measureText(label).width }
+    this.words.push({ text: label, x: x ?? (mine ? this.W / 2 : side ? -60 : this.W + 60), y: y ?? (mine ? this.chest.offsetTop - 24 : this.H * (0.15 + Math.random() * 0.5)), eye: Math.random() < 0.5 ? -1 : 1, age: 0, life: mine ? 1.7 : 3 + Math.random() * 1.4, mine, color: mine ? "#fff4d8" : pick(["#c9a2ff", "#7dff4f", "#ff7b7b"]), turn: (Math.random() - 0.5) * 2, w24, out: thrown ? { vx: (Math.random() - 0.5) * 900, vy: -300 - Math.random() * 600 } : undefined })
     if (this.words.length > 90) this.words.splice(0, this.words.length - 90)
   }
   flood(n: number) { for (let i = 0; i < n; i++) setTimeout(() => this.say(), i * 45) }
@@ -146,7 +156,8 @@ export class Poster {
         if (o.back > 3.2) { o.y = -900 * p.s + (o.back - 3.2) * 1500 * p.s; o.r = 0; o.vy = 0; if (o.y >= 0) { this.off = { y: 0, vy: 0, r: 0, gone: false, back: 0 }; this.hop = 0.25; play.bonk(2) } }
       }
     }
-    play.purr(this.happy > 0)
+    const wantPurr = this.happy > 0
+    if (wantPurr !== this.purring) { this.purring = wantPurr; play.purr(wantPurr) }
     const lid = Math.max(Math.sin(Math.min(1, this.blink) * Math.PI), this.happy > 0.3 && this.angry <= 0 ? 0.62 : 0)
     const lift = this.off.gone ? -this.off.y / (70 * p.s) : Math.sin(this.hop * Math.PI)
     // Diving goes into the pupil on the right, and ends in the dark inside it.
@@ -154,11 +165,14 @@ export class Poster {
     if (this.gl) {
       const gl = this.gl, u = this.u
       gl.viewport(0, 0, this.sky.width, this.sky.height)
-      gl.uniform2f(u.S, this.W, this.H); gl.uniform1f(u.R, this.sky.width / this.W); gl.uniform1f(u.T, T); gl.uniform1f(u.s, p.s); gl.uniform1f(u.G, Math.max(this.gulp, d)); gl.uniform1f(u.B, lid); gl.uniform1f(u.N, this.slit * (1 - d))
-      gl.uniform1f(u.hop, lift); gl.uniform2f(u.E, p.ox + 512 * p.s, p.oy + 640 * p.s); gl.uniform2f(u.L, L.x, L.y); gl.uniform3f(u.Z, ...this.ripple); gl.uniform3f(u.M, zx, zy, zoom)
-      gl.drawArrays(gl.TRIANGLES, 0, 3)
+      if (zoom >= 47) { gl.clearColor(0.043, 0.035, 0.051, 1); gl.clear(gl.COLOR_BUFFER_BIT) }
+      else {
+        gl.uniform2f(u.S, this.W, this.H); gl.uniform1f(u.R, this.sky.width / this.W); gl.uniform1f(u.T, T); gl.uniform1f(u.s, p.s); gl.uniform1f(u.G, Math.max(this.gulp, d)); gl.uniform1f(u.B, lid); gl.uniform1f(u.N, this.slit * (1 - d))
+        gl.uniform1f(u.hop, lift); gl.uniform2f(u.E, p.ox + 512 * p.s, p.oy + 640 * p.s); gl.uniform2f(u.L, L.x, L.y); gl.uniform3f(u.Z, ...this.ripple); gl.uniform3f(u.M, zx, zy, zoom)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+      }
     }
-    const g = this.ink.getContext("2d")!, q = this.dpr
+    const g = this.inkCtx!, q = this.dpr
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.ink.width, this.ink.height)
     if (zoom > 9) return
     g.setTransform(q * zoom, 0, 0, q * zoom, q * zx * (1 - zoom), q * zy * (1 - zoom))
@@ -183,7 +197,7 @@ export class Poster {
       const x = w.x + (ex - w.x) * e, y = w.y + (ey - w.y) * e + Math.sin(e * Math.PI) * 130 * w.turn, size = (w.mine ? 34 : 24) * (1 - n ** 5 * 0.94)
       g.save(); g.translate(x, y); g.rotate(w.turn * 0.25 * Math.sin(n * 5) + n ** 6 * 4 * w.eye)
       g.font = `700 ${size}px "Familjen Grotesk", Arial, sans-serif`; g.textAlign = "center"; g.textBaseline = "middle"
-      const wide = g.measureText(w.text).width + size
+      const wide = w.w24 * (size / 24) + size
       g.fillStyle = "#0b090d"; g.beginPath(); g.roundRect(-wide / 2, -size * 0.8, wide, size * 1.6, size * 0.8); g.fill(); g.fillStyle = w.color; g.fillText(w.text, 0, size * 0.04); g.restore()
       if (n >= 1) { this.gulp = Math.min(1.1, this.gulp + (w.mine ? 0.9 : 0.35)); if (w.mine) { this.blink = 1; play.gulp() } }
     }

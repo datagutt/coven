@@ -27,20 +27,24 @@ export function Hero() {
       p.onHat = () => { find("hat"); setReply("That was my good hat.") }
       p.onStare = () => { find("stare"); setReply("Fine. You win.") }
       p.fit()
-      const size = new ResizeObserver(() => p.fit()); size.observe(hero)
+      let fitTimer = 0
+      const size = new ResizeObserver(() => { clearTimeout(fitTimer); fitTimer = window.setTimeout(() => p.fit(), 120) }); size.observe(hero)
       const seen = whileSeen(track.current!, (dt) => p.draw(dt))
+      let lastDive = -1
       const scroll = () => {
         const r = track.current!.getBoundingClientRect(), long = r.height - hero.clientHeight
-        p.dive = divable() && long > 50 ? clamp(-r.top / long) : 0
-        hero.style.setProperty("--gone", String(clamp(p.dive * 5)))
-        hero.style.setProperty("--deep", String(clamp((p.dive - 0.72) * 5)))
-        hero.toggleAttribute("data-dark", p.dive > 0.9)
+        const dive = divable() && long > 50 ? clamp(-r.top / long) : 0
+        if (dive === lastDive) return
+        lastDive = dive; p.dive = dive
+        hero.style.setProperty("--gone", String(clamp(dive * 5)))
+        hero.style.setProperty("--deep", String(clamp((dive - 0.72) * 5)))
+        hero.toggleAttribute("data-dark", dive > 0.9)
       }
       const move = (e: PointerEvent) => p.move(e), leave = () => p.leave()
       scroll(); addEventListener("scroll", scroll, { passive: true }); hero.addEventListener("pointermove", move); hero.addEventListener("pointerleave", leave)
       const press = (e: PointerEvent) => { if (!(e.target as Element).closest("input,button,label,a")) p.press(e) }
       hero.addEventListener("pointerdown", press)
-      stop = () => { size.disconnect(); seen(); removeEventListener("scroll", scroll); hero.removeEventListener("pointermove", move); hero.removeEventListener("pointerleave", leave); hero.removeEventListener("pointerdown", press); p.stop() }
+      stop = () => { clearTimeout(fitTimer); size.disconnect(); seen(); removeEventListener("scroll", scroll); hero.removeEventListener("pointermove", move); hero.removeEventListener("pointerleave", leave); hero.removeEventListener("pointerdown", press); p.stop() }
     }
     void start()
     return () => { over = true; stop() }

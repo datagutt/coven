@@ -1,22 +1,27 @@
 // What every moving part shares: whether to move at all, and drawing only while on screen.
-export const calm = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches
+const reduced = typeof matchMedia !== "undefined" ? matchMedia("(prefers-reduced-motion: reduce)") : null
+export const calm = () => !!reduced?.matches
 export const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v))
 export const mix = (a: number, b: number, t: number) => a + (b - a) * t
 export const pick = <T,>(all: readonly T[]) => all[Math.floor(Math.random() * all.length)]
 
 /** Calls `draw` for each frame in which `el` is on screen. With reduced motion, once a second with no time passing. */
 export function whileSeen(el: Element, draw: (dt: number) => void): () => void {
-  let raf = 0, last = 0, seen = false, over = false, still = 0
+  let raf = 0, timer = 0, last = 0, seen = false, over = false
   const frame = (now: number) => {
     raf = 0
     if (over || !seen) return
-    if (calm()) { if (now - still > 1000) { still = now; draw(0) } }
-    else { const dt = Math.min(0.05, last ? (now - last) / 1000 : 0.016); last = now; draw(dt) }
+    if (calm()) { draw(0); timer = window.setTimeout(() => { timer = 0; if (!over && seen && !raf) raf = requestAnimationFrame(frame) }, 1000); return }
+    const dt = Math.min(0.05, last ? (now - last) / 1000 : 0.016); last = now; draw(dt)
     raf = requestAnimationFrame(frame)
   }
-  const eye = new IntersectionObserver((all) => { seen = all[all.length - 1].isIntersecting; last = 0; if (seen && !raf) raf = requestAnimationFrame(frame) }, { rootMargin: "80px" })
+  const eye = new IntersectionObserver((all) => {
+    seen = all[all.length - 1].isIntersecting; last = 0
+    if (seen && !raf && !timer) raf = requestAnimationFrame(frame)
+    else if (!seen) { cancelAnimationFrame(raf); raf = 0; clearTimeout(timer); timer = 0 }
+  }, { rootMargin: "80px" })
   eye.observe(el)
-  return () => { over = true; eye.disconnect(); cancelAnimationFrame(raf) }
+  return () => { over = true; eye.disconnect(); cancelAnimationFrame(raf); clearTimeout(timer) }
 }
 
 /** Sizes a canvas to its box, in device pixels, and gives its pen in CSS pixels. */

@@ -15,15 +15,17 @@ export async function build(dev = false) {
   const js = await Bun.build({ entrypoints: ["src/entry.tsx"], minify: !dev, target: "browser", define: { "process.env.NODE_ENV": dev ? '"development"' : '"production"' } })
   if (!js.success) throw new AggregateError(js.logs, "the script doesn't build")
   const code = await js.outputs[0].text()
-  const css = (await Promise.all(CSS.map((f) => Bun.file(`src/css/${f}.css`).text()))).join("\n")
+  const cssRaw = (await Promise.all(CSS.map((f) => Bun.file(`src/css/${f}.css`).text()))).join("\n")
+  const css = dev ? cssRaw : cssRaw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\n+/g, "")
   const tag = (s: string) => Bun.hash(s).toString(36)
-  await Bun.write("out/page.js", code)
-  await Bun.write("out/page.css", css)
+  const jsFile = `page.${tag(code)}.js`, cssFile = `page.${tag(css)}.css`
+  await Bun.write(`out/${jsFile}`, code)
+  await Bun.write(`out/${cssFile}`, css)
   // A fresh process when watching, or the old page would be rendered again.
   const { App } = await import("./src/App.tsx")
   const page = renderToString(createElement(App))
   const shell = await Bun.file("index.html").text()
-  await Bun.write("out/index.html", shell.replace("page.css", `page.css?${tag(css)}`).replace("page.js", `page.js?${tag(code)}`).replace("<!--page-->", () => page) + (dev ? `<script>new EventSource("/changes").onmessage=()=>location.reload()</script>` : ""))
+  await Bun.write("out/index.html", shell.replace("page.css", cssFile).replace("page.js", jsFile).replace("<!--page-->", () => page) + (dev ? `<script>new EventSource("/changes").onmessage=()=>location.reload()</script>` : ""))
   return { js: Bun.gzipSync(Buffer.from(code)).length, css: Bun.gzipSync(Buffer.from(css)).length }
 }
 

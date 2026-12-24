@@ -19,14 +19,20 @@ export function Stickers() {
     let top = 1
     for (const s of el.querySelectorAll<HTMLElement>("li")) {
       let x = 0, y = 0, r = Number(s.dataset.r), vx = 0, vy = 0, hold: { px: number; py: number; ox: number } | null = null, raf = 0, last = 0
+      let minX = -Infinity, maxX = Infinity, minY = -Infinity, maxY = Infinity
       const put = () => { s.style.transform = `translate(${x}px,${y}px) rotate(${r}deg) scale(${hold ? 1.12 : 1})` }
       const glide = () => {
-        const b = el.getBoundingClientRect(), q = s.getBoundingClientRect()
         x += vx; y += vy; r += vx * 0.25; vx *= 0.94; vy *= 0.94
-        if ((q.left < b.left && vx < 0) || (q.right > b.right && vx > 0)) { vx *= -0.8; play.bonk(0.6) } if ((q.top < b.top && vy < 0) || (q.bottom > b.bottom && vy > 0)) { vy *= -0.8; play.bonk(0.6) }
+        if ((x < minX && vx < 0) || (x > maxX && vx > 0)) { vx *= -0.8; play.bonk(0.6) }
+        if ((y < minY && vy < 0) || (y > maxY && vy > 0)) { vy *= -0.8; play.bonk(0.6) }
         put(); raf = Math.hypot(vx, vy) > 0.2 ? requestAnimationFrame(glide) : 0
       }
-      const down = (e: PointerEvent) => { cancelAnimationFrame(raf); hold = { px: e.clientX, py: e.clientY, ox: e.offsetX - s.offsetWidth / 2 }; vx = vy = 0; last = performance.now(); s.setPointerCapture(e.pointerId); s.style.zIndex = String(++top); s.dataset.up = ""; play.pop(3); put() }
+      const down = (e: PointerEvent) => {
+        cancelAnimationFrame(raf)
+        const b = el.getBoundingClientRect(), q = s.getBoundingClientRect()
+        minX = x + (b.left - q.left); maxX = x + (b.right - q.right); minY = y + (b.top - q.top); maxY = y + (b.bottom - q.bottom)
+        hold = { px: e.clientX, py: e.clientY, ox: e.offsetX - s.offsetWidth / 2 }; vx = vy = 0; last = performance.now(); s.setPointerCapture(e.pointerId); s.style.zIndex = String(++top); s.dataset.up = ""; play.pop(3); put()
+      }
       const move = (e: PointerEvent) => { if (!hold) return; const dx = e.clientX - hold.px, dy = e.clientY - hold.py, dt = Math.max(4, performance.now() - last); last = performance.now(); hold.px = e.clientX; hold.py = e.clientY; x += dx; y += dy; r += (dx * -dy * 0.004) + dx * 0.05; vx = vx * 0.5 + (dx / dt) * 8; vy = vy * 0.5 + (dy / dt) * 8; put() }
       const up = () => { if (!hold) return; hold = null; delete s.dataset.up; play.bonk(); if (calm()) put(); else glide() }
       s.addEventListener("pointerdown", down); s.addEventListener("pointermove", move); s.addEventListener("pointerup", up); s.addEventListener("pointercancel", up)
