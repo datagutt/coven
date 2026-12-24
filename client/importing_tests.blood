@@ -272,3 +272,70 @@ test "Chatterino is found where it keeps its files, and only then" {
         assert find_old() == dir
     }
 }
+
+fn strained(name: str, ids: Vec<str>) -> str { old_split(name).replace("\"filters\":[]", "\"filters\":[${std.text.join(["\"{$id}\"" for id in ids], ",")}]") }
+
+fn with_filters() -> Brought {
+    let b = laid(old_layout([old_window("main", [
+        old_tab("", old_box("horizontal", "1", [strained("one", ["a", "b"]), strained("red", ["gone"])]))
+        old_tab("", strained("two", ["b"]))
+        old_tab("", strained("blue", ["bad", "a"]))
+    ])]))
+    b.filters = [OldFilter { id: "a", name: "Mods", text: "author.badges contains \"moderator\"" }, OldFilter { id: "b", name: "Long", text: "message.length > 20" }]
+    b.unread = ["bad"]
+    b.own = true
+    b
+}
+
+/// The filters on each split.
+fn strains(m: Model) -> Vec<Vec<i64>> {
+    let out: Vec<Vec<i64>> = []
+    for t in m.tabs { for c in t.columns { for s in c.splits { out.push(s.filters.clone()) } } }
+    out
+}
+
+test "filters come over with the splits they are on, also to a tab that was there" {
+    let a = on_page()
+    a.m.take_filters(protocol.Filters { list: [protocol.Filter { id: 4, name: "Long", text: "message.length > 20" }] })
+    a.import.brought = with_filters()
+    do_import(mut a, .Start)
+    let sent = go_through(mut a, [])
+    assert [f.id for f in a.m.filters.kept.list] == [4, 5] && !a.m.filters.kept.own
+    assert tab_names(a.m) == ["one", "two", "one | red", "blue"]
+    assert strains(a.m) == [[], [4], [5, 4], [], [5]]
+    // The filters are there before a split names them.
+    let first = sent.find_index({ r => r is .SetFilters { .. } }) ?? 99
+    let tabs = sent.find_index({ r => r is .Arrange { .. } }) ?? 0
+    assert first < tabs && sent.contains(.Arrange { tabs: a.m.tabs.clone() })
+    assert a.import.came == "New in Coven: 2 tabs, 2 channels and 1 filter."
+    do_import(mut a, .Again)
+    do_import(mut a, .Start)
+    assert go_through(mut a, []).is_empty() && a.import.came.starts_with("There was nothing new")
+}
+
+test "without filters the splits come over with none, and the page says so" {
+    let a = on_page()
+    let b = with_filters()
+    assert b.notes() == ["Splits show more messages in Coven where a filter stays behind."]
+    b.unread = []
+    assert b.notes().is_empty() && !b.without([.Filters]).notes().is_empty()
+    b.filters[0].text = "reward.cost > 5"
+    assert b.notes() == ["Filters that ask for something Coven can't know may work differently here: Mods."]
+    a.import.brought = b
+    do_import(mut a, .Switch { what: .Filters })
+    do_import(mut a, .Start)
+    let _ = go_through(mut a, [])
+    assert a.m.filters.kept == protocol.Filters {} && strains(a.m) == [[], [], [], [], []]
+}
+
+test "filters that there is no room for stay behind" {
+    let a = on_page()
+    let b = with_filters()
+    b.tabs = []
+    for i in 0..110u64 { b.filters.push(OldFilter { id: "x$i", name: "n$i", text: "message.length > $i" }) }
+    a.import.brought = b
+    do_import(mut a, .Start)
+    let _ = go_through(mut a, [])
+    assert a.m.filters.kept.list.len() == protocol.MAX_FILTERS && a.m.filters.kept.own
+    assert a.import.stayed.len() == 1 && a.import.stayed[0].starts_with("Filters that there was no more room for: 12 (n98")
+}

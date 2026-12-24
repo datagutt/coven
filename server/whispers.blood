@@ -170,7 +170,7 @@ fn Hub.ask_whispers(mut h: Hub, at: u64, user: i64, r: protocol.Request, now_ms:
         .Read { channel, seq } if channel == mine => h.read_whispers(user, seq)?
         // They aren't in the list of channels, and stay when their split is closed.
         .Remove { channel } if channel == mine => {}
-        .Search { id, text, channels, before } if channels == [mine] => h.search_whispers(at, user, id, text, before)?
+        .Search { id, text, channels, before } if channels == [mine] => h.search_whispers(at, user, id, text, before)
         .Send { channel, account, text, reply } if channel == mine || protocol.whispers(text) => {
             let seat = h.seats[at].id
             let why = h.try_whisper(seat, user, channel, account, text, now_ms)?
@@ -199,28 +199,33 @@ fn Hub.try_whisper(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64,
     ""
 }
 
-/// Looks through the user's own whispers. There are few, so they have no index.
-fn Hub.search_whispers(mut h: Hub, at: u64, user: i64, id: u64, text: str, before: i64) needs { sql.Db } fails { sql.Error } {
+/// Starts a search in the user's own whispers.
+fn Hub.search_whispers(mut h: Hub, at: u64, user: i64, id: u64, text: str, before: i64) {
     let seat = h.seats[at].id
     h.searches.retain { s => s.seat != seat }
     if text.trim().is_empty() { return }
     let wanted = sought(text)
-    if wanted.phrases.is_empty() && wanted.from.is_empty() { h.seats[at].out.push(.Hits { id, hits: [], before: 0, note: "Type a word, a \"phrase\" or from:name." }); return }
-    let from = if before == 0 { std.i64.MAX } else { before }
-    let rows = sql"SELECT seq, message FROM whispers WHERE user_id = $user AND seq < $from ORDER BY seq DESC LIMIT $WHISPERS_LOOKED".query_as<WhisperRow>()?
+    let note = wanted.refusal(text)
+    if !note.is_empty() { h.seats[at].out.push(.Hits { id, hits: [], before: 0, note }); return }
+    h.searches.push(Search { seat, id, channels: [], whispers: .Some(user), sieve: wanted.sieve(), wanted, before: if before == 0 { std.i64.MAX } else { before } })
+}
+
+/// All of such a search at once. There are few whispers, so they have no index.
+fn look_in_whispers(s: Search, user: i64) -> protocol.Event needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT seq, message FROM whispers WHERE user_id = $user AND seq < ${s.before} ORDER BY seq DESC LIMIT $WHISPERS_LOOKED".query_as<WhisperRow>()?
     let next = if rows.len().to_i64() == WHISPERS_LOOKED { rows[rows.len() - 1].seq } else { 0 }
     let hits: Vec<protocol.Hit> = []
     for r in rows {
         let m = whisper_of(r) ?? continue
-        if !wanted.from.is_empty() && low(m.login) != wanted.from && low(m.name) != wanted.from { continue }
+        if !s.wants(m) { continue }
         let words = " ${low(std.text.join(words_of(m.text), " "))} "
         let all = true
-        for p in wanted.phrases { if !words.contains(" ${low(std.text.join(p, " "))} ") { all = false } }
+        for p in s.wanted.phrases { if !words.contains(" ${low(std.text.join(p, " "))} ") { all = false } }
         if !all { continue }
         hits.push(protocol.Hit { channel: protocol.WHISPERS, message: m })
         if hits.len() == protocol.HITS { next = r.seq; break }
     }
-    h.seats[at].out.push(.Hits { id, hits, before: next, note: "" })
+    .Hits { id: s.id, hits, before: next, note: "" }
 }
 
 /// Why Twitch didn't take a whisper. It only answers in English prose, so what we know is told apart by

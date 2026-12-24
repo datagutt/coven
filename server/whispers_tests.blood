@@ -31,7 +31,7 @@ test "a whisper reaches only the user it is for, once, and is nowhere among the 
         h.overheard(whispered(5, "w3", "7", "x"), 20000)?
         assert heard(mut h, 0).is_empty() && whispers_of(1)?.len() == 1
         // Whatever Zork asks for, there is nothing of it.
-        for r in [protocol.Request.Open { channel: -2, after: 0 }, .Older { channel: -2, before: 999 }, .Newer { channel: -2, after: 1 }, .Around { channel: -2, seq: 3 }, .Search { id: 1, text: "secret", channels: [-2], before: 0 }, .Search { id: 2, text: "secret", channels: [], before: 0 }, .Open { channel: 1, after: 0 }] { h.ask(1, r.clone(), 21000)? }
+        for r in [protocol.Request.Open { channel: -2, after: 0 }, .Older { channel: -2, before: 999 }, .Newer { channel: -2, after: 1 }, .Around { channel: -2, seq: 3 }, .Search { id: 1, text: "secret", channels: [-2], before: 0 }, .Search { id: 2, text: "secret", channels: [], before: 0 }, .Open { channel: 1, after: 0 }] { h.ask(1, r.clone(), 21000)?; let _ = h.tend_searches(1)? }
         let others = std.text.join(heard(mut h, 1), "")
         assert others.contains("\"channel\":-2") && !others.contains("secret") && !others.contains("glowillig")
         assert sql"SELECT count(*) FROM messages WHERE text LIKE '%secret%'".scalar<i64>()? == 0
@@ -44,7 +44,14 @@ test "a whisper reaches only the user it is for, once, and is nowhere among the 
         h.ask(0, .Read { channel: -2, seq }, 21000)?
         assert whisper_channel(1)? is .Some(c) && c.read == seq && heard(mut h, 0) == ["{\"Read\":{\"channel\":-2,\"seq\":$seq}}"]
         h.ask(0, .Search { id: 3, text: "from:glowillig \"secret plan\"", channels: [-2], before: 0 }, 21000)?
+        let _ = h.tend_searches(1)?
         assert heard(mut h, 0)[0].contains("secret plan")
+        // The other terms work here too.
+        for (text, finds) in [("has:link", false), ("!has:link", true), ("secret -from:glowillig", false), ("regex:pl.n", true)] {
+            h.ask(0, .Search { id: 4, text: text.clone(), channels: [-2], before: 0 }, 21000)?
+            let _ = h.tend_searches(1)?
+            assert heard(mut h, 0)[0].contains("secret plan") == finds
+        }
     }
 }
 

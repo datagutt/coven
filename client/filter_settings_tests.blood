@@ -1,0 +1,120 @@
+namespace coven
+
+fn filters_do(mut a: App, what: Filtering) { let _ = on(mut a, filtering(what.clone()), ui.Cmds.new<Msg>()) }
+
+fn form_text(a: App) -> str { if a.filtering is .Some(f) { f.filter.text.clone() } else { "none" } }
+
+fn labels(a: App) -> Vec<str> { if a.menu is .Some(o) { [c.label.clone() for c in a.choices(o)] } else { [] } }
+
+/// What is wrong with a filter, or "".
+fn mistake(code: str) -> str { match filter.Filter.of(code) { .Ok(_) => "", .Err(t) => "$code: ${t.why}" } }
+
+test "every example and every button makes a filter that can be read" {
+    for (_, code) in filter_examples() { assert mistake(code) == "" }
+    for word in ["free", "say \"hi\"", "back\\slash", "\\"] { for (_, code) in word_parts(word) { assert mistake(code) == "" } }
+    // Each alone, and all at once.
+    let text = ""
+    for (_, code) in filter_parts() {
+        assert mistake(code) == ""
+        text = with_part(text, code)
+        assert has_part(text, code) && filter.Filter.of(text).is_ok()
+    }
+    for (_, code) in filter_parts() { text = with_part(text, code) }
+    assert text.is_empty()
+}
+
+test "parts are added and taken away without changing what was written" {
+    assert with_part("", "a") == "a" && with_part("a", "a") == "" && with_part("a && b", "a") == "b" && with_part("a && b && c", "b") == "a && c"
+    assert with_part("a || b", "c") == "(a || b) && c" && with_part("(a || b) && c", "c") == "(a || b)"
+    assert with_part("(a || b)", "c") == "(a || b) && c" && with_part("x contains \"||\"", "c") == "x contains \"||\" && c"
+    assert !has_part("author.subbed == false", "author.subbed")
+}
+
+test "a link is found, and what only looks a little like one isn't" {
+    let f = filter.Filter.of(filter.HAS_LINK).ok() ?? return
+    let c = channel(1, "one", 0)
+    for (text, yes) in [("see https://a.example/x", true), ("www.site.org", true), ("go to clips.twitch.tv/abc", true), ("example.com", true), ("well...ok", false), ("no.comment", false), ("3.5 of 4", false)] {
+        assert f.passes(filter.About { message: said(1, "a", text), channel: c }) == yes
+    }
+}
+
+test "making a filter shows how many messages pass, or what is wrong" {
+    provide { std.sys.Clock.Live } {
+        let a = in_settings(false)
+        filters_do(mut a, .Open { id: 0 })
+        assert a.filtering is .Some(f) && f.trouble.is_some()
+        filters_do(mut a, .Text { text: "message.content == \"4\"" })
+        assert a.tend_filters() && !a.tend_filters()
+        assert a.filtering is .Some(f) && f.trouble.is_none() && f.passed == 1 && f.all == 3
+        filters_do(mut a, .Save)
+        assert a.m.failed == "Give the filter a name." && a.filtering.is_some()
+        filters_do(mut a, .Name { text: " Four " })
+        a.m.out = []
+        filters_do(mut a, .Save)
+        let kept = protocol.Filters { list: [protocol.Filter { id: 1, name: "Four", text: "message.content == \"4\"" }] }
+        assert a.filtering.is_none() && a.m.filters.kept == kept && a.m.out == [.SetFilters { filters: kept.clone() }]
+        // A mistake can't be saved, and the old one stays.
+        filters_do(mut a, .Open { id: 1 })
+        filters_do(mut a, .Text { text: "message.content ==" })
+        filters_do(mut a, .Save)
+        assert a.m.failed.starts_with("This filter has a mistake.") && a.filtering.is_some() && a.m.filters.kept == kept
+        filters_do(mut a, .Shut)
+        filters_do(mut a, .Own)
+        assert a.m.filters.kept.own
+        filters_do(mut a, .Remove { id: 1 })
+        assert a.m.filters.kept == protocol.Filters { own: true }
+    }
+}
+
+test "a split's menu puts filters on and off and stays open" {
+    let a = talking()
+    a.screen = .Chat
+    let menu = Menu { channel: 1, seq: 0, x: 5.0, y: 5.0 }
+    let _ = on(mut a, .OpenMenu { menu: menu.clone() }, ui.Cmds.new<Msg>())
+    assert labels(a) == ["Make a filter…"]
+    a.m.take_filters(protocol.Filters { list: [strainer(1, "author.subbed"), strainer(2, "message.length > 0")] })
+    assert labels(a) == ["Filter by f1", "Filter by f2", "Change filters…"]
+    filters_do(mut a, .Turn { menu: menu.clone(), id: 2 })
+    filters_do(mut a, .Turn { menu: menu.clone(), id: 1 })
+    assert a.m.strain(1) == [2, 1] && labels(a) == ["Stop filtering by f1", "Stop filtering by f2", "Show everything", "Change filters…"]
+    filters_do(mut a, .Turn { menu: menu.clone(), id: 2 })
+    assert a.m.strain(1) == [1] && a.why_empty(1).starts_with("This split's filters")
+    filters_do(mut a, .All { channel: 1 })
+    assert a.m.strain(1).is_empty() && a.menu.is_none() && a.why_empty(1).starts_with("Your rules")
+    // While the server is away nothing changes.
+    a.m.online = false
+    filters_do(mut a, .Turn { menu: menu.clone(), id: 1 })
+    assert a.m.strain(1).is_empty() && !a.m.failed.is_empty()
+}
+
+test "a merged split's menu has both what is about the channel and the filters" {
+    let a = merged()
+    let _ = on(mut a, .OpenMenu { menu: Menu { channel: 2, seq: 0, x: 5.0, y: 5.0 } }, ui.Cmds.new<Msg>())
+    assert labels(a).contains("Move to a split of its own") && labels(a)[labels(a).len() - 1] == "Make a filter…"
+    let _ = on(mut a, .OpenMenu { menu: Menu { channel: 2, seq: 0, x: 5.0, y: 5.0, strain: true } }, ui.Cmds.new<Msg>())
+    assert labels(a) == ["Make a filter…"]
+}
+
+test "the title opens the menu, and the page draws with all of it open" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let a = talking()
+        a.screen = .Chat
+        a.m.take_filters(protocol.Filters { list: [strainer(1, "author.subbed"), strainer(2, "author.oops")] })
+        let w = ui.Scene.open<Msg>(4096, 900.0, 400.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = a.arrange(sh, 900.0, 400.0)
+        act(mut a, mut w, mut sh, .Tick { now_ns: 1 })
+        let head = ui.Id.root().child("window").child("root")
+        let r = place_of(w, chats_id().child("splits").index(0).child("split").index(1).child("head").child("filtered"))
+        act(mut a, mut w, mut sh, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+        assert a.menu is .Some(o) && o.seq == 0 && o.channel == 1
+        filters_do(mut a, .Page)
+        assert a.screen is .Settings && a.pages.at == FILTERS && a.menu.is_none()
+        filters_do(mut a, .Open { id: 2 })
+        filters_do(mut a, .Help)
+        filters_do(mut a, .Word { text: "hi" })
+        act(mut a, mut w, mut sh, .Tick { now_ns: 2 })
+        let form = head.child("settings").child("page").child("at $FILTERS").child("Topic.Filters").child("filter_form")
+        assert w.rect_of(form.child("words")).is_some() && w.rect_of(form.child("place")).is_some() && w.rect_of(form.child("help_text")).is_some()
+    }
+}

@@ -97,14 +97,23 @@ fn kick_badges(looks: KickLooks, own: Vec<(u64, u64)>) -> Vec<protocol.Badge> {
     out
 }
 
+fn kick_facts(looks: KickLooks, what: str, bits: u64) -> protocol.Facts {
+    let f = protocol.Facts { what: what.clone(), bits }
+    for b in looks.badges ?? [] {
+        f.badges.push(b.type.replace("_", "-"))
+        if b.type == "subscriber" { f.months = b.count }
+    }
+    f
+}
+
 fn months(n: u64) -> str { if n == 1 { "1 month" } else { "$n months" } }
 fn subs(n: u64) -> str { if n == 1 { "a sub" } else { "$n subs" } }
 
-fn kick_said(r: KickRoom, u: KickUser, id: str, kind: protocol.Kind, content: str, move notice: str, sent_ms: i64) -> Happening {
+fn kick_said(r: KickRoom, u: KickUser, id: str, kind: protocol.Kind, content: str, move notice: str, sent_ms: i64, what: str = "", kicks: u64 = 0) -> Happening {
     let (text, emotes) = kick_text(content)
     let looks = if u.identity is .Some(l) { l.clone() } else { KickLooks {} }
     let color = if looks.color is .Some(c) { c.clone() } else { u.username_color.clone() }
-    .Said { platform_id: id.clone(), tags: "", message: protocol.Message {
+    .Said { platform_id: id.clone(), tags: tags_for(kick_facts(looks, what, kicks)), message: protocol.Message {
         seq: 0, kind, user_id: if u.id == 0 { "" } else { "${u.id}" }, login: u.slug.clone(), name: u.username.clone(), color
         text, notice, sent_ms, emotes, badges: kick_badges(looks, r.badges)
     } }
@@ -119,7 +128,7 @@ pub fn kick_happening(r: KickRoom, event: str, data: str, now_ms: i64) -> Option
             let sent = millis_of(m.created_at)
             let sent_ms = if sent > 0 { sent } else { now_ms }
             // Someone who renewed their sub, and what they say about it.
-            if extra.celebration is .Some(c) { return .Some(kick_said(r, m.sender, m.id, .Notice, m.content, "${m.sender.username} has been subscribed for ${months(c.total_months)}.", sent_ms)) }
+            if extra.celebration is .Some(c) { return .Some(kick_said(r, m.sender, m.id, .Notice, m.content, "${m.sender.username} has been subscribed for ${months(c.total_months)}.", sent_ms, "resub")) }
             let what = kick_said(r, m.sender, m.id, .Chat, m.content, "", sent_ms)
             if extra.original_sender is .Some(who) && extra.original_message is .Some(parent) {
                 if what is .Said { platform_id, tags, message } {
@@ -139,7 +148,7 @@ pub fn kick_happening(r: KickRoom, event: str, data: str, now_ms: i64) -> Option
         "App\\Events\\ChatroomClearEvent" => .Some(.Cleared { user_id: "" })
         "App\\Events\\SubscriptionEvent" => {
             let s = std.json.decode<KickSub>(data)?
-            .Some(kick_notice("${s.username} subscribed${if s.months > 1 { " for ${months(s.months)}" } else { "" }}.", now_ms))
+            .Some(kick_notice("${s.username} subscribed${if s.months > 1 { " for ${months(s.months)}" } else { "" }}.", now_ms, if s.months > 1 { "resub" } else { "sub" }))
         }
         "GiftedSubscriptionsEvent" => {
             let g = std.json.decode<KickGiftedSubs>(data)?
@@ -147,23 +156,23 @@ pub fn kick_happening(r: KickRoom, event: str, data: str, now_ms: i64) -> Option
             if g.chunk_details is .Some(part) && part.chunk_index > 0 { return .None }
             let who = if g.gifter_username.is_empty() { "Someone" } else { g.gifter_username.clone() }
             let n = std.num.max<u64>(g.gifted_total, g.gifted_usernames.len())
-            .Some(kick_notice("$who gave ${subs(n)} to ${if g.gifted_usernames.len() == 1 && n == 1 { g.gifted_usernames[0].clone() } else { "this chat" }}.", now_ms))
+            .Some(kick_notice("$who gave ${subs(n)} to ${if g.gifted_usernames.len() == 1 && n == 1 { g.gifted_usernames[0].clone() } else { "this chat" }}.", now_ms, if n == 1 { "subgift" } else { "submysterygift" }))
         }
         "App\\Events\\StreamHostEvent" => {
             let h = std.json.decode<KickRaid>(data)?
             let n = h.number_viewers
-            .Some(kick_notice("${h.host_username} is raiding with ${if n == 1 { "1 viewer" } else { "$n viewers" }}.", now_ms))
+            .Some(kick_notice("${h.host_username} is raiding with ${if n == 1 { "1 viewer" } else { "$n viewers" }}.", now_ms, "raid"))
         }
         "KicksGifted" => {
             let g = std.json.decode<KickGifted>(data)?
-            .Some(kick_said(r, g.sender, g.gift_transaction_id, .Notice, g.message, "${g.sender.username} sent ${g.gift.name} for ${if g.gift.amount == 1 { "1 Kick" } else { "${g.gift.amount} Kicks" }}.", now_ms))
+            .Some(kick_said(r, g.sender, g.gift_transaction_id, .Notice, g.message, "${g.sender.username} sent ${g.gift.name} for ${if g.gift.amount == 1 { "1 Kick" } else { "${g.gift.amount} Kicks" }}.", now_ms, "", g.gift.amount))
         }
         _ => .None
     }
 }
 
 /// Something Kick says that nobody wrote.
-fn kick_notice(text: str, now_ms: i64) -> Happening { .Said { platform_id: "", tags: "", message: protocol.Message { seq: 0, kind: .Notice, notice: text.clone(), sent_ms: now_ms } } }
+fn kick_notice(text: str, now_ms: i64, what: str) -> Happening { .Said { platform_id: "", tags: tags_for(protocol.Facts { what: what.clone() }), message: protocol.Message { seq: 0, kind: .Notice, notice: text.clone(), sent_ms: now_ms } } }
 
 /// The picture of a badge Kick draws itself, or none when we have none either.
 pub fn kick_role(role: str) -> Option<Vec<u8>> {

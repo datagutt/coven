@@ -33,6 +33,7 @@ write('settings.json', {
     highlights: [mark('coven'), mark('good game', { sound: true }), mark('quiet', { alert: false }), mark('^gg+$', { regex: true }), mark('GG', { case: true }), mark('@someone')],
     users: [mark('friend')], badges: [{ name: 'broadcaster', displayName: 'Broadcaster' }], blacklist: [{ pattern: 'nightbot', regex: false }],
   },
+  filtering: { excludeUserMessages: false, filters: [{ name: 'Mods', filter: 'author.badges contains "moderator"', id: '0b8a3c6e-7c1f-4c39-9a53-3f1f8cf2b9aa' }, { name: 'Broken', filter: 'message.content &&', id: '1b8a3c6e-7c1f-4c39-9a53-3f1f8cf2b9aa' }] },
   ignore: { phrases: [ignore('!drop!'), ignore('spoiler'), ignore('(ad)', { isBlock: false }), ignore('(\\w+)ing\\b', { regex: true, isBlock: false, replaceWith: '\\1in', caseSensitive: true }), ignore('(oops', { regex: true })], enableTwitchBlockedUsers: true, showBlockedUsers: 1 },
   nicknames: [{ name: 'bertil', replace: 'Bertie', isRegex: false, isCaseSensitive: false }, { name: '^(.+)_tv$', replace: '\\1', isRegex: true, isCaseSensitive: false }],
 });

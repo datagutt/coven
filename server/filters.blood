@@ -1,0 +1,23 @@
+/// The filters each user made. The server only keeps them; the app reads and follows them.
+namespace coven_server
+
+const FILTERS: str = "CREATE TABLE filters(user_id INTEGER PRIMARY KEY, filters TEXT NOT NULL);"
+
+pub fn filters_of(user: i64) -> protocol.Filters needs { sql.Db } fails { sql.Error } {
+    let text = sql"SELECT filters FROM filters WHERE user_id = $user".scalar_opt<str>()? ?? return protocol.Filters {}
+    let kept: Option<protocol.Filters> = try std.json.decode<protocol.Filters>(text)
+    kept ?? protocol.Filters {}
+}
+
+/// Takes a user's filters from the device in seat `at` and tells their others.
+fn Hub.set_filters(mut h: Hub, at: u64, user: i64, filters: protocol.Filters) needs { sql.Db } fails { sql.Error } {
+    let why = filters.wrong()
+    if !why.is_empty() {
+        h.seats[at].out.push(.Failed { what: "The server didn't take your filters. $why" })
+        h.seats[at].out.push(.Filters { filters: filters_of(user)? })
+        return
+    }
+    let text = std.json.encode(filters)
+    let _ = sql"INSERT INTO filters(user_id, filters) VALUES($user, $text) ON CONFLICT(user_id) DO UPDATE SET filters = excluded.filters".exec()?
+    for i in 0..h.seats.len() { if i != at && h.seats[i].session is .Some(s) && s.user_id == user { h.seats[i].out.push(.Filters { filters: filters.clone() }) } }
+}

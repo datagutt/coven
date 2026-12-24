@@ -63,6 +63,9 @@ pub struct ImportRun {
     people: bool = false
     nicknames: Vec<protocol.Nickname> = []
     commands: Vec<protocol.OwnCommand> = []
+    /// Chatterino's filters by the ids they have in Coven, and which of them are new.
+    filters: Vec<(str, i64)> = []
+    new: Vec<i64> = []
     late: Brought = Brought {}
     lost: bool = false
     done: bool = false
@@ -109,7 +112,7 @@ fn Import.read_files(mut m: Import) needs { std.sys.Fs } {
             .Ok(b) => match f { "window-layout.json" => m.brought.take_layout(b.view_of()), "settings.json" => m.brought.take_settings(b.view_of()), _ => m.brought.take_commands(b.view_of()) }
             .Err(_) => false
         }
-        if !good { m.problems.push("$f could not be read, so ${match f { "window-layout.json" => "tabs", "settings.json" => "highlights, ignored phrases and nicknames", _ => "commands" }} stay behind.") }
+        if !good { m.problems.push("$f could not be read, so ${match f { "window-layout.json" => "tabs", "settings.json" => "highlights, ignored phrases, nicknames and filters", _ => "commands" }} stay behind.") }
     }
 }
 
@@ -177,7 +180,7 @@ fn App.on_import(mut a: App, what: Importing) {
     }
 }
 
-fn Brought.is_empty(b: Brought) -> bool { b.tabs.is_empty() && b.highlights.is_empty() && b.ignores.is_empty() && b.people.is_none() && b.nicknames.is_empty() && b.commands.is_empty() }
+fn Brought.is_empty(b: Brought) -> bool { b.tabs.is_empty() && b.highlights.is_empty() && b.ignores.is_empty() && b.people.is_none() && b.nicknames.is_empty() && b.commands.is_empty() && b.filters.is_empty() }
 
 /// Only what the user wants.
 fn Brought.without(b: Brought, off: Vec<Bring>) -> Brought {
@@ -187,6 +190,7 @@ fn Brought.without(b: Brought, off: Vec<Bring>) -> Brought {
     if off.contains(.Ignores) { out.ignores = []; out.people = .None }
     if off.contains(.Nicknames) { out.nicknames = [] }
     if off.contains(.Commands) { out.commands = [] }
+    if off.contains(.Filters) { for f in out.filters { out.unread.push(f.id.clone()) }; out.filters = []; out.own = false }
     out.behind = [x.clone() for x in b.behind if !off.contains(x.from)]
     out
 }
@@ -202,7 +206,7 @@ fn Model.named(m: Model, x: Address) -> Option<i64> {
 fn ImportRun.step(mut r: ImportRun, mut m: Model, now: u64) -> bool {
     if !m.online { r.lost = true; r.asked = .None; return false }
     // What was sent last may never have arrived, so everything is looked at again. What is there stays.
-    if r.lost { r.lost = false; r.tab = 0; r.made = []; r.sent = false; r.moved = false; r.late = Brought {} }
+    if r.lost { r.lost = false; r.tab = 0; r.made = []; r.sent = false; r.moved = false; r.filters = []; r.new = []; r.late = Brought {} }
     if r.asked is .Some(x) {
         if m.named(x).is_some() { r.silent = 0 }
         else if !m.failed.is_empty() { r.refused.push((x.clone(), m.failed.clone())); m.failed = ""; r.silent = 0 }
@@ -210,6 +214,8 @@ fn ImportRun.step(mut r: ImportRun, mut m: Model, now: u64) -> bool {
         else { return false }
         r.asked = .None
     }
+    // Splits name them, so they go first.
+    if r.tab == 0 && r.filters.is_empty() { r.send_filters(mut m) }
     while r.tab < r.want.tabs.len() {
         if r.missing(m) is .Some(x) {
             // They come with a login, and nobody can add them.
@@ -268,7 +274,7 @@ fn ImportRun.place(mut r: ImportRun, mut m: Model) {
         for s in c.splits {
             let here: Vec<i64> = []
             for x in s.channels { if m.named(x) is .Some(id) { here.push(id); ids.push(id) } }
-            if split_of(whole_share(s.share), here) is .Some(split) { splits.push(split) }
+            if split_of(protocol.Split { share: whole_share(s.share), channel: 0, filters: r.strain(s) }, here) is .Some(split) { splits.push(split) }
         }
         if !splits.is_empty() { columns.push(protocol.Column { share: whole_share(c.share), splits }) }
     }
@@ -282,7 +288,7 @@ fn ImportRun.place(mut r: ImportRun, mut m: Model) {
         let all = true
         for x in ids { if !there.contains(x) { all = false } }
         let old = r.before.contains(t.id)
-        if all && (old || there.len() == ids.len()) { if !old && !r.made.contains(t.id) { r.made.push(t.id) }; return }
+        if all && (old || there.len() == ids.len()) { if !old && !r.made.contains(t.id) { r.made.push(t.id) }; r.strain_tab(mut m, t.id, columns); return }
         id = std.num.max<i64>(id, t.id + 1)
         if !old && !r.made.contains(t.id) && there.len() == 1 && ids.contains(there[0]) && r.brought(m, there[0]) { if t.id == m.tab { from = true } } else { left.push(t.clone()) }
     }
@@ -295,6 +301,46 @@ fn ImportRun.place(mut r: ImportRun, mut m: Model) {
     if from { m.go(id, 0) }
     r.made.push(id)
     r.moved = true
+}
+
+/// A split's filters by their ids in Coven.
+fn ImportRun.strain(r: ImportRun, s: OldSplit) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for (old, id) in r.filters { if s.filters.contains(old) && !out.contains(id) { out.push(id) } }
+    out
+}
+
+/// Puts filters on the splits of a tab that is there already, but for those that have some.
+fn ImportRun.strain_tab(mut r: ImportRun, mut m: Model, id: i64, columns: Vec<protocol.Column>) {
+    let t = tab_at(m.tabs, id) ?? return
+    for want in columns { for w in want.splits {
+        if w.filters.is_empty() { continue }
+        for c in 0..m.tabs[t].columns.len() { for s in 0..m.tabs[t].columns[c].splits.len() {
+            if m.tabs[t].columns[c].splits[s].filters.is_empty() && channels_of(m.tabs[t].columns[c].splits[s]) == channels_of(w) { m.tabs[t].columns[c].splits[s].filters = w.filters.clone(); r.moved = true }
+        } }
+    } }
+}
+
+/// Adds the filters that aren't here yet, as far as there is room.
+fn ImportRun.send_filters(mut r: ImportRun, mut m: Model) {
+    if r.want.filters.is_empty() { return }
+    let next = m.filters.kept.clone()
+    // Whoever has filters here has chosen this already.
+    if next.list.is_empty() { next.own = r.want.own }
+    let id = m.next_filter()
+    for x in r.want.filters {
+        let same: Option<i64> = .None
+        for f in next.list { if f.text == x.text && f.name == x.name { same = .Some(f.id) } }
+        if same is .Some(here) { r.filters.push((x.id.clone(), here)); continue }
+        next.list.push(protocol.Filter { id, name: x.name.clone(), text: x.text.clone() })
+        if !next.wrong().is_empty() { let _ = try next.list.pop(); r.late.leave(.Filters, "filter", "that there was no more room for", old_name(x.name)); continue }
+        r.filters.push((x.id.clone(), id))
+        r.new.push(id)
+        id += 1
+    }
+    if next == m.filters.kept { return }
+    m.take_filters(next)
+    m.ask(.SetFilters { filters: next })
 }
 
 fn ImportRun.brought(r: ImportRun, m: Model, id: i64) -> bool {
@@ -384,6 +430,8 @@ fn App.finish_import(mut a: App, r: ImportRun) {
     if hides > 0 { came.push(many(hides, "ignored phrase")) }
     if r.people { came.push("what happens to people you blocked") }
     if nicks > 0 { came.push(many(nicks, "nickname")) }
+    let filters = [f.id for f in a.m.filters.kept.list if r.new.contains(f.id)].len()
+    if filters > 0 { came.push(many(filters, "filter")) }
     if commands > 0 { came.push(many(commands, "command")) }
     if !r.done { stayed.push("You stopped it before the end. Import again to go on.") }
     let quiet: Vec<str> = []
@@ -429,15 +477,24 @@ fn Brought.lines(b: Brought) -> Vec<str> {
     out
 }
 
+/// Whether a split had a filter that stays behind.
+fn Brought.loses_filters(b: Brought) -> bool {
+    for t in b.tabs { for c in t { for s in c.splits { for id in s.filters { if b.unread.contains(id) { return true } } } } }
+    false
+}
+
 /// What comes over in another way than it was.
 fn Brought.notes(b: Brought) -> Vec<str> {
     let out: Vec<str> = []
     if !b.tabs.is_empty() {
         if b.named > 0 { out.push("Coven calls tabs after their channels, so the names you gave them stay behind.") }
         if b.bent > 0 { out.push("Coven puts splits in columns, so ${if b.bent == 1 { "1 tab looks" } else { "${b.bent} tabs look" }} a little different.") }
-        if b.filtered > 0 { out.push("Splits with a filter show all messages in Coven.") }
+        if b.loses_filters() { out.push("Splits show more messages in Coven where a filter stays behind.") }
     }
     if !b.highlights.is_empty() { out.push("Highlights all get the same colour, that of your theme.") }
+    let blind: Vec<str> = []
+    for f in b.filters { if !unknown_in(f.text).is_empty() { blind.push(f.name.clone()) } }
+    if !blind.is_empty() { out.push("Filters that ask for something Coven can't know may work differently here: ${some_of(blind)}.") }
     for c in b.commands { if c.text.contains("{user}") || c.text.contains("{message}") { out.push("For commands about a message, press Reply on it first."); break } }
     out
 }
@@ -448,7 +505,7 @@ fn draw_import(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let m = a.import
     say(mut v, "title", IMPORT, 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "why", "Adds your tabs, highlights, ignored phrases, nicknames and commands to Coven, for all your devices. What you have in Coven stays, and Chatterino is left as it is.", 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "why", "Adds your tabs, highlights, ignored phrases, nicknames, filters and commands to Coven, for all your devices. What you have in Coven stays, and Chatterino is left as it is.", 13.0, ui.FACE_REGULAR, l.muted)
     v.row("logins", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         say(mut v, "say", "Logins don't move. Log in to Twitch again in Coven.", 13.0, ui.FACE_REGULAR, l.text)
         chip(a, mut v, "accounts", ACCOUNTS, l.text, paging(.Open { page: ACCOUNTS }))
@@ -475,6 +532,7 @@ fn draw_import(a: App, mut v: ui.View<Msg>) {
     let people = if b.people is .Some((hidden, spare)) { if !hidden { "People you blocked on Twitch are shown" } else if spare is .Owner { "People you blocked on Twitch are shown in your own channel" } else { "People you blocked on Twitch are shown where you are a moderator" } } else { "" }
     draw_bring(a, mut v, .Ignores, b.ignores.len() + (if people.is_empty() { 0 } else { 1 }), if b.ignores.is_empty() { people } else { many(b.ignores.len(), "ignored phrase") }, if b.ignores.is_empty() { "" } else { "${some_of([x.text.clone() for x in b.ignores])}${if people.is_empty() { "" } else { ". $people" }}" })
     draw_bring(a, mut v, .Nicknames, b.nicknames.len(), many(b.nicknames.len(), "nickname"), some_of([x.name.clone() for x in b.nicknames]))
+    draw_bring(a, mut v, .Filters, b.filters.len(), many(b.filters.len(), "filter"), some_of([x.name.clone() for x in b.filters]))
     draw_bring(a, mut v, .Commands, b.commands.len(), many(b.commands.len(), "command"), some_of(["/${x.name}" for x in b.commands]))
     v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
         if !b.is_empty() { button(a, mut v, "start", "Import", true, importing(.Start)) }
