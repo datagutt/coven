@@ -2,18 +2,23 @@
 // makes the first login lack the permissions they need, as one from before Coven asked for them.
 // A whisper is refused as Twitch does when its text begins with `phone`, `settings`, `suspended`,
 // `gone`, `busy` or `rude`.
+// A message can be pinned, and /try/pin?text=... has another moderator pin what ada says; ODD='5001:restricted
+// 5000:active_monitoring' starts with suspicious users, whose messages come as Twitch tells moderators of them.
 // BLOCKED='5003 5004' starts with those users blocked.
 import crypto from 'crypto';
 const NO_WHISPER={phone:[401,'The sender must have a verified phone number.'],settings:[403,"The recipient's settings prevent this sender from whispering them."],suspended:[403,'Suspended users may not send whispers.'],gone:[404,'The user specified in to_user_id was not found.'],busy:[429,'Too Many Requests'],rude:[400,'The message was blocked by our spam filter.']};
 export const OLD='user:write:chat user:read:moderated_channels moderator:manage:banned_users moderator:manage:chat_messages moderator:read:followers'.split(' ');
 const blocked=new Set((process.env.BLOCKED||'').split(' ').filter(Boolean));
+export const pins={}, odd=Object.fromEntries((process.env.ODD||'').split(' ').filter(Boolean).map(x=>x.split(':')));
+export const pin=(room,id,m,by,seconds)=>pins[room]={broadcaster_id:room,message_id:id,sender_user_id:m.u.id,sender_user_login:m.u.login,sender_user_name:m.u.display_name,pinned_by_user_id:by.id,pinned_by_user_login:by.login,pinned_by_user_name:by.display_name,message:{text:m.text,fragments:[]},starts_at:new Date().toISOString(),ends_at:seconds?new Date(Date.now()+seconds*1000).toISOString():null};
+export const oddly=(room,u,status,more={})=>({broadcaster_user_id:room,broadcaster_user_login:'modded',broadcaster_user_name:'modded',user_id:u.id,user_login:u.login,user_name:u.display_name,low_trust_status:status,...more});
 const modes={}, shield={}, terms={}, polls={}, predictions={}, raids={}, shouted={};
 const mode=r=>modes[r]??={slow_mode:false,slow_mode_wait_time:null,follower_mode:false,follower_mode_duration:null,subscriber_mode:false,emote_mode:false,unique_chat_mode:false};
 const term=t=>({id:crypto.randomUUID(),text:t,created_at:new Date().toISOString(),expires_at:null});
 const pleas=['ada','cleo','ghost'].map((n,i)=>({id:'plea-'+n,moderator_id:null,user_id:n==='ghost'?'7777':String(5000+i*2),user_login:n,user_name:n[0].toUpperCase()+n.slice(1),text:['I was having a bad day and I am sorry about what I wrote. I have read the rules now and it will not happen again, so please let me back in.','unban pls','My brother did it'][i],status:'pending',created_at:`2026-12-${20+i}T10:00:00Z`,resolution_text:null}));
 const page=(all,P)=>{const n=+P.get('first')||20, at=+P.get('after')||0; return {data:all.slice(at,at+n),pagination:at+n<all.length?{cursor:String(at+n)}:{}}};
 // Answers [status, body], or nothing when the request isn't for one of these.
-export function answer(p,method,P,b,{all,find,say,me,granted}){
+export function answer(p,method,P,b,{all,find,say,me,granted,msgs,tell}){
  const room=P.get('broadcaster_id')||P.get('from_broadcaster_id')||b.broadcaster_id||b.user_id, key=method+' '+p.replace('/helix/','');
  const chat={2000:'modded',1000:'coventester'}[room];
  const T={ // scope, who may, what happens
@@ -45,6 +50,14 @@ export function answer(p,method,P,b,{all,find,say,me,granted}){
   'POST streams/markers':['channel:manage:broadcast','own',()=>[200,{data:[{id:'m1',created_at:new Date().toISOString(),description:b.description||'',position_seconds:3725}]}]],
   'POST moderation/moderators':['channel:manage:moderators','own',()=>[204]], 'DELETE moderation/moderators':['channel:manage:moderators','own',()=>[204]],
   'POST channels/vips':['channel:manage:vips','own',()=>[204]], 'DELETE channels/vips':['channel:manage:vips','own',()=>[422,{message:'The user is not a VIP in the broadcaster\'s channel.'}]],
+  'GET chat/pins':['moderator:manage:chat_messages','mod',()=>{const x=pins[room]; if(x?.ends_at&&Date.parse(x.ends_at)<Date.now()) delete pins[room]; return [200,{data:pins[room]?[x]:[]}]}],
+  'PUT chat/pins':['moderator:manage:chat_messages','mod',()=>{const id=P.get('message_id'), m=msgs.get(id); if(!m) return [404,{message:'The message was not found.'}]; if(pins[room]?.message_id===id) return [409,{message:'The message is already pinned.'}]; pin(room,id,m,me,+P.get('duration_seconds')); return [204]}],
+  'PATCH chat/pins':['moderator:manage:chat_messages','mod',()=>{if(pins[room]?.message_id!==P.get('message_id')) return [404,{message:'The message is not pinned.'}]; const s=+P.get('duration_seconds'); pins[room].ends_at=s?new Date(Date.now()+s*1000).toISOString():null; return [204]}],
+  'DELETE chat/pins':['moderator:manage:chat_messages','mod',()=>{if(pins[room]?.message_id!==P.get('message_id')) return [404,{message:'The message is not pinned.'}]; delete pins[room]; return [204]}],
+  'POST moderation/suspicious_users':['moderator:manage:suspicious_users','mod',()=>{odd[b.user_id]=b.status.toLowerCase(); tell('channel.suspicious_user.update',{...oddly(room,find(b.user_id),odd[b.user_id]),moderator_user_id:me.id,moderator_user_login:me.login,moderator_user_name:me.display_name}); return [200,{data:[{user_id:b.user_id,status:b.status}]}]}],
+  'DELETE moderation/suspicious_users':['moderator:manage:suspicious_users','mod',()=>{const id=P.get('user_id'); delete odd[id]; tell('channel.suspicious_user.update',{...oddly(room,find(id),'none'),moderator_user_id:me.id,moderator_user_login:me.login,moderator_user_name:me.display_name}); return [200,{data:[]}]}],
+  'GET chat/chatters':['moderator:read:chatters','mod',()=>[200,{data:[],pagination:{},total:1234}]],
+  'POST clips':['clips:edit','me',()=>room==='2000'?[202,{data:[{id:'MadeUpClip',edit_url:'https://clips.twitch.tv/MadeUpClip/edit'}]}]:[404,{message:'Clipping is not possible for an offline channel.'}]],
   'GET polls':['channel:manage:polls','own',()=>{const x=polls[room]; if(x?.status==='ACTIVE') x.choices.forEach((c,i)=>c.votes+=2-i%2); return [200,{data:x?[x]:[],pagination:{}}]}],
   'POST polls':['channel:manage:polls','own',()=>{if(polls[room]?.status==='ACTIVE') return [400,{message:'A poll is already running.'}]; polls[room]={id:'poll-'+Date.now(),title:b.title,choices:b.choices.map((c,i)=>({id:'c'+i,title:c.title,votes:0,channel_points_votes:0})),status:'ACTIVE',duration:b.duration}; return [200,{data:[polls[room]]}]}],
   'PATCH polls':['channel:manage:polls','own',()=>{polls[room].status=b.status; return [200,{data:[polls[room]]}]}],

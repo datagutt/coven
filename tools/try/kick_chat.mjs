@@ -1,6 +1,6 @@
 // A pretend Kick on KICK_PORT: what its website says about a channel, and its chat service.
 // The channel is `kicker`. `curl localhost:KICK_PORT/do/WHAT` makes something happen there:
-// delete, ban, clear, sub, gift, raid, kicks, drop (cuts every connection), refuse (as after a change of key).
+// pin, unpin, delete, ban, clear, sub, gift, raid, kicks, drop (cuts every connection), refuse (as after a change of key).
 import http from 'http'; import crypto from 'crypto';
 const names=['Ada','Bertil_K','Cleo','Dorthe'], conns=new Set(), said=[]; let n=0, refuse=false;
 const user=i=>({id:7000+i,username:names[i],slug:names[i].toLowerCase().replace('_','-')});
@@ -13,13 +13,15 @@ function say(){const i=n%4, u=user(i), id=crypto.randomUUID(), prev=said.at(-1);
  const reply=n%5===0&&prev; said.push({id,u,text});
  tell(v2,app+'ChatMessageEvent',{id,chatroom_id:11,content:text,type:reply?'reply':'message',created_at:new Date().toISOString().replace(/\.\d+Z/,'+00:00'),sender:{...u,identity:{color:['#FF55B3','#6F87FF','#BDFF28','#FFA600'][i],badges,badges_v2:[]}},metadata:reply?{original_sender:{id:prev.u.id,username:prev.u.username},original_message:{id:prev.id,content:prev.text}}:{message_ref:'x'}})}
 const rate=+(process.env.RATE??900); if(rate) setInterval(say,rate);
-const acts={delete:()=>tell(v2,app+'MessageDeletedEvent',{id:'x',message:{id:said.at(-1).id}}), ban:()=>tell(v2,app+'UserBannedEvent',{id:'x',user:said.at(-1).u,permanent:true}), clear:()=>tell(v2,app+'ChatroomClearEvent',{id:'x'}),
+const pinned=()=>{if(!said.length) say(); const m=said.at(-1); return {message:{id:m.id,chatroom_id:11,content:m.text,type:'message',created_at:new Date().toISOString(),sender:{...m.u,identity:{color:'#FF55B3',badges:[]}},metadata:null},duration:1200,pinnedBy:{...user(1),identity:{color:'#6F87FF',badges:[]}}}}; let pin=null;
+const acts={pin:()=>{pin=pinned(); tell(v2,app+'PinnedMessageCreatedEvent',pin)}, unpin:()=>{pin=null; tell(v2,app+'PinnedMessageDeletedEvent',{})}, delete:()=>tell(v2,app+'MessageDeletedEvent',{id:'x',message:{id:said.at(-1).id}}), ban:()=>tell(v2,app+'UserBannedEvent',{id:'x',user:said.at(-1).u,permanent:true}), clear:()=>tell(v2,app+'ChatroomClearEvent',{id:'x'}),
  sub:()=>tell(v2,app+'SubscriptionEvent',{chatroom_id:11,username:'Cleo',months:8}), gift:()=>tell('chatroom_11','GiftedSubscriptionsEvent',{chatroom_id:11,gifted_usernames:['Cleo','Dorthe'],gifter_username:'Ada',gifted_total:2,chunk_details:null}),
  raid:()=>tell(v2,app+'StreamHostEvent',{chatroom_id:11,number_viewers:87,host_username:'Dorthe'}), kicks:()=>tell('channel_12','KicksGifted',{gift_transaction_id:crypto.randomUUID(),message:'for you',sender:{...user(0),username_color:'#FF9D00'},gift:{name:'Rage Quit',amount:500}}),
  drop:()=>conns.forEach(c=>c.sock.destroy()), refuse:()=>{refuse=true; acts.drop()}};
 http.createServer((q,s)=>{console.log(q.method,q.url); const [,first,what]=q.url.split('/'), out=(c,o)=>{s.writeHead(c,{'Content-Type':'application/json'}); s.end(JSON.stringify(o))};
  if(first==='do'){acts[what]?.(); return out(acts[what]?200:404,{})}
  if(q.url==='/api/v2/channels/'+kick.slug) return out(200,{id:12,user_id:13,slug:kick.slug,subscriber_badges:kick.badges||[],chatroom:{id:11}});
+ if(q.url==='/api/v2/channels/12/messages') return out(200,{status:{error:false,code:200,message:'SUCCESS'},data:{messages:[],cursor:'',pinned_message:pin}});
  out(404,{message:'Channel not found.'})})
 .on('upgrade',(q,sock)=>{console.log('UPGRADE',q.url); const c={sock,feeds:new Set()}; let buf=Buffer.alloc(0); sock.on('error',()=>{}); sock.on('close',()=>conns.delete(c));
  sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+crypto.createHash('sha1').update(q.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')+'\r\n\r\n');

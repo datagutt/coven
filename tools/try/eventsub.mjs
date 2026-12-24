@@ -22,7 +22,7 @@ export function eventsub({ port, home, find, users, say, allowed }) {
   };
   const decide = (e, status, by) => { held.delete(e.message_id); tell('automod.message.update', { ...e, status, moderator_user_id: by.id, moderator_user_login: by.login, moderator_user_name: by.display_name }); if (status === 'approved') say(home(), find(e.user_id), e.message.text); };
   return {
-    hold,
+    hold, tell,
     upgrade(q, sock) {
       const u = new URL(q.url, 'http://x'); const old = socks.get(u.searchParams.get('from'));
       const c = { id: old ? old.id : crypto.randomUUID(), sock, subs: old ? old.subs : [], every: +u.searchParams.get('keepalive_timeout_seconds') || 10, quiet: Date.now(), asked: 0 };
