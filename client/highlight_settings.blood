@@ -15,7 +15,7 @@ pub struct Lights {
     found: u64 = 0
     among: u64 = 0
     one: str = ""
-    /// The channels that may be without sounds are shown.
+    /// The user is choosing a channel that is to be without sounds.
     muting: bool = false
 }
 
@@ -230,19 +230,29 @@ fn draw_highlights(a: App, mut v: ui.View<Msg>) {
 fn draw_light(a: App, mut v: ui.View<Msg>, i: u64, r: protocol.Rule) {
     let l = a.look
     v.row_at("light", i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        if !r.never { draw_swatch(a, mut v, "swatch", r, 14.0, 0.0) }
+        if !r.never { draw_swatch(a, mut v, r) }
         say(mut v, "what", a.light_said(r), 13.0, ui.FACE_REGULAR, if r.on { l.text } else { l.muted })
         chip(a, mut v, "on", if r.on { "On" } else { "Off" }, if r.on { l.text } else { l.muted }, lighting(.Turn { rule: r.clone() }))
         chip(a, mut v, "edit", "Edit", l.text, lighting(.Edit { rule: .Some(r.clone()) }))
     }
 }
 
-/// What a message with this highlight has behind it.
-fn draw_swatch(a: App, mut v: ui.View<Msg>, key: str, r: protocol.Rule, side: f32, ring: f32) {
+/// What is behind a message with only this highlight.
+fn App.back_of(a: App, r: protocol.Rule) -> ui.Color {
     let l = a.look
     let tint = tint_of(r.color)
-    let plain = r.color == "none" || (tint == 0 && r.special is .Some(what) && !(what is .Name | .Thread | .Whisper))
-    v.rect(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style: v.style(ui.Style { bg: .Some(if plain { l.bg } else { l.tinted(tint) }), radius: 3.0, border_w: 1.0 + ring, border: .Some(if ring > 0.0 { l.accent } else { l.muted }) }) })
+    if r.color == "none" || (tint == 0 && r.special is .Some(what) && !(what is .Name | .Thread | .Whisper)) {
+        // Notices have a colour of their own anyway.
+        return if r.special is .Some(.AutoMod) { l.held } else if r.special is .Some(.Sub | .Streak | .Announcement | .Notice) { l.event } else { l.bg }
+    }
+    l.tinted(tint)
+}
+
+/// Shows that colour with words on it.
+fn draw_swatch(a: App, mut v: ui.View<Msg>, r: protocol.Rule) {
+    v.row("swatch", ui.Box { w: .Fixed(30.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(a.back_of(r)), radius: 3.0 }) }) { mut v =>
+        v.text("words", "Aa", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(if r.on { a.look.text } else { a.look.muted }) }))
+    }
 }
 
 fn light_field(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, move enter: Lighting, send: |move str| -> Msg) {
@@ -298,7 +308,12 @@ fn draw_light_words(a: App, mut v: ui.View<Msg>, f: LightForm, inset: f32) {
     }
     if r.badge { draw_wrapped(a, mut v, "badges", [name.clone() for (_, name) in BADGES], index_of([key.clone() for (key, _) in BADGES], r.text), inset) { n => change(protocol.Rule { text: BADGES[n].0.clone(), ..r.clone() }) } }
     light_field(a, mut v, "text", if r.badge { "Or its name on Twitch, such as subscriber/12" } else if r.how == .Regex { "The pattern, such as (cake|pie)s?" } else if r.chatter { "Their name" } else { "The word or phrase" }, r.text, .Save) { move text => lighting(.Text { text }) }
-    if !a.lights.wrong.is_empty() && !r.text.is_empty() { say(mut v, "wrong", a.lights.wrong, 12.0, ui.FACE_MEDIUM, l.warn) }
+    // One line that is always there, so that nothing moves while typing. What doesn't fit wraps out of sight.
+    let wrong = !a.lights.wrong.is_empty() && !r.text.is_empty()
+    let found = if wrong { a.lights.wrong.clone() } else if r.text.trim().is_empty() || a.lights.among == 0 { "" } else if a.lights.found == 0 { "It fits none of the last ${a.lights.among} messages in the open tab." } else { "It fits ${a.lights.found} of the last ${a.lights.among} messages in the open tab, such as ${short(a.lights.one, 60)}" }
+    v.row("found", ui.Box { h: .Fixed(18.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.text_box("say", found, .Fill, .Fixed(18.0), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(if wrong { l.warn } else { l.muted }) }))
+    }
     if r.chatter { draw_wrapped(a, mut v, "how", ["This name", "A pattern (regex)"], if r.how == .Regex { 1 } else { 0 }, inset) { n => change(protocol.Rule { how: if n == 1 { .Regex } else { .Word }, ..r.clone() }) } }
     else if !r.badge { draw_wrapped(a, mut v, "how", ["Whole words", "Inside words too", "A pattern (regex)"], index_of(HOWS, r.how), inset) { n => change(protocol.Rule { how: HOWS[n], ..r.clone() }) } }
     if !r.badge && !(r.chatter && r.how == .Word) { draw_wrapped(a, mut v, "case", ["In any case", "With these capitals"], if r.exact { 1 } else { 0 }, inset) { n => change(protocol.Rule { exact: n == 1, ..r.clone() }) } }
@@ -310,8 +325,6 @@ fn draw_light_words(a: App, mut v: ui.View<Msg>, f: LightForm, inset: f32) {
             v.text_box("fits", if f.sample.is_empty() || r.text.is_empty() { "" } else if a.lights.fits { "Fits" } else { "Doesn't fit" }, .Fixed(72.0 * a.widen), .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if a.lights.fits { l.text } else { l.muted }) }))
         }
     }
-    let found = if r.text.trim().is_empty() || !a.lights.wrong.is_empty() || a.lights.among == 0 { "" } else if a.lights.found == 0 { "It fits none of the last ${a.lights.among} messages in the open tab." } else { "It fits ${a.lights.found} of the last ${a.lights.among} messages in the open tab, such as ${short(a.lights.one, 60)}" }
-    if !found.is_empty() { label(a, mut v, "found", found) }
 }
 
 /// What a highlight does.
@@ -324,10 +337,8 @@ fn draw_light_effects(a: App, mut v: ui.View<Msg>, f: LightForm, count: u64, ins
     draw_wrapped(a, mut v, "color", ["The theme's", "None"], if r.color.is_empty() { 0 } else if r.color == "none" { 1 } else { 2 }, inset) { n => change(protocol.Rule { color: if n == 0 { "" } else { "none" }, ..r.clone() }) }
     v.row("tints", ui.Box { gap: 6.0, align: .Center }) { mut v =>
         for (name, color) in TINTS {
-            v.row(name, ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                v.on_click(change(protocol.Rule { color: "$color$part", ..r.clone() }))
-                draw_swatch(a, mut v, "swatch", protocol.Rule { text: "", color: "$color$part" }, 22.0, if color == hex { 1.0 } else { 0.0 })
-            }
+            let st = v.style(ui.Style { bg: .Some(l.tinted(tint_of("$color$part"))), radius: 3.0, border_w: 2.0, border: .Some(if color == hex { l.accent } else { l.side }) })
+            v.row(name, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: st }) { mut v => v.on_click(change(protocol.Rule { color: "$color$part", ..r.clone() })) }
         }
         light_field(a, mut v, "typed_color", "#ff8800", if r.color.starts_with("#") { r.color } else { "" }, .Save) { move text => lighting(.Color { text }) }
     }

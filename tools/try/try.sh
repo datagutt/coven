@@ -43,7 +43,8 @@
 # GOOGLE= up starts a server without a Google app; google.mjs also knows one a user could add.
 # "Add from clipboard" and "Add from a file" for plugins both take DIR/home/plugin instead, and
 # plugins fetch from the pretend web in web.mjs, whatever the host. The app's home folder is
-# DIR/home/me, and "Choose a file" for Chatterino takes the path in DIR/home/chosen.
+# DIR/home/me, and "Choose a file" for Chatterino takes the path in DIR/home/chosen,
+# as it does for a sound. app.log says what is played; nothing is.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)

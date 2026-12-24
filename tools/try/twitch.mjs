@@ -2,6 +2,7 @@
 // `curl 'localhost:API_PORT/say?room=modded&who=ada&text=hi'` has someone say something; `who=me` is the user.
 // `&emotes=25:0-4` is what Twitch says of its own emotes in it.
 // EMOTE_WORDS=1 puts emotes in the chat.
+// `&tags=first-msg=1;badges=vip/1` puts tags of Twitch's on a message, and on a sub, where msg-id=announcement;msg-param-color=BLUE makes it another notice.
 // `/sub?notice=Ada subscribed&text=hi` is a sub. RATE is how often someone chats by themselves, in ms; 0 is never.
 // What is exported is for film/film.mjs, which puts its own people and channels here.
 // `/room?room=other&slow=30&followers-only=10` changes who may write there, and
@@ -16,10 +17,10 @@ export const msgs=new Map(); const find=id=>Object.values(users).find(u=>u.id===
 const conns=new Set(); let polls=0, rate=+(process.env.RATE??800);
 const esc=s=>s.replace(/\\/g,'\\\\').replace(/;/g,'\\:').replace(/ /g,'\\s');
 export function all(room,line){for(const c of conns) if(c.rooms.has(room)) c.sock.write(line+'\r\n')}
-function say(room,u,text,parent,emotes=''){const id=crypto.randomUUID(); msgs.set(id,{room,u,text});
+function say(room,u,text,parent,emotes='',tags=''){const id=crypto.randomUUID(); const root=msgs.get(parent)?.root||parent; msgs.set(id,{room,u,text,root});
  const color={ada:'#ff69b4',bertil:'#1e90ff',cleo:'#9acd32',coventester:'#ff8552'}[u.login]||'';
- const p=parent&&msgs.get(parent); const rep=p?`;reply-parent-msg-id=${parent};reply-parent-user-login=${p.u.login};reply-parent-display-name=${p.u.display_name};reply-parent-user-id=${p.u.id};reply-parent-msg-body=${esc(p.text)}`:'';
- all(room,`@badges=;color=${color};display-name=${u.display_name};emotes=${emotes};id=${id};room-id=${rooms[room]};tmi-sent-ts=${Date.now()};user-id=${u.id}${rep} :${u.login}!${u.login}@x PRIVMSG #${room} :${p?`@${p.u.display_name} `:''}${text}`); return id}
+ const p=parent&&msgs.get(parent); const rep=p?`;reply-parent-msg-id=${parent};reply-parent-user-login=${p.u.login};reply-parent-display-name=${p.u.display_name};reply-parent-user-id=${p.u.id};reply-parent-msg-body=${esc(p.text)};reply-thread-parent-msg-id=${root}`:'';
+ all(room,`@${tags.includes('badges=')?'':'badges=;'}${tags&&tags+';'}color=${color};display-name=${u.display_name};emotes=${emotes};id=${id};room-id=${rooms[room]};tmi-sent-ts=${Date.now()};user-id=${u.id}${rep} :${u.login}!${u.login}@x PRIVMSG #${room} :${p?`@${p.u.display_name} `:''}${text}`); return id}
 net.createServer(sock=>{const c={sock,rooms:new Set()}; conns.add(c); let buf='';
  sock.on('data',d=>{buf+=d; let i; while((i=buf.indexOf('\r\n'))>=0){const l=buf.slice(0,i); buf=buf.slice(i+2);
   if(l.startsWith('NICK')) sock.write(':tmi.twitch.tv 001 x :Welcome\r\n');
@@ -48,8 +49,8 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
   if(++polls<4) return out(400,{status:400,message:'authorization_pending'}); granted=old?tools.OLD:wants; old=false; once='refresh1'; return out(200,{access_token:'access1',refresh_token:'refresh1',expires_in:14000,scope:granted,token_type:'bearer'})}
  if(p==='/oauth2/validate') return out(200,{client_id:'x',login:'coventester',scopes:granted,user_id:'1000',expires_in:1000});
  if(p==='/oauth2/revoke') return out(200);
- if(p==='/sub'){const w=users[P.get('who')||'ada'], r=P.get('room')||'modded'; all(r,`@badges=;color=;display-name=${w.display_name};emotes=;id=${crypto.randomUUID()};login=${w.login};msg-id=resub;room-id=${rooms[r]};system-msg=${esc(P.get('notice'))};tmi-sent-ts=${Date.now()};user-id=${w.id} :tmi.twitch.tv USERNOTICE #${r}${P.get('text')?` :${P.get('text')}`:''}`); return out(200,{})}
- if(p==='/say') return out(200,{id:say(P.get('room')||'modded',users[P.get('who')||'ada'],P.get('text'),P.get('answers')||undefined,P.get('emotes')||'')});
+ if(p==='/sub'){const w=users[P.get('who')||'ada'], r=P.get('room')||'modded'; all(r,`@badges=;color=;display-name=${w.display_name};emotes=;id=${crypto.randomUUID()};login=${w.login};${P.get('tags')||'msg-id=resub'};room-id=${rooms[r]};system-msg=${esc(P.get('notice'))};tmi-sent-ts=${Date.now()};user-id=${w.id} :tmi.twitch.tv USERNOTICE #${r}${P.get('text')?` :${P.get('text')}`:''}`); return out(200,{})}
+ if(p==='/say') return out(200,{id:say(P.get('room')||'modded',users[P.get('who')||'ada'],P.get('text'),P.get('answers')||undefined,P.get('emotes')||'',P.get('tags')||'')});
  if(p==='/room'){const r=P.get('room')||'modded'; P.delete('room'); all(r,`@${[...P].map(([k,v])=>`${k}=${v};`).join('')}room-id=${rooms[r]} :tmi.twitch.tv ROOMSTATE #${r}`); return out(200,{})}
  if(p==='/silence'){const r=P.get('room')||'modded'; all(r,`@${P.get('seconds')?`ban-duration=${P.get('seconds')};`:''}room-id=${rooms[r]};target-user-id=1000;tmi-sent-ts=${Date.now()} :tmi.twitch.tv CLEARCHAT #${r} :coventester`); return out(200,{})}
  if(p==='/try/old'){granted=granted.filter(x=>x!==NEEDS); return out(200,{})}
