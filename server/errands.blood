@@ -3,7 +3,7 @@
 namespace coven_server
 
 /// What we ask users to allow.
-const SCOPES: str = "user:write:chat user:read:emotes user:read:moderated_channels moderator:manage:banned_users moderator:manage:chat_messages moderator:read:followers moderator:manage:automod moderator:manage:chat_settings moderator:manage:announcements moderator:manage:shoutouts moderator:manage:warnings moderator:manage:shield_mode moderator:manage:unban_requests moderator:manage:blocked_terms channel:manage:raids channel:manage:polls channel:manage:predictions channel:manage:moderators channel:manage:vips channel:edit:commercial user:manage:blocked_users user:manage:chat_color channel:manage:broadcast"
+const SCOPES: str = "user:write:chat user:read:emotes user:read:moderated_channels moderator:manage:banned_users moderator:manage:chat_messages moderator:read:followers moderator:manage:automod moderator:manage:chat_settings moderator:manage:announcements moderator:manage:shoutouts moderator:manage:warnings moderator:manage:shield_mode moderator:manage:unban_requests moderator:manage:blocked_terms channel:manage:raids channel:manage:polls channel:manage:predictions channel:manage:moderators channel:manage:vips channel:edit:commercial user:manage:blocked_users user:manage:chat_color channel:manage:broadcast user:manage:whispers"
 /// Nobody wants to say something this long after they pressed Enter.
 pub const PROMPT_MS: i64 = 10000
 const MAX_ANSWER: u64 = 1048576
@@ -46,6 +46,8 @@ pub enum Task {
     Extra { room: str, wish: protocol.Wish, once: str }
     /// In `plugin_about.blood`.
     Describe { room: str, mod: bool }
+    /// In `whispers.blood`.
+    Whisper { login: str, text: str }
 }
 
 pub struct Errand {
@@ -112,6 +114,7 @@ pub enum Answer {
     Described { about: Described }
     /// What the user asked for, in words.
     Told { text: str }
+    Whispered { to: Person }
     /// Twitch couldn't be asked, or didn't answer.
     Unreached
 }
@@ -135,9 +138,8 @@ pub struct Ran { errand: Errand, answer: Answer }
 @derive(std.Json) struct BanData { user_id: str, duration: u64, reason: str }
 @derive(std.Json) struct BanBody { data: BanData }
 @derive(std.Json) struct ReviewBody { user_id: str, msg_id: str, action: str }
-@derive(std.Json) struct SubscribeTo { broadcaster_user_id: str, moderator_user_id: str }
 @derive(std.Json) struct SubscribeVia { method: str = "websocket", session_id: str }
-@derive(std.Json) struct SubscribeBody { type: str, version: str, condition: SubscribeTo, transport: SubscribeVia }
+@derive(std.Json) struct SubscribeBody { type: str, version: str, condition: Map<str, str>, transport: SubscribeVia }
 
 fn escaped(s: str) -> str { let out = ""; std.enc.push_percent(mut out, s, .Component); out }
 
@@ -315,7 +317,7 @@ fn Desk.run(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.C
             if r.status == 204 { .Fine } else if r.status == 400 || r.status == 404 { .TooLate } else { no(r) }
         }
         .Subscribe { kind, version, room, session } => {
-            let r = d.helix(e.token, "eventsub/subscriptions", std.json.encode(SubscribeBody { type: kind.clone(), version: version.clone(), condition: SubscribeTo { broadcaster_user_id: room.clone(), moderator_user_id: e.me.clone() }, transport: SubscribeVia { session_id: session.clone() } }))?
+            let r = d.helix(e.token, "eventsub/subscriptions", std.json.encode(SubscribeBody { type: kind.clone(), version: version.clone(), condition: condition_of(kind, room, e.me), transport: SubscribeVia { session_id: session.clone() } }))?
             // 409: it already is.
             if r.status == 202 || r.status == 409 { .Fine } else { no(r) }
         }
@@ -324,10 +326,11 @@ fn Desk.run(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.C
         .Chore { room, chore } => d.do_chore(e, room, chore)?
         .Inspect { room, part, after } => d.look_up(e, room, part, after)
         .Describe { room, mod } => d.describe(e, room, mod)?
+        .Whisper { login, text } => d.whisper(e, login, text)?
     }
 }
 
-fn Errand.prompt(e: Errand) -> bool { match e.task { .Send { .. } | .Ban { .. } | .Unban { .. } | .Delete { .. } | .Review { .. } | .Tool { .. } | .Chore { .. } => true, _ => false } }
+fn Errand.prompt(e: Errand) -> bool { match e.task { .Send { .. } | .Ban { .. } | .Unban { .. } | .Delete { .. } | .Review { .. } | .Tool { .. } | .Chore { .. } | .Whisper { .. } => true, _ => false } }
 
 /// Runs until `todo` closes.
 pub fn run_errands(todo: std.sync.Channel<Errand>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, app: TwitchApp) needs { wire.NativeWire, std.sys.Net, std.sys.Clock } {
