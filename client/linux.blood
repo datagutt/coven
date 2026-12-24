@@ -2,10 +2,11 @@
 /// emoji, and the system's dialog for choosing a file.
 namespace coven
 
-/// native/window_linux.c, look_linux.c and desktop_linux.c.
+/// native/window_linux.c, look_linux.c and desktop_linux.c, and for Windows window_windows.c.
 extern service NativeDesktop {
-    /// The window waits for the other end of this socket, so writing to it wakes the window.
-    @target(os = "linux")
+    /// Has a socket wake the window. On Linux that is the other end of the one written to, on Windows
+    /// the one that gets it, by Windows' own number and once the window is open.
+    @target(os = "linux", os = "windows")
     fn wake_by(fd: i32) = "coven_desktop_wake_by"
     /// Opens a page in the browser; 0 when it couldn't.
     @target(os = "linux")
@@ -28,16 +29,22 @@ extern service NativeDesktop {
     /// "?" when the desktop has no such dialog.
     @target(os = "linux")
     fn picked(mut out: [u8]) -> u64 = "coven_file_picked"
+    /// The colours of the title bar and its words, as parts from 0 to 1 of linear light.
+    @target(os = "windows")
+    fn tint(r: f32, g: f32, b: f32, text_r: f32, text_g: f32, text_b: f32) = "coven_window_tint"
 }
 
-/// native/look_linux.c. The fetchers call it, at the same time.
+/// native/look_linux.c and look_windows.cpp. The fetchers call it, at the same time.
 shareable extern service NativeEmoji {
     /// Draws an emoji as `side` by `side` points; 0 when there is no picture of it.
-    @target(os = "linux")
+    @target(os = "linux", os = "windows")
     fn draw(text: [u8], side: u32, mut out: [u8]) -> u32 = "coven_look_emoji"
 }
 
 fn on_mac() -> bool { std.os.target() is .MacOs }
+
+/// Whether the system always says if it is set to light or dark. On Linux only some desktops do.
+fn says_light() -> bool { !(std.os.target() is .Linux) }
 
 /// What the app calls the computer it runs on.
 fn computer() -> str { if on_mac() { "Mac" } else { "computer" } }
@@ -117,14 +124,14 @@ const EMOJI_KEY: str = "emoji:"
 /// Points along a side. Chat shows them at about 18, which is 36 on a screen with small points.
 const EMOJI_SIDE: u64 = 48
 
-/// The gallery's name for an emoji, or "" where the UI library draws them itself. On Linux it draws
-/// letters in one colour only, so there they are pictures.
-fn emoji_key(text: str) -> str { if std.os.target() is .Linux { "$EMOJI_KEY$text" } else { "" } }
+/// The gallery's name for an emoji, or "" where the UI library draws them itself. On Linux and
+/// Windows it draws letters in one colour only, so there they are pictures.
+fn emoji_key(text: str) -> str { if on_mac() { "" } else { "$EMOJI_KEY$text" } }
 
 /// The picture `key` stands for, or none when it isn't an emoji's.
 fn emoji_picture(key: str) -> Option<Option<pictures.Picture>> needs { NativeEmoji } {
     if !key.starts_with(EMOJI_KEY) { return .None }
-    if std.os.target() is .Linux {
+    if !on_mac() {
         let size = EMOJI_SIDE * EMOJI_SIDE * 4
         let room = std.buf.filled<u8>(size, 0)
         let into: [u8] = std.buf.slice_mut(mut room, 0, size)

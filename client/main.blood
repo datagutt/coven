@@ -1,5 +1,5 @@
 /// Coven's desktop app. `COVEN_HOME` moves where it keeps this device's token (default
-/// `~/Library/Application Support/Coven`, or `~/.local/share/coven` on Linux), so one computer can hold several devices.
+/// `~/Library/Application Support/Coven`, `~/.local/share/coven` on Linux, or `%LOCALAPPDATA%\Coven` on Windows), so one computer can hold several devices.
 namespace coven
 
 const WIDTH: f32 = 1000.0
@@ -75,6 +75,7 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
     if std.os.target() is .Linux { let _ = sh.set_ui_scale(NativeDesktop.scale().to_u64()) }
     NativeMouse.right_clicks()
     NativeWindow.start()
+    if std.os.target() is .Windows { NativeDesktop.wake_by(wire.wake_by(wake)) }
     let watch = sh.watch_fd(wake.borrow().raw_fd())
     defer { if watch is .Some(w) { let own = w; own.close() } }
     let a = App { device: std.sys.Env.hostname() ?? computer(), account: load_account(dir), prefs: load_prefs(dir) }
@@ -147,7 +148,7 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
         if a.act_frame(sh) { let _ = try store_drafts(dir, a); return 0 }
         if a.ask_desktop(vp.w, vp.h) { changed = true }
         if a.tend(mut w) { changed = true }
-        if a.restyle(mut sh) { changed = true }
+        if a.restyle(mut sh) { changed = true; a.tint_title() }
         if a.tend_studio(mut sh, vp.w, vp.h - a.title) { changed = true }
         if a.arrange(sh, vp.w, vp.h) { changed = true }
         if shown && a.interpret(sh) { changed = true }
@@ -178,10 +179,11 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
     }
 }
 
-pub fn main() -> u8 fails { std.os.Errno } {
+pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, wire.NativeWire, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, NativeMouse, NativeWindow, NativeLook, NativeAlerts, NativeTranslate, NativeSpell, NativeDesktop, NativeEmoji } {
-        let dir = std.sys.Env.var("COVEN_HOME") ?? data_dir(std.sys.Env.var("HOME") ?? ".", std.sys.Env.var("XDG_DATA_HOME"), std.os.target() is .Linux)
-        let (near, far) = std.os.unix_pair_nonblocking()?
+        let dir = if std.os.target() is .Windows { windows_dir(std.sys.Env.var("COVEN_HOME"), std.sys.Env.var("LOCALAPPDATA")) } else { std.sys.Env.var("COVEN_HOME") ?? data_dir(std.sys.Env.var("HOME") ?? ".", std.sys.Env.var("XDG_DATA_HOME"), std.os.target() is .Linux) }
+        if std.os.target() is .Windows && std.os.args().len() == 1 { return tend_server(dir, std.os.args()[0]) }
+        let (near, far) = wire.wake_pair()?
         if std.os.target() is .Linux { NativeDesktop.wake_by(far.borrow().raw_fd()) }
         let asked = std.sync.Channel.unbounded<ToNet>()
         let news = std.sync.Channel.unbounded<FromNet>()

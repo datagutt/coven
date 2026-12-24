@@ -1,0 +1,41 @@
+/// What is different on Windows: where things are kept, the title bar's colours, and what Windows and
+/// the installer have the app do with the server without opening a window.
+namespace coven
+
+/// A path the way the rest of Coven takes it apart. Windows itself takes both kinds of slashes.
+fn slashed(path: str) -> str { if std.os.target() is .Windows { path.replace("\\", "/") } else { path.clone() } }
+
+/// Where this device's token and look are kept. Windows lets only this user and the computer's
+/// administrators into `data`.
+fn windows_dir(home: Option<str>, data: Option<str>) -> str {
+    if home is .Some(h) && !h.is_empty() { return slashed(h) }
+    "${slashed(data ?? ".")}/Coven"
+}
+
+/// Gives the title bar the colours of the strip under it.
+fn App.tint_title(a: App) needs { NativeDesktop } {
+    if std.os.target() is .Windows { let (b, t) = (a.look.bar, a.look.text); NativeDesktop.tint(b.r, b.g, b.b, t.r, t.g, t.b) }
+}
+
+/// `at-login` starts the server, which would open a console if Windows did it. `stop-server` stops
+/// it and waits until it has, so that the installer can replace or delete it.
+fn tend_server(dir: str, what: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, wire.NativeWire } {
+    let k = Keeper { around: Around { vars: look_around().vars, at_login: true, name: "" }, folder: "$dir/server", program: server_program(), checked: false, starts: [], child: Vec.new_linear<std.sys.IoChild>() }
+    let done = match what {
+        "at-login" => { let none = std.sync.Channel.unbounded<Order>(); let r = try k.start(none); none.release(); r is .Ok(.Ready) || r is .Ok(.Busy) }
+        "stop-server" => k.stop_it()
+        _ => false
+    }
+    k.leave()
+    if done { 0 } else { 1 }
+}
+
+fn Keeper.stop_it(k: Keeper) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, wire.NativeWire } {
+    let until = std.sys.Clock.now() + STOP_NS
+    while (try k.is_taken()) is .Ok(yes) && yes {
+        if std.sys.Clock.now() > until { return k.state() is .Some(s) && s.pid > 1 && (try std.sys.Process.kill(s.pid.to_u64(), 9)).is_ok() }
+        let _ = k.ask(true)
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    true
+}
