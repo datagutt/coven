@@ -44,7 +44,7 @@ pub enum Lighting {
 }
 
 /// The most messages of a channel that a highlight is tried on.
-const TRIED: u64 = 100
+const LOOKED_AT: u64 = 100
 /// Trying a highlight takes no longer than this, however many messages there are.
 const TRY_NS: u64 = 40000000
 
@@ -188,7 +188,7 @@ fn App.tend_lights(mut a: App) -> bool needs { std.sys.Clock } {
     for i in 0..a.m.rooms.len() {
         if !a.m.shows(a.m.rooms[i].info.id) { continue }
         let n = a.m.rooms[i].messages.len()
-        for k in 0..std.num.min<u64>(n, TRIED) {
+        for k in 0..std.num.min<u64>(n, LOOKED_AT) {
             if std.sys.Clock.now() > until { return true }
             let y = a.m.rooms[i].messages[n - 1 - k]
             if y.kind is .System { continue }
@@ -296,12 +296,12 @@ fn draw_light_form(a: App, mut v: ui.View<Msg>, count: u64) {
     let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
     v.col("light_form", ui.Box { gap: 10.0, style: card }) { mut v =>
         if r.special is .Some(what) { say(mut v, "special", special_said(what), 13.0, ui.FACE_SEMIBOLD, l.text) } else { draw_light_words(a, mut v, f, inset) }
-        // The library doesn't wrap rows, so `draw_wrapped` does.
+        // The library doesn't wrap rows, so `draw_options` does.
         if !(r.special is .Some(.AutoMod) || r.special is .Some(.Whisper)) {
             let names: Vec<(i64, str)> = [(0, "In every channel")]
             for x in a.m.rooms { if x.info.id > 0 { names.push((x.info.id, x.info.name.clone())) } }
             if r.channel != 0 && a.m.at(r.channel).is_none() { names.push((r.channel, "A channel you no longer have")) }
-            draw_wrapped(a, mut v, "where", [n.clone() for (_, n) in names], index_of([id for (id, _) in names], r.channel), inset) { n => change(protocol.Rule { channel: names[n].0, ..r.clone() }) }
+            draw_options(a, mut v, "where", [n.clone() for (_, n) in names], index_of([id for (id, _) in names], r.channel), inset) { n => change(protocol.Rule { channel: names[n].0, ..r.clone() }) }
         }
         if !r.never { draw_light_effects(a, mut v, f, count, inset) }
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
@@ -316,10 +316,10 @@ fn draw_light_form(a: App, mut v: ui.View<Msg>, count: u64) {
 fn draw_light_words(a: App, mut v: ui.View<Msg>, f: LightForm, inset: f32) {
     let l = a.look
     let r = f.rule
-    draw_wrapped(a, mut v, "by", ["A word or phrase", "A chatter", "A badge"], if r.badge { 2 } else if r.chatter { 1 } else { 0 }, inset) { n =>
+    draw_options(a, mut v, "by", ["A word or phrase", "A chatter", "A badge"], if r.badge { 2 } else if r.chatter { 1 } else { 0 }, inset) { n =>
         change(protocol.Rule { chatter: n == 1, badge: n == 2, never: r.never && n == 1, how: if n == 2 || (n == 1 && r.how == .Within) { .Word } else { r.how }, text: if (n == 2) != r.badge { "" } else { r.text.clone() }, ..r.clone() })
     }
-    if r.badge { draw_wrapped(a, mut v, "badges", [name.clone() for (_, name) in BADGES], index_of([key.clone() for (key, _) in BADGES], r.text), inset) { n => change(protocol.Rule { text: BADGES[n].0.clone(), ..r.clone() }) } }
+    if r.badge { draw_options(a, mut v, "badges", [name.clone() for (_, name) in BADGES], index_of([key.clone() for (key, _) in BADGES], r.text), inset) { n => change(protocol.Rule { text: BADGES[n].0.clone(), ..r.clone() }) } }
     light_field(a, mut v, "text", if r.badge { "Or its name on Twitch, such as subscriber/12" } else if r.how == .Regex { "The pattern, such as (cake|pie)s?" } else if r.chatter { "Their name" } else { "The word or phrase" }, r.text, .Save) { move text => lighting(.Text { text }) }
     // Always there, so that nothing moves while typing. What doesn't fit is cut.
     let wrong = !a.lights.wrong.is_empty() && !r.text.is_empty()
@@ -328,10 +328,10 @@ fn draw_light_words(a: App, mut v: ui.View<Msg>, f: LightForm, inset: f32) {
     v.row("found", ui.Box { h: .Fixed(tall), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         v.text_box("say", found, .Fill, .Fixed(tall), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(if wrong { l.warn } else { l.muted }) }))
     }
-    if r.chatter { draw_wrapped(a, mut v, "how", ["This name", "A pattern (regex)"], if r.how == .Regex { 1 } else { 0 }, inset) { n => change(protocol.Rule { how: if n == 1 { .Regex } else { .Word }, ..r.clone() }) } }
-    else if !r.badge { draw_wrapped(a, mut v, "how", ["Whole words", "Inside words too", "A pattern (regex)"], index_of(HOWS, r.how), inset) { n => change(protocol.Rule { how: HOWS[n], ..r.clone() }) } }
-    if !r.badge && !(r.chatter && r.how == .Word) { draw_wrapped(a, mut v, "case", ["In any case", "With these capitals"], if r.exact { 1 } else { 0 }, inset) { n => change(protocol.Rule { exact: n == 1, ..r.clone() }) } }
-    if r.chatter { draw_wrapped(a, mut v, "never", ["Highlight them", "Never highlight them"], if r.never { 1 } else { 0 }, inset) { n => change(protocol.Rule { never: n == 1, ..r.clone() }) } }
+    if r.chatter { draw_options(a, mut v, "how", ["This name", "A pattern (regex)"], if r.how == .Regex { 1 } else { 0 }, inset) { n => change(protocol.Rule { how: if n == 1 { .Regex } else { .Word }, ..r.clone() }) } }
+    else if !r.badge { draw_options(a, mut v, "how", ["Whole words", "Inside words too", "A pattern (regex)"], index_of(HOWS, r.how), inset) { n => change(protocol.Rule { how: HOWS[n], ..r.clone() }) } }
+    if !r.badge && !(r.chatter && r.how == .Word) { draw_options(a, mut v, "case", ["In any case", "With these capitals"], if r.exact { 1 } else { 0 }, inset) { n => change(protocol.Rule { exact: n == 1, ..r.clone() }) } }
+    if r.chatter { draw_options(a, mut v, "never", ["Highlight them", "Never highlight them"], if r.never { 1 } else { 0 }, inset) { n => change(protocol.Rule { never: n == 1, ..r.clone() }) } }
     if !r.badge {
         v.row("try", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             light_field(a, mut v, "sample", if r.chatter { "Try it on a name" } else { "Try it on a text" }, f.sample, .Save) { move text => lighting(.Sample { text }) }
@@ -348,7 +348,7 @@ fn draw_light_effects(a: App, mut v: ui.View<Msg>, f: LightForm, count: u64, ins
     let hex = if r.color.starts_with("#") && tint_of(r.color) != 0 { r.color[0..7].clone() } else { "" }
     let part = if r.color.len() == 9 { r.color[7..9].clone() } else { "60" }
     label(a, mut v, "color_label", "Colour")
-    draw_wrapped(a, mut v, "color", ["The theme's", "None"], if r.color.is_empty() { 0 } else if r.color == "none" { 1 } else { 2 }, inset) { n => change(protocol.Rule { color: if n == 0 { "" } else { "none" }, ..r.clone() }) }
+    draw_options(a, mut v, "color", ["The theme's", "None"], if r.color.is_empty() { 0 } else if r.color == "none" { 1 } else { 2 }, inset) { n => change(protocol.Rule { color: if n == 0 { "" } else { "none" }, ..r.clone() }) }
     v.row("tints", ui.Box { gap: 6.0, align: .Center }) { mut v =>
         for (name, color) in TINTS {
             let st = v.style(ui.Style { bg: .Some(l.tinted(tint_of("$color$part"))), radius: 3.0, border_w: 2.0, border: .Some(if color == hex { l.accent } else { l.side }) })
@@ -356,17 +356,17 @@ fn draw_light_effects(a: App, mut v: ui.View<Msg>, f: LightForm, count: u64, ins
         }
         light_field(a, mut v, "typed_color", "#ff8800", if r.color.starts_with("#") { r.color } else { "" }, .Save) { move text => lighting(.Color { text }) }
     }
-    if !hex.is_empty() { draw_wrapped(a, mut v, "strength", [name.clone() for (name, _) in STRENGTHS], index_of([p.clone() for (_, p) in STRENGTHS], part), inset) { n => change(protocol.Rule { color: "$hex${STRENGTHS[n].1}", ..r.clone() }) } }
-    if r.special is .Some(.Announcement) { draw_wrapped(a, mut v, "over", ["Keep colours that announcements come with", "Always use this one"], if r.over { 1 } else { 0 }, inset) { n => change(protocol.Rule { over: n == 1, ..r.clone() }) } }
-    draw_wrapped(a, mut v, "notify", ["Notify me", "Don't notify me"], if r.notify { 0 } else { 1 }, inset) { n => change(protocol.Rule { notify: n == 0, ..r.clone() }) }
-    if !(r.special is .Some(.AutoMod | .Whisper)) { draw_wrapped(a, mut v, "mention", ["Show in mentions", "Not in mentions"], if r.mention { 0 } else { 1 }, inset) { n => change(protocol.Rule { mention: n == 0, ..r.clone() }) } }
+    if !hex.is_empty() { draw_options(a, mut v, "strength", [name.clone() for (name, _) in STRENGTHS], index_of([p.clone() for (_, p) in STRENGTHS], part), inset) { n => change(protocol.Rule { color: "$hex${STRENGTHS[n].1}", ..r.clone() }) } }
+    if r.special is .Some(.Announcement) { draw_options(a, mut v, "over", ["Keep colours that announcements come with", "Always use this one"], if r.over { 1 } else { 0 }, inset) { n => change(protocol.Rule { over: n == 1, ..r.clone() }) } }
+    draw_options(a, mut v, "notify", ["Notify me", "Don't notify me"], if r.notify { 0 } else { 1 }, inset) { n => change(protocol.Rule { notify: n == 0, ..r.clone() }) }
+    if !(r.special is .Some(.AutoMod | .Whisper)) { draw_options(a, mut v, "mention", ["Show in mentions", "Not in mentions"], if r.mention { 0 } else { 1 }, inset) { n => change(protocol.Rule { mention: n == 0, ..r.clone() }) } }
     label(a, mut v, "sound_label", "Sound")
     // `Auto` is the usual one for those that notify, and shown as what it comes to.
     let now: protocol.Sound = match r.sound { .Auto => if r.notify { .Usual } else { .None }, _ => r.sound.clone() }
     let all: Vec<(protocol.Sound, str)> = [(protocol.Sound.None, "None"), (protocol.Sound.Usual, "Usual")]
     for s in a.prefs.sounds { all.push((protocol.Sound.File { name: s.name.clone() }, short(s.name, 24))) }
     if now is .File { name } && a.prefs.sound_file(name).is_none() { all.push((now.clone(), short(a.sound_name(now), 50))) }
-    draw_wrapped(a, mut v, "sound", [name.clone() for (_, name) in all], index_of([s.clone() for (s, _) in all], now), inset) { n => change(protocol.Rule { sound: all[n].0.clone(), ..r.clone() }) }
+    draw_options(a, mut v, "sound", [name.clone() for (_, name) in all], index_of([s.clone() for (s, _) in all], now), inset) { n => change(protocol.Rule { sound: all[n].0.clone(), ..r.clone() }) }
     v.row("sound_more", ui.Box { gap: 6.0 }) { mut v =>
         chip(a, mut v, "choose", "Choose a file", l.text, sounding(.Choose { rule: true }))
         if !(now is .None) { chip(a, mut v, "play", "Play", l.text, sounding(.Play { sound: now.clone() })) }

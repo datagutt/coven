@@ -110,16 +110,40 @@ fn tube_words(from: std.json.Value, path: str) -> str { tube_text(from, path).0 
 fn tube_badges(v: std.json.Value) -> Vec<protocol.Badge> {
     let out: Vec<protocol.Badge> = []
     for b in dig_list(v, "authorBadges") {
-        let kind = dig_str(b, "liveChatAuthorBadgeRenderer.icon.iconType")
-        let image = match kind {
+        let image = match dig_str(b, "liveChatAuthorBadgeRenderer.icon.iconType") {
             "OWNER" => OWNER_BADGE.clone()
             "MODERATOR" => MOD_BADGE.clone()
             "VERIFIED" => VERIFIED_BADGE.clone()
             _ => tube_picture(dig_str(b, "liveChatAuthorBadgeRenderer.customThumbnail.thumbnails.0.url"))
         }
-        if !image.is_empty() { out.push(protocol.Badge { image, title: dig_str(b, "liveChatAuthorBadgeRenderer.tooltip"), name: if kind.is_empty() { "subscriber" } else { badge_name(kind) } }) }
+        if !image.is_empty() { out.push(protocol.Badge { image, title: dig_str(b, "liveChatAuthorBadgeRenderer.tooltip") }) }
     }
     out
+}
+
+/// What the badges and the kind of a message say, in Twitch's words.
+fn tube_facts(kind: str, v: std.json.Value) -> protocol.Facts {
+    let f = protocol.Facts { what: match kind {
+        "liveChatPaidMessageRenderer" | "liveChatPaidStickerRenderer" | "giftMessageViewModel" => "superchat"
+        "liveChatMembershipItemRenderer" => if tube_words(v, "headerPrimaryText").is_empty() { "sub" } else { "resub" }
+        "liveChatSponsorshipsGiftPurchaseAnnouncementRenderer" => "submysterygift"
+        "liveChatSponsorshipsGiftRedemptionAnnouncementRenderer" => "subgift"
+        _ => ""
+    } }
+    for b in dig_list(v, "authorBadges") {
+        match dig_str(b, "liveChatAuthorBadgeRenderer.icon.iconType") {
+            "OWNER" => f.badges.push("broadcaster")
+            "MODERATOR" => f.badges.push("moderator")
+            "VERIFIED" => f.badges.push("verified")
+            _ => {
+                f.badges.push("subscriber")
+                // Such as "Member (6 months)" or "Member (1 year)".
+                let (n, unit) = cut(cut(dig_str(b, "liveChatAuthorBadgeRenderer.tooltip"), "(").1, " ")
+                f.months = (std.num.parse_u64(n) ?? 0) * (if unit.starts_with("year") { 12 } else { 1 })
+            }
+        }
+    }
+    f
 }
 
 /// A message or a notice of `kind`; none for what isn't said by anybody, such as a message held for
@@ -151,9 +175,9 @@ fn tube_said(kind: str, v: std.json.Value, now_ms: i64) -> Option<Happening> {
     let id = dig_str(v, "id")
     if id.is_empty() || name.is_empty() { return .None }
     let sent = std.num.parse_i64(dig_str(v, "timestampUsec")) ?? now_ms * 1000
-    .Some(.Said { platform_id: id, tags: "", message: protocol.Message {
+    .Some(.Said { platform_id: id, tags: tags_for(tube_facts(kind, from)), message: protocol.Message {
         seq: 0, kind: if notice.is_empty() { .Chat } else { .Notice }, user_id: dig_str(v, "authorExternalChannelId"), login: name.clone(), name, text, notice
-        sent_ms: sent / 1000, badges: tube_badges(from), emotes, marks: if kind.contains("Membership") || kind.contains("Sponsorships") { [.Sub] } else { [] }
+        sent_ms: sent / 1000, badges: tube_badges(from), emotes
     } })
 }
 

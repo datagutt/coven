@@ -12,7 +12,7 @@ const OLD_DEPTH: u64 = 24
 const OLD_CHANNELS: u64 = 300
 
 /// What can be brought over.
-@derive(std.Eq, std.Show, Copy) pub enum Bring { Tabs, Highlights, Ignores, Nicknames, Commands }
+@derive(std.Eq, std.Show, Copy) pub enum Bring { Tabs, Highlights, Ignores, Nicknames, Filters, Commands }
 
 /// Things that stay behind for one reason. `what` is one of them, such as `highlight`.
 @derive(std.Eq, std.Show) pub struct Behind { from: Bring, what: str, why: str, names: Vec<str> }
@@ -20,9 +20,11 @@ const OLD_CHANNELS: u64 = 300
 /// A platform and a channel's name there.
 @derive(std.Eq, std.Show) pub struct Address { platform: str, name: str }
 
-/// More than one channel is a merged split. Shares are parts of the whole.
-@derive(std.Eq, std.Show) pub struct OldSplit { share: f32, channels: Vec<Address> }
+/// More than one channel is a merged split. Shares are parts of the whole. Filters go by `OldFilter.id`.
+@derive(std.Eq, std.Show) pub struct OldSplit { share: f32, channels: Vec<Address>, filters: Vec<str> = [] }
 @derive(std.Eq, std.Show) pub struct OldColumn { share: f32, splits: Vec<OldSplit> }
+
+@derive(std.Eq, std.Show) pub struct OldFilter { id: str, name: str, text: str }
 
 /// What Chatterino's files have for Coven.
 @derive(std.Eq, std.Show) pub struct Brought {
@@ -37,12 +39,16 @@ const OLD_CHANNELS: u64 = 300
     people: Option<(bool, protocol.Spare)> = .None
     nicknames: Vec<protocol.Nickname> = []
     commands: Vec<protocol.OwnCommand> = []
+    filters: Vec<OldFilter> = []
+    /// The user's own messages show whatever a filter says.
+    own: bool = false
+    /// Filters that stay behind, by id.
+    unread: Vec<str> = []
     /// Where the tabs are: `top`, `left`, `right`, `bottom`, or "" when the file doesn't say.
     side: str = ""
     behind: Vec<Behind> = []
-    /// Tabs with names, splits with filters, and tabs whose splits had to be put another way.
+    /// Tabs with names, and tabs whose splits had to be put another way.
     named: u64 = 0
-    filtered: u64 = 0
     bent: u64 = 0
 }
 
@@ -99,10 +105,9 @@ pub fn Brought.take_layout(mut b: Brought, file: [u8]) -> bool {
             let tabs = old_list(w, "tabs")
             while old_next(mut tabs) is .Some(t) {
                 let bent = false
-                let filtered = b.filtered
                 let columns = if old_in(t, "splits2") is .Some(root) { b.columns_of(root, 0, mut bent) } else { [] }
                 let left = b.once(columns, mut known)
-                if left.is_empty() { b.filtered = filtered; continue }
+                if left.is_empty() { continue }
                 if b.tabs.len() >= OLD_CHANNELS { b.leave(.Tabs, "tab", "after the first $OLD_CHANNELS, which is as many as Coven brings", old_name(old_text(t, "title"))); continue }
                 if !old_text(t, "title").trim().is_empty() { b.named += 1 }
                 if bent { b.bent += 1 }
@@ -130,7 +135,7 @@ fn Brought.once(mut b: Brought, columns: Vec<OldColumn>, mut known: Vec<Address>
                 here.push(x.clone())
                 channels.push(x.clone())
             }
-            if !channels.is_empty() { splits.push(OldSplit { share: s.share, channels }) }
+            if !channels.is_empty() { splits.push(OldSplit { share: s.share, channels, filters: s.filters.clone() }) }
         }
         if !splits.is_empty() { out.push(OldColumn { share: c.share, splits }) }
     }
@@ -146,8 +151,9 @@ fn Brought.columns_of(mut b: Brought, c: std.json.Cursor, deep: u64, mut bent: b
         let channels = if old_in(c, "data") is .Some(d) { b.channels_at(d) } else { [] }
         if channels.is_empty() { return [] }
         let filters = old_list(c, "filters")
-        if old_next(mut filters).is_some() { b.filtered += 1 }
-        return [OldColumn { share: 1.0, splits: [OldSplit { share: 1.0, channels }] }]
+        let on: Vec<str> = []
+        while old_next(mut filters) is .Some(x) { if (try x.as_str()) is .Ok(id) { on.push(old_id(id)) } }
+        return [OldColumn { share: 1.0, splits: [OldSplit { share: 1.0, channels, filters: on }] }]
     }
     if deep >= OLD_DEPTH { return [] }
     let across = kind != "vertical"
@@ -176,7 +182,7 @@ fn Brought.columns_of(mut b: Brought, c: std.json.Cursor, deep: u64, mut bent: b
             if i >= p.1.len() { bent = true; continue }
             if std.f32.abs(p.1[i].share - parts[most].1[i].share) > 0.02 { bent = true }
             tall += p.0
-            for s in p.1[i].splits { splits.push(OldSplit { share: s.share * p.0, channels: s.channels.clone() }) }
+            for s in p.1[i].splits { splits.push(OldSplit { share: s.share * p.0, ..s.clone() }) }
         }
         for k in 0..splits.len() { splits[k].share /= tall }
         out.push(OldColumn { share: parts[most].1[i].share, splits })
@@ -238,6 +244,11 @@ pub fn Brought.take_settings(mut b: Brought, file: [u8]) -> bool {
     }
     let names = old_list(c, "nicknames")
     while old_next(mut names) is .Some(x) { b.nickname(x) }
+    if old_in(c, "filtering") is .Some(f) {
+        b.own = old_flag(f, "excludeUserMessages", false)
+        let filters = old_list(f, "filters")
+        while old_next(mut filters) is .Some(x) { b.take_filter(x) }
+    }
     true
 }
 
@@ -279,6 +290,21 @@ fn Brought.nickname(mut b: Brought, x: std.json.Cursor) {
         else { "" }
     if !why.is_empty() { b.leave(.Nicknames, "nickname", why, old_name(n.name)); return }
     if !b.nicknames.contains(n) { b.nicknames.push(move n) }
+}
+
+// ---- Filters
+
+/// The layout writes an id with braces around it, and the settings without.
+fn old_id(id: str) -> str { std.text.lower(id.replace("{", "").replace("}", "")) }
+
+fn Brought.take_filter(mut b: Brought, x: std.json.Cursor) {
+    let id = old_id(old_text(x, "id"))
+    let text = old_text(x, "filter").trim().clone()
+    let name = old_text(x, "name").trim().clone()
+    if name.is_empty() { name = "Filter" }
+    if name.char_count() > protocol.MAX_FILTER_NAME { name = name[0..name.floor_char_boundary(protocol.MAX_FILTER_NAME)].clone() }
+    if filter.Filter.of(text) is .Err(_) { b.unread.push(id); b.leave(.Filters, "filter", "with a mistake in them", old_name(name)); return }
+    b.filters.push(OldFilter { id, name, text })
 }
 
 // ---- Commands

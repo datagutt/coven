@@ -1,0 +1,260 @@
+namespace filter
+
+@derive(std.Eq, std.Show) enum Tok {
+    Word { of: str }
+    Number { n: i64 }
+    Text { of: str }
+    Pattern { of: str, exact: bool }
+    Sign { op: Op }
+    And, Or, Not, Open, Close, Start, End, Comma
+}
+
+struct Token { tok: Tok, from: u64, to: u64 }
+
+/// The longer signs come first.
+const SIGNS: [(str, Tok); 20] = [
+    ("&&", .And), ("||", .Or), ("==", .Sign { op: .Same }), ("!=", .Sign { op: .Differs }), ("<=", .Sign { op: .AtMost }), (">=", .Sign { op: .AtLeast })
+    ("<", .Sign { op: .Less }), (">", .Sign { op: .More }), ("!", .Not), ("+", .Sign { op: .Add }), ("-", .Sign { op: .Subtract }), ("*", .Sign { op: .Multiply })
+    ("/", .Sign { op: .Divide }), ("%", .Sign { op: .Rest }), ("(", .Open), (")", .Close), ("{", .Start), ("}", .End), (",", .Comma), ("\u{0}", .Comma)
+]
+
+fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' }
+
+/// Where the text that starts at `from`, after its quote, ends: at the first quote without a `\`
+/// before it or, when there is none, at the last one with.
+fn text_end(text: str, from: u64) -> Option<u64> {
+    let last: Option<u64> = .None
+    for i in from..text.len() {
+        if text.byte(i) != '"' { continue }
+        if i == from || text.byte(i - 1) != '\\' { return .Some(i) }
+        last = .Some(i)
+    }
+    last
+}
+
+/// The parts of a filter, and the first character that means nothing. Chatterino skips those, so
+/// they are only told when the rest makes no sense.
+fn read_tokens(text: str) -> (Vec<Token>, Option<Trouble>) {
+    let out: Vec<Token> = []
+    let stray: Option<Trouble> = .None
+    let at: u64 = 0
+    while at < text.len() {
+        let from = at
+        let rest = text[at..text.len()]
+        let skip: u64 = if rest.starts_with("\"") { 1 } else if rest.starts_with("r\"") { 2 } else if rest.starts_with("ri\"") { 3 } else { 0 }
+        if skip > 0 && text_end(text, at + skip) is .Some(end) {
+            let inner = text[at + skip..end].clone().replace("\\\"", "\"")
+            at = end + 1
+            out.push(Token { tok: if skip == 1 { .Text { of: inner } } else { .Pattern { of: inner, exact: skip == 2 } }, from, to: at })
+            continue
+        }
+        while at < text.len() && is_word(text.byte(at)) { at += 1 }
+        if at > from {
+            let word = text[from..at].clone()
+            out.push(Token { tok: match word {
+                "contains" => .Sign { op: .Contains }, "startswith" => .Sign { op: .Starts }, "endswith" => .Sign { op: .Ends }, "match" => .Sign { op: .Match }
+                _ => if read_number(word) is .Some(n) { .Number { n } } else { .Word { of: word } }
+            }, from, to: at })
+            continue
+        }
+        for (sign, tok) in SIGNS {
+            if rest.starts_with(sign) { at += sign.len(); out.push(Token { tok: tok.clone(), from, to: at }); break }
+        }
+        if at > from { continue }
+        let c = std.text.decode_char(text, at)
+        at += c.len
+        if c.c > ' ' && stray.is_none() {
+            let what = text[from..at]
+            let why = match what { "\"" => "This quote is never closed.", "=" => "Write == to compare.", "&" => "Write && for and.", "|" => "Write || for or.", "'" => "Texts go in double quotes, like \"this\".", _ => "$what means nothing here." }
+            stray = .Some(Trouble { why, from, to: at })
+        }
+    }
+    (move out, stray)
+}
+
+/// A part that was read, with its type and where it is.
+struct Piece { node: Node, type: Type, from: u64, to: u64, deep: u64 = 1 }
+
+struct Parser { tokens: Vec<Token>, at: u64 = 0, end: u64, finders: Vec<finder.Finder> = [], sources: Vec<(str, bool)> = [], deep: u64 = 0 }
+
+fn Parser.next(p: Parser) -> Option<view Token> { p.tokens.get_view(p.at) }
+fn Parser.is_next(p: Parser, tok: Tok) -> bool { if p.next() is .Some(t) { t.tok == tok } else { false } }
+fn Parser.here(p: Parser) -> (u64, u64) { if p.next() is .Some(t) { (t.from, t.to) } else { (p.end, p.end) } }
+
+/// Refuses what is next.
+fn Parser.stop(p: Parser, why: str) -> Trouble { let (from, to) = p.here(); Trouble { why: why.clone(), from, to } }
+
+fn Parser.whole(mut p: Parser) -> Piece fails { Trouble } {
+    let out = p.any()?
+    if p.next().is_some() { fail p.stop(if p.is_next(.Close) { "This ) has no ( before it." } else { "Something is missing before this, like && or ||." }) }
+    out
+}
+
+/// Parts with `||` between them.
+fn Parser.any(mut p: Parser) -> Piece fails { Trouble } {
+    p.deep += 1
+    if p.deep > MAX_DEPTH { fail p.stop("There are too many parts in each other here.") }
+    let first = p.all()?
+    if !p.is_next(.Or) { p.deep -= 1; return first }
+    let parts: Vec<Piece> = [move first]
+    while p.is_next(.Or) { p.at += 1; parts.push(p.all()?) }
+    p.deep -= 1
+    joined(move parts, false)?
+}
+
+fn Parser.all(mut p: Parser) -> Piece fails { Trouble } {
+    let first = p.maybe_not()?
+    if !p.is_next(.And) { return first }
+    let parts: Vec<Piece> = [move first]
+    while p.is_next(.And) { p.at += 1; parts.push(p.maybe_not()?) }
+    joined(move parts, true)?
+}
+
+fn joined(move parts: Vec<Piece>, every: bool) -> Piece fails { Trouble } {
+    let from = parts[0].from
+    let to = parts[parts.len() - 1].to
+    let deep: u64 = 0
+    let nodes: Vec<Node> = []
+    for x in move parts {
+        if x.type != .YesNo { fail Trouble { why: "This is ${named(x.type)}, but on both sides of ${if every { "&&" } else { "||" }} must be something that is true or not.", from: x.from, to: x.to } }
+        deep = std.num.max<u64>(deep, x.deep)
+        nodes.push(move x.node)
+    }
+    Piece { node: if every { .All { of: move nodes } } else { .Any { of: move nodes } }, type: .YesNo, from, to, deep: deep + 1 }
+}
+
+fn Parser.maybe_not(mut p: Parser) -> Piece fails { Trouble } {
+    if !p.is_next(.Not) { return p.compared()? }
+    let from = p.here().0
+    p.at += 1
+    if p.is_next(.Not) { fail p.stop("One ! is enough.") }
+    let x = p.compared()?
+    if x.type != .YesNo { fail Trouble { why: "This is ${named(x.type)}, but ! needs something that is true or not.", from: x.from, to: x.to } }
+    Piece { type: .YesNo, from, to: x.to, deep: x.deep + 1, node: .Not { of: [move x.node] } }
+}
+
+/// Sums go from left to right, without one sign before another, and then comes at most one comparison.
+fn Parser.compared(mut p: Parser) -> Piece fails { Trouble } {
+    let left = p.value()?
+    loop {
+        let op = if p.next() is .Some(t) && t.tok is .Sign { op: o } { o } else { break }
+        let from = p.here().0
+        p.at += 1
+        let right = p.value()?
+        left = p.two(op, move left, move right)?
+        if left.deep > MAX_DEPTH { fail Trouble { why: "There are too many parts in each other here.", from, to: left.to } }
+        if !(op is .Add | .Subtract | .Multiply | .Divide | .Rest) {
+            if p.next() is .Some(t) && t.tok is .Sign { .. } { fail p.stop("Put ( ) around what comes before this.") }
+            break
+        }
+    }
+    if p.next() is .Some(t) && !(t.tok is .And | .Or | .Close | .Comma | .End) { fail p.stop(if t.tok is .Word { of } && names().find_index({ k => k.word == of }).is_none() { "$of doesn't compare anything. Write ==, contains, startswith, endswith or match, or && for and." } else { "Something is missing before this, like &&, == or contains." }) }
+    left
+}
+
+/// Two values with a sign between them.
+fn Parser.two(p: Parser, op: Op, move l: Piece, move r: Piece) -> Piece fails { Trouble } {
+    let from = l.from
+    let to = r.to
+    let deep = std.num.max<u64>(l.deep, r.deep) + 1
+    let list = l.type is .Texts | .List | .Group
+    let type: Type = match op {
+        .Add => if l.type == .Text { .Text } else { numbers(l, r, "Only numbers can be added, or anything to a text.")?; .Number }
+        .Subtract | .Multiply | .Divide | .Rest => { numbers(l, r, "Only numbers can be counted with.")?; .Number }
+        .Less | .More | .AtMost | .AtLeast => { numbers(l, r, "Only numbers can be more or less.")?; .YesNo }
+        .Same | .Differs => .YesNo
+        .Contains | .Starts | .Ends => {
+            if !list && l.type != .Text { fail Trouble { why: "This is ${named(l.type)}. Only a text or a list can contain, start with or end with something.", from: l.from, to: l.to } }
+            if !list && r.type != .Text { fail Trouble { why: "This is ${named(r.type)}, but a text can only contain, start with or end with a text.${if r.type == .Pattern { " For a pattern, write match." } else if r.type == .Number { " Put it in quotes." } else { "" }}", from: r.from, to: r.to } }
+            .YesNo
+        }
+        .Match => {
+            if l.type != .Text { fail Trouble { why: "This is ${named(l.type)}, but match looks through a text.", from: l.from, to: l.to } }
+            if r.type != .Pattern && r.type != .Group { fail Trouble { why: "After match comes a pattern, like r\"^!\\w+\", or {r\"(\\d+)\", 1} for what is in its first group.", from: r.from, to: r.to } }
+            if r.type == .Pattern { .YesNo } else { .Text }
+        }
+    }
+    if op == .Match {
+        let node: Node = match move r.node {
+            .Fixed { value: .Pattern { at } } => .Finds { of: [move l.node], at }
+            .Items { of } => Node.Group { of: [move l.node], at: pattern_in(of), group: [of[1].clone()] }
+            _ => .Fixed { value: .YesNo { yes: false } }
+        }
+        return Piece { node: move node, type, from, to, deep }
+    }
+    Piece { node: .Two { op, left: [move l.node], right: [move r.node] }, type, from, to, deep }
+}
+
+fn pattern_in(of: Vec<Node>) -> u64 { if of[0] is .Fixed { value: .Pattern { at } } { at } else { 0 } }
+
+fn numbers(l: Piece, r: Piece, why: str) fails { Trouble } {
+    for x in [(l.type, l.from, l.to), (r.type, r.from, r.to)] { if x.0 != .Number { fail Trouble { why: "This is ${named(x.0)}. $why", from: x.1, to: x.2 } } }
+}
+
+fn Parser.value(mut p: Parser) -> Piece fails { Trouble } {
+    let (from, to) = p.here()
+    let tok = if p.next() is .Some(t) { t.tok.clone() } else { fail p.stop("The end is missing: here comes a value, like author.name, \"text\" or 5.") }
+    p.at += 1
+    match tok {
+        .Number { n } => Piece { node: .Fixed { value: .Number { n } }, type: .Number, from, to }
+        .Text { of } => Piece { node: .Fixed { value: .Text { of: of.clone() } }, type: .Text, from, to }
+        .Pattern { of, exact } => Piece { node: .Fixed { value: .Pattern { at: p.pattern(of, exact, from, to)? } }, type: .Pattern, from, to }
+        .Word { of } => {
+            for k in names() { if k.word == of { return Piece { node: .Ask { name: k.name }, type: k.type, from, to } } }
+            fail Trouble { why: unknown(of), from, to }
+        }
+        .Open => {
+            let x = p.any()?
+            if !p.is_next(.Close) { fail p.stop("A ) is missing here.") }
+            x.from = from
+            x.to = p.here().1
+            p.at += 1
+            x
+        }
+        .Start => p.list(from)?
+        _ => { p.at -= 1; fail p.stop("Here comes a value, like author.name, \"text\" or 5.") }
+    }
+}
+
+fn unknown(word: str) -> str {
+    if word.byte(0) >= '0' && word.byte(0) <= '9' { return "Numbers are whole, and at most 2147483647." }
+    let small = std.text.lower(word)
+    for k in names() { if k.word == small || k.word.ends_with(".$small") { return "Did you mean ${k.word}?" } }
+    "There is nothing called $word. Text goes in quotes: \"$word\"."
+}
+
+fn Parser.pattern(mut p: Parser, of: str, exact: bool, from: u64, to: u64) -> u64 fails { Trouble } {
+    if p.sources.find_index({ x => x.0 == of && x.1 == exact }) is .Some(i) { return i }
+    match finder.Finder.of(if of.is_empty() { "(?:)" } else { of.clone() }, .Regex, exact) {
+        .Ok(f) => { p.finders.push(move f); p.sources.push((of.clone(), exact)) }
+        .Err(why) => fail Trouble { why: why.clone(), from, to }
+    }
+    p.finders.len() - 1
+}
+
+fn Parser.list(mut p: Parser, from: u64) -> Piece fails { Trouble } {
+    p.deep += 1
+    if p.deep > MAX_DEPTH { fail p.stop("There are too many parts in each other here.") }
+    let nodes: Vec<Node> = []
+    let types: Vec<Type> = []
+    let deep: u64 = 0
+    while !p.is_next(.End) {
+        if !nodes.is_empty() {
+            if !p.is_next(.Comma) { fail p.stop("A list ends with } and has a comma between its values.") }
+            p.at += 1
+        }
+        let x = p.value()?
+        types.push(x.type)
+        deep = std.num.max<u64>(deep, x.deep)
+        nodes.push(move x.node)
+    }
+    p.deep -= 1
+    let to = p.here().1
+    p.at += 1
+    let group = types == [.Pattern, .Number]
+    let type: Type = if group { .Group } else if types.any({ t => t != .Text }) { .List } else { .Texts }
+    let fixed: Vec<Value> = []
+    for n in nodes { if n is .Fixed { value } { fixed.push(value.clone()) } }
+    let node: Node = if !group && fixed.len() == nodes.len() { .Fixed { value: list_of(fixed) } } else { .Items { of: move nodes } }
+    Piece { node: move node, type, from, to, deep: deep + 1 }
+}

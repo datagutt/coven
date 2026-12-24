@@ -91,25 +91,38 @@ fn Sifter.finds(x: Sifter, text: str) -> bool {
 
 /// Whether one of the badges is the one a rule names. Without a version it is for all of them, and there
 /// may be several with commas between.
-fn has_badge(badges: Vec<protocol.Badge>, rule: str) -> bool {
+fn has_badge(x: protocol.Message, rule: str) -> bool {
+    let f = match x.facts { .Some(f) => f, .None => return false }
     for want in std.text.split(rule, ",") {
-        for b in badges {
-            let name = std.text.lower(b.name)
-            if name == want || (!want.contains("/") && !want.is_empty() && name.starts_with("$want/")) { return true }
+        for b in f.badges {
+            let name = std.text.lower(b)
+            // The other platforms' badge for whom Twitch calls partners.
+            if name == want || (want == "partner" && name == "verified") || (!want.contains("/") && !want.is_empty() && name.starts_with("$want/")) { return true }
         }
     }
     false
 }
 
+/// Which of Coven's own highlights is for what the platform says a message is.
+fn sort_of(x: protocol.Message) -> Option<protocol.Special> {
+    let f = match x.facts { .Some(f) => f, .None => return .None }
+    match f.what {
+        "sub" | "resub" | "subgift" | "submysterygift" => .Some(.Sub)
+        "announcement" => .Some(.Announcement)
+        "viewermilestone" | "modiversary" => .Some(.Streak)
+        "highlighted-message" => .Some(.Reward)
+        _ => .None
+    }
+}
+
 /// What Coven highlights by itself. `talks` says that it is from a thread the user takes part in.
 fn Sieve.is_special(s: Sieve, what: protocol.Special, platform: str, x: protocol.Message, mine: bool, talks: bool) -> bool {
     match what {
-        .First => x.marks.contains(.First) && !x.text.is_empty()
-        .Streak => x.marks.contains(.Streak)
-        .Sub => x.marks.contains(.Sub)
-        .Reward => x.marks.contains(.Reward)
+        .First => x.facts is .Some(f) && f.first && !x.text.is_empty()
+        .Streak | .Sub => sort_of(x) == .Some(what)
+        .Reward => sort_of(x) == .Some(what) || (x.facts is .Some(f) && !f.reward.is_empty())
         .Announcement => announced(x).is_some()
-        .Notice => x.kind is .Notice && announced(x).is_none() && !x.marks.contains(.Sub) && !x.marks.contains(.Streak)
+        .Notice => x.kind is .Notice && sort_of(x).is_none()
         .Whisper => x.to.is_some() && !mine
         .Name => !mine && s.says_me(platform, if x.notice.is_empty() { said_in(x) } else { "${x.notice}\n${x.text}" })
         .Thread => !mine && (talks || s.answers_me(platform, x))
@@ -132,7 +145,7 @@ pub fn Sieve.judge(s: Sieve, c: protocol.Channel, x: protocol.Message, talks: bo
         let r = s.rules[i].rule
         if (r.channel != 0 && r.channel != c.id) || (mine && r.never) { continue }
         let fits = if r.special is .Some(what) { s.is_special(what, c.platform, x, mine, talks) }
-            else if r.badge { has_badge(x.badges, r.text) }
+            else if r.badge { has_badge(x, r.text) }
             else if r.chatter { if r.how == .Word { r.text == login || r.text == name } else { s.rules[i].finds(x.login) || s.rules[i].finds(x.name) } }
             // Patterns only get what the chatter wrote, as `^` is to be the start of that.
             else { !mine && s.rules[i].finds(if r.how == .Regex { said } else { all }) }

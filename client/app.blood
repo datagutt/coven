@@ -10,6 +10,8 @@ const LIGHTS: f32 = 78.0
 const HEAD: f32 = 26.0
 const BANNER: f32 = 30.0
 const ADD_BAR: f32 = 44.0
+/// Pages of older messages a split loads by itself when nearly all in them are hidden. Then it waits until the user scrolls up again.
+const MOST_LOOKS: u64 = 10
 /// The line between two splits, which can be dragged.
 const GRIP: f32 = 4.0
 const TAB_PAD: f32 = 12.0
@@ -113,6 +115,7 @@ pub struct App {
     picker: Picker = Picker {}
     suggest: Suggesting = Suggesting {}
     owning: Option<OwnForm> = .None
+    filtering: Option<FilterForm> = .None
     /// The user asked to add the plugin on the clipboard, or one from a file.
     paste_plugin: bool = false
     pick_plugin: bool = false
@@ -265,6 +268,7 @@ pub enum Msg {
     AlertSound { on: bool }
     Lights { what: Lighting }
     Sounds { what: Sounding }
+    Filters { what: Filtering }
     Ignore { what: Ignoring }
     Nick { what: Nicking }
     Pages { what: Paging }
@@ -447,6 +451,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Box { channel, stroke, ns } => a.stroke(channel, stroke, ns)
         .Suggest { what } => a.on_suggest(what, mut cmds)
         .Own { what } => a.on_own(what)
+        .Filters { what } => a.on_filters(what)
         .Emotes { what } => a.pick(what, mut cmds)
         .ReplyTo { channel, seq } if channel == protocol.WHISPERS => a.mention(channel, seq)
         .ReplyTo { channel, seq } => { a.aim_at(channel); a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
@@ -531,12 +536,13 @@ fn App.lit(a: App, t: protocol.Tab) -> Lit {
 /// Finds a place for everything in a window `w` by `h` points large, and fills the splits; false
 /// when nothing changed.
 pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
-    let resized = a.m.tend_veil() || a.window_w != w
     let tried = a.m.try_patterns()
+    if a.tend_filters() { tried = true }
     if a.tend_lights() { tried = true }
+    let resized = a.m.tend_veil() || tried || a.window_w != w
     a.window_w = w
     a.window_h = h
-    if !(a.screen is .Chat) { return resized || tried }
+    if !(a.screen is .Chat) { return resized }
     a.lay_tabs(sh, w, h)
     let here: Vec<Frame> = if tab_at(a.m.tabs, a.m.tab) is .Some(t) { frames(a.m.tabs[t], a.wide, a.tall, GRIP) } else { [] }
     let changed = a.wait() || tried
@@ -555,6 +561,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         let inline = a.weaves(all)
         for i in 0..old.len() { if old[i].frame.channel == f.channel && old[i].also == also && old[i].inline == inline { rows = std.mem.replace(mut old[i].rows, Rows {}); known = true } }
         if !known { changed = true; a.m.held_rev += 1; for id in all { if a.m.at(id) is .Some(i) { a.m.rooms[i].change = Change { reset: true } } } }
+        a.m.strain_rows(mut rows, all)
         a.panes.push(Pane { frame: f, also: move also, inline, rows: move rows })
         let n = a.panes.len() - 1
         if known && a.slide.holds_any(all) { continue }
@@ -581,7 +588,8 @@ pub fn App.attend(mut a: App, looking: bool) {
         let all = a.panes[i].all()
         let few = true
         for id in all { if !a.m.few(id) { few = false } }
-        if a.panes[i].rows.near_top() || (a.panes[i].rows.short() && few) { a.m.older_of(all) }
+        if !a.panes[i].rows.near_top() && !a.panes[i].rows.short() { a.panes[i].rows.looked = 0 }
+        if (a.panes[i].rows.near_top() && a.panes[i].rows.looked < MOST_LOOKS) || (a.panes[i].rows.short() && few) { let n = a.m.out.len(); a.m.older_of(all); if a.m.out.len() > n { a.panes[i].rows.looked += 1 } }
         if a.panes[i].rows.past && a.panes[i].rows.near_end() { a.m.newer_of(all) }
         if looking && a.panes[i].rows.follow && !a.finds_in(all[0]) { for id in all { a.m.seen(id) }; if a.panes[i].inline { a.m.seen(protocol.WHISPERS) } }
     }

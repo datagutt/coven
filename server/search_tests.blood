@@ -39,8 +39,8 @@ test "text is cut into words, and scripts without spaces into letters" {
     assert words_of("¿Qué… “naïve”") == ["Qué", "naïve"]
     assert words_of("今日はgg") == ["今", "日", "は", "gg"]
     assert words_of("lol😂") == ["lol", "e128514"]
-    assert sought("one \"two three\" FROM:@Ada") == Sought { phrases: [["one"], ["two", "three"]], from: "ada" }
-    assert sought("from:\"Some Name\" x \"open") == Sought { phrases: [["x"], ["open"]], from: "some name" }
+    assert sought("one \"two three\" FROM:@Ada") == Sought { phrases: [["one"], ["two", "three"]], from: ["ada"] }
+    assert sought("from:\"Some Name\" x \"open") == Sought { phrases: [["x"], ["open"]], from: ["some name"] }
     assert sought(" \"\" !? ") == Sought {}
 }
 
@@ -116,5 +116,52 @@ test "a message comes with those around it, and the rest follows in pages" {
         assert next.len() == 200 && next[0].seq == 701 && more
         let (last, no_more) = page_after(1, 900)?
         assert last.len() == 100 && !no_more
+    }
+}
+
+test "terms are read as Chatterino reads them" {
+    assert sought("from:a,@B -from:c hi") == Sought { phrases: [["hi"]], from: ["a", "b"], not_from: ["c"] }
+    assert sought("in:one !in:#two") == Sought { in_channels: ["one"], not_in: ["two"] }
+    assert sought("has:link is:sub,reply") == Sought { tests: ["(${filter.HAS_LINK})", "(flags.sub_message || flags.reply)"] }
+    assert sought("-is:deleted badge:mod") == Sought { deleted: .Some(false), tests: ["(author.badges contains \"moderator\")"] }
+    // What isn't a term is only words.
+    assert sought("https://a.example 12:30") == Sought { phrases: [["https", "a", "example"], ["12", "30"]] }
+    for text in ["is:highlighted", "subtier:3", "regex:(", "has:luck"] { assert !sought(text).wrong.is_empty() }
+}
+
+fn tagged(channel: i64, user: str, id: str, tags: str, text: str) -> Incoming {
+    let what = said_by(user, id, text, DAY)
+    if what is .Said { platform_id, message, .. } { what = .Said { platform_id: platform_id.clone(), tags: tags.clone(), message: message.clone() } }
+    Incoming { channel, what }
+}
+
+test "terms choose messages, with words and without" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = hub_with([(1, 1), (1, 2)])?
+        for (id, name) in [(1i64, "one"), (2i64, "two")] { let _ = sql"INSERT INTO channels(id, platform, name) VALUES($id, 'twitch', $name)".exec()? }
+        let _ = record([tagged(1, "ada", "a", "badges=moderator/1", "look at clips.twitch.tv/x"), tagged(2, "bo", "b", "first-msg=1", "look here"), tagged(1, "cy", "c", "badges=subscriber/12,premium/1", "GG well played"), wrote(2, "ada", "d", "gg")], DAY)?
+        let _ = record([Incoming { channel: 2, what: .Deleted { platform_id: "d" } }], DAY)?
+        assert find_all(mut h, 0, "has:link", 0)? == "1:look at clips.twitch.tv/x" && find_all(mut h, 0, "look -has:link", 0)? == "2:look here"
+        assert find_all(mut h, 0, "badge:mod,prime", 0)? == "1:GG well played | 1:look at clips.twitch.tv/x"
+        assert find_all(mut h, 0, "is:first-msg", 0)? == "2:look here" && find_all(mut h, 0, "is:deleted", 0)? == "2:(gg)"
+        assert find_all(mut h, 0, "gg -is:deleted", 0)? == "1:GG well played"
+        assert find_all(mut h, 0, "from:ada,cy in:one", 0)? == "1:GG well played | 1:look at clips.twitch.tv/x"
+        assert find_all(mut h, 0, "-from:ada", 0)? == "2:look here | 1:GG well played" && find_all(mut h, 0, "gg !in:one", 0)? == "2:(gg)"
+        assert find_all(mut h, 0, "regex:^gg$", 0)? == "2:(gg)" && find_all(mut h, 0, "regex:\"well  ?p\"", 0)? == "1:GG well played"
+        assert find_all(mut h, 0, "is:monitored", 0)? == "note" && find_all(mut h, 0, "in:one", 0)? == "note" && find_all(mut h, 0, "has:link in:none", 0)? == ""
+    }
+}
+
+test "a search that finds little stops now and then, and goes on where it was" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = hub_with([(1, 1), (1, 2)])?
+        let n = MOST_SEEN + 1000
+        for from in 0..n / 1000 { let _ = record([wrote(1 + i.to_i64() % 2, "a", "m${from * 1000 + i}", if from * 1000 + i == 5 { "the needle" } else { "hay" }) for i in 0..1000u64], DAY)? }
+        assert find_all(mut h, 0, "regex:needle", 0)? == "note | 2:the needle"
+        // With enough hits in the first messages it stops there.
+        h.seats[0].out = []
+        h.ask(0, .Search { id: 7, text: "regex:hay", channels: [], before: 0 }, 1)?
+        while !h.searches.is_empty() { let _ = h.tend_searches(1)? }
+        assert h.seats[0].out[0] is .Hits { hits, before, note, .. } && hits.len() == protocol.HITS && before > 0 && note.is_empty()
     }
 }
