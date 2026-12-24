@@ -1,5 +1,9 @@
 """Changes a copy of the app so that it opens no window and obeys commands from $COVEN_HOME/cmd."""
-p='client/menu.blood'; s=open(p).read(); s=s.replace('.Down { .. } => if e.mods.ctrl','.Down { clicks, .. } => if clicks == 2'); open(p,'w').write(s)
+# A script's right-click is a click a quarter of a point to the right.
+for p in ['client/menu.blood','client/mention.blood']:
+    s=open(p).read(); assert 'e.mods.ctrl' in s; s=s.replace('e.mods.ctrl','right(e)')
+    if 'menu' in p: s+='\nfn right(e: ui.InputEvent) -> bool { let x = e.rect.x + e.x; x - std.f32.floor(x) == 0.25 }\n'
+    open(p,'w').write(s)
 p='client/alerts.blood'; s=open(p).read()
 for a,b in [('needs { NativeAlerts,','needs { std.sys.Stdio, NativeAlerts,'),
             ('        NativeAlerts.show(','        std.sys.Stdio.eprintln("notification ${x.channel} \'${x.title}\' \'$also\' \'${x.text}\' sound ${a.prefs.alert_sound}")\n        NativeAlerts.show('),
@@ -36,7 +40,7 @@ r('if !shot.is_empty() { let _ = sh.screenshot','if !shot.is_empty() && !shot.st
 r('(try ui.desktop.open_url(a.browse)).is_err()','{ std.sys.Stdio.eprintln("browse ${a.browse}"); false }')
 # The clipboard is a file, so the user's own stays as it is.
 r('let _ = sh.clipboard_write(a.copy)','let _ = try std.sys.Fs.write("$dir/clipboard", std.bytes.of_str(a.copy))')
-r('sh.clipboard_read() ?? ""','read_file("$dir/clipboard")')
+s=s.replace('sh.clipboard_read() ?? ""','read_file("$dir/clipboard")')
 # `set light` acts as if the Mac was set to light.
 p2='client/theme.blood'; t=open(p2).read(); assert 'NativeLook.dark() != 0' in t
 open(p2,'w').write(t.replace('a.mac_dark = NativeLook.dark() != 0\n',''))
@@ -68,6 +72,13 @@ fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, s
                 w.input_with(mut a, .Move { x: x.to_f32(), y: y.to_f32() }, draw, on)
                 w.input_with(mut a, .Down { x: x.to_f32(), y: y.to_f32() }, draw, on)
                 w.input_with(mut a, .Up { x: x.to_f32(), y: y.to_f32() }, draw, on)
+            }
+            "rightclick" => {
+                let x = (std.num.parse_u64(p[1]) ?? 0).to_f32() + 0.25
+                let y = (std.num.parse_u64(p[2]) ?? 0).to_f32()
+                w.input_with(mut a, .Move { x, y }, draw, on)
+                w.input_with(mut a, .Down { x, y }, draw, on)
+                w.input_with(mut a, .Up { x, y }, draw, on)
             }
             "move" => w.input_with(mut a, .Move { x: (std.num.parse_u64(p[1]) ?? 0).to_f32(), y: (std.num.parse_u64(p[2]) ?? 0).to_f32() }, draw, on)
             "text" => w.input_with(mut a, .Commit { text: rest }, draw, on)

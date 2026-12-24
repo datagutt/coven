@@ -1,0 +1,120 @@
+/// Names and words from the chat, for the message box and the clipboard: a right-click on a name mentions
+/// it, a double click on a word copies it, and a key answers whoever mentioned the user last.
+namespace coven
+
+/// What a name in the chat does with the mouse. A right-click arrives as a Control-click; with Shift it
+/// answers the message.
+fn on_name(channel: i64, seq: i64, writes: bool, answers: bool, e: ui.InputEvent) -> ui.Reply<Msg> {
+    if writes && e.kind is .Down { .. } && e.mods.ctrl {
+        return .Send(if e.mods.shift && answers { Msg.ReplyTo { channel, seq } } else { Msg.Mention { channel, seq } })
+    }
+    asks_menu(channel, seq, e)
+}
+
+/// How a chatter is mentioned: by the name others see, or by the login when that is spelled in another way,
+/// as Twitch tells only those whose login it is.
+fn called(x: protocol.Message) -> str {
+    let name = if x.name.is_empty() || (!x.login.is_empty() && !plain(x.name)) { x.login.clone() } else { x.name.clone() }
+    if name.starts_with("@") { name } else { "@$name" }
+}
+
+/// Puts a chatter's name where the caret is.
+fn App.mention(mut a: App, channel: i64, seq: i64) {
+    let x = a.about(Menu { channel, seq, x: 0.0, y: 0.0 }) ?? return
+    a.aim_at(channel)
+    if a.m.current != channel { a.m.choose(channel) }
+    let n = a.hand(channel)
+    let s = a.writings[n].field.selection
+    let gap = if s.start() == 0 || a.writings[n].field.value.byte(s.start() - 1) == ' ' { "" } else { " " }
+    a.put_in(channel, s.start(), s.end(), "$gap${called(x)} ")
+}
+
+/// Whether a message says one of the user's names, or answers them.
+fn Sieve.named_in(s: Sieve, platform: str, x: protocol.Message) -> bool {
+    if x.kind is .System || s.own(platform, std.text.lower(x.login)) { return false }
+    let text = std.text.lower(if x.notice.is_empty() { x.text } else { "${x.notice}\n${x.text}" })
+    for (at, me) in s.me {
+        if at == platform && (has(text, me) || (x.reply is .Some(r) && std.text.lower(r.name) == me)) { return true }
+    }
+    false
+}
+
+/// Answers the last message in the current split that mentioned the user, or the one before that when it is
+/// being answered already.
+fn App.answer_last(mut a: App) {
+    let best: Option<(i64, i64)> = .None
+    let latest = std.i64.MIN
+    let answering = a.quotes.lookup(a.aim(a.m.current))
+    for id in a.m.mates(a.m.current) {
+        let i = a.m.at(id) ?? continue
+        if !a.speaks(id) { continue }
+        let n = a.m.rooms[i].messages.len()
+        while n > 0 {
+            n -= 1
+            let x = a.m.rooms[i].messages[n]
+            if x.sent_ms <= latest { break }
+            if x.deleted || (answering is .Some(q) && (x.sent_ms > q.sent_ms || (id == a.aim(a.m.current) && x.seq == q.seq))) { continue }
+            if a.m.sieve.named_in(a.m.rooms[i].info.platform, x) { best = .Some((id, x.seq)); latest = x.sent_ms; break }
+        }
+    }
+    match best {
+        .Some((id, seq)) => if has_replies(a.m.platform(id)) { a.aim_at(id); a.quote(id, seq); a.m.choose(id); a.to_box = id } else { a.mention(id, seq) }
+        .None => if answering.is_none() { a.m.done = "Nobody has mentioned you here lately." }
+    }
+}
+
+/// The word of a message at a place in its row, or "" when there is none.
+fn App.word_at(mut a: App, channel: i64, seq: i64, x: f32, y: f32) -> str {
+    let i = a.pane(channel) ?? return ""
+    let n: u64 = a.panes[i].rows.rows.len()
+    for k in 0..a.panes[i].rows.rows.len() { if a.panes[i].rows.rows[k].seq == seq && (a.panes[i].rows.rows[k].from == 0 || a.panes[i].rows.rows[k].from == channel) { n = k; break } }
+    if n == a.panes[i].rows.rows.len() { return "" }
+    a.ink.wear(a.panes[i].frame.channel)
+    let s = a.ink.shape
+    let row = a.panes[i].rows.rows[n]
+    let top = s.gap / 2.0
+    for l in 0..row.lay.lines.len() {
+        let line = row.lay.lines[l]
+        let high = line.height.to_f32() / 64.0
+        if y < top || y >= top + high { top += high; continue }
+        let left = s.margin + (if row.from == 0 { 0.0 } else { gutter(s.size) }) + (if l > 0 { row.indent } else { 0.0 })
+        for k in line.run_start.to_u64()..(line.run_start + line.run_len).to_u64() {
+            let run = row.lay.runs[k]
+            let wide = run.width.to_f32() / 64.0
+            if x < left || x >= left + wide { left += wide; continue }
+            if run.is_atom { return row.marks[run.atom_id.to_u64()].word.clone() }
+            let from = run.byte_start.to_u64()
+            let at = from
+            for c in row.doc.text[from..from + run.byte_len.to_u64()].chars() {
+                let one = ""
+                std.text.push_char(mut one, c)
+                left += a.ink.measurer().measure_text(one, styles(s.size)[if run.style_ix == TIME { TIME.to_u64() } else { BODY.to_u64() }]).to_f32() / 64.0
+                if x < left { break }
+                at += one.len()
+            }
+            return word_around(row.doc.text, at)
+        }
+    }
+    ""
+}
+
+/// What stands between the spaces around byte `at`, without the signs around a word; a link keeps its own.
+fn word_around(text: str, at: u64) -> str {
+    let from = std.num.min<u64>(at, text.len())
+    let to = from
+    while from > 0 && text.byte(from - 1) > ' ' { from -= 1 }
+    while to < text.len() && text.byte(to) > ' ' { to += 1 }
+    let link = text[from..to].contains("://")
+    let after: Vec<u8> = ['.', ',', '!', '?', ':', ';', '"', '\'', ')', ']']
+    let ahead: Vec<u8> = ['"', '\'', '(', '[']
+    while to > from && after.contains(text.byte(to - 1)) { to -= 1 }
+    while !link && to > from && ahead.contains(text.byte(from)) { from += 1 }
+    text[from..to].clone()
+}
+
+fn App.copy_word(mut a: App, channel: i64, seq: i64, x: f32, y: f32) {
+    let word = a.word_at(channel, seq, x, y)
+    if word.is_empty() { return }
+    a.m.done = "Copied “${short(word, 40)}”"
+    a.copy = word
+}

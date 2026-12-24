@@ -74,6 +74,8 @@ pub struct App {
     writings: Vec<Writing> = []
     /// The channel whose message box has the keyboard, or 0.
     in_box: i64 = 0
+    /// When the window was last arranged, in nanoseconds.
+    now: u64 = 0
     /// The box that waits for the clipboard, and what was typed since.
     paste_in: i64 = 0
     after_paste: Vec<(i64, Stroke)> = []
@@ -135,7 +137,7 @@ pub struct App {
 
 /// What this device remembers about how it looks.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, paints: bool = true, alerts: bool = true, alert_sound: bool = true, icons: bool = false, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, paints: bool = true, alerts: bool = true, alert_sound: bool = true, icons: bool = false, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
 
 /// `also` has the other channels of a merged split.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], rows: Rows = Rows {} }
@@ -189,6 +191,15 @@ pub enum Msg {
     Tab { channel: i64 }
     ReplyTo { channel: i64, seq: i64 }
     StopReply { channel: i64 }
+    /// Answers the last message that mentioned the user.
+    AnswerLast
+    /// Puts the name of who wrote a message in the box.
+    Mention { channel: i64, seq: i64 }
+    /// Copies the word at a place in a message.
+    CopyWord { channel: i64, seq: i64, x: f32, y: f32 }
+    /// Puts away why a message wasn't sent.
+    ForgetWhy { channel: i64 }
+    RepeatSwitch
     /// Makes a merged split's message box write to this one of its channels.
     Aim { channel: i64 }
     /// Takes a channel out of a merged split, into its own or away.
@@ -267,7 +278,7 @@ pub fn App.hear(mut a: App, n: FromNet) -> bool {
                 a.busy = false
                 a.problem = refusal(why)
                 a.screen = .SignIn
-                if why is .BadToken { a.account = .None; a.save = true; a.m = Model {}; a.panes = []; a.ink.tongue.forget() }
+                if why is .BadToken { a.account = .None; a.save = true; a.m = Model {}; a.typed = Map.new(); a.quotes = Map.new(); a.writings = []; a.panes = []; a.ink.tongue.forget() }
             }
             .Welcome { .. } => {
                 a.m.hear(event.clone())
@@ -389,6 +400,11 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Tab { channel } => { a.press_tab(channel); cmds.focus(a.box_id(channel)) }
         .ReplyTo { channel, seq } => { a.aim_at(channel); a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
         .StopReply { channel } => { let _ = a.quotes.remove(channel) }
+        .AnswerLast => a.answer_last()
+        .Mention { channel, seq } => a.mention(channel, seq)
+        .CopyWord { channel, seq, x, y } => a.copy_word(channel, seq, x, y)
+        .ForgetWhy { channel } => { let n = a.hand(channel); a.writings[n].why = "" }
+        .RepeatSwitch => { a.prefs.repeat = !a.prefs.repeat; a.save_prefs = true }
         .Aim { channel } => { a.aim_at(channel); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
         .Part { channel, close } => a.m.part(channel, close)
         .NextAccount { channel } => a.next_account(channel)

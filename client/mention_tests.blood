@@ -1,0 +1,39 @@
+namespace coven
+
+fn from(login: str, name: str, text: str, seq: i64) -> protocol.Message { protocol.Message { seq, kind: .Chat, user_id: login.clone(), login: login.clone(), name: name.clone(), text: text.clone(), sent_ms: seq * 1000 } }
+
+fn chatted(mut a: App, messages: Vec<protocol.Message>) { a.m.hear(.Messages { channel: 1, rev: 100, fresh: true, messages: messages.clone() }) }
+
+test "a click puts a name where the caret is, spelled so that Twitch tells them" {
+    let a = talking()
+    chatted(mut a, [from("ada", "Ada", "hi", 10), from("taro", "太郎", "hi", 11)])
+    let _ = on(mut a, .Mention { channel: 1, seq: 10 }, ui.Cmds.new<Msg>())
+    assert written(a) == "@Ada " && a.to_box == 1
+    types(mut a, "and")
+    let _ = on(mut a, .Mention { channel: 1, seq: 11 }, ui.Cmds.new<Msg>())
+    assert written(a) == "@Ada and @taro "
+    let _ = on(mut a, .Mention { channel: 1, seq: 99 }, ui.Cmds.new<Msg>())
+    assert written(a) == "@Ada and @taro "
+}
+
+test "a key answers who mentioned the user last, then those before" {
+    let a = talking()
+    chatted(mut a, [from("ada", "Ada", "Me2, look", 10), from("bo", "Bo", "nothing", 11), from("bo", "Bo", "hey @me3!", 12), from("me2", "Me2", "me3 is me", 13), from("cy", "Cy", "me33", 14)])
+    a.answer_last()
+    assert a.quotes.lookup(1) is .Some(q) && q.name == "Bo"
+    a.answer_last()
+    assert a.quotes.lookup(1) is .Some(q) && q.name == "Ada"
+    a.answer_last()
+    assert a.quotes.lookup(1) is .Some(q) && q.name == "Ada"
+    let _ = on(mut a, .Latest { channel: 0 }, ui.Cmds.new<Msg>())
+    assert !a.quotes.contains(1) && a.m.done.is_empty()
+    chatted(mut a, [from("cy", "Cy", "me33", 14)])
+    a.answer_last()
+    assert !a.quotes.contains(1) && !a.m.done.is_empty()
+}
+
+test "the word around a place" {
+    assert word_around("so (really), yes", 5) == "really" && word_around("so (really), yes", 2) == "so"
+    assert word_around("see https://x.com/a_(b).", 9) == "https://x.com/a_(b" && word_around("blåbær!", 3) == "blåbær"
+    assert word_around("a  b", 2).is_empty() && word_around("", 0).is_empty() && word_around("hei", 99) == "hei"
+}

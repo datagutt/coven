@@ -72,6 +72,9 @@ pub struct Hub {
     misses: u64 = 0
     misses_since: i64 = 0
     plugs: Plugs = Plugs {}
+    /// Who may write where: the channels' modes, and accounts that may not.
+    modes: Map<i64, protocol.Modes> = Map.new()
+    silences: Vec<Silence> = []
 }
 
 /// Starts from the stored channels. Anything sent since the last `mark_alive` was missed.
@@ -167,6 +170,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
             let _ = h.seats[at].opened.insert(channel)
             h.seats[at].out.push(catch_up(channel, after)?)
             h.show_remarks(at, user, channel, after)
+            h.show_modes(at, user, channel, now_ms)
         }
         .Close { channel } => { let _ = h.seats[at].opened.remove(channel) }
         .Older { channel, before } => if has_channel(user, channel)? {
@@ -328,6 +332,7 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
     let batch: Vec<Incoming> = []
     match move n {
         .Lines { lines } => for l in lines {
+            if h.names.lookup("twitch ${l.channel()}") is .Some(id) { h.heed(id, l, now_ms) }
             if h.names.lookup("twitch ${l.channel()}") is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.pin("twitch", h.dress(id, l, move what)) }) }
         }
         .Heard { platform, heard } => for (name, what) in move heard { if h.names.lookup("$platform $name") is .Some(id) { batch.push(Incoming { channel: id, what: if platform == "kick" { h.pin(platform, h.dress_kick(id, move what)) } else { h.pin(platform, move what) } }) } }

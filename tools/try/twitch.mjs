@@ -1,5 +1,7 @@
 // A pretend Twitch: chat on IRC_PORT, login and API on API_PORT. Logs every request it gets.
 // `curl 'localhost:API_PORT/say?room=modded&who=ada&text=hi'` has someone say something; `who=me` is the user.
+// `/room?room=other&slow=30&followers-only=10` changes who may write there, and
+// `/silence?room=other&seconds=90` times the user out, or without seconds bans them; the next message lifts it.
 // `/sub?notice=Ada subscribed&text=hi` is a sub.
 import net from 'net'; import http from 'http'; import crypto from 'crypto'; import { eventsub } from './eventsub.mjs'; import * as tools from './tools.mjs'; import { tv } from './private.mjs';
 const users={me:{id:'1000',login:'coventester',display_name:'CovenTester',created_at:'2015-06-01T10:00:00Z'}};
@@ -19,13 +21,14 @@ net.createServer(sock=>{const c={sock,rooms:new Set()}; conns.add(c); let buf=''
  sock.on('data',d=>{buf+=d; let i; while((i=buf.indexOf('\r\n'))>=0){const l=buf.slice(0,i); buf=buf.slice(i+2);
   if(l.startsWith('NICK')) sock.write(':tmi.twitch.tv 001 x :Welcome\r\n');
   if(l.startsWith('PING')) sock.write('PONG :x\r\n');
-  if(l.startsWith('JOIN')) for(const r of l.slice(5).split(',')){const n=r.replace('#','').trim(); if(rooms[n]){c.rooms.add(n); sock.write(`@room-id=${rooms[n]} :tmi.twitch.tv ROOMSTATE #${n}\r\n`)}}
+  if(l.startsWith('JOIN')) for(const r of l.slice(5).split(',')){const n=r.replace('#','').trim(); if(rooms[n]){c.rooms.add(n); sock.write(`@emote-only=0;followers-only=-1;r9k=0;room-id=${rooms[n]};slow=0;subs-only=0 :tmi.twitch.tv ROOMSTATE #${n}\r\n`)}}
   if(l.startsWith('PART')) for(const r of l.slice(5).split(',')) c.rooms.delete(r.replace('#','').trim());
  }}); sock.on('close',()=>conns.delete(c)); sock.on('error',()=>{})}).listen(+process.env.IRC_PORT);
 const words='this chat is moving along quite nicely today and nobody has asked for the song name yet which has to be some kind of record honestly'.split(' ');
 // What the login allows; a new one allows what it is asked for.
 let granted=[], wants=[], old=!!process.env.OLD_LOGIN; const NEEDS='moderator:manage:automod';
 const events=eventsub({port:+process.env.API_PORT,find,users,say,allowed:()=>granted.includes(NEEDS)});
+const lastSaid={};
 let n=0; setInterval(()=>{const r=n%3?'modded':'other', u=users[names[n%6]]; n++; const k=2+n%23; const ids=[...msgs.keys()].filter(i=>msgs.get(i).room===r); say(r,u,words.slice(n%5,n%5+k).join(' ')+` ${n}`, n%9===0?ids.at(-2):undefined)},rate);
 http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  const u=new URL(q.url,'http://x'), P=u.searchParams, a=q.headers.authorization||''; const p=u.pathname;
@@ -38,6 +41,8 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(p==='/oauth2/validate') return out(200,{client_id:'x',login:'coventester',scopes:granted,user_id:'1000',expires_in:1000});
  if(p==='/oauth2/revoke') return out(200);
  if(p==='/sub'){const w=users[P.get('who')||'ada'], r=P.get('room')||'modded'; all(r,`@badges=;color=;display-name=${w.display_name};emotes=;id=${crypto.randomUUID()};login=${w.login};msg-id=resub;room-id=${rooms[r]};system-msg=${esc(P.get('notice'))};tmi-sent-ts=${Date.now()};user-id=${w.id} :tmi.twitch.tv USERNOTICE #${r}${P.get('text')?` :${P.get('text')}`:''}`); return out(200,{})}
+ if(p==='/room'){const r=P.get('room')||'modded'; P.delete('room'); all(r,`@${[...P].map(([k,v])=>`${k}=${v};`).join('')}room-id=${rooms[r]} :tmi.twitch.tv ROOMSTATE #${r}`); return out(200,{})}
+ if(p==='/silence'){const r=P.get('room')||'modded'; all(r,`@${P.get('seconds')?`ban-duration=${P.get('seconds')};`:''}room-id=${rooms[r]};target-user-id=1000;tmi-sent-ts=${Date.now()} :tmi.twitch.tv CLEARCHAT #${r} :coventester`); return out(200,{})}
  if(p==='/say') return out(200,{id:say(P.get('room')||'modded',users[P.get('who')||'ada'],P.get('text'),P.get('answers')||undefined)});
  if(p==='/try/old'){granted=granted.filter(x=>x!==NEEDS); return out(200,{})}
  if(p.startsWith('/try/')){if(!events.answer(p,P,b,out)) out(404); return}
@@ -49,7 +54,8 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(p==='/helix/channels') return out(200,{data:[{broadcaster_id:P.get('broadcaster_id'),title:'Building a chat app',game_name:'Software and Game Development'}]});
  if(p==='/helix/streams') return out(200,{data:P.get('user_id')==='2000'?[{viewer_count:1234,started_at:new Date(Date.now()-3600000).toISOString()}]:[],pagination:{}});
  if(p==='/helix/channels/followers') return out(200,{total:9,data:P.get('user_id')==='5001'?[]:[{user_id:P.get('user_id'),followed_at:'2021-03-04T05:06:07Z'}],pagination:{}});
- if(p==='/helix/chat/messages'){const m=JSON.parse(b); if(m.message.includes('dropme')) return out(200,{data:[{message_id:'',is_sent:false,drop_reason:{code:'msg_rejected',message:'Your message is being checked by mods.'}}]});
+ if(p==='/helix/chat/messages'){const m=JSON.parse(b); if(lastSaid[m.broadcaster_id]===m.message) return out(200,{data:[{message_id:'',is_sent:false,drop_reason:{code:'msg_duplicate',message:'Your message is identical to the previous one you sent.'}}]}); lastSaid[m.broadcaster_id]=m.message;
+  if(m.message.includes('dropme')) return out(200,{data:[{message_id:'',is_sent:false,drop_reason:{code:'msg_rejected',message:'Your message is being checked by mods.'}}]});
   setTimeout(()=>say(byRoom[m.broadcaster_id],users.me,m.message,m.reply_parent_message_id),80); return out(200,{data:[{message_id:'x',is_sent:true}]})}
  if(p==='/helix/moderation/bans'){const r=P.get('broadcaster_id'); if(r!=='2000') return out(403,{message:'The user is not a moderator.'});
   if(q.method==='DELETE') return out(204); const d=JSON.parse(b).data, w=find(d.user_id); if(!w) return out(400,{message:'The user specified in the user_id field was not found.'});

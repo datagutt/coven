@@ -1,0 +1,105 @@
+namespace coven
+
+fn modes(slow: u64, followers: Option<u64>) -> protocol.Modes { protocol.Modes { slow, followers, subscribers: false, emotes: false, unique: false } }
+
+/// Presses Enter at a time, and says what was sent, "" for nothing.
+fn sent_at(mut a: App, text: str, seconds: u64) -> str {
+    a.now = seconds * SECOND_NS
+    a.m.out = []
+    a.typed.insert(1, text.clone())
+    a.say(1)
+    if a.m.out.is_empty() { return "" }
+    match a.m.out[0] { .Send { text, .. } => text.clone(), _ => "" }
+}
+
+test "the same message is sent twice with something unseen, on Twitch, within 30 seconds and when wanted" {
+    let a = talking()
+    assert sent_at(mut a, "hi", 100) == "hi"
+    assert sent_at(mut a, "hi", 105) == "hi \u{34f}" && a.writings[0].sent == ["hi"]
+    // Twitch compares with the last one, which had the mark.
+    assert sent_at(mut a, "hi", 110) == "hi"
+    assert sent_at(mut a, "hi", 141) == "hi"
+    assert sent_at(mut a, "hi there", 142) == "hi there" && sent_at(mut a, "hi", 143) == "hi"
+    // A moderator may repeat, another account hasn't said it, and a command is no message.
+    a.next_account()
+    assert a.exempt(1) && sent_at(mut a, "hi", 144) == "hi" && sent_at(mut a, "hi", 145) == "hi"
+    a.next_account()
+    assert sent_at(mut a, "/ban ada", 146) == "/ban ada" && sent_at(mut a, "/ban ada", 147) == "/ban ada"
+    assert sent_at(mut a, "/me waves", 148) == "/me waves" && sent_at(mut a, "/me waves", 149) == "/me waves \u{34f}"
+    let long = "é".repeat(499)
+    assert sent_at(mut a, long, 150) == long && sent_at(mut a, long, 151) == long
+    let _ = on(mut a, .RepeatSwitch, ui.Cmds.new<Msg>())
+    assert sent_at(mut a, "x", 160) == "x" && sent_at(mut a, "x", 161) == "x" && a.save_prefs
+}
+
+test "a repeated message that wasn't sent comes back as it was written" {
+    let a = talking()
+    a.m.hear(.Unsent { channel: 1, text: "hi \u{34f}", reply: 0, why: "Twitch says: no" })
+    a.take_back()
+    assert a.typed.lookup(1) == .Some("hi") && a.note(1) == "Not sent. Twitch says: no"
+    let _ = on(mut a, .ForgetWhy { channel: 1 }, ui.Cmds.new<Msg>())
+    assert a.note(1).is_empty() && a.typed.contains(1)
+}
+
+test "characters are counted, not bytes or what they are made of" {
+    // An é in two parts and a family are one each to a reader, but 2 and 5 to Twitch.
+    assert "blåbær".char_count() == 6 && "e\u{301}".char_count() == 2 && "👩‍👩‍👧".char_count() == 5
+    let a = talking()
+    assert sent_at(mut a, "å".repeat(500), 1) != "" && sent_at(mut a, "å".repeat(501), 2).is_empty()
+}
+
+test "what a channel's modes ask is said to those they are for" {
+    let a = talking()
+    assert a.modes_said(1).is_empty()
+    a.m.hear(.Modes { channel: 1, modes: modes(30, .Some(10)) })
+    assert a.modes_said(1) == "followers only (10 min), slow (30 s)" && a.modes_said(2).is_empty()
+    a.m.hear(.Modes { channel: 1, modes: modes(0, .Some(0)) })
+    assert a.modes_said(1) == "followers only"
+    a.m.hear(.Modes { channel: 1, modes: modes(30, .None) })
+    a.next_account()
+    assert a.modes_said(1).is_empty()
+}
+
+test "slow mode counts down from the last message, for the account that sent it" {
+    let a = talking()
+    a.m.hear(.Modes { channel: 1, modes: modes(30, .None) })
+    assert a.slow_left(1) == 0
+    let _ = sent_at(mut a, "hi", 100)
+    assert a.slow_left(1) == 30
+    a.now += 12 * SECOND_NS + 1
+    assert a.slow_left(1) == 18
+    a.now += 20 * SECOND_NS
+    assert a.slow_left(1) == 0
+    // One that wasn't sent doesn't count.
+    let _ = sent_at(mut a, "hi", 200)
+    a.m.hear(.Unsent { channel: 1, text: "hi", reply: 0, why: "no" })
+    a.take_back()
+    assert a.slow_left(1) == 0
+}
+
+test "a timeout is said until it is over, and a ban until it is lifted" {
+    let a = talking()
+    a.now = SECOND_NS
+    a.m.hear(.Silenced { channel: 1, account: 2, seconds: .Some(90) })
+    a.m.wait_out(a.now)
+    assert a.note(1) == "Me2 is timed out here for 1 min 30 s." && a.note(2).is_empty()
+    a.now += 31 * SECOND_NS
+    a.m.wait_out(a.now)
+    assert a.note(1) == "Me2 is timed out here for 59 s."
+    a.now += 60 * SECOND_NS
+    a.m.wait_out(a.now)
+    assert a.note(1).is_empty() && a.m.silences.is_empty()
+    a.m.hear(.Silenced { channel: 1, account: 2, seconds: .None })
+    a.m.wait_out(a.now)
+    assert a.note(1) == "Me2 is banned here."
+    // Nothing keeps another account from writing.
+    a.next_account()
+    assert a.note(1).is_empty()
+    a.next_account()
+    a.m.hear(.Silenced { channel: 1, account: 2, seconds: .Some(0) })
+    assert a.note(1).is_empty()
+}
+
+test "times that are counted down" {
+    assert countdown(5) == "5 s" && countdown(60) == "1 min" && countdown(125) == "2 min 5 s" && countdown(3600 * 3 + 60) == "3 h 1 min" && countdown(1209600) == "14 days"
+}

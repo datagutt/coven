@@ -19,8 +19,8 @@
 # key left|right|up|down|home|end|backspace|delete|enter|LETTER with any of cmd, shift, opt, ctrl after
 # it; compose TEXT and composed TEXT are an input method at work; say writes to app.log what is in the
 # message box; typing N types N letters, one a frame, and app.log says how long each took to show.
-# What the app copies and pastes is in DIR/home/clipboard. A second click soon after the first counts as a
-# right-click. The pretend Twitch has the channels `modded`, where its user is a moderator, and
+# What the app copies and pastes is in DIR/home/clipboard. `rightclick X Y`
+# opens menus. The pretend Twitch has the channels `modded`, where its user is a moderator, and
 # `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log` has the requests,
 # and `DIR/kick.log` those to a pretend Kick, which has the API. Another has the chat of `kicker`;
 # kick_chat.mjs says how to make things happen there.
