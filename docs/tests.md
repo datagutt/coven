@@ -833,3 +833,19 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 in Dark. No w
 - With 159 highlights, judging 20,000 unread messages again after a change took 695 ms at once. Now it is done 5 ms at a time, and tabs keep their light until it is.
 
 Not covered: updating on Linux and Windows with chat coming in; real accounts.
+
+## Between and beside the messages: passed, against a made-up Twitch and Kick
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x400, in Dark and Light. No window was opened. `twitch '/try/mod?what=timeout&who=ada'` has a moderator act and `twitch '/shared?from=other&text=hi'` writes in a shared chat.
+
+- Two timeouts of one person at once were one line, "Ada was timed out for 10 minutes by Bertil, 2 times: spam". A ban, a cleared chat and a deleted message had their lines too, also when Twitch told who did it before the chat did. The messages faded as before.
+- The server was stopped and started again: the lines were there as before, with who and why. The app was started again after that: a line showed where reading had stopped, and stayed there in the narrow window. Turned off in Settings, the lines were gone at once.
+- First messages, bits, a highlighted message, a reward, an announcement, a sub, and Kick's raid, reward, gifted subs and Kicks each said what they were, in the colour of their highlight where there is one. A reward had its name in the user's own channel and on Kick, and was "Redeemed a reward" elsewhere.
+- In a merged split of two channels that share a chat, a message from one of them was there once, from its own channel. One from a third channel was there once and said "From zork".
+- The window was hidden while messages came: a line showed where they began. The scrollbar had marks for highlights, mentions and that line.
+- Finding the marks among 10,000 messages took 18 µs in a release build, with the limit of messages in the app raised for that. It is done only while the scrollbar shows and after messages changed.
+- With 39 channels, 150 highlights and 100 messages a second, the app used 121 million instructions a second and the server 67, the same as before this. Scrolling took 258, and 258 before. With nearly every message highlighted it took 462, and 452 before.
+- A database of 0.2.0 with 8,808 messages was opened by the new server, and none was lost.
+- Tests: the same act told twice or over two connections, who and why kept from those who don't moderate there, lines from messages fetched from before, names of rewards and channels that come late, a merged split whose messages come in either order, the reading line while one reads, and what Chatterino had turned off.
+
+Not covered: real accounts, so whether Twitch's `channel.moderate` says it as in its documentation, and whether it names deleted messages of a shared chat by the same id as the chat does; a real shared chat in a merged split; a watch streak, a message effect and a gigantified emote in a picture; two real devices at once; YouTube in a picture; Linux and Windows.
