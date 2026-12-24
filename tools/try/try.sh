@@ -32,6 +32,7 @@
 # kick_chat.mjs says how to make things happen there.
 # CHANNELS='modded coventester' up shows those channels instead; the user owns `coventester`.
 # MERGE=1 up shows them in one merged split.
+# TABS=1 up gives each a tab of its own. One the pretend Twitch doesn't know stays at "joining".
 # tools.mjs has the mod tools. The pretend YouTube has `@streaming` and `@resting`, which the app can
 # add; youtube.mjs says how to give it trouble, and google.mjs has its login and official API.
 # tools.mjs has the mod tools, and private.mjs what needs the second login: `twitch '/tv/predict?room=other'`
@@ -106,6 +107,6 @@ import json,sys,urllib.request
 s=json.load(open(sys.argv[1])); urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{s['port']}/v1/local/{s['key']}",data=b''),timeout=2)
 PY
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,38p' "$0" ;;
+*) sed -n '2,39p' "$0" ;;
 esac
 exit 0

@@ -181,27 +181,35 @@ fn draw_bar(a: App, mut v: ui.View<Msg>, i: u64) {
     }
 }
 
-/// Lets the lines of tabs after the first take at most a third of a window `h` points high, and brings the
-/// chosen tab into view when it changes.
+/// The lines of tabs that don't scroll: the first at the top or bottom, which has the buttons.
+fn App.strip_fixed(a: App) -> u64 { if a.upright() { 0 } else { 1 } }
+
+fn App.strip_line(a: App) -> f32 { if a.upright() { TAB_ROW } else { STRIP } }
+
+/// Lets the lines of tabs after the first take at most a third of a window `h` points high, or those at the
+/// left or right all of it, and brings the chosen tab into view when it changes.
 fn App.fit_strip(mut a: App, h: f32) {
-    let more = a.strip.len() - 1
-    a.strip_most = std.num.min<u64>(more, std.f32.max(1.0, std.f32.floor(h / 3.0 / STRIP) - 1.0).to_u64())
+    let line = a.strip_line()
+    let fixed = a.strip_fixed()
+    let more = a.strip.len() - fixed
+    let fit = if a.upright() { std.f32.floor((h - a.title - a.side_head() - a.side_foot()) / line) } else { std.f32.floor(h / 3.0 / line) - 1.0 }
+    a.strip_most = std.num.min<u64>(more, std.f32.max(1.0, fit).to_u64())
     if a.m.tab != a.strip_tab {
         a.strip_tab = a.m.tab
-        for n in 1..a.strip.len() {
+        for n in fixed..a.strip.len() {
             if !a.strip[n].contains(a.m.tab) || a.strip_shows(n) { continue }
-            let above = n - 1
-            a.strip_y = STRIP * (if above < a.strip_from() { above } else { above + 1 - a.strip_most }).to_f32()
+            let above = n - fixed
+            a.strip_y = line * (if above < a.strip_from() { above } else { above + 1 - a.strip_most }).to_f32()
         }
     }
-    a.strip_y = std.num.clamp<f32>(a.strip_y, 0.0, STRIP * (more - a.strip_most).to_f32())
+    a.strip_y = std.num.clamp<f32>(a.strip_y, 0.0, line * (more - a.strip_most).to_f32())
 }
 
-/// How many lines of tabs after the first are scrolled away.
-fn App.strip_from(a: App) -> u64 { std.f32.round(a.strip_y / STRIP).to_u64() }
+/// How many lines of tabs are scrolled away.
+fn App.strip_from(a: App) -> u64 { std.f32.round(a.strip_y / a.strip_line()).to_u64() }
 
-/// Whether the `n`th line of tabs is on screen. The first always is, beside the window's buttons.
-fn App.strip_shows(a: App, n: u64) -> bool { n == 0 || (n > a.strip_from() && n <= a.strip_from() + a.strip_most) }
+/// Whether the `n`th line of tabs is on screen.
+fn App.strip_shows(a: App, n: u64) -> bool { let from = a.strip_from() + a.strip_fixed(); n < a.strip_fixed() || (n >= from && n < from + a.strip_most) }
 
 /// This line's piece of a scrollbar, when there are more lines of tabs than fit.
 fn draw_strip_bar(a: App, mut v: ui.View<Msg>, n: u64) {

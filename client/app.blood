@@ -15,7 +15,7 @@ const GRIP: f32 = 4.0
 const TAB_PAD: f32 = 12.0
 const TAB_DOT: f32 = 12.0
 /// The buttons at the end of the tabs.
-const STRIP_ENDS: f32 = 230.0
+const STRIP_ENDS: f32 = 145.0
 
 @derive(std.Eq, Copy) pub enum Screen { SignIn, Chat, Settings }
 
@@ -48,6 +48,10 @@ pub struct App {
     panes: Vec<Pane> = []
     /// The tabs, by line, as they fit the window's width.
     strip: Vec<Vec<i64>> = []
+    /// How wide the tabs are at the left or right, how high the bars above the chats, and whether one of these is only for the corner.
+    side: f32 = 0.0
+    bars: f32 = 0.0
+    lid: bool = false
     /// Where the splits are, from the corner of the first.
     left: f32 = 0.0
     top: f32 = 0.0
@@ -150,8 +154,9 @@ pub struct App {
 }
 
 /// What this device remembers about how it looks.
+/// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
 
 /// `also` has the other channels of a merged split.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], rows: Rows = Rows {} }
@@ -181,7 +186,9 @@ pub enum Msg {
     /// Puts away the last failure.
     Dismiss
     Bigger { by: f32 }
-    Channels
+    TabsAt { side: Side }
+    /// Hides the tabs, or shows them.
+    TabsSwitch
     /// Platforms as icons, or as names.
     Icons { on: bool }
     Type { field: Field, text: str }
@@ -399,7 +406,8 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             let size = if by == 0.0 { Prefs {}.size } else { std.num.clamp<f32>(a.prefs.size + by, 10.0, 28.0) }
             if size != a.prefs.size { a.prefs.size = size; a.save_prefs = true }
         }
-        .Channels => { a.prefs.channels = !a.prefs.channels; a.save_prefs = true }
+        .TabsAt { side } => { a.prefs.tabs = side; a.prefs.hide_tabs = false; a.strip_tab = 0; a.save_prefs = true }
+        .TabsSwitch => { a.prefs.hide_tabs = !a.prefs.hide_tabs; a.save_prefs = true }
         .Icons { on } => { a.prefs.icons = on; a.save_prefs = true }
         .Type { field, text } => match field { .Link => a.link = text.clone(), .Name => a.name = text.clone(), .Add => a.add = text.clone(), .Find => a.m.find.typed = text.clone(), .Rule => if a.ruling is .Some(f) { a.ruling = .Some(RuleForm { rule: protocol.Rule { text, ..f.rule.clone() }, old: f.old.clone() }) } }
         .AddChannel => {
@@ -502,21 +510,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     a.window_w = w
     a.window_h = h
     if !(a.screen is .Chat) { return resized }
-    a.strip = [[]]
-    let used: f32 = 0.0
-    for n in 0..a.m.tabs.len() {
-        let wide = a.tab_width(sh, n)
-        let first = a.strip.len() == 1
-        if (first || used > 0.0) && used + wide > (if first { w - a.lights() - STRIP_ENDS * a.widen - (if a.must_log_in() { 40.0 * a.widen } else { 0.0 }) } else { w - BAR }) { a.strip.push([]); used = 0.0 }
-        used += wide
-        let line = a.strip.len() - 1
-        a.strip[line].push(a.m.tabs[n].id)
-    }
-    a.fit_strip(h)
-    a.left = if a.prefs.channels { SIDEBAR } else { 0.0 }
-    a.top = a.title + STRIP * (1 + a.strip_most).to_f32() + (if a.adding.is_some() { ADD_BAR } else { 0.0 }) + (if a.m.online { 0.0 } else { BANNER }) + (if a.m.failed.is_empty() { 0.0 } else { BANNER })
-    a.wide = std.num.max<f32>(w - a.left, 1.0)
-    a.tall = std.num.max<f32>(h - a.top, 1.0)
+    a.lay_tabs(sh, w, h)
     let here: Vec<Frame> = if tab_at(a.m.tabs, a.m.tab) is .Some(t) { frames(a.m.tabs[t], a.wide, a.tall, GRIP) } else { [] }
     let changed = a.wait()
     if a.tell_person() { changed = true }

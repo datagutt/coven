@@ -62,25 +62,32 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
         draw_title_bar(a, mut v)
         if a.screen is .SignIn { draw_sign_in(a, mut v); return }
         if a.screen is .Settings { draw_settings(a, mut v); return }
-        draw_strip(a, mut v)
-        if a.adding is .Some(place) { draw_adding(a, mut v, place) }
-        if !a.m.failed.is_empty() {
-            let st = v.style(ui.Style { bg: .Some(a.look.side), pad: ui.Insets.xy(PAD_X, 0.0) })
-            v.row("failed", ui.Box { h: .Fixed(BANNER), align: .Center, style: st }) { mut v =>
-                say(mut v, "why", a.m.failed, 12.0, ui.FACE_MEDIUM, a.look.warn)
-                small(a, mut v, "dismiss", "×", false, 15.0, .Dismiss)
-            }
-        }
-        draw_banner(a, mut v)
+        let tabs = a.tabs_at()
+        if tabs == .Some(.Top) { draw_strip(a, mut v) }
         v.stack("body", ui.Box { h: .Fill }) { mut v =>
             v.row("main", ui.Box { h: .Fill }) { mut v =>
-                if a.prefs.channels { draw_channels(a, mut v) }
-                draw_splits(a, mut v)
+                if tabs == .Some(.Left) { draw_side(a, mut v) }
+                v.col("chats", ui.Box { h: .Fill }) { mut v =>
+                    draw_lid(a, mut v)
+                    if a.adding is .Some(place) { draw_adding(a, mut v, place) }
+                    if !a.m.failed.is_empty() {
+                        let st = v.style(ui.Style { bg: .Some(a.look.side), pad: ui.Insets.xy(PAD_X, 0.0) })
+                        v.row("failed", ui.Box { h: .Fixed(BANNER), align: .Center, style: st }) { mut v =>
+                            draw_corner(a, mut v, "failed")
+                            say(mut v, "why", a.m.failed, 12.0, ui.FACE_MEDIUM, a.look.warn)
+                            small(a, mut v, "dismiss", "×", false, 15.0, .Dismiss)
+                        }
+                    }
+                    draw_banner(a, mut v)
+                    draw_splits(a, mut v)
+                }
+                if tabs == .Some(.Right) { draw_side(a, mut v) }
             }
             draw_panel(a, mut v)
             draw_done(a, mut v)
             draw_person(a, mut v)
         }
+        if tabs == .Some(.Bottom) { draw_strip(a, mut v) }
       }
       if a.screen is .Chat { draw_picker(a, mut v); draw_menu(a, mut v) }
     }
@@ -98,7 +105,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 't' }, cmd, .StartAdding { place: .Tab })
     v.key(.Char { ch: 'd' }, cmd, .StartAdding { place: .Beside })
     v.key(.Char { ch: 'd' }, cmd_shift, .StartAdding { place: .Below })
-    v.key(.Char { ch: 'b' }, cmd, .Channels)
+    v.key(.Char { ch: 'b' }, cmd, .TabsSwitch)
     v.key(.Char { ch: 'f' }, cmd_shift, .Find { what: .Open { everywhere: true } })
     // The key with + on it, which some systems and keyboards call =.
     let plus: [u32; 2] = ['=', '+']
@@ -123,32 +130,13 @@ fn draw_strip(a: App, mut v: ui.View<Msg>) {
     for n in 0..a.strip.len() {
         if !a.strip_shows(n) { continue }
         v.row_at("strip", n, ui.Box { h: .Fixed(STRIP), align: .Center, style: bar }) { mut v =>
-            if n == 0 { v.spacer("lights", .Fixed(a.lights()), .Fixed(1.0)) }
-            for id in a.strip[n] {
-                // It may have been closed since the strip was laid out.
-                let t = tab_at(a.m.tabs, id) ?? continue
-                let here = id == a.m.tab
-                let lit: Lit = if here { .Quiet } else { a.lit(a.m.tabs[t]) }
-                let unread = lit != .Quiet
-                let back = if here { l.accent } else { l.tile(if lit == .Highlighted { ui.Color.mix_srgb(l.bar, l.highlight, 0.35) } else { l.bar }, l, l.bar) }
-                let st = v.style(ui.Style { pad: ui.Insets.xy(TAB_PAD, 0.0), bg: .Some(back), hover_bg: .Some(if here { l.accent } else { l.raised }) })
-                v.row_ix(id.to_u64(), ui.Box { w: .Hug, h: .Fill, align: .Center, style: st }) { mut v =>
-                    v.on_click(.ChooseTab { id })
-                    let name = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.on_accent } else if unread { l.text } else { l.muted }) })
-                    draw_title(a, mut v, a.m.tabs[t], name)
-                    // The dot's room is always there, so nothing moves when it lights up.
-                    let dot = v.style(ui.Style { bg: .Some(if lit == .Highlighted { l.highlight } else if unread { l.accent } else { ui.Color.clear() }), corners: .Circle })
-                    v.spacer("gap", .Fixed(TAB_DOT - 7.0), .Fixed(1.0))
-                    v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
-                }
-            }
+            if n == 0 && a.prefs.tabs == .Top { v.spacer("lights", .Fixed(a.lights()), .Fixed(1.0)) }
+            for id in a.strip[n] { draw_tab(a, mut v, id, false) }
             v.spacer("fill", .Fill, .Fixed(1.0))
             if n == 0 {
-                if a.m.accounts.is_empty() && a.m.online { small(a, mut v, "login", "Log in", false, 12.0, paging(.Open { page: ACCOUNTS })) }
-                if a.m.online && a.must_log_in() { small(a, mut v, "again", "Log in again", true, 12.0, paging(.Open { page: ACCOUNTS })) }
-                small(a, mut v, "plus", "+", a.adding.is_some(), 17.0, if a.adding.is_some() { .StopAdding } else { .StartAdding { place: .Tab } })
-                small(a, mut v, "channels", "Channels", a.prefs.channels, 12.0, .Channels)
-                small(a, mut v, "settings", "Settings", false, 12.0, .Settings)
+                draw_login_button(a, mut v)
+                draw_add_button(a, mut v)
+                draw_gear(a, mut v)
             }
             draw_strip_bar(a, mut v, n)
         }
@@ -159,42 +147,34 @@ fn draw_strip(a: App, mut v: ui.View<Msg>) {
 fn draw_adding(a: App, mut v: ui.View<Msg>, place: Place) {
     let l = a.look
     let st = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.xy(PAD_X, 6.0) })
-    v.row("adding", ui.Box { h: .Fixed(ADD_BAR), gap: 6.0, align: .Center, style: st }) { mut v =>
-        field(a, mut v, "add", "Add a channel by name or link", a.add, .Add, .AddChannel)
-        if !a.m.tabs.is_empty() {
-            small(a, mut v, "tab", "New tab", place is .Tab, 12.0, .StartAdding { place: .Tab })
-            small(a, mut v, "beside", "Beside", place is .Beside, 12.0, .StartAdding { place: .Beside })
-            small(a, mut v, "below", "Below", place is .Below, 12.0, .StartAdding { place: .Below })
-            small(a, mut v, "merge", "Merge", place is .Merge, 12.0, .StartAdding { place: .Merge })
+    let lines = a.add_lines()
+    v.col("adding", ui.Box { h: .Fixed(a.add_h()), gap: 4.0, justify: .Center, style: st }) { mut v =>
+        v.row("line", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            draw_corner(a, mut v, "adding")
+            field(a, mut v, "add", "Add a channel by name or link", a.add, .Add, .AddChannel)
+            if lines == 0 { draw_add_places(a, mut v, place, true, true) }
+            // In a narrow window the field needs the room, and Enter adds too.
+            if a.wide - a.corner("adding") >= 440.0 { button(a, mut v, "go", "Add", true, .AddChannel) }
         }
-        // In a narrow window the field needs the room, and Enter adds too.
-        if a.window_w >= 440.0 { button(a, mut v, "go", "Add", true, .AddChannel) }
+        if lines > 0 { v.row("places", ui.Box { gap: 2.0, align: .Center }) { mut v => draw_add_places(a, mut v, place, true, lines == 1) } }
+        if lines > 1 { v.row("more", ui.Box { gap: 2.0, align: .Center }) { mut v => draw_add_places(a, mut v, place, false, true) } }
     }
 }
 
-/// Every channel the user has, for opening one next to what is on screen.
-fn draw_channels(a: App, mut v: ui.View<Msg>) {
-    let l = a.look
-    let side = v.style(ui.Style { bg: .Some(l.sheet(l.side)) })
-    v.col("channels", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, style: side }) { mut v =>
-        v.scroll("list", ui.Box { h: .Fill }) { mut v =>
-            for i in 0..a.m.rooms.len() {
-                let r = a.m.rooms[i].info
-                let here = a.pane(r.id).is_some()
-                let unread = a.m.rooms[i].unread() && !here
-                let marked = !here && a.m.rooms[i].lit() == .Highlighted
-                let row = v.style(ui.Style { pad: ui.Insets.xy(PAD_X, 0.0), bg: .Some(if a.m.home(r.id) == a.m.current && !marked { l.raised } else { l.tile(if marked { ui.Color.mix_srgb(l.side, l.highlight, 0.35) } else { l.side }, l, l.side) }), hover_bg: .Some(l.raised) })
-                v.row_ix(i, ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, style: row }) { mut v =>
-                    v.on_click(.Choose { id: r.id })
-                    draw_icon(a, mut v, r.platform)
-                    say(mut v, "name", r.name, 13.0, if unread { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if unread || here { l.text } else { l.muted })
-                    draw_platform(a, mut v, r.platform)
-                    if !r.live && a.m.online {
-                        draw_state(a, mut v, r.offline)
-                    }
-                }
-            }
-        }
+/// How many lines the places need below the field: none where they fit beside it.
+fn App.add_lines(a: App) -> u64 { if a.m.tabs.is_empty() || a.wide - a.corner("adding") >= ADD_NARROW { 0 } else if a.wide >= 250.0 * a.widen { 1 } else { 2 } }
+
+fn App.add_h(a: App) -> f32 { ADD_BAR + 26.0 * a.add_lines().to_f32() }
+
+fn draw_add_places(a: App, mut v: ui.View<Msg>, place: Place, first: bool, last: bool) {
+    if a.m.tabs.is_empty() { return }
+    if first {
+        small(a, mut v, "tab", "New tab", place is .Tab, 12.0, .StartAdding { place: .Tab })
+        small(a, mut v, "beside", "Beside", place is .Beside, 12.0, .StartAdding { place: .Beside })
+    }
+    if last {
+        small(a, mut v, "below", "Below", place is .Below, 12.0, .StartAdding { place: .Below })
+        small(a, mut v, "merge", "Merge", place is .Merge, 12.0, .StartAdding { place: .Merge })
     }
 }
 
@@ -222,6 +202,7 @@ fn draw_banner(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let st = v.style(ui.Style { bg: .Some(l.banner), pad: ui.Insets.xy(PAD_X, 0.0) })
     v.row("banner", ui.Box { h: .Fixed(BANNER), align: .Center, style: st }) { mut v =>
+        if a.screen is .Chat { draw_corner(a, mut v, "banner") }
         if a.is_local() {
             let (why, does) = a.missing_local()
             say(mut v, "why", why, 12.0, ui.FACE_MEDIUM, l.warn)
@@ -289,15 +270,17 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
     let r = a.m.at(f.channel) ?? return
     let to = a.aim(f.channel)
     let here = f.channel == a.m.current && a.panes.len() > 1
+    let room = a.title_room(i)
     v.col_at("split", f.channel.to_u64(), ui.Box { h: .Fixed(f.h) }) { mut v =>
         let head = v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true } })
         v.row("head", ui.Box { h: .Fixed(HEAD), gap: 8.0, align: .Center, style: head }) { mut v =>
             v.on_click(.Choose { id: f.channel })
+            if i == 0 { draw_corner(a, mut v, "head") }
             if !a.panes[i].also.is_empty() { draw_sources(a, mut v, i); return }
             // With less room these would push out the button that closes the split.
-            if f.w >= 70.0 { draw_icon(a, mut v, a.m.rooms[r].info.platform) }
-            say(mut v, "name", a.m.rooms[r].info.name, 13.0, ui.FACE_SEMIBOLD, if here { l.accent } else { l.text })
-            if f.w >= 120.0 { draw_platform(a, mut v, a.m.rooms[r].info.platform) }
+            if room >= 70.0 { draw_icon(a, mut v, a.m.rooms[r].info.platform) }
+            v.text_box("name", a.m.rooms[r].info.name, .Fill, .Fixed(18.0), v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.accent } else { l.text }) }))
+            if room >= 120.0 { draw_platform(a, mut v, a.m.rooms[r].info.platform) }
             if !a.m.rooms[r].info.live && a.m.online {
                 draw_state(a, mut v, a.m.rooms[r].info.offline)
             }
