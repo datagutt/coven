@@ -431,9 +431,8 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
             m.rooms[i].messages.push(move x)
             if on_screen && !m.rooms[i].change.reset { m.rooms[i].change.added += 1 }
         } else {
-            // One we don't have is older than what we loaded, and comes when we scroll there.
             let (at, here) = place(m.rooms[i].messages, seq)
-            if here { m.rooms[i].messages[at] = move x; m.edited(i, seq) }
+            if here { m.rooms[i].messages[at] = move x; m.edited(i, seq) } else { m.tuck(i, at, x) }
         }
     }
     // The window trims the channels on screen, and only while they follow the newest message.
@@ -473,12 +472,12 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
             for x in move std.mem.replace(mut m.rooms[i].messages, []) { all.push(move x) }
             m.rooms[i].messages = move all
         }
-        .Cleared { channel, rev, user_id, since_ms } => {
+        .Cleared { channel, rev, user_id, since_ms, until_ms } => {
             let i = m.at(channel) ?? return
             m.rooms[i].rev = std.num.max<i64>(m.rooms[i].rev, rev)
             for k in 0..m.rooms[i].messages.len() {
                 let x = m.rooms[i].messages[k].clone()
-                if x.sent_ms < since_ms || x.deleted || !(x.kind is .Chat || x.kind is .Action) || (!user_id.is_empty() && x.user_id != user_id) { continue }
+                if x.sent_ms < since_ms || (until_ms != 0 && x.sent_ms > until_ms) || x.deleted || !(x.kind is .Chat || x.kind is .Action) || (!user_id.is_empty() && x.user_id != user_id) { continue }
                 m.rooms[i].messages[k].deleted = true
                 let gone = m.rooms[i].messages[k].clone()
                 m.said(channel, gone)

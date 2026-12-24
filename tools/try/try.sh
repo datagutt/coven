@@ -13,6 +13,8 @@
 #   try.sh DIR seven PATH         makes the pretend 7TV do something; seven.mjs lists the paths
 #   try.sh DIR emotes PATH        the same for the pretend 7TV, BetterTTV, FrankerFaceZ and Kick website;
 #                                 emotes.mjs says how to have thousands of emotes
+#   try.sh DIR earlier PATH       the same for the pretend recent-messages.robotty.de, which the server only
+#                                 asks after RECENT=true up; earlier.mjs lists the paths
 #   try.sh DIR chatterino [N]     makes a Chatterino with settings for the app to find, with N channels
 #   try.sh DIR tokens             says which files under DIR have one of the made-up tokens in them
 #   try.sh DIR down               stops what `up` started
@@ -48,7 +50,7 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)
-ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); kick=$((base + 3)); tube=$((base + 4)); kick_chat=$((base + 5)); seven=$((base + 6)); web=$((base + 7)); emotes=$((base + 8)); }
+ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); kick=$((base + 3)); tube=$((base + 4)); kick_chat=$((base + 5)); seven=$((base + 6)); web=$((base + 7)); emotes=$((base + 8)); earlier=$((base + 10)); }
 case ${2:-} in
 build)
   [ -f "$dir/port" ] || echo $((20000 + RANDOM % 20000)) > "$dir/port"; ports
@@ -69,6 +71,7 @@ build)
     sed -i.bak "s/Site.new(q.host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/lists.blood
     sed -i.bak "s/Site.new(host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/pictures.blood
   fi
+  sed -i.bak "s/Site.new(EARLIER_HOST, 443, true)/Site.new(\"localhost\", $earlier, false)/" server/earlier.blood
   sed -i.bak "s/id: COVEN_TWITCH, secret: \"\" }/id: \"fakeid\", secret: \"\", api: \"localhost\", auth: \"localhost\", events: \"localhost\", gql: \"localhost\", port: $api, tls: false }/; s/chat: KICK_CHAT }/chat: KICK_CHAT, site: \"localhost\", pusher: \"localhost\", port: $kick_chat, tls: false }/" server/local.blood
   sed -i.bak "s/LOCAL_PORT: u16 = [0-9]*/LOCAL_PORT: u16 = $((base + 9))/" libs/protocol/local.blood
   rm -f server/*.bak libs/protocol/*.bak; [ -z "${FILM:-}" ] || python3 tools/try/film/film.py $((base + 8)) || exit 1
@@ -85,7 +88,8 @@ up|alone)
   SEVEN_PORT=$seven node "$here/seven.mjs" > seven.log 2>&1 & echo $! >> pids
   EMOTES_PORT=$emotes node "$here/emotes.mjs" > emotes.log 2>&1 & echo $! >> pids
   for _ in $(seq 40); do grep -q ready emotes.log && break; sleep 0.1; done
-  if [ "$2" = up ]; then COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret COVEN_KICK_ID=kickid COVEN_KICK_SECRET=kicksecret COVEN_GOOGLE_ID=${GOOGLE-111-host.apps.googleusercontent.com} COVEN_GOOGLE_SECRET=${GOOGLE-GOCSPX-host} ./server > server.log 2>&1 & echo $! >> pids; fi
+  EARLIER_PORT=$earlier IRC_PORT=$irc node "$here/earlier.mjs" > earlier.log 2>&1 & echo $! >> pids
+  if [ "$2" = up ]; then COVEN_TWITCH_RECENT_MESSAGES=${RECENT:-} COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret COVEN_KICK_ID=kickid COVEN_KICK_SECRET=kicksecret COVEN_GOOGLE_ID=${GOOGLE-111-host.apps.googleusercontent.com} COVEN_GOOGLE_SECRET=${GOOGLE-GOCSPX-host} ./server > server.log 2>&1 & echo $! >> pids; fi
   WEB_PORT=$web node "$here/web.mjs" > web.log 2>&1 & echo $! >> pids
   TUBE_PORT=$tube node "$here/youtube.mjs" > youtube.log 2>&1 & echo $! >> pids
   if [ "$2" = up ]; then
@@ -104,6 +108,7 @@ browse)
 twitch) ports; curl -s "http://localhost:$api$3" ;;
 seven) ports; curl -s "http://localhost:$seven$3" ;;
 emotes) ports; curl -s "http://localhost:$emotes$3" ;;
+earlier) ports; curl -s "http://localhost:$earlier$3" ;;
 chatterino) node "$here/chatterino.mjs" "$dir/home/me" ${3:-} ;;
 tokens) grep -rlF made-up-token "$dir" --exclude-dir=src ;;
 down)

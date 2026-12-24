@@ -97,6 +97,12 @@ They are in a file called `coven.toml`. Copy [the example](config/coven.example.
 
 Messages are kept for 90 days. `keep_days = 0` keeps everything anyone said; then watch the disk, because the database only grows. Every setting can also be an environment variable, such as `COVEN_KEEP_DAYS` or `COVEN_TWITCH_ID`, and then that wins.
 
+### Messages from before Coven was reading
+
+Coven has what was sent while it was reading a channel. For Twitch it can also fetch what was sent before you added the channel, and while the server was off or cut off. Those messages come from [recent-messages.robotty.de](https://recent-messages.robotty.de/), which isn't part of Coven or Twitch, and which then learns which Twitch channels your server reads. So this is off, and nothing is sent there until you turn it on: with `recent_messages = true` under `[twitch]`, with `COVEN_TWITCH_RECENT_MESSAGES=true`, or, for Coven on your own computer, under Settings, **This computer**.
+
+The service has at most 800 messages of a channel, from the last 24 hours. It starts collecting a channel when somebody first asks for it, so for a small one there may be nothing the first time. The line that tells of a gap says whether it was filled. Fetched messages are kept as long as the others, and your highlights and ignores work on them, but they give no notifications and light no tab as a mention.
+
 ## Kick and YouTube
 
 Add a Kick channel by its link, like `kick.com/NAME`. A name alone means Twitch. Reading needs no account. Under Settings you can have each channel's platform shown as an icon instead of its name.

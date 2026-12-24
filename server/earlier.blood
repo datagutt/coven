@@ -1,0 +1,283 @@
+/// Messages from before the server read a Twitch channel, or from while it couldn't, which
+/// recent-messages.robotty.de has. The host turns this on. Until then nothing is asked, because the
+/// service learns from it which channels a server reads.
+///
+/// The service has at most 800 messages of a channel, from the last 24 hours, and only while somebody
+/// asked it for that channel within a day. https://recent-messages.robotty.de/api has its rules.
+///
+/// `seq` is a message's place. So when a channel comes in, `ROOM` numbers are left out before anything
+/// said there is stored, and the answer goes into those whenever it arrives.
+namespace coven_server
+
+const EARLIER_HOST: str = "recent-messages.robotty.de"
+/// The most the service gives.
+const ROOM: i64 = 800
+/// 800 messages are about 400 kB.
+const MOST_EARLIER: u64 = 4194304
+const LONGEST_LINE: u64 = 16384
+/// Messages we have from just before a gap are asked for too: finding one shows that none is missing.
+const OVERLAP_MS: i64 = 10000
+/// The least time between an answer and the next question.
+const PAUSE_MS: i64 = 1000
+/// An answer is kept this long, so that what is also coming from Twitch itself is there first.
+const SETTLE_MS: i64 = 1000
+/// How long a question may wait for the lists of the channel's emotes and badges, which are stored
+/// with a message.
+const DRESS_MS: i64 = 60000
+/// After so many failures in a row nothing more is asked for the channels that wait.
+const TROUBLES: u64 = 3
+
+/// Hub to `ask_earlier`, and what it answers: none when that failed.
+pub struct Asked { gap: u64, name: str, after: i64 }
+pub struct Recalled { gap: u64, lines: Option<Vec<Line>> }
+
+/// A channel that came in, and what was said there before that and isn't here yet.
+struct Gap {
+    id: u64
+    channel: i64
+    name: str
+    born: i64
+    /// Of the messages before it, when the last was sent, or 0 when there are none.
+    after: i64
+    /// Set when the channel was lost again: a later gap has what was sent after this.
+    until: i64 = std.i64.MAX
+    /// The first of the numbers left out.
+    first: i64
+    /// The line that tells of the gap, or 0, and how it begins.
+    note: i64 = 0
+    words: str = ""
+    asked: bool = false
+    /// When the answer came, or 0.
+    came: i64 = 0
+    /// The answer, and what moderators did since the question.
+    lines: Vec<Line> = []
+}
+
+pub struct Earlier {
+    on: bool = false
+    keep: Option<i64> = .None
+    gaps: Vec<Gap> = []
+    last: u64 = 0
+    /// The next question, for `ask_earlier`.
+    ask: Option<Asked> = .None
+    busy: bool = false
+    next_ms: i64 = 0
+    troubles: u64 = 0
+}
+
+@derive(std.Json) struct EarlierPage { messages: Vec<str> }
+
+/// The lines in an answer. It is someone else's, so what can't be one line of IRC is left out.
+fn read_earlier(body: str) -> Vec<Line> fails { std.json.Bad } {
+    let out: Vec<Line> = []
+    for text in std.json.decode<EarlierPage>(body)?.messages {
+        if out.len() >= ROOM.to_u64() { break }
+        if text.len() > LONGEST_LINE || text.contains("\n") || text.contains("\r") { continue }
+        if parse_line(text) is .Some(l) { out.push(move l) }
+    }
+    out
+}
+
+fn fetch_earlier(q: Asked) -> Vec<Line> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let site = fetch.Site.new(EARLIER_HOST, 443, true)
+    defer fetch.Site.close(move site)
+    let r = site.ask("/api/v2/recent-messages/${q.name}?limit=$ROOM${if q.after > 0 { "&after=${q.after}" } else { "" }}", "", "", MOST_EARLIER)?
+    // The channel's owner may not want it there.
+    if r.status >= 400 && r.status < 500 && r.status != 429 { return [] }
+    if r.status != 200 { fail wire.Fault.Failed }
+    read_earlier(r.body.to_str() ?? fail wire.Fault.Failed)?
+}
+
+/// Runs until `asked` closes.
+pub fn ask_earlier(asked: std.sync.Channel<Asked>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    while (try asked.recv()) is .Ok(q) {
+        let lines: Option<Vec<Line>> = try fetch_earlier(q)
+        if lines.is_none() { std.sys.Stdio.eprintln("$EARLIER_HOST: no earlier messages for ${q.name}") }
+        if hub.send(.Recalled(Recalled { gap: q.gap, lines })) is .Err(e) { discard(move e) }
+        wake.wake()
+    }
+}
+
+/// Leaves room for what was said in a channel until now. `since` is when it was lost, or 0.
+fn Hub.open_gap(mut h: Hub, channel: i64, name: str, since: i64, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let last = sql"SELECT sent_ms FROM messages WHERE channel_id = $channel AND platform_id IS NOT NULL ORDER BY seq DESC LIMIT 1".scalar_opt<i64>()? ?? since
+    for i in 0..h.earlier.gaps.len() {
+        let g = h.earlier.gaps[i].clone()
+        if g.channel == channel && g.until == std.i64.MAX { h.earlier.gaps[i].until = if last > g.after { last } else { since } }
+    }
+    h.earlier.last += 1
+    let g = Gap { id: h.earlier.last, channel, name: name.clone(), born: now_ms, after: last, first: 0 }
+    if since > 0 {
+        g.words = "The server wasn't getting this chat from Twitch for ${duration(now_ms - since)}."
+        for e in record([Incoming { channel, what: system_message("${g.words} Messages sent then are missing.", now_ms) }], now_ms)? {
+            if e is .Messages { messages, .. } { g.note = messages[0].seq }
+            h.tell_channel(channel, e)
+        }
+    }
+    g.first = sql"SELECT rev FROM counter".scalar<i64>()? + 1
+    let _ = sql"UPDATE counter SET rev = rev + $ROOM".exec()?
+    h.earlier.gaps.push(move g)
+}
+
+/// A moderator may act on messages between the answer and its being stored.
+fn Hub.note_removal(mut h: Hub, channel: i64, l: Line) {
+    if l.command != "CLEARCHAT" && l.command != "CLEARMSG" { return }
+    for i in 0..h.earlier.gaps.len() { if h.earlier.gaps[i].channel == channel && h.earlier.gaps[i].asked { h.earlier.gaps[i].lines.push(l.clone()) } }
+}
+
+/// Takes an answer.
+pub fn Hub.recalled(mut h: Hub, move t: Recalled, now_ms: i64) {
+    h.earlier.busy = false
+    h.earlier.next_ms = now_ms + PAUSE_MS
+    h.earlier.troubles = if t.lines.is_some() { 0 } else { h.earlier.troubles + 1 }
+    let Recalled { gap, lines } = move t
+    match move lines {
+        .Some(all) => for i in 0..h.earlier.gaps.len() {
+            if h.earlier.gaps[i].id != gap { continue }
+            h.earlier.gaps[i].came = now_ms
+            // What moderators did meanwhile may be there already.
+            for l in std.mem.replace(mut h.earlier.gaps[i].lines, []) { all.push(l.clone()) }
+            h.earlier.gaps[i].lines = move all
+            break
+        }
+        .None => {
+            let enough = h.earlier.troubles >= TROUBLES
+            h.earlier.gaps.retain { g => g.id != gap && (!enough || g.came > 0) }
+            if enough { h.earlier.troubles = 0 }
+        }
+    }
+}
+
+/// Whether somebody still has the channel.
+fn Hub.has_gap(h: Hub, g: Gap) -> bool { h.names.lookup("twitch ${g.name}") == .Some(g.channel) }
+
+fn Hub.is_dressed(h: Hub, channel: i64) -> bool {
+    for s in [Source.SevenTv, .Bttv, .Ffz, .Badges] { if !h.offers.by.contains(offer_key(channel, s)) { return false } }
+    true
+}
+
+/// Stores an answer when it is time, and asks for the next one.
+pub fn Hub.tend_earlier(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    for i in 0..h.earlier.gaps.len() {
+        if h.earlier.gaps[i].came == 0 || now_ms < h.earlier.gaps[i].came + SETTLE_MS { continue }
+        let .Ok(g) = (try h.earlier.gaps.remove(i)) else { break }
+        if h.has_gap(g) { h.fill(move g, now_ms)? }
+        break
+    }
+    if h.earlier.busy || now_ms < h.earlier.next_ms { return }
+    for i in 0..h.earlier.gaps.len() {
+        if h.earlier.gaps[i].asked { continue }
+        if !h.has_gap(h.earlier.gaps[i]) { let _ = try h.earlier.gaps.remove(i); return }
+        if !h.is_dressed(h.earlier.gaps[i].channel) && now_ms < h.earlier.gaps[i].born + DRESS_MS { continue }
+        h.earlier.gaps[i].asked = true
+        h.earlier.busy = true
+        let g = h.earlier.gaps[i].clone()
+        h.earlier.ask = .Some(Asked { gap: g.id, name: g.name, after: if g.after > 0 { g.after - OVERLAP_MS } else { 0 } })
+        return
+    }
+}
+
+/// What an answer says. `wiped` has until when each user's messages were removed, "" for everybody's.
+struct Sorted { said: Vec<(str, str, protocol.Message)> = [], gone: Vec<str> = [], wiped: Map<str, i64> = Map.new() }
+
+fn sent_at(l: Line) -> i64 { std.num.parse_i64(l.tag("tmi-sent-ts")) ?? std.num.parse_i64(l.tag("rm-received-ts")) ?? 0 }
+
+fn Hub.fill(mut h: Hub, move g: Gap, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let oldest = if h.earlier.keep is .Some(days) { now_ms - days * 86400000 } else { 1 }
+    // A time far ahead would keep a message for ever.
+    let newest = std.num.min<i64>(g.until, now_ms + 3600000)
+    let heard = Sorted {}
+    for l in g.lines {
+        if l.channel() != g.name { continue }
+        let at = sent_at(l)
+        match l.command {
+            "CLEARMSG" => if !l.tag("target-msg-id").is_empty() { heard.gone.push(l.tag("target-msg-id")) }
+            "CLEARCHAT" => { let who = l.tag("target-user-id"); let until = std.num.max<i64>(at, heard.wiped.lookup(who) ?? 0); heard.wiped.insert(move who, until) }
+            _ => {
+                if at < oldest || at > newest || l.tag("id").is_empty() { continue }
+                let what = twitch_happening(l, at) ?? continue
+                if h.pin("twitch", h.dress(g.channel, l, move what)) is .Said { platform_id, tags, message } {
+                    let m = message.clone()
+                    m.fetched = true
+                    m.deleted = l.tag("rm-deleted") == "1" && !(m.kind is .Notice)
+                    heard.said.push((platform_id.clone(), tags.clone(), move m))
+                }
+            }
+        }
+    }
+    let (events, last) = store_earlier(g, heard)?
+    if last == 0 { return }
+    index_late(g.first, last + 1)?
+    // Nobody has missed what was said before they had the channel.
+    if g.after == 0 && last >= g.first {
+        for user in sql.column<i64>(sql"SELECT user_id FROM user_channels WHERE channel_id = ${g.channel}")? {
+            if mark_read(user, g.channel, last)? { h.tell_user(user, .Read { channel: g.channel, seq: last }) }
+        }
+    }
+    for e in events { h.tell_channel(g.channel, e) }
+}
+
+/// Puts what was heard into the numbers left out for it, and returns what to tell the clients watching
+/// and the last number used, or 0 when nothing changed.
+fn store_earlier(g: Gap, heard: Sorted) -> (Vec<protocol.Event>, i64) needs { sql.Db } fails { sql.Error } {
+    let channel = g.channel
+    sql.tx_write() { mut tx: sql.Tx =>
+        let rev = tx.scalar<i64>(sql"SELECT rev FROM counter")? + 1
+        let news: Vec<protocol.Message> = []
+        let seq = g.first
+        // One we had from before the gap is among them, so none is missing in between.
+        let whole = false
+        for (id, tags, said) in heard.said {
+            let m = said.clone()
+            let gone = heard.gone.contains(id)
+            if !(m.kind is .Notice) { for who in ["", m.user_id.clone()] { if m.sent_ms <= (heard.wiped.lookup(who) ?? 0) { gone = true } } }
+            m.deleted = m.deleted || gone
+            m.seq = seq
+            if seq < g.first + ROOM && insert_message(tx, seq, rev, channel, id, tags, m)? { seq += 1; news.push(move m); continue }
+            let old = tx.query_opt<Stored>(sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE channel_id = $channel AND platform_id = $id")? ?? continue
+            if old.seq < g.first { whole = true }
+            if m.deleted && !old.deleted { mark_deleted(tx, old.seq, rev)?; news.push(marked(old)) }
+        }
+        for id in heard.gone {
+            let old = tx.query_opt<Stored>(sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE channel_id = $channel AND platform_id = $id AND deleted = 0")? ?? continue
+            mark_deleted(tx, old.seq, rev)?
+            news.push(marked(old))
+        }
+        let cleared: Vec<protocol.Event> = []
+        for who in heard.wiped.keys_view() {
+            let until = heard.wiped.lookup(who) ?? continue
+            let since = until - CLEAR_MS
+            let hit = if who.is_empty() { said_since(tx, channel, since)? }
+                else { tx.query_as<Place>(sql"SELECT seq, sent_ms, kind, deleted FROM messages WHERE channel_id = $channel AND user_id = $who AND deleted = 0 AND kind < 2 AND sent_ms >= $since")? }
+            let some = false
+            for p in hit { if p.sent_ms <= until { mark_deleted(tx, p.seq, rev)?; some = true } }
+            if some { cleared.push(.Cleared { channel, rev, user_id: who.clone(), since_ms: since, until_ms: until }) }
+        }
+        let then = if seq > g.first { if whole { "What was sent then comes from $EARLIER_HOST." } else { "Some of what was sent then comes from $EARLIER_HOST. The rest may be missing." } }
+            else if whole { "Nothing was sent then, says $EARLIER_HOST." } else { "" }
+        if g.note > 0 && !then.is_empty() {
+            let _ = tx.exec(sql"UPDATE messages SET notice = ${"${g.words} $then"}, rev = $rev WHERE seq = ${g.note}")?
+            if tx.query_opt<Stored>(sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = ${g.note}")? is .Some(s) { news.push(to_message(s)) }
+        }
+        if news.is_empty() && cleared.is_empty() { return ([], 0) }
+        let _ = tx.exec(sql"UPDATE counter SET rev = $rev")?
+        let out: Vec<protocol.Event> = []
+        if !news.is_empty() { out.push(.Messages { channel, rev, fresh: false, messages: move news }) }
+        for e in move cleared { out.push(move e) }
+        (move out, seq - 1)
+    }?
+}
+
+fn marked(s: Stored) -> protocol.Message { let m = to_message(s); m.deleted = true; m }
+
+/// Adds the messages from `from` up to `to` to the search index, as far as it has passed them.
+fn index_late(from: i64, to: i64) needs { sql.Db } fails { sql.Error } {
+    let at = sql"SELECT low, high FROM indexed".query_one<Range>()?
+    let next = from
+    let end = std.num.min<i64>(to, at.high)
+    while next < end {
+        let stop = std.num.min<i64>(end, (next / PART + 1) * PART)
+        add_range(next, stop, Range { low: at.low, high: at.high })?
+        next = stop
+    }
+}
