@@ -9,7 +9,7 @@
 #   try.sh DIR twitch PATH        makes the pretend Twitch do something; eventsub.mjs lists the paths
 #   try.sh DIR down               stops what `up` started
 #
-# Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY [DX], text ..., enter, escape,
+# Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY [DX], text ..., enter, tab, escape,
 # home, end, pageup, pagedown, cmd KEY,
 # cmdshift KEY, size W H, shot FILE.png (twice the size in points), and press X Y and release X Y
 # for a drag in parts, with move between. alert CHANNEL_ID TEXT acts as if a message deserved a

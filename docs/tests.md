@@ -248,6 +248,14 @@ Checked on 24 December 2026 on an M3 Pro, and the server also in its Linux image
 - Plugins that loop, eat memory in five ways, sort or match forever, nest deeply or answer too much were stopped with a plain message. After the sandboxes were killed, the next command worked.
 - A sandbox has one environment variable, `BLOOD_THREADS`, and nothing open but the pipes to the server. It takes about 12 MB, 114 MB at the worst.
 
+Writing, moderating and the rest, with a made-up Twitch login, on the same day:
+
+- [replies.js](../plugins/replies.js), added in the app and allowed to read and write in one channel: it answered `!hours` there once, not again within 30 s, and nothing in the other channel. Tab went through its words, with the cursor left at the end.
+- A plugin wrote, set slow mode and timed someone out where the user is a moderator, and was told no where they aren't. What it wrote didn't wake it. The eleventh message in a minute turned it off, and the app said so. In a channel where the user isn't a moderator, its messages went out a second apart.
+- `ctx.about`, `ctx.recent`, timers, a line in the menu of a message, coloured notes, and `fetch` with POST and headers worked. A dark blue was made lighter. The form in Settings fits in a window 340 points wide.
+- WebSockets: texts went both ways. Of 500 that came at once, 10 a second were passed on. One of 40 KB ended the connection. Turning the plugin off closed it. With two open, the server stopped in 0.2 s.
+- From Linux, over the internet: Twitch's EventSub sent its welcome, which needs no login. An expired certificate, one for another name, and a name that leads to 127.0.0.1 were refused.
+
 What plugins cost, with about 100 messages a second for 15 s and a busy Mac (load 17 to 30). Delay is from the made-up Twitch to a client:
 
 | | Delay, median | Delay, 99th percentile | Server, of a core | Sandboxes, of a core |
@@ -261,7 +269,7 @@ What plugins cost, with about 100 messages a second for 15 s and a busy Mac (loa
 
 The delays differ as much between two runs without plugins as with them. A note came 2 ms after its message, 108 ms at the 99th percentile.
 
-Not covered: real chat accounts, the real clipboard and file dialog, many users with plugins at once, and a sandbox that is itself broken into: it is a process of its own without secrets, but runs as the same system user as the server.
+Not covered: writing and moderating with real accounts, plugins in Kick channels, which only have unit tests, the real clipboard and file dialog, many users with plugins at once, and a sandbox that is itself broken into: it is a process of its own without secrets, but runs as the same system user as the server.
 
 ## Resource use
 

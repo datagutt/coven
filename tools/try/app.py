@@ -47,6 +47,7 @@ fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, s
             "move" => w.input_with(mut a, .Move { x: (std.num.parse_u64(p[1]) ?? 0).to_f32(), y: (std.num.parse_u64(p[2]) ?? 0).to_f32() }, draw, on)
             "text" => w.input_with(mut a, .Commit { text: rest }, draw, on)
             "enter" => w.input_with(mut a, .Key { key: .Enter }, draw, on)
+            "tab" => w.input_with(mut a, .Key { key: .Tab }, draw, on)
             "escape" => w.input_with(mut a, .Key { key: .Escape }, draw, on)
             "drag" => {
                 let n: Vec<f32> = [(std.num.parse_u64(x) ?? 0).to_f32() for x in p]

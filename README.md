@@ -53,7 +53,7 @@ Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, 
 
 ## Plugins
 
-Plugins are small JavaScript files that your server runs for you: they add notes to messages, mark or hide them, notify you or answer commands of their own. Add one under Settings, which shows what it asks for. They can't write in chat or moderate, and never see a login. There are two in [plugins](plugins), and [Writing plugins](docs/plugins.md) says how to make one.
+Plugins are small JavaScript files that your server runs for you: they add notes to messages, mark or hide them, notify you, answer commands of their own, or write and moderate as you in the channels you choose for that. Add one under Settings, which shows what it asks for. They never see a login. There are three in [plugins](plugins), and [Writing plugins](docs/plugins.md) says how to make one.
 
 ## Hosting
 

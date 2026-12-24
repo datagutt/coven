@@ -34,7 +34,7 @@ http.createServer((q, s) => { let b = ''; q.on('data', d => b += d); q.on('end',
   if (Date.now() < busy) return out(429, { message: 'Too Many Requests' });
   const no = m => out(400, { message: m, data: {} }), ok = (o = {}) => out(200, { data: o, message: 'OK' });
   if (p === '/public/v1/users') return ok([{ user_id: 1000, name: 'Coven_Tester', email: 'x@example.com' }]);
-  if (p === '/public/v1/channels') return ok(rooms[P.get('slug')] ? [{ broadcaster_user_id: rooms[P.get('slug')], slug: P.get('slug') }] : []);
+  if (p === '/public/v1/channels') return ok(rooms[P.get('slug')] ? [{ broadcaster_user_id: rooms[P.get('slug')], slug: P.get('slug'), stream_title: 'Hello from Kick', category: { id: 1, name: 'Just Chatting' }, stream: { is_live: P.get('slug') === 'kickmod', viewer_count: 77, start_time: '2026-12-24T01:00:00Z' } }] : []);
   const m = b ? JSON.parse(b) : {};
   if (p === '/public/v1/chat') {
     if (m.type !== 'user' || !Number.isInteger(m.broadcaster_user_id)) return no('Invalid request');
