@@ -4,7 +4,7 @@
 
 static NSString *picked = nil;
 
-// `may_open` has passed the address. This only makes sure that it goes to a browser.
+// `may_open` or `may_follow` has passed the address. This only makes sure that it goes to a browser.
 uint32_t coven_desktop_open(const uint8_t *url, size_t len) {
     @autoreleasepool {
         NSString *text = [[NSString alloc] initWithBytes:url length:len encoding:NSUTF8StringEncoding];

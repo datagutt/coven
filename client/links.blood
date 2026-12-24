@@ -1,0 +1,157 @@
+/// Links in messages: finding them, showing them and opening them in the browser.
+namespace coven
+
+/// What a name without `https://` or a path has to end in to be a page, so that `node.js` and
+/// "ok.then" stay words.
+const ENDINGS: str = " app at au be blog br ca cc ch cloud co com cz de dev dk edu es eu fi fm fr gay gg gov im info io it jp kr link live ly me media moe net news nl no nz online org page pl pt ro ru se sh shop site so store stream tech to top tv uk us video watch wiki world xyz zone "
+const LONGEST_LINK: u64 = 2000
+
+/// A link in a row: the style its words have there, and the page.
+pub struct RowLink { style: u16, url: str }
+
+fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Whether `host` is a name on the internet, perhaps with a port. Only plain letters: with others, one
+/// site can be made to look like another. `strict` is for one without `https://` before it.
+fn is_host(host: str, strict: bool) -> bool {
+    let cut = std.text.split(host, ":")
+    if cut.len() > 2 || (cut.len() == 2 && (cut[1].is_empty() || cut[1].len() > 5)) { return false }
+    if cut.len() == 2 { for i in 0..cut[1].len() { if !is_digit(cut[1].byte(i)) { return false } } }
+    let labels = std.text.split(cut[0], ".")
+    if labels.len() < 2 { return false }
+    for l in labels {
+        if l.is_empty() || l.len() > 63 || l.byte(0) == '-' || l.byte(l.len() - 1) == '-' { return false }
+        for i in 0..l.len() { let b = l.byte(i); if !is_letter(b) && !is_digit(b) && b != '-' && (b != '_' || strict) { return false } }
+    }
+    let last = labels[labels.len() - 1].clone()
+    if !strict { return true }
+    if last.len() < 2 { return false }
+    for i in 0..last.len() { if !is_letter(last.byte(i)) { return false } }
+    true
+}
+
+/// Whether a character may be in a link. Others end it, such as those nobody sees or that turn the
+/// writing around.
+fn links_on(c: u32) -> bool {
+    if c < 128 { return c > ' ' && c != 127 && !(c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' || c == '`' || c == '{' || c == '|' || c == '}') }
+    !(c <= 0xa0 || c == 0xad || c == 0x61c || (c >= 0x2000 && c <= 0x206f) || (c >= 0x3000 && c <= 0x3002) || (c >= 0xe000 && c <= 0xf8ff) || (c >= 0xfe00 && c <= 0xfe0f) || c == 0xfeff || c >= 0xfff0)
+}
+
+/// Letters that aren't plain ones, as a browser is told them.
+fn percented(text: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i).to_u64()
+        if b < 128 { continue }
+        if i > from && text.byte(i - 1) < 128 { out.push(text[from..i]) }
+        out.push("%${hex[b / 16..b / 16 + 1]}${hex[b % 16..b % 16 + 1]}")
+        from = i + 1
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// The link that starts at byte `at`, as where it ends and its page.
+fn link_at(text: str, at: u64) -> Option<(u64, str)> {
+    let to = at
+    while to < text.len() {
+        let c = std.text.decode_char(text, to)
+        if !links_on(c.c) { break }
+        to += c.len
+    }
+    // What belongs to the sentence around it. A bracket is part of the link when it opens there too.
+    while to > at {
+        let b = text.byte(to - 1)
+        let opens: u8 = if b == ')' { '(' } else if b == ']' { '[' } else { 0 }
+        if opens != 0 {
+            let open: u64 = 0
+            let shut: u64 = 0
+            for i in at..to { if text.byte(i) == opens { open += 1 } else if text.byte(i) == b { shut += 1 } }
+            if shut <= open { break }
+        } else if !(b == '.' || b == ',' || b == '!' || b == '?' || b == ':' || b == ';' || b == '\'' || b == '*') { break }
+        to -= 1
+    }
+    if to - at < 4 || to - at > LONGEST_LINK { return .None }
+    let start = std.text.lower(text[at..std.num.min<u64>(to, text.floor_char_boundary(at + 8))])
+    let scheme: u64 = if start.starts_with("https://") { 8 } else if start.starts_with("http://") { 7 } else { 0 }
+    let end = at + scheme
+    while end < to && text.byte(end) != '/' && text.byte(end) != '?' && text.byte(end) != '#' { end += 1 }
+    let host = std.text.lower(text[at + scheme..end])
+    if !is_host(host, scheme == 0) { return .None }
+    if scheme == 0 && !host.starts_with("www.") {
+        let labels = std.text.split(std.text.split(host, ":")[0], ".")
+        // Followed by a path it is a page, whatever it ends in.
+        if (end >= to || text.byte(end) != '/' || end + 1 == to) && !ENDINGS.contains(" ${labels[labels.len() - 1]} ") { return .None }
+    }
+    .Some((to, "${if scheme == 7 { "http" } else { "https" }}://$host${percented(text[end..to])}"))
+}
+
+/// The links in a text, as where each starts and ends, and its page.
+fn links_in(text: str) -> Vec<(u64, u64, str)> {
+    let out: Vec<(u64, u64, str)> = []
+    // Nearly no message has one, and every one has a dot.
+    if !text.contains(".") { return out }
+    let at: u64 = 0
+    let fresh = true
+    while at < text.len() {
+        let b = text.byte(at)
+        if fresh && (is_letter(b) || is_digit(b)) {
+            if link_at(text, at) is .Some((to, url)) { out.push((at, to, url)); at = to; fresh = false; continue }
+        }
+        // A word starts after a space, or after a sign that stands before words.
+        fresh = b <= ' ' || (fresh && (b == '(' || b == '[' || b == '"' || b == '\'' || b == '<' || b == '*'))
+        at += 1
+    }
+    out
+}
+
+/// Whether the browser may be told to open what a message linked to, once the user pressed it.
+fn may_follow(url: str) -> bool {
+    if !url.starts_with("https://") && !url.starts_with("http://") { return false }
+    for i in 0..url.len() { if url.byte(i) >= 128 { return false } }
+    link_at(url, 0) is .Some((to, same)) && to == url.len() && same == url
+}
+
+/// Adds a message's words, with links in a colour of their own.
+fn Draft.linked(mut d: Draft, mut k: Ink, sh: ui.Window, text: str, style: u16) needs { ui.WindowHost } {
+    let from: u64 = 0
+    for (at, to, url) in links_in(text) {
+        if at > from { d.words(mut k, sh, text[from..at], style) }
+        k.learn(sh, text[at..to], BODY)
+        let _ = d.doc.push_style(styles(k.size)[BODY.to_u64()])
+        let own = NAMED + d.tints.len().to_u16()
+        let _ = d.doc.push_text(text[at..to], own)
+        d.tints.push(readable(k.look.accent, k.grounds))
+        d.links.push(RowLink { style: own, url: url.clone() })
+        from = to
+    }
+    if from < text.len() { d.words(mut k, sh, text[from..text.len()], style) }
+}
+
+/// The page that the words of a row in `style` link to, or "".
+fn Row.link(r: Row, style: u16) -> str {
+    for l in r.links { if l.style == style { return l.url.clone() } }
+    ""
+}
+
+/// What a link does with the mouse beside being pressed: its menu has the link too.
+fn on_link(channel: i64, seq: i64, url: str, e: ui.InputEvent) -> ui.Reply<Msg> {
+    match asks_menu(channel, seq, e) {
+        .Send(.OpenMenu { menu }) => .Send(Msg.OpenMenu { menu: Menu { channel, seq, x: menu.x, y: menu.y, link: url.clone() } })
+        r => r
+    }
+}
+
+/// Words `w` by `h` points large, underlined.
+fn draw_link(mut v: ui.View<Msg>, key: str, words: str, w: f32, h: f32, look: ui.StyleId, color: ui.Color) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.text_box("words", words, .Fixed(w), .Fixed(h), look)
+        v.col("under", ui.Box { h: .Fill }) { mut v =>
+            v.space()
+            v.rect("line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(color), opacity: 0.6 }) })
+        }
+    }
+}

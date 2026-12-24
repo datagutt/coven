@@ -10,7 +10,7 @@
 static char picked[4096];
 static int length = 0;
 
-// Opens a page in the browser; 0 when that failed. `may_open` has passed the address. Windows would
+// Opens a page in the browser; 0 when that failed. `may_open` or `may_follow` has passed the address. Windows would
 // also run a program by its path, so this makes sure that it is a page.
 uint32_t coven_desktop_open(const uint8_t *url, size_t len) {
     wchar_t wide[4096];

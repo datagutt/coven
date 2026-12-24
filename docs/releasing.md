@@ -37,7 +37,7 @@ With an account it would open like any other app. Then these secrets go in an en
 
 ## Windows
 
-Nobody has used Coven on a Windows computer of their own yet, only GitHub's tried it. `docs/tests.md` says what has been tried and how.
+`docs/tests.md` says what has been tried and how.
 
 `tools/release/windows.ps1` runs in PowerShell 7 and needs Blood, LLVM, Visual Studio's tools for C++ with a Windows SDK, and Inno Setup 6. `tools/release/get-blood.sh DIR`, in Git Bash, puts Blood into `DIR/bin`. GitHub's computers have the rest.
 

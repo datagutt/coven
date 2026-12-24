@@ -44,6 +44,7 @@ r('        if shot == "quit"','        if typing { took.push((std.sys.Clock.now(
 r('if !shot.is_empty() { let _ = sh.screenshot','if !shot.is_empty() && !shot.starts_with("typing ") { let _ = sh.screenshot')
 # Pages are written to app.log, never opened.
 r('NativeDesktop.open(std.bytes.of_str(a.browse)) == 0','{ std.sys.Stdio.eprintln("browse ${a.browse}"); false }')
+r('NativeDesktop.open(std.bytes.of_str(a.follow)) == 0','{ std.sys.Stdio.eprintln("follow ${a.follow}"); false }')
 # The clipboard is a file, so the user's own stays as it is.
 r('let _ = sh.clipboard_write(a.copy)','let _ = try std.sys.Fs.write("$dir/clipboard", std.bytes.of_str(a.copy))')
 s=s.replace('sh.clipboard_read() ?? ""','read_file("$dir/clipboard")')

@@ -431,7 +431,7 @@ static void *reap(void *child) {
 }
 
 // Opens a page in the browser; 0 when that failed. No shell sees the address, and it can't be taken
-// for an option either: `may_open` has passed it, so it starts with http.
+// for an option either: `may_open` or `may_follow` has passed it, so it starts with http.
 uint32_t coven_desktop_open(const uint8_t *url, size_t len) {
     enum { FAILED = 0, DONE = 1 };
     if (len < 4 || memcmp(url, "http", 4) != 0) return FAILED;

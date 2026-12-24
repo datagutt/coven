@@ -6,7 +6,7 @@ Twitch, Kick and YouTube chat in one native app for Mac, Linux and Windows, with
 
 It has tabs, splits and merged channels, emotes and badges, search, themes and translation. Log in, and you can write, reply and moderate too.
 
-**There is no stable release yet.** You build it yourself, things change without warning, the Linux app is new and hasn't been on many computers, and the Windows app has only been tried on GitHub's computers. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you need to build them.
+**This is an early version.** [Download it](https://github.com/datagutt/coven/releases) for a Mac with Apple silicon, Windows or Linux. Things change without warning, and the Linux and Windows apps are new and haven't been on many computers. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you only need to build them yourself.
 
 ## Use it on your own computer
 
@@ -18,7 +18,7 @@ You need no server, no link and no account for this.
 
 Coven goes on reading in the background when you close it, so nothing is missing when you come back. It can't while the computer is off or asleep. Under Settings, **This computer**, you can turn that off, stop it altogether, choose how long messages are kept, and let other devices in your home use it too. macOS lists it under Login Items, because it also starts when you log in to the Mac.
 
-There is no download yet. Until there is, somebody has to build the app for you with `tools/bundle.sh`, see below.
+The first time, macOS and Windows warn that they don't know who made Coven, because it isn't signed. The [release](https://github.com/datagutt/coven/releases) says what to press.
 
 ### Moving to a server that is always on
 
@@ -127,7 +127,7 @@ What you accept with that:
 
 Then each person logs in under Settings in the app. The server keeps the login. The app never sees it.
 
-Point at a message for its buttons, right-click it for a menu, or click a name for the user card.
+Point at a message for its buttons, right-click it for a menu, or click a name for the user card. Links open in your browser; right-click one to copy it.
 
 While you write, a list above the message box suggests emotes after `:` and two letters, people after `@`, and commands after `/` at the start, with what each does. It has only the commands that you can use in that chat. **Enter sends what you wrote**, unless you chose something in the list with the arrow keys. Tab takes the first. Tab also completes the start of any word without the list. After a name at the start of a message comes a comma, which you can turn off under Settings, Chat.
 

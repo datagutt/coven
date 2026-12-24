@@ -661,7 +661,7 @@ The server on one's own computer, with a made-up home folder:
 
 Not covered: a real graphics card, Nvidia, a real screen of any kind, and how smooth the app is; an Intel or AMD computer, but for the tests on GitHub; input methods and dead keys; GNOME's and KDE's own desktops, portals and notifications; a desktop starting the server at login; emoji fonts of the newer vector kind, which show in one colour; whether another window covers Coven, which neither X11 nor Wayland tells, so it goes on drawing. Mesa's software driver in Debian 12 can't draw the window.
 
-## The app on Windows: passed on GitHub's Windows and under Wine, not tried by anybody
+## The app on Windows: passed on GitHub's Windows, under Wine and by the user
 
 On 24 December 2026 GitHub's Windows Server 2025, without a graphics card, passed all tests, built the app and the server, and ran `tools/release/try-windows.ps1` on what it built. The pictures it took were looked at.
 
@@ -669,6 +669,8 @@ On 24 December 2026 GitHub's Windows Server 2025, without a graphics card, passe
 - A real Twitch chat came in over Windows' own TLS, with badges, emotes and emoji in colour.
 - The title bar had the theme's colours and the window Coven's icon. No console window was in the pictures.
 - A plugin could be read in the server's sandbox.
+
+Later that day the user tried the app on a Windows computer and said that it works. What exactly they tried wasn't written down.
 
 The same day, programs built for Windows on a Mac ran in Wine 10 in a container without a screen, which drew in software through vkd3d-proton and DXVK. They were built with the open mingw headers instead of Microsoft's. The Twitch was the made-up one of `tools/try`.
 
@@ -707,4 +709,16 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720, 700x420 and 
 - A `look.json` from before, with the channel list open, gave tabs at the left.
 - Someone without channels imported from a made-up Chatterino with its tabs at the left, and Coven's went there. The offer to import fitted at all four sides, also at 340x400.
 
-Not covered: a real window, and so moving it by the strip at its top, where the tabs or a split's title now are; Linux and Windows, with and without Coven's own title bar; a screen reader, but for the names in the tests; *Log in again* at the sides; the user card at 340x400.
+The same day the user moved a real window on macOS by its top edge with this build.
+
+Not covered: Linux and Windows, with and without Coven's own title bar; a screen reader, but for the names in the tests; *Log in again* at the sides; the user card at 340x400.
+
+## Links in messages: passed
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, where the address is written to a log instead of opened.
+
+- Links with `https://` and without, one in brackets, and one of two lines were coloured and underlined; `node.js` was not. A click opened the right page, also on the second line. A click beside one opened nothing.
+- The menu of a link had *Open link* and *Copy link* first.
+- Tests: names of other pages before an @, letters that look like others, signs that turn the writing around, and other kinds of addresses are no links.
+
+Not covered: the browser itself, on any system, with this kind of link.

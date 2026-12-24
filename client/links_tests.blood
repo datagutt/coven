@@ -1,0 +1,46 @@
+namespace coven
+
+fn found(text: str) -> str { std.text.join([url.clone() for (_, _, url) in links_in(text)], " ") }
+
+test "links are found in what people write" {
+    assert found("look https://example.com/a?b=c#d, nice") == "https://example.com/a?b=c#d"
+    assert found("(see http://Example.com/A). (https://en.wikipedia.org/wiki/Cat_(animal))") == "http://example.com/A https://en.wikipedia.org/wiki/Cat_(animal)"
+    assert found("HTTPS://twitch.tv/one!") == "https://twitch.tv/one"
+    assert found("twitch.tv/one youtu.be/xyz www.example.museum clips.twitch.tv coven.im.") == "https://twitch.tv/one https://youtu.be/xyz https://www.example.museum https://clips.twitch.tv https://coven.im"
+    assert found("https://youtube.com/@ada and https://example.com:8443/x") == "https://youtube.com/@ada https://example.com:8443/x"
+    // An unusual ending is a page when there is a path.
+    assert found("example.museum example.museum/cats") == "https://example.museum/cats"
+    assert found("https://example.com/é/ü") == "https://example.com/%C3%A9/%C3%BC"
+    // What other clients put after a message to send it twice.
+    assert found("https://example.com/a\u{e0000}") == "https://example.com/a"
+}
+
+test "words with dots are not links" {
+    for text in ["node.js", "ok.then", "wait...what", "1.5 2.0/3", "e.g. a.b", "me@example.com", "...", "https://", "https://localhost/a", "https://.com", "-a.com", "and/or", "a..com", ""] { assert found(text) == "" }
+}
+
+test "a link can't lead elsewhere than it says" {
+    // A name before the page, letters that look like others, and signs that turn the writing around.
+    assert found("https://twitch.tv@example.com/") == "" && found("https://twitсh.tv/") == ""
+    assert found("https://example.com/\u{202e}gpj.exe") == "https://example.com/"
+    assert found("javascript:alert(1) file:///etc/passwd ftp://example.com/a coven://x.com") == ""
+    for url in ["https://example.com/a", "http://example.com", "https://example.com/%C3%A9"] { assert may_follow(url) }
+    for url in ["", "example.com", "https://example.com/a b", "https://example.com/\"", "https://EXAMPLE.com", "file:///a.com", "https://example.com/é", "https://localhost/", "https://a@example.com"] { assert !may_follow(url) }
+}
+
+test "a link in a message is a part of its row and of its menu" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(400.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let k = Ink { size: 13.0 }
+        let row = build(mut k, sh, said(1, "ada", "hi @ada see https://example.com/@ada/a-very-long-way/to-write-the-name/of-a-page and coven.im ok"), 200.0)
+        assert [l.url.clone() for l in row.links] == ["https://example.com/@ada/a-very-long-way/to-write-the-name/of-a-page", "https://coven.im"]
+        // Every part of one that takes several lines leads there.
+        let words = ""
+        for r in row.lay.runs { if row.link(r.style_ix) == row.links[0].url { words.push(row.doc.text[r.byte_start.to_u64()..(r.byte_start + r.byte_len).to_u64()]) } }
+        assert words == row.links[0].url
+    }
+    let a = talking()
+    let at = Menu { channel: 1, seq: 4, x: 0.0, y: 0.0, link: "https://coven.im" }
+    assert [c.label.clone() for c in a.choices(at)].slice(0, 2) == ["Open link", "Copy link"]
+}
