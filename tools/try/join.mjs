@@ -1,0 +1,19 @@
+// join.mjs PORT CODE CHANNEL...: signs in with an invite code, adds Twitch channels in one tab side
+// by side, and writes the token to ./token.
+import fs from 'fs';
+const [port, code, ...names] = process.argv.slice(2);
+const version = +/VERSION: u64 = (\d+)/.exec(fs.readFileSync(new URL('../../libs/protocol/protocol.blood', import.meta.url), 'utf8'))[1];
+const ws = new WebSocket(`ws://localhost:${port}/v1/socket`);
+const say = o => ws.send(JSON.stringify(o));
+ws.onopen = () => say({ Claim: { version, code, user: 'tester', device: 'test' } });
+ws.onmessage = e => {
+  const m = JSON.parse(e.data), k = typeof m === 'string' ? m : Object.keys(m)[0], v = m[k];
+  if (k === 'Claimed') fs.writeFileSync('token', v.token);
+  if (k === 'Welcome') for (const name of names) say({ Add: { platform: 'twitch', name } });
+  if (k === 'Channels' && v.channels.length === names.length) {
+    say({ Arrange: { tabs: [{ id: 1, columns: v.channels.map(c => ({ splits: [{ channel: c.id }] })) }] } });
+    setTimeout(() => process.exit(0), 300);
+  }
+  if (k === 'Refused' || k === 'Failed') { console.error(k, v); process.exit(1); }
+};
+setTimeout(() => { console.error('no answer'); process.exit(1); }, 10000);

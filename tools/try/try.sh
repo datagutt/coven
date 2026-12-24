@@ -1,0 +1,47 @@
+#!/bin/bash
+# Runs the server and the app from this checkout against a pretend Twitch. Nothing opens a window.
+#
+#   try.sh DIR build              builds both, changed for testing, into DIR
+#   try.sh DIR up                 starts Twitch, a fresh server and the app on ports chosen by `build`
+#   try.sh DIR do 'COMMANDS' [S]  gives the app commands, \n between them, then waits S seconds
+#   try.sh DIR down               stops what `up` started
+#
+# Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY, text ..., enter, escape, cmd KEY,
+# cmdshift KEY, size W H, shot FILE.png (twice the size in points). A second click soon after the
+# first counts as a right-click. The pretend Twitch has the channels `modded`, where its user is a
+# moderator, and `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log`
+# has the requests.
+set -u
+here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
+mkdir -p "$1"; dir=$(cd "$1" && pwd)
+ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); }
+case $2 in
+build)
+  [ -f "$dir/port" ] || echo $((20000 + RANDOM % 20000)) > "$dir/port"; ports
+  mkdir -p "$dir/src"; rsync -a --delete --exclude .git --exclude spikes --exclude .blood "$root/" "$dir/src/"
+  cd "$dir/src" || exit 1
+  python3 -c "p='workspace.blood'; s=open(p).read(); open(p,'w').write(s.replace(', \"spikes/*\"',''))"
+  python3 tools/try/app.py || exit 1
+  sed -i.bak "s/\"irc.chat.twitch.tv\"/\"localhost\"/; s/TWITCH_PORT: u64 = 6697/TWITCH_PORT: u64 = $irc/; s/TWITCH_PORT, true, 10000/TWITCH_PORT, false, 10000/" server/reader.blood
+  sed -i.bak "s/secret: env(\"COVEN_TWITCH_SECRET\", \"\") }/secret: env(\"COVEN_TWITCH_SECRET\", \"\"), api: \"localhost\", auth: \"localhost\", port: $api, tls: false }/" server/main.blood
+  rm -f server/*.bak; blood pkg lock > /dev/null 2>&1
+  blood build coven_server.main --release -o "$dir/server" 2>&1 | grep -v '^  '
+  blood build coven.main --release -o "$dir/app" 2>&1 | grep -v '^  ' ;;
+up)
+  "$here/try.sh" "$dir" down; ports; cd "$dir" || exit 1
+  rm -rf chat.db* token home *.log; mkdir home
+  IRC_PORT=$irc API_PORT=$api node "$here/twitch.mjs" > twitch.log 2>&1 & echo $! >> pids
+  COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret ./server > server.log 2>&1 & echo $! >> pids
+  for _ in $(seq 40); do grep -q listening server.log && break; sleep 0.25; done
+  node "$here/join.mjs" "$port" "$(sed -n 's#.*/i/\([^ ]*\).*#\1#p' server.log | head -1)" modded other || exit 1
+  (umask 077; python3 -c "import json; json.dump({'host':'localhost','port':$port,'tls':False,'token':open('token').read()},open('home/account.json','w'))")
+  COVEN_HOME=$dir/home ./app > app.log 2>&1 & echo $! >> pids
+  sleep 2; "$here/try.sh" "$dir" do 'size 1000 720' 1 ;;
+do)
+  printf '%b' "$3" > "$dir/home/cmd.t"; mv "$dir/home/cmd.t" "$dir/home/cmd"
+  for _ in $(seq 60); do [ -e "$dir/home/cmd" ] || break; sleep 0.05; done; sleep "${4:-0.4}" ;;
+down)
+  if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
+*) sed -n '2,16p' "$0" ;;
+esac
+exit 0

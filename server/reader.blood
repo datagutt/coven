@@ -16,13 +16,16 @@ const LOOK_MS: u64 = 250
 /// Hub to reader: the complete list of channels to be in.
 pub struct Wanted { names: Vec<str> }
 
-/// Reader to hub.
+/// Reader to hub, whatever the platform.
 pub enum News {
+    /// From Twitch.
     Lines { lines: Vec<Line> }
-    /// Twitch let us into a channel; `id` is its number for it.
-    In { name: str, id: str }
-    /// The connection is gone, and every channel with it.
-    Lost { why: str }
+    /// From any other platform: the channel's name, and what happened there.
+    Heard { platform: str, heard: Vec<(str, Happening)> }
+    /// We now receive a channel; `id` is the platform's own name or number for it.
+    In { platform: str, name: str, id: str }
+    /// We no longer receive a channel, or any on the platform when `name` is "".
+    Lost { platform: str, name: str, why: str }
 }
 
 /// Takes the complete lines out of `rx` and leaves the unfinished one.
@@ -58,7 +61,7 @@ fn next_commands(mut j: Joins, wanted: Vec<str>, now: u64) -> str {
 }
 
 fn tell(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, move n: News) needs { std.sys.Net } {
-    if hub.send(.Twitch(move n)) is .Err(e) { discard(move e) }
+    if hub.send(.News(move n)) is .Err(e) { discard(move e) }
     wake.wake()
 }
 
@@ -98,7 +101,7 @@ fn stay_connected(asked: std.sync.Channel<Wanted>, mut wanted: Vec<str>, hub: st
                 "001" => worked = true
                 "PING" => w.send("PONG :${l.text_of_ping()}\r\n")?
                 "RECONNECT" => fail .Closed
-                "ROOMSTATE" => tell(hub, wake, .In { name: l.channel().clone(), id: l.tag("room-id") })
+                "ROOMSTATE" => tell(hub, wake, .In { platform: "twitch", name: l.channel().clone(), id: l.tag("room-id") })
                 "PRIVMSG" | "USERNOTICE" | "CLEARMSG" | "CLEARCHAT" => batch.push(move l)
                 _ => {}
             }
@@ -123,7 +126,7 @@ pub fn read_twitch(asked: std.sync.Channel<Wanted>, hub: std.sync.Channel<ToHub>
             std.os.Errno { .. } => "no random numbers from the system"
         }
         if why.is_empty() { return }
-        if worked { pause_ms = 250; tell(hub, wake, .Lost { why: why.clone() }) }
+        if worked { pause_ms = 250; tell(hub, wake, .Lost { platform: "twitch", name: "", why: why.clone() }) }
         std.sys.Stdio.eprintln("twitch: $why, trying again in $pause_ms ms")
         std.sys.Clock.sleep(std.time.millis(pause_ms.to_i64()))
         pause_ms = std.num.min<u64>(pause_ms * 2, 30000)

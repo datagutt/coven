@@ -1,0 +1,44 @@
+// A pretend Twitch: chat on IRC_PORT, login and API on API_PORT. Logs every request it gets.
+import net from 'net'; import http from 'http'; import crypto from 'crypto';
+const users={me:{id:'1000',login:'coventester',display_name:'CovenTester',created_at:'2015-06-01T10:00:00Z'}};
+const names=['ada','bertil','cleo','dorthe','erik','freja'];
+names.forEach((n,i)=>users[n]={id:String(5000+i),login:n,display_name:n[0].toUpperCase()+n.slice(1),created_at:`201${i}-0${i+1}-12T10:00:00Z`});
+const rooms={modded:'2000',other:'3000'}, byRoom={2000:'modded',3000:'other'};
+const find=id=>Object.values(users).find(u=>u.id===id);
+const conns=new Set(), msgs=new Map(); let polls=0, rate=+process.env.RATE||800;
+const esc=s=>s.replace(/\\/g,'\\\\').replace(/;/g,'\\:').replace(/ /g,'\\s');
+function all(room,line){for(const c of conns) if(c.rooms.has(room)) c.sock.write(line+'\r\n')}
+function say(room,u,text,parent){const id=crypto.randomUUID(); msgs.set(id,{room,u,text});
+ const color={ada:'#ff69b4',bertil:'#1e90ff',cleo:'#9acd32',coventester:'#ff8552'}[u.login]||'';
+ const p=parent&&msgs.get(parent); const rep=p?`;reply-parent-msg-id=${parent};reply-parent-user-login=${p.u.login};reply-parent-display-name=${p.u.display_name};reply-parent-user-id=${p.u.id};reply-parent-msg-body=${esc(p.text)}`:'';
+ all(room,`@badges=;color=${color};display-name=${u.display_name};emotes=;id=${id};room-id=${rooms[room]};tmi-sent-ts=${Date.now()};user-id=${u.id}${rep} :${u.login}!${u.login}@x PRIVMSG #${room} :${p?`@${p.u.display_name} `:''}${text}`); return id}
+net.createServer(sock=>{const c={sock,rooms:new Set()}; conns.add(c); let buf='';
+ sock.on('data',d=>{buf+=d; let i; while((i=buf.indexOf('\r\n'))>=0){const l=buf.slice(0,i); buf=buf.slice(i+2);
+  if(l.startsWith('NICK')) sock.write(':tmi.twitch.tv 001 x :Welcome\r\n');
+  if(l.startsWith('PING')) sock.write('PONG :x\r\n');
+  if(l.startsWith('JOIN')) for(const r of l.slice(5).split(',')){const n=r.replace('#','').trim(); if(rooms[n]){c.rooms.add(n); sock.write(`@room-id=${rooms[n]} :tmi.twitch.tv ROOMSTATE #${n}\r\n`)}}
+  if(l.startsWith('PART')) for(const r of l.slice(5).split(',')) c.rooms.delete(r.replace('#','').trim());
+ }}); sock.on('close',()=>conns.delete(c)); sock.on('error',()=>{})}).listen(+process.env.IRC_PORT);
+const words='this chat is moving along quite nicely today and nobody has asked for the song name yet which has to be some kind of record honestly'.split(' ');
+let n=0; setInterval(()=>{const r=n%3?'modded':'other', u=users[names[n%6]]; n++; const k=2+n%23; const ids=[...msgs.keys()].filter(i=>msgs.get(i).room===r); say(r,u,words.slice(n%5,n%5+k).join(' ')+` ${n}`, n%9===0?ids.at(-2):undefined)},rate);
+http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
+ const u=new URL(q.url,'http://x'), P=u.searchParams, a=q.headers.authorization||''; const p=u.pathname;
+ const out=(c,o)=>{console.log(q.method,q.url,c,p.startsWith('/oauth2')?'':b); s.writeHead(c,{'Content-Type':'application/json'}); s.end(o===undefined?'':JSON.stringify(o))};
+ const f=new URLSearchParams(b);
+ if(p==='/oauth2/device'){polls=0; return out(200,{device_code:'dev'+Date.now(),user_code:'ABCDWXYZ',verification_uri:'https://www.twitch.tv/activate?public=true&device-code=ABCDWXYZ',expires_in:1800,interval:2})}
+ if(p==='/oauth2/token'){ if(f.get('grant_type')==='refresh_token') return out(200,{access_token:'access2',refresh_token:'refresh2',expires_in:14000,scope:[],token_type:'bearer'});
+  return ++polls<4?out(400,{status:400,message:'authorization_pending'}):out(200,{access_token:'access1',refresh_token:'refresh1',expires_in:14000,scope:[],token_type:'bearer'})}
+ if(p==='/oauth2/validate') return out(200,{client_id:'x',login:'coventester',user_id:'1000',expires_in:1000});
+ if(p==='/oauth2/revoke') return out(200);
+ if(!a.startsWith('Bearer access')) return out(401,{message:'Invalid OAuth token'});
+ if(p==='/helix/users'){const id=P.get('id'),l=P.get('login'); const h=id?find(id):l?Object.values(users).find(x=>x.login===l):users.me; return out(200,{data:h?[h]:[]})}
+ if(p==='/helix/moderation/channels') return out(200,{data:[{broadcaster_id:'2000',broadcaster_login:'modded',broadcaster_name:'Modded'}],pagination:{}});
+ if(p==='/helix/channels/followers') return out(200,{total:9,data:P.get('user_id')==='5001'?[]:[{user_id:P.get('user_id'),followed_at:'2021-03-04T05:06:07Z'}],pagination:{}});
+ if(p==='/helix/chat/messages'){const m=JSON.parse(b); if(m.message.includes('dropme')) return out(200,{data:[{message_id:'',is_sent:false,drop_reason:{code:'msg_rejected',message:'Your message is being checked by mods.'}}]});
+  setTimeout(()=>say(byRoom[m.broadcaster_id],users.me,m.message,m.reply_parent_message_id),80); return out(200,{data:[{message_id:'x',is_sent:true}]})}
+ if(p==='/helix/moderation/bans'){const r=P.get('broadcaster_id'); if(r!=='2000') return out(403,{message:'The user is not a moderator.'});
+  if(q.method==='DELETE') return out(204); const d=JSON.parse(b).data, w=find(d.user_id); if(!w) return out(400,{message:'The user specified in the user_id field was not found.'});
+  all('modded',`@${d.duration?`ban-duration=${d.duration};`:''}room-id=2000;target-user-id=${w.id};tmi-sent-ts=${Date.now()} :tmi.twitch.tv CLEARCHAT #modded :${w.login}`); return out(200,{data:[{user_id:w.id}]})}
+ if(p==='/helix/moderation/chat'&&q.method==='DELETE'){const id=P.get('message_id'); if(!id){console.log('!!! CHAT WIPE'); return out(204)} const m=msgs.get(id); if(!m) return out(404,{message:'No such message'}); all(m.room,`@login=${m.u.login};room-id=;target-msg-id=${id};tmi-sent-ts=${Date.now()} :tmi.twitch.tv CLEARMSG #${m.room} :${m.text}`); return out(204)}
+ out(404,{message:'unknown '+p})})}).listen(+process.env.API_PORT);
+console.log('ready');

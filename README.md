@@ -39,7 +39,7 @@ Point at a message for its buttons, right-click it for a menu, or click a name f
 
 To host it for other devices, use `compose.yaml`, which puts Caddy in front for HTTPS.
 
-Run the tests with `blood test`.
+Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app against a pretend Twitch, without a window, and takes pictures of it.
 
 ## Read more
 
