@@ -1,0 +1,324 @@
+/// The list above the message box, and Tab. Both suggest the same: emotes, people, commands, and what a
+/// command asks for. The order is made in `ranking.blood`.
+///
+/// Enter only takes a suggestion that the user went to with an arrow key. Else it sends what they wrote,
+/// so the list can never eat a message or change one.
+namespace coven
+
+const SUGGESTION: f32 = 26.0
+/// Commands have a second line.
+const SUGGESTION_TALL: f32 = 36.0
+const HINT: f32 = 24.0
+const SUGGEST_W: f32 = 380.0
+const PICTURE: f32 = 20.0
+
+/// A key the message box got.
+@derive(std.Eq, Copy) pub enum Press { Up, Down, Tab, Back, Enter, Escape }
+
+pub enum Suggested {
+    Key { channel: i64, key: Press }
+    /// A click on this one.
+    Take { channel: i64, n: u64 }
+    Wheel { dy: f32 }
+}
+
+/// What can be suggested for the word that starts at `from`. It is gathered when a word begins, so each
+/// further letter only has to be compared.
+pub struct Shelf { channel: i64 = 0, from: u64 = 0, sort: Sort = .Word, bare: bool = false, emotes: Vec<Candidate> = [], others: Vec<Candidate> = [] }
+
+pub struct Suggesting {
+    /// The channel being written in. The caret is at `caret`, as long as the text is `length` long.
+    channel: i64 = 0
+    caret: u64 = 0
+    length: u64 = 0
+    shelf: Shelf = Shelf {}
+    /// The list, and what in the text it is for.
+    rows: Vec<Suggestion> = []
+    from: u64 = 0
+    /// The one the user went to with the arrows, and the first on screen.
+    at: Option<u64> = .None
+    top: u64 = 0
+    turned: f32 = 0.0
+    /// The word the user closed the list for, by where it starts.
+    shut: Option<u64> = .None
+    /// The command being written, and which part of its `how` comes next.
+    hint: Option<(Known, u64, u64)> = .None
+}
+
+/// What Tab goes round in: `text` is what was in the box before, of which `from` to `to` is replaced by
+/// one of `words`, and `shown` what is in it now, with word number `at`. Plugins were told `told`.
+pub struct Tabbing { channel: i64, text: str, told: str, from: u64, to: u64, words: Vec<str>, at: u64 = 0, shown: str }
+
+/// What a plugin suggests for the end of `text`.
+pub struct Hints { channel: i64, text: str, words: Vec<str> }
+
+/// Where the caret is after `old`, with the caret at `caret`, became `new`: behind what changed.
+fn caret_after(old: str, caret: u64, new: str) -> u64 {
+    // Written or removed right before the caret. In "off" only this tells which f is the new one.
+    let after = old[caret..old.len()]
+    if new.ends_with(after) && (new.starts_with(old[0..caret]) || old.starts_with(new[0..new.len() - after.len()])) { return new.len() - after.len() }
+    let same: u64 = 0
+    while same < old.len() && same < new.len() && old.byte(old.len() - 1 - same) == new.byte(new.len() - 1 - same) { same += 1 }
+    new.floor_char_boundary(new.len() - same)
+}
+
+/// Where the caret is in a channel's box.
+fn App.caret(a: App, channel: i64) -> u64 {
+    let all = (a.typed.lookup(channel) ?? "").len()
+    if a.suggest.channel == channel && a.suggest.length == all { a.suggest.caret } else { all }
+}
+
+/// Takes what the user wrote.
+fn App.wrote(mut a: App, channel: i64, text: str) {
+    let caret = caret_after(a.typed.lookup(channel) ?? "", a.caret(channel), text)
+    a.typed.insert(channel, text.clone())
+    a.caret_to(channel, caret)
+}
+
+/// The caret moved, or something was written before it.
+fn App.caret_to(mut a: App, channel: i64, caret: u64) {
+    if a.suggest.channel != channel { a.suggest = Suggesting { channel } }
+    a.suggest.caret = caret
+    a.suggest.length = (a.typed.lookup(channel) ?? "").len()
+    let text = (a.typed.lookup(channel) ?? "")[0..caret].clone()
+    // Most of what is written asks for nothing.
+    let command = text.starts_with("/")
+    let commands: Vec<Known> = if command { a.commands(channel) } else { [] }
+    let w = asks_for(text, caret, commands)
+    if a.suggest.shut is .Some(at) && (at != w.from || caret == w.from) { a.suggest.shut = .None }
+    a.suggest.at = .None
+    a.suggest.top = 0
+    a.suggest.turned = 0.0
+    a.suggest.from = w.from
+    a.suggest.hint = .None
+    if caret == w.from { a.suggest.shelf = Shelf {} }
+    let long = w.typed.char_count()
+    let opens = match w.sort { .Emote => long >= 2, .Person => !w.bare || long > 0, .Command => true, .Time | .Color => long > 0, .Word => false }
+    a.suggest.rows = if opens && a.suggest.shut.is_none() { a.fitting(channel, w, commands) } else { [] }
+    if a.suggest.shut.is_none() && known_of(commands, text) is .Some(k) && part_of(k.how, text[k.name.len() + 1..caret]) is .Some(p) {
+        // Inside the last part there is nothing more to say.
+        if p.1 < k.how.len() || caret == w.from { a.suggest.hint = .Some((k, p.0, p.1)) }
+    }
+}
+
+/// What fits a word, best first.
+fn App.fitting(mut a: App, channel: i64, w: Asked, commands: Vec<Known>) -> Vec<Suggestion> {
+    if w.sort is .Command {
+        let all: Vec<Candidate> = [Candidate { low: std.text.lower(k.name), s: Suggestion { put: "/${k.name}", label: "/${k.name}", how: k.how.clone(), from: k.by.clone(), about: k.about.clone() } } for k in commands]
+        return together(rank(all, w.typed), [])
+    }
+    if w.sort is .Time {
+        let name = std.text.split(a.typed.lookup(channel) ?? "", " ")[0].clone()
+        return [Suggestion { put: t.0.clone(), label: t.0.clone(), from: t.1.clone() } for t in times_for(name[1..name.len()], a.m.platform(channel)) if t.0.starts_with(w.typed)]
+    }
+    if w.sort is .Color { return together(rank([Candidate { low: c.clone(), s: Suggestion { put: c.clone(), label: c.clone() } } for c in protocol.NAME_COLORS], w.typed), []) }
+    let s = a.suggest.shelf
+    if s.channel != channel || s.from != w.from || s.sort != w.sort || s.bare != w.bare {
+        a.suggest.shelf = Shelf {
+            channel, from: w.from, sort: w.sort, bare: w.bare
+            emotes: if w.sort is .Person { [] } else { a.m.emote_candidates(channel) }
+            others: if w.sort is .Emote { [] } else { a.m.people_candidates(channel) }
+        }
+    }
+    let people = rank(a.suggest.shelf.others, w.typed)
+    let at = (a.typed.lookup(channel) ?? "")[w.from..w.to].starts_with("@")
+    for i in 0..people.len() {
+        people[i].1.put = "${if at { "@" } else { "" }}${people[i].1.put}${if w.from == 0 && a.prefs.comma { "," } else { "" }}"
+    }
+    together(rank(a.suggest.shelf.emotes, w.typed), people)
+}
+
+fn App.suggests(a: App, channel: i64) -> bool { a.suggest.channel == channel && !a.suggest.rows.is_empty() }
+
+/// Lets the list have a key first. False when it had no use for it.
+fn App.suggesting(mut a: App, channel: i64, key: Press) -> bool {
+    if key is .Tab || key is .Back { a.press_tab(channel, key is .Back); return true }
+    if !a.suggests(channel) { if key is .Enter { a.suggest = Suggesting {} }; return false }
+    let n = a.suggest.rows.len()
+    match key {
+        .Up => a.go_to(channel, match a.suggest.at { .Some(i) if i > 0 => i - 1, _ => n - 1 })
+        .Down => a.go_to(channel, match a.suggest.at { .Some(i) if i + 1 < n => i + 1, _ => 0 })
+        .Enter => match a.suggest.at { .Some(i) => a.take_suggestion(channel, i), .None => { a.suggest = Suggesting {}; return false } }
+        _ => { a.suggest.shut = .Some(a.suggest.from); a.suggest.rows = []; a.suggest.at = .None; a.suggest.hint = .None }
+    }
+    true
+}
+
+fn App.go_to(mut a: App, channel: i64, n: u64) {
+    let fit = a.suggestions_fit(channel)
+    a.suggest.at = .Some(n)
+    if n < a.suggest.top { a.suggest.top = n } else if n >= a.suggest.top + fit { a.suggest.top = n + 1 - fit }
+}
+
+fn App.on_suggest(mut a: App, what: Suggested, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Key { channel, key } => { let _ = a.suggesting(channel, key); cmds.focus(a.box_id(channel)) }
+        .Take { channel, n } => { if a.suggests(channel) && n < a.suggest.rows.len() { a.take_suggestion(channel, n) }; cmds.focus(a.box_id(channel)) }
+        .Wheel { dy } => {
+            a.suggest.turned += dy
+            let steps = (a.suggest.turned / SUGGESTION).to_i64()
+            a.suggest.turned -= steps.to_f32() * SUGGESTION
+            let most = a.suggest.rows.len() - std.num.min<u64>(a.suggest.rows.len(), a.suggestions_fit(a.suggest.channel))
+            a.suggest.top = std.num.clamp<i64>(a.suggest.top.to_i64() + steps, 0, most.to_i64()).to_u64()
+        }
+    }
+}
+
+fn App.take_suggestion(mut a: App, channel: i64, n: u64) {
+    let t = a.round_of(channel, a.suggest.from, a.suggest.rows)
+    a.put_word(t, n)
+}
+
+/// What Tab goes round in when `rows` fit the word before the caret, which starts at `from`.
+fn App.round_of(a: App, channel: i64, from: u64, rows: Vec<Suggestion>) -> Tabbing {
+    let text = a.typed.lookup(channel) ?? ""
+    let caret = a.caret(channel)
+    // A space follows what is put in, so one that is there already goes.
+    let to = if caret < text.len() && text.byte(caret) == ' ' { caret + 1 } else { caret }
+    Tabbing { channel, text: text.clone(), told: text[0..caret].clone(), from, to, words: [r.put.clone() for r in rows], shown: text }
+}
+
+/// Completes the word before the caret, or goes to the next completion, or `back` to the one before.
+fn App.press_tab(mut a: App, channel: i64, back: bool = false) {
+    let text = a.typed.lookup(channel) ?? ""
+    let open = a.suggests(channel)
+    if !open && a.tabbing.clone() is .Some(t) && t.channel == channel && t.shown == text && !t.words.is_empty() && a.caret(channel) == t.end() {
+        let n = t.words.len()
+        a.put_word(t, (t.at + (if back { n - 1 } else { 1 })) % n)
+        return
+    }
+    a.tabbing = .None
+    let caret = a.caret(channel)
+    if text[0..caret].trim().is_empty() { return }
+    let commands = a.commands(channel)
+    let w = asks_for(text, caret, commands)
+    let rows: Vec<Suggestion> = if open { a.suggest.rows.clone() } else if w.typed.is_empty() && (w.sort is .Word || w.sort is .Emote) { [] } else { a.fitting(channel, w, commands) }
+    let t = a.round_of(channel, w.from, rows)
+    let asks = false
+    for p in a.m.plugins { if p.on && p.rights.contains(.Complete) { asks = true } }
+    if asks { a.m.ask(.Complete { channel, text: t.told.clone() }) }
+    if t.words.is_empty() { a.tabbing = .Some(t) } else { a.put_word(t, if open && a.suggest.at is .Some(i) { i } else if back { t.words.len() - 1 } else { 0 }) }
+}
+
+/// Where the word that was put in ends.
+fn Tabbing.end(t: Tabbing) -> u64 { t.shown.len() - (t.text.len() - t.to) }
+
+/// Puts word number `at` in the box.
+fn App.put_word(mut a: App, t: Tabbing, at: u64) {
+    let word = "${t.words[at]} "
+    a.put_in(t.channel, t.from, t.end(), word)
+    a.caret_to(t.channel, t.from + word.len())
+    a.tabbing = .Some(Tabbing { at, shown: a.typed.lookup(t.channel) ?? "", ..t.clone() })
+}
+
+/// Takes what plugins suggested, unless the user has written on.
+fn App.take_hints(mut a: App) {
+    for h in std.mem.replace(mut a.m.completions, []) {
+        let t = match a.tabbing { .Some(t) => t.clone(), .None => continue }
+        if t.channel != h.channel || t.told != h.text || (a.typed.lookup(t.channel) ?? "") != t.shown { continue }
+        let first = t.words.is_empty()
+        for w in h.words { if !w.is_empty() && !t.words.contains(w) { t.words.push(w.clone()) } }
+        if first && !t.words.is_empty() { a.put_word(t, 0) } else { a.tabbing = .Some(t) }
+    }
+}
+
+/// Follows the caret, which the window alone knows, and puts the list away when the keyboard goes
+/// elsewhere. False when nothing on screen changed.
+fn App.tend_suggestions(mut a: App, w: ui.Scene<Msg>) -> bool {
+    let open = !a.suggest.rows.is_empty() || a.suggest.hint.is_some()
+    let to: i64 = 0
+    for p in a.panes { if w.focused() == a.box_id(p.frame.channel) { to = a.aim(p.frame.channel) } }
+    if to == 0 || !(a.screen is .Chat) {
+        // A click on the list takes the keyboard before it counts.
+        if !open || !w.pressed().is_none() { return false }
+        a.suggest = Suggesting {}
+        return true
+    }
+    let text = a.typed.lookup(to) ?? ""
+    let at = match w.eph.caret { .Some(c) if c.field == w.focused() && c.at.to_u64() <= text.len() => c.at.to_u64(), _ => return false }
+    if a.suggest.channel == to && a.suggest.caret == at && a.suggest.length == text.len() { return false }
+    a.caret_to(to, at)
+    open || !a.suggest.rows.is_empty() || a.suggest.hint.is_some()
+}
+
+/// How high one is: a list has commands or others, never both.
+fn App.suggestion_h(a: App) -> f32 { if !a.suggest.rows.is_empty() && !a.suggest.rows[0].about.is_empty() { SUGGESTION_TALL } else { SUGGESTION } }
+
+/// How many fit without covering more than half of the chat.
+fn App.suggestions_fit(a: App, channel: i64) -> u64 {
+    let tall = if a.pane(channel) is .Some(i) { a.panes[i].frame.h - HEAD - BOX } else { 400.0 }
+    std.num.clamp<u64>((std.f32.max(tall, 0.0) / 2.0 / a.suggestion_h()).to_u64(), 2, if a.suggestion_h() == SUGGESTION_TALL { 5 } else { 7 })
+}
+
+/// The suggestions on screen.
+fn App.suggested(a: App) -> [Suggestion] {
+    let from = std.num.min<u64>(a.suggest.top, a.suggest.rows.len())
+    a.suggest.rows[from..std.num.min<u64>(from + a.suggestions_fit(a.suggest.channel), a.suggest.rows.len())]
+}
+
+/// Draws the list over the end of the chat, so that nothing moves.
+fn draw_suggestions(a: App, mut v: ui.View<Msg>, channel: i64) {
+    let hint = a.suggest.hint
+    if a.suggest.channel != channel || (a.suggest.rows.is_empty() && hint.is_none()) { return }
+    let l = a.look
+    let rows = a.suggested()
+    let tall = a.suggestion_h()
+    let split = if a.pane(channel) is .Some(i) { a.panes[i].frame.w } else { a.wide }
+    let h = tall * rows.len().to_f32() + (if hint.is_some() { HINT } else { 0.0 }) + 8.0
+    v.col("suggest_place", ui.Box { h: .Fixed(0.0), justify: .End, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.raised), radius: 6.0, border_w: 1.0, border: .Some(l.line), overlay: true, clip_children: true, shadow_blur: 12.0, shadow_dy: 2.0, shadow_alpha: 0.3 })
+        v.col("suggest", ui.Box { w: .Fixed(std.f32.min(SUGGEST_W * a.widen, split - 12.0)), h: .Fixed(h), pad: ui.Insets.all(4.0), style: st }) { mut v =>
+            for n in 0..rows.len() { draw_suggestion(a, mut v, channel, rows[n], std.num.min<u64>(a.suggest.top, a.suggest.rows.len()) + n, tall) }
+            if hint is .Some(x) { draw_hint(a, mut v, x.0, x.1, x.2) }
+        }
+        v.on_input() { move e => if e.kind is .Wheel { dy, .. } { .Send(Msg.Suggest { what: .Wheel { dy } }) } else { .Pass } }
+    }
+}
+
+fn draw_suggestion(a: App, mut v: ui.View<Msg>, channel: i64, s: Suggestion, n: u64, tall: f32) {
+    let l = a.look
+    let here = a.suggest.at == .Some(n)
+    let back = if here { l.accent } else { l.raised }
+    let text = if here { l.on_accent } else { readable(l.text, [back]) }
+    let quiet = if here { l.on_accent } else { readable(l.muted, [back]) }
+    let st = v.style(ui.Style { pad: ui.Insets.xy(7.0, 0.0), radius: 4.0, bg: .Some(back), hover_bg: .Some(if here { l.accent } else { l.line }), clip_children: true })
+    let plain = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(text) })
+    let small_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(quiet) })
+    v.col_ix(n, ui.Box { h: .Fixed(tall), justify: .Center, style: st }) { mut v =>
+        v.on_click(.Suggest { what: .Take { channel, n } })
+        v.row("line", ui.Box { h: .Fixed(if s.about.is_empty() { tall } else { 17.0 }), gap: 7.0, align: .Center }) { mut v =>
+            if !s.image.is_empty() || s.from.starts_with("Emoji") { draw_suggested_picture(a, mut v, s) }
+            v.text("name", s.label, plain)
+            // What doesn't fit wraps out of sight.
+            v.text_box("how", s.how, .Fill, .Fixed(15.0), small_st)
+            if !s.from.is_empty() { v.text("from", short(s.from, 24), small_st) }
+        }
+        if !s.about.is_empty() { v.text_box("about", s.about, .Fill, .Fixed(14.0), small_st) }
+    }
+}
+
+/// An emote's picture in a square, so that all names start at the same place.
+fn draw_suggested_picture(a: App, mut v: ui.View<Msg>, s: Suggestion) {
+    v.row("picture", ui.Box { w: .Fixed(PICTURE), h: .Fixed(PICTURE), align: .Center, justify: .Center }) { mut v =>
+        if s.image.is_empty() { v.icon("emoji", s.put, ui.Size { w: PICTURE - 2.0, h: PICTURE - 2.0 }, ui.IconSpec { kind: .Emoji, tint: .Native {} }); return }
+        let id = a.gallery.image(s.image)
+        if id.is_none() { return }
+        let (w, h) = a.gallery.size(s.image)
+        let by = PICTURE / std.f32.max(1.0, std.f32.max(w, h))
+        v.image("image", ui.Size { w: w * by, h: h * by }, id)
+    }
+}
+
+fn Gallery.size(g: Gallery, key: str) -> (f32, f32) { if g.at.lookup(key) is .Some(i) { (g.shots[i].picture.w.to_f32(), g.shots[i].picture.h.to_f32()) } else { (1.0, 1.0) } }
+
+/// How the command being written goes on.
+fn draw_hint(a: App, mut v: ui.View<Msg>, k: Known, from: u64, to: u64) {
+    let l = a.look
+    let quiet = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(readable(l.muted, [l.raised])) })
+    let next = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(readable(l.text, [l.raised])) })
+    v.row("hint", ui.Box { h: .Fixed(HINT), gap: 4.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.text("before", "/${k.name} ${k.how[0..from]}".trim().clone(), quiet)
+        v.text("next", k.how[from..to], next)
+        v.text_box("after", k.how[to..k.how.len()].trim().clone(), .Fill, .Fixed(16.0), quiet)
+    }
+}

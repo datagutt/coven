@@ -1,0 +1,47 @@
+namespace coven_server
+
+test "commands about one's own account, and questions" {
+    assert read_command("/block @Zork") == .Ok(.Do { chore: .Shun { who: "zork", on: true } })
+    assert read_command("/color HotPink") == .Ok(.Do { chore: .Color { color: "hot_pink" } }) && read_command("/color #FF69b4") == .Ok(.Do { chore: .Color { color: "#ff69b4" } })
+    assert read_command("/marker") == .Ok(.Do { chore: .Marker { text: "" } })
+    for bad in ["/block", "/color", "/color pinkish", "/color #ff69b", "/marker ${"x".repeat(141)}"] { assert read_command(bad).is_err() }
+}
+
+test "how Twitch is asked for them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let zork = "200 {\"data\":[{\"id\":\"9\",\"login\":\"zork\",\"display_name\":\"Zork\"}]}"
+        let (shun, a) = try_task(.Chore { room: "22", chore: .Shun { who: "zork", on: true } }, [zork, "204 "])?
+        assert a is .Fine && shun[1].starts_with("PUT /helix/users/blocks?target_user_id=9 ")
+        let (color, b) = try_task(.Chore { room: "22", chore: .Color { color: "#ff69b4" } }, ["204 "])?
+        assert b is .Fine && color[0].starts_with("PUT /helix/chat/color?user_id=7&color=%23ff69b4 ")
+        // The last page of VIPs is an empty one.
+        let (vips, c) = try_task(.Chore { room: "7", chore: .People { vips: true } }, ["200 {\"data\":[{\"user_id\":\"9\",\"user_name\":\"Zork\",\"user_login\":\"zork\"},{\"user_id\":\"8\",\"user_name\":\"Ada\",\"user_login\":\"ada\"}],\"pagination\":{\"cursor\":\"x=\"}}", "200 {\"data\":[],\"pagination\":{}}"])?
+        assert c is .Told { text } && text == "2 VIPs: Zork, Ada" && vips[0].starts_with("GET /helix/channels/vips?broadcaster_id=7&first=100 ") && vips[1].contains("&after=x%3D ")
+        let (mark, d) = try_task(.Chore { room: "7", chore: .Marker { text: "nice" } }, ["200 {\"data\":[{\"id\":\"1\",\"created_at\":\"2018-08-20T20:10:03Z\",\"description\":\"nice\",\"position_seconds\":3727}]}"])?
+        assert d is .Told { text } && text == "The marker is there, 1:02:07 into the stream." && mark[0].starts_with("POST /helix/streams/markers ") && mark[0].ends_with("{\"user_id\":\"7\",\"description\":\"nice\"}")
+        assert try_task(.Chore { room: "7", chore: .Marker { text: "" } }, ["404 {\"message\":\"offline\"}"])?.1 is .Refused { why } && why.contains("while the channel streams")
+    }
+}
+
+test "anybody may block and change their colour, but only the broadcaster asks who moderates" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        let _ = heard(mut h, 0)
+        h.ask(0, .Send { channel: 1, account: 1, text: "/block spam", reply: 0 }, 20000)?
+        assert h.errands.len() == 1
+        done(mut h, .Fine, 20000)?
+        assert heard(mut h, 0) == ["{\"Done\":{\"what\":\"spam is blocked.\"}}"]
+        h.ask(0, .Send { channel: 1, account: 1, text: "/mods", reply: 0 }, 20000)?
+        let _ = h.keys[0].mods.insert("22484632")
+        h.ask(0, .Send { channel: 1, account: 1, text: "/mods", reply: 0 }, 20000)?
+        let told = heard(mut h, 0)
+        assert h.errands.is_empty() && told[0].contains("isn't a moderator") && told[1].contains("only the broadcaster")
+        // A plugin that may moderate may still not do these.
+        assert !h.try_send(0, 1, 1, 1, "/block spam", 0, 20000, .Some(ForPlugin { plugin: 1 }))?.is_empty() && h.errands.is_empty()
+        h.keys[0].id = "22484632"
+        h.ask(0, .Send { channel: 1, account: 1, text: "/mods", reply: 0 }, 20000)?
+        done(mut h, .Told { text: "1 moderator: Ada" }, 20000)?
+        assert heard(mut h, 0) == [std.json.encode(protocol.Event.Answered { channel: 1, by: "Twitch", text: [protocol.Bit { text: "1 moderator: Ada" }], asked: true })]
+    }
+}

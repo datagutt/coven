@@ -41,9 +41,11 @@ fn App.add_id(_a: App) -> ui.Id { ui.Id.root().child("window").child("root").chi
 
 /// Sends what was typed. It stays when it can't be sent, because nothing may be sent late.
 fn App.say(mut a: App, channel: i64) {
-    let text = a.typed.lookup(channel) ?? ""
-    if text.trim().is_empty() { return }
+    let typed = a.typed.lookup(channel) ?? ""
+    if typed.trim().is_empty() { return }
+    let text = match a.filled(channel, typed) { .Ok(t) => t, .Err(why) => { a.m.failed = why; return } }
     if a.opens_panel(channel, text) { let _ = a.typed.remove(channel); return }
+    if a.does(channel, text) is .Some(why) { if why.is_empty() { let _ = a.typed.remove(channel) }; a.m.failed = why; return }
     let who = a.speaker(channel) ?? return
     if !a.m.online { a.m.failed = "Not sent: the server is out of reach."; return }
     let most = protocol.max_text(a.m.platform(channel))
@@ -149,6 +151,7 @@ fn App.tell_person(mut a: App) -> bool needs { std.sys.Clock } {
 fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64, name: str) {
     let who = a.speaker(channel) ?? return
     draw_held(a, mut v, channel)
+    draw_suggestions(a, mut v, channel)
     let l = a.look
     if a.quotes.lookup(channel) is .Some(q) {
         let st = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true }, clip_children: true })
@@ -170,7 +173,9 @@ fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64, name: str) {
         })
         v.field("say", "Message $name as ${a.m.accounts[who].name}", text, ui.FieldSpec { h: .Fixed(28.0), style: st }) { move typed => Msg.Write { channel, text: typed } }
         v.on_key(.Enter, .{}, .Say { channel })
-        v.on_key(.Tab, .{}, .Tab { channel })
+        v.on_key(.Tab, .{}, .Suggest { what: .Key { channel, key: .Tab } })
+        v.on_key(.Tab, ui.Mods { shift: true }, .Suggest { what: .Key { channel, key: .Back } })
+        if a.suggests(channel) { for (key, press) in [(ui.KeyIn.Up, Press.Up), (ui.KeyIn.Down, Press.Down), (ui.KeyIn.Escape, Press.Escape)] { v.on_key(key, .{}, .Suggest { what: .Key { channel, key: press } }) } }
         let n = text.char_count()
         let most = protocol.max_text(a.m.platform(channel))
         if n > most - 100 {

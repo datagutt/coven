@@ -2,6 +2,7 @@
 // makes the first login lack the permissions they need, as one from before Coven asked for them.
 import crypto from 'crypto';
 export const OLD='user:write:chat user:read:moderated_channels moderator:manage:banned_users moderator:manage:chat_messages moderator:read:followers'.split(' ');
+const blocked=new Set();
 const modes={}, shield={}, terms={}, polls={}, predictions={}, raids={}, shouted={};
 const mode=r=>modes[r]??={slow_mode:false,slow_mode_wait_time:null,follower_mode:false,follower_mode_duration:null,subscriber_mode:false,emote_mode:false,unique_chat_mode:false};
 const term=t=>({id:crypto.randomUUID(),text:t,created_at:new Date().toISOString(),expires_at:null});
@@ -9,7 +10,7 @@ const pleas=['ada','cleo','ghost'].map((n,i)=>({id:'plea-'+n,moderator_id:null,u
 const page=(all,P)=>{const n=+P.get('first')||20, at=+P.get('after')||0; return {data:all.slice(at,at+n),pagination:at+n<all.length?{cursor:String(at+n)}:{}}};
 // Answers [status, body], or nothing when the request isn't for one of these.
 export function answer(p,method,P,b,{all,find,say,me,granted}){
- const room=P.get('broadcaster_id')||P.get('from_broadcaster_id')||b.broadcaster_id, key=method+' '+p.replace('/helix/','');
+ const room=P.get('broadcaster_id')||P.get('from_broadcaster_id')||b.broadcaster_id||b.user_id, key=method+' '+p.replace('/helix/','');
  const chat={2000:'modded',1000:'coventester'}[room];
  const T={ // scope, who may, what happens
   'GET chat/settings':[null,'mod',()=>[200,{data:[mode(room)]}]],
@@ -30,6 +31,12 @@ export function answer(p,method,P,b,{all,find,say,me,granted}){
   'POST raids':['channel:manage:raids','own',()=>{if(raids[room]) return [409,{message:'The broadcaster is already in the process of raiding another channel.'}]; raids[room]=1; return [200,{data:[{created_at:new Date().toISOString(),is_mature:false}]}]}],
   'DELETE raids':['channel:manage:raids','own',()=>{if(!raids[room]) return [404,{message:'The broadcaster doesn\'t have a pending raid to cancel.'}]; delete raids[room]; return [204]}],
   'POST channels/commercial':['channel:edit:commercial','own',()=>[200,{data:[{length:b.length,message:'',retry_after:480}]}]],
+  'GET moderation/moderators':['channel:manage:moderators','own',()=>[200,{data:[{user_id:'5000',user_login:'ada',user_name:'Ada'},{user_id:'5002',user_login:'cleo',user_name:'Cleo'}],pagination:{}}]],
+  'GET channels/vips':['channel:manage:vips','own',()=>[200,{data:[],pagination:{}}]],
+  'PUT users/blocks':['user:manage:blocked_users','me',()=>{blocked.add(P.get('target_user_id')); return [204]}],
+  'DELETE users/blocks':['user:manage:blocked_users','me',()=>{blocked.delete(P.get('target_user_id')); return [204]}],
+  'PUT chat/color':['user:manage:chat_color','me',()=>P.get('color').startsWith('#')?[400,{message:'The color in the color query parameter is not valid. Only Turbo and Prime users can use hex.'}]:[204]],
+  'POST streams/markers':['channel:manage:broadcast','own',()=>[200,{data:[{id:'m1',created_at:new Date().toISOString(),description:b.description||'',position_seconds:3725}]}]],
   'POST moderation/moderators':['channel:manage:moderators','own',()=>[204]], 'DELETE moderation/moderators':['channel:manage:moderators','own',()=>[204]],
   'POST channels/vips':['channel:manage:vips','own',()=>[204]], 'DELETE channels/vips':['channel:manage:vips','own',()=>[422,{message:'The user is not a VIP in the broadcaster\'s channel.'}]],
   'GET polls':['channel:manage:polls','own',()=>{const x=polls[room]; if(x?.status==='ACTIVE') x.choices.forEach((c,i)=>c.votes+=2-i%2); return [200,{data:x?[x]:[],pagination:{}}]}],
@@ -43,6 +50,6 @@ export function answer(p,method,P,b,{all,find,say,me,granted}){
  if(!T) return;
  const [scope,who,go]=T;
  if(scope&&!granted.includes(scope)) return [401,{error:'Unauthorized',status:401,message:`Missing scope: ${scope}`}];
- if(who==='own'?room!==me.id:!chat) return [who==='own'?401:403,{message:'The ID in broadcaster_id must match the user ID in the access token.'}];
+ if(who!=='me'&&(who==='own'?room!==me.id:!chat)) return [who==='own'?401:403,{message:'The ID in broadcaster_id must match the user ID in the access token.'}];
  return go();
 }

@@ -1,0 +1,225 @@
+namespace coven
+
+fn box(a: App) -> str { a.typed.lookup(1) ?? "" }
+
+test "Tab completes plugins' commands and what they suggest, and goes round" {
+    let a = talking()
+    let rights: Vec<protocol.Right> = [.Complete, .Command { name: "dice", about: "" }, .Command { name: "dive", about: "" }]
+    a.m.plugins = [protocol.Plugin { id: 1, name: "P", about: "", rights: rights.clone(), on: true }, protocol.Plugin { id: 2, name: "Off", about: "", rights: [.Command { name: "digs", about: "" }] }]
+    a.typed.insert(1, "/di")
+    a.press_tab(1)
+    assert box(a) == "/dice "
+    a.press_tab(1)
+    assert box(a) == "/dive "
+    a.press_tab(1)
+    assert box(a) == "/dice "
+    // In the middle of a message it isn't a command. The plugin is asked once.
+    a.m.out = []
+    a.typed.insert(1, "so /di")
+    a.press_tab(1)
+    a.m.hear(.Completions { channel: 1, text: "so /di", words: ["dictum", "dirt"] })
+    a.take_hints()
+    assert a.m.out == [.Complete { channel: 1, text: "so /di" }] && box(a) == "so dictum "
+    a.press_tab(1)
+    assert box(a) == "so dirt " && a.m.out.len() == 1
+    // Too late: they wrote on.
+    a.typed.insert(1, "one")
+    a.press_tab(1)
+    a.typed.insert(1, "one two")
+    a.m.hear(.Completions { channel: 1, text: "one", words: ["ones"] })
+    a.take_hints()
+    assert box(a) == "one two"
+}
+
+/// Someone writes in a box, one letter at a time.
+fn types(mut a: App, text: str) { for c in text.chars() { let now = a.typed.lookup(1) ?? ""; std.text.push_char(mut now, c); a.wrote(1, now) } }
+
+fn listed_in(a: App) -> str { std.text.join([s.label.clone() for s in a.suggest.rows], " ") }
+
+/// `one` with emotes and chatters in it. The user writes there as Me2, who isn't a moderator.
+fn busy() -> App {
+    let a = talking()
+    let from = ["pogchamp", "Zork", "ada", "Zoe", "zork"]
+    let say = ["Kappa KappaHD", "WideKappa WideKappa", "KappaHD", "keKap", "WideKappa"]
+    for n in 0..5u64 {
+        let x = said(10 + n.to_i64(), std.text.lower(from[n]), say[n])
+        x.name = from[n].clone()
+        let at: u64 = 0
+        for w in std.text.split(say[n], " ") { x.emotes.push(protocol.Emote { image: "7tv/$w", w: 28, h: 28, len: w.len(), at: [at] }); at += w.len() + 1 }
+        a.m.hear(.Messages { channel: 1, rev: 20, fresh: false, messages: [x] })
+    }
+    a.m.out = []
+    a
+}
+
+test "emotes: the whole name first, then its start, then inside, and the most used of each" {
+    let a = busy()
+    types(mut a, "hey :k")
+    assert a.suggest.rows.is_empty()
+    types(mut a, "A")
+    assert listed_in(a) == "KappaHD Kappa keKap WideKappa" || listed_in(a) == "KappaHD Kappa WideKappa keKap"
+    types(mut a, "ppa")
+    assert listed_in(a) == "Kappa KappaHD WideKappa"
+    assert a.suggest.rows[0].from == "7TV" && a.suggest.rows[0].image == "7tv/Kappa"
+    types(mut a, "x")
+    assert a.suggest.rows.is_empty()
+}
+
+test "Enter sends what was written, unless the user went to a suggestion" {
+    let a = busy()
+    types(mut a, "hey :kap")
+    let _ = on(mut a, .Say { channel: 1 }, ui.Cmds.new<Msg>())
+    assert a.m.out == [.Send { channel: 1, account: 2, text: "hey :kap", reply: 0 }] && box(a).is_empty() && a.suggest.rows.is_empty()
+    a.m.out = []
+    types(mut a, "hey :kap")
+    assert a.suggesting(1, .Down) && a.suggesting(1, .Down) && a.suggest.at == .Some(1)
+    let _ = on(mut a, .Say { channel: 1 }, ui.Cmds.new<Msg>())
+    assert a.m.out.is_empty() && box(a) == "hey Kappa " && a.suggest.rows.is_empty()
+    let _ = on(mut a, .Say { channel: 1 }, ui.Cmds.new<Msg>())
+    assert a.m.out == [.Send { channel: 1, account: 2, text: "hey Kappa ", reply: 0 }]
+    // Another letter forgets where the user went.
+    types(mut a, ":ka")
+    let _ = a.suggesting(1, .Up)
+    types(mut a, "p")
+    assert a.suggest.at.is_none() && !a.suggesting(1, .Enter) && box(a) == ":kap"
+}
+
+test "Escape closes the list for that word only, and the arrows go round" {
+    let a = busy()
+    types(mut a, ":ka")
+    let n = a.suggest.rows.len()
+    assert a.suggesting(1, .Up) && a.suggest.at == .Some(n - 1) && a.suggesting(1, .Down) && a.suggest.at == .Some(0)
+    assert a.suggesting(1, .Escape) && !a.suggesting(1, .Escape) && !a.suggesting(1, .Up)
+    types(mut a, "ppa")
+    assert a.suggest.rows.is_empty()
+    types(mut a, " :ka")
+    assert a.suggest.rows.len() == n
+    // What was closed opens again when the word is written anew.
+    let _ = a.suggesting(1, .Escape)
+    a.wrote(1, ":kappa ")
+    types(mut a, ":ka")
+    assert a.suggest.rows.len() == n
+}
+
+test "Tab goes round in emotes and names, and Shift-Tab back" {
+    let a = busy()
+    types(mut a, "so ka")
+    assert a.suggest.rows.is_empty() && a.suggesting(1, .Tab)
+    let first = box(a)
+    assert first.starts_with("so Kappa")
+    let _ = a.suggesting(1, .Tab)
+    let second = box(a)
+    assert second != first
+    let _ = a.suggesting(1, .Back)
+    assert box(a) == first
+    let _ = a.suggesting(1, .Back)
+    let _ = a.suggesting(1, .Tab)
+    assert box(a) == first
+    // In the list it takes the first, and goes on from there.
+    a.wrote(1, "")
+    types(mut a, "hi @zo")
+    assert listed_in(a) == "zork Zoe" || listed_in(a) == "Zork Zoe"
+    let _ = a.suggesting(1, .Tab)
+    assert std.text.lower(box(a)) == "hi @zork "
+    let _ = a.suggesting(1, .Tab)
+    assert box(a) == "hi @Zoe "
+    // A word in the middle, with what follows left alone.
+    a.typed.insert(1, "zo and ada")
+    a.caret_to(1, 2)
+    let _ = a.suggesting(1, .Tab)
+    let _ = a.suggesting(1, .Tab)
+    assert box(a) == "Zoe, and ada"
+}
+
+test "people: who wrote last, whom the user answered and the owner, as @ was typed or not" {
+    let a = busy()
+    let mine = said(30, "me2", "yes")
+    mine.reply = .Some(protocol.Reply { name: "Zelda", text: "?" })
+    a.m.hear(.Messages { channel: 1, rev: 30, fresh: false, messages: [mine] })
+    types(mut a, "@")
+    assert std.text.lower(listed_in(a)) == "zelda zork zoe ada pogchamp a one"
+    types(mut a, "zoe")
+    let _ = a.suggesting(1, .Tab)
+    assert box(a) == "@Zoe, "
+    a.prefs.comma = false
+    a.wrote(1, "")
+    types(mut a, "zoe")
+    let _ = a.suggesting(1, .Tab)
+    assert box(a) == "Zoe "
+    // A name in other letters is found by either, and written so that Twitch knows it.
+    let k = said(31, "mina_kr", "hi")
+    k.name = "미나"
+    a.m.hear(.Messages { channel: 1, rev: 31, fresh: false, messages: [k] })
+    for typed in ["@미", "@mina"] {
+        a.wrote(1, "")
+        types(mut a, typed)
+        assert listed_in(a) == "mina_kr" && a.suggest.rows[0].from == "미나"
+    }
+}
+
+test "only the commands that work here are suggested, the user's own first" {
+    let a = busy()
+    a.m.own = [protocol.OwnCommand { name: "ban", text: "/me bans {1}" }, protocol.OwnCommand { name: "hug", text: "/me hugs {1} {2+}" }]
+    types(mut a, "/ba")
+    assert listed_in(a) == "/ban" && a.suggest.rows[0].how == "<word>" && a.suggest.rows[0].from == "yours"
+    a.wrote(1, "/t")
+    assert !listed_in(a).contains("/timeout")
+    a.prefs.account = 3
+    a.wrote(1, "/ti")
+    assert listed_in(a).starts_with("/timeout") && !listed_in(a).contains("/raid")
+    // In the middle of a message it is no command.
+    a.wrote(1, "so /ti")
+    assert a.suggest.rows.is_empty()
+    a.m.accounts[2].login = "one"
+    a.wrote(1, "")
+    types(mut a, "/rai")
+    assert listed_in(a) == "/raid /unraid"
+    // Another platform has fewer.
+    a.m.rooms[1].info.platform = "kick"
+    a.m.accounts.push(on_kick(4))
+    let names = [k.name.clone() for k in a.commands(2)]
+    assert names.contains("timeout") && !names.contains("raid") && !names.contains("me") && !names.contains("color")
+}
+
+fn part(how: str, after: str) -> str { if part_of(how, after) is .Some(p) { how[p.0..p.1].clone() } else { "" } }
+
+test "which part of a command comes next" {
+    let ban = "<name> [time] [reason]"
+    assert [part(ban, ""), part(ban, "zo"), part(ban, "zork "), part(ban, "zork 10m "), part(ban, "zork  10m be nice now")] == ["<name>", "<name>", "[time]", "[reason]", "[reason]"]
+    assert part("<name>", "zork ") == "" && part("", "x") == ""
+    let poll = "[time] | <question> | <choice> | <choice>"
+    assert [part(poll, ""), part(poll, "2m"), part(poll, "2m | Who"), part(poll, "Who"), part(poll, "Who | me | you | she")] == ["[time]", "[time]", "<question>", "<question>", "<choice>"]
+}
+
+test "a command's names, times and colours are completed" {
+    let a = busy()
+    a.prefs.account = 3
+    types(mut a, "/timeout zo")
+    assert std.text.lower(listed_in(a)) == "zork zoe" && a.suggest.hint is .Some(h) && h.0.name == "timeout" && h.1 == 0
+    let _ = a.suggesting(1, .Tab)
+    // Nothing is listed for a time before one letter, but Tab starts with the usual one.
+    assert std.text.lower(box(a)) == "/timeout zork " && a.suggest.rows.is_empty() && a.suggest.hint is .Some(h) && h.1 == 7
+    let _ = a.suggesting(1, .Tab)
+    assert box(a).ends_with("ork 10m ") || box(a) == "/timeout Zoe "
+    a.wrote(1, "/timeout zork 1")
+    assert listed_in(a) == "10m 1m 1h 1d"
+    a.wrote(1, "/color hot")
+    assert listed_in(a) == "hot_pink"
+}
+
+test "of 5,000 emotes the best 100 are listed, gathered once for a word" {
+    let a = talking()
+    for n in 0..5000i64 {
+        let x = said(100 + n, "ada", "peepo$n")
+        x.emotes.push(protocol.Emote { image: "7tv/$n", w: 28, h: 28, len: "peepo$n".len(), at: [0] })
+        a.m.rooms[0].messages.push(x)
+    }
+    types(mut a, "hey :PEEPO4999")
+    assert listed_in(a) == "peepo4999"
+    assert a.suggest.shelf.emotes.len() == 5000
+    a.m.rooms[0].messages = []
+    a.wrote(1, "hey :peepo")
+    assert a.suggest.rows.len() == 100
+    a.wrote(1, "hey :peepo ")
+    assert a.suggest.rows.is_empty() && a.suggest.shelf.emotes.is_empty()
+}

@@ -1,0 +1,61 @@
+namespace coven
+
+fn tries(mut a: App, text: str) { a.m.out = []; a.m.failed = ""; a.typed.insert(1, text.clone()); a.say(1) }
+
+test "an own command is sent as what it says, and checked like anything typed" {
+    let a = talking()
+    a.m.own = [protocol.OwnCommand { name: "hug", text: "{me} hugs {1} in {channel}" }, protocol.OwnCommand { name: "ty", text: "Thanks {user}!" }, protocol.OwnCommand { name: "wipe", text: "/clear" }, protocol.OwnCommand { name: "again", text: "/again {1+}" }, protocol.OwnCommand { name: "long", text: "${"x".repeat(496)}{1}" }]
+    tries(mut a, "/hug zork")
+    assert a.m.out == [.Send { channel: 1, account: 2, text: "Me2 hugs zork in one", reply: 0 }] && !a.typed.contains(1)
+    // What can't be filled in stays in the box.
+    for bad in ["/hug", "/ty", "/long abcde"] { tries(mut a, bad); assert a.m.out.is_empty() && !a.m.failed.is_empty() && a.typed.lookup(1) == .Some(bad.clone()) }
+    a.quote(1, 4)
+    tries(mut a, "/ty")
+    assert a.m.out == [.Send { channel: 1, account: 2, text: "Thanks a!", reply: 4 }]
+    // It isn't looked at for own commands again, so it can't go on for ever.
+    tries(mut a, "/again x")
+    assert a.m.out == [.Send { channel: 1, account: 2, text: "/again x", reply: 0 }]
+    // Clearing a chat still asks first.
+    tries(mut a, "/wipe")
+    assert a.m.panel is .Some(p) && p.asking == .Some(.Clear) && !a.m.out.any({ r => r is .Send { .. } })
+}
+
+test "commands the app does itself never reach the server" {
+    let a = talking()
+    tries(mut a, "/user @A")
+    assert a.m.person is .Some(p) && p.user_id == "a" && !a.m.out.any({ r => r is .Send { .. } })
+    tries(mut a, "/usercard nobody")
+    assert a.m.failed.contains("nobody") && a.typed.contains(1) && a.m.out.is_empty()
+    tries(mut a, "/popout")
+    assert a.browse == "https://www.twitch.tv/popout/one/chat" && a.m.out.is_empty()
+    for c in protocol.COMMANDS { if c.app { assert a.does(1, "/${c.name}").is_some() } }
+}
+
+test "a chat emptied here stays so, and new messages still come" {
+    let a = talking()
+    tries(mut a, "/clearmessages")
+    assert a.m.rooms[0].messages.is_empty() && a.m.out.is_empty() && a.m.rooms[0].change.reset
+    let old = said(4, "a", "4")
+    old.deleted = true
+    a.m.hear(.Messages { channel: 1, rev: 8, fresh: false, messages: [old, said(6, "a", "6")] })
+    a.m.hear(.Older { channel: 1, messages: heard(1, 3), more: true })
+    assert texts(a.m, 0) == "6" && !a.m.rooms[0].more
+    a.m.hear(.Messages { channel: 1, rev: 9, fresh: true, messages: heard(3, 8) })
+    assert texts(a.m, 0) == "6 7"
+}
+
+test "adding, changing and removing own commands" {
+    let a = talking()
+    a.on_own(.Edit { form: .Some(OwnForm { command: protocol.OwnCommand { name: " /Hug ", text: " hugs {1} " } }) })
+    a.on_own(.Save)
+    assert a.owning.is_none() && a.m.own == [protocol.OwnCommand { name: "hug", text: "hugs {1}" }] && a.m.out == [.SetCommands { commands: a.m.own.clone() }]
+    a.on_own(.Edit { form: .Some(OwnForm { command: protocol.OwnCommand { name: "hug", text: "x" } }) })
+    a.on_own(.Save)
+    assert a.owning.is_some() && a.m.failed.contains("already") && a.m.own.len() == 1
+    a.on_own(.Edit { form: .Some(OwnForm { command: a.m.own[0].clone(), old: "hug" }) })
+    a.on_own(.Name { text: "squeeze" })
+    a.on_own(.Save)
+    assert a.m.own == [protocol.OwnCommand { name: "squeeze", text: "hugs {1}" }]
+    a.on_own(.Remove { name: "squeeze" })
+    assert a.m.own.is_empty()
+}

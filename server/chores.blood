@@ -1,0 +1,93 @@
+/// Commands that are no tool of a moderator's: about the user's own account on Twitch, and questions
+/// that only the broadcaster may ask.
+namespace coven_server
+
+/// Twitch's longest description of a marker.
+const MARKER: u64 = 140
+/// How many names /mods and /vips show. Twitch gives 100 at a time.
+const NAMED: u64 = 300
+
+@derive(std.Eq, std.Show)
+pub enum Chore {
+    /// Blocks someone or, without `on`, ends that.
+    Shun { who: str, on: bool }
+    Color { color: str }
+    People { vips: bool }
+    Marker { text: str }
+}
+
+/// The chore a command is for, or why it isn't written right; none when it isn't for one.
+fn read_chore(name: str, rest: str) -> Option<Result<Chore, str>> {
+    .Some(match name {
+        "/block" | "/unblock" => match protocol.twitch_name(cut(rest, " ").0) { .Some(who) => .Ok(.Shun { who, on: name == "/block" }), .None => .Err("Write it like this: $name name") }
+        "/color" => {
+            let color = std.text.lower(rest)
+            // Twitch's own command wrote some names as one word.
+            for c in protocol.NAME_COLORS { if color == c.replace("_", "") { color = c.clone() } }
+            if protocol.NAME_COLORS.contains(color) || hex_color(color) { .Ok(.Color { color }) } else { .Err("Write it like this: /color hot_pink. With Turbo or Prime, #ff69b4 works too.") }
+        }
+        "/mods" => .Ok(.People { vips: false })
+        "/vips" => .Ok(.People { vips: true })
+        "/marker" => if rest.char_count() > MARKER { .Err("A marker's text can have $MARKER characters.") } else { .Ok(.Marker { text: rest.clone() }) }
+        _ => return .None
+    })
+}
+
+fn hex_color(s: str) -> bool { s.len() == 7 && s.starts_with("#") && made_of(s[1..7], 6, 6, { b => is_digit(b) || (b >= 'a' && b <= 'f') }) }
+
+/// What to tell someone whose chore is done.
+fn chore_done(c: Chore) -> str {
+    match c {
+        .Shun { who, on } => if on { "$who is blocked." } else { "$who is no longer blocked." }
+        .Color { .. } => "Your name has another colour now."
+        .People { .. } | .Marker { .. } => ""
+    }
+}
+
+@derive(std.Json) struct Member { user_name: str }
+@derive(std.Json) struct NamedPage { data: Vec<Member>, pagination: Page = Page {} }
+@derive(std.Json) struct MarkerRow { position_seconds: u64 }
+@derive(std.Json) struct MarkerPage { data: Vec<MarkerRow> }
+
+fn Desk.do_chore(mut d: Desk, e: Errand, room: str, chore: Chore) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let t = e.token.clone()
+    match chore {
+        .Shun { who, on } => {
+            let id = match d.number(t, Whom { id: "", login: who.clone() })? { .Ok(n) => escaped(n), .Err(a) => return a }
+            d.just(t, "users/blocks?target_user_id=$id", "", if on { "PUT" } else { "DELETE" })?
+        }
+        .Color { color } => d.just(t, "chat/color?user_id=${e.me}&color=${escaped(color)}", "", "PUT")?
+        .People { vips } => {
+            let names: Vec<str> = []
+            let after = ""
+            while names.len() < NAMED {
+                let r = d.helix(t, "${if vips { "channels/vips" } else { "moderation/moderators" }}?broadcaster_id=$room&first=100${if after.is_empty() { "" } else { "&after=${escaped(after)}" }}", "")?
+                if r.status != 200 { return no(r) }
+                let p = std.json.decode<NamedPage>(body_of(r))?
+                for x in p.data { names.push(x.user_name.clone()) }
+                // The last page of VIPs has a cursor too.
+                after = if p.data.is_empty() { "" } else { p.pagination.cursor.clone() }
+                if after.is_empty() { break }
+            }
+            let what = if vips { "VIP" } else { "moderator" }
+            .Told { text: if names.is_empty() { "This channel has no ${what}s." } else { "${names.len()}${if after.is_empty() { "" } else { " or more" }} $what${if names.len() == 1 { "" } else { "s" }}: ${std.text.join(names, ", ")}" } }
+        }
+        .Marker { text } => {
+            let m: Map<str, str> = Map.new()
+            m.insert("user_id", room.clone())
+            if !text.is_empty() { m.insert("description", text.clone()) }
+            let r = d.helix(t, "streams/markers", std.json.encode(m), "POST")?
+            if r.status == 404 { return .Refused { why: "Twitch only takes a marker while the channel streams and keeps past broadcasts." } }
+            if r.status != 200 { return no(r) }
+            let all = std.json.decode<MarkerPage>(body_of(r))?.data
+            .Told { text: if all.is_empty() { "The marker is there." } else { "The marker is there, ${into_stream(all[0].position_seconds)} into the stream." } }
+        }
+    }
+}
+
+/// Such as `1:02:03`.
+fn into_stream(s: u64) -> str {
+    if s >= 3600 { "${s / 3600}:${two_digits(s / 60 % 60)}:${two_digits(s % 60)}" } else { "${s / 60}:${two_digits(s % 60)}" }
+}
+
+fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

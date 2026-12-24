@@ -494,3 +494,27 @@ Run on 24 December 2026 with `tools/try`, against the made-up Twitch, at 1000x72
 - A test draws every setting and finds each by what is written there.
 
 Not covered: a real keyboard, and the look with Kick accounts or many rules.
+
+## Suggestions and commands: passed in the scripted app
+
+Run on 24 December 2026 with `tools/try`, against the made-up Twitch, at 1000x720 and 340x400, in Dark and Light. No window was opened. The pictures of emotes came from the real Twitch and 7TV.
+
+- `:ke`, `@` and `/` opened the list above the message box, over the end of the chat, without moving it. It was looked at in a wide and a narrow split and, in Dark, in a merged one, where it is for the channel written to.
+- Arrow keys and Enter, Tab and a click each took a suggestion. The wheel turned the list and not the chat. The list closed when the keyboard went elsewhere, and after Escape it stayed closed while the word went on.
+- With the list closed by Escape, Enter sent `:keep` as written. That Enter also sends what was written under an open list with nothing chosen is checked in tests only.
+- Tab without a list went from `k` to Kappa and Keepo, and Shift-Tab back.
+- `/timeout ` showed what comes next, and names and times were completed there.
+- `/mods`, `/vips`, `/marker`, `/block`, `/unblock` and `/color` reached the made-up Twitch, and their answers were shown. A colour Twitch refused stayed in the box, and so did an unknown command.
+- `/clearmessages` emptied one chat, and `/popout` asked for the right page. `/user` with half a name said that there is nobody to show.
+- A command `/hug` was made in Settings and sent as `/me hugs @Ada`.
+- Tests cover the order, the keys, which commands are suggested to whom, filling in the user's own commands, and that the server refuses the wrong ones.
+
+Measured in a release build on an M3 Pro, with 5,000 messages loaded, 5,000 different emotes in them and 2,000 people, three runs:
+
+| | Time |
+|---|---|
+| The first letters of a word, which gathers what there is | 0.8 to 1.4 ms |
+| Each letter after that | about 0.06 ms |
+| Tab without a list | 1.3 to 3.4 ms |
+
+Not covered: the real Twitch, Kick or YouTube; Kick's popout page, whose address was not opened; a real keyboard, and writing with an input method; plugins' commands in the scripted app (only in tests); the user's own commands reaching a second device (only in the server's tests).

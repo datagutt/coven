@@ -1,0 +1,170 @@
+/// Commands the user makes, and those the app does itself instead of the server.
+namespace coven
+
+/// A command being written, and the one it replaces.
+pub struct OwnForm { command: protocol.OwnCommand, old: str = "" }
+
+pub enum Owning {
+    /// Opens the form, or with none closes it.
+    Edit { form: Option<OwnForm> }
+    Name { text: str }
+    Says { text: str }
+    Save
+    Remove { name: str }
+    /// A comma after a name at the start of a message.
+    Comma
+}
+
+/// What is sent for `typed`: the same, or what the user's own command says. That is looked at like
+/// anything else that was typed, but not for own commands again.
+fn App.filled(a: App, channel: i64, typed: str) -> Result<str, str> {
+    let text = typed.trim().clone()
+    let first = std.text.split(text, " ")[0].clone()
+    for c in a.m.own {
+        if first != "/${c.name}" { continue }
+        let i = a.m.at(channel) ?? return .Ok(typed.clone())
+        let q = a.quotes.lookup(channel) ?? Quote { seq: 0, name: "", text: "" }
+        let me = if a.speaker(channel) is .Some(k) { a.m.accounts[k].name.clone() } else { "" }
+        return c.fill(text[first.len()..text.len()], protocol.Setting { channel: a.m.rooms[i].info.name.clone(), me, user: q.name.clone(), message: q.text.clone() })
+    }
+    .Ok(typed.clone())
+}
+
+/// Does a command that the server has no part in. None when `text` isn't one, else why it couldn't be
+/// done, or "".
+fn App.does(mut a: App, channel: i64, text: str) -> Option<str> {
+    let c = protocol.command_of(text) ?? return .None
+    if !c.app { return .None }
+    let i = a.m.at(channel) ?? return .None
+    let info = a.m.rooms[i].info.clone()
+    match c.name {
+        "user" | "usercard" => {
+            let words = std.text.split(text.trim(), " ")
+            let who = if words.len() > 1 { std.text.lower(words[1].replace("@", "").replace(",", "")) } else { "" }
+            if who.is_empty() { return .Some("Write it like this: /${c.name} name") }
+            let n = a.m.rooms[i].messages.len()
+            while n > 0 {
+                n -= 1
+                let x = a.m.rooms[i].messages[n]
+                if x.user_id.is_empty() || (std.text.lower(x.login) != who && std.text.lower(x.name) != who) { continue }
+                let id = x.user_id.clone()
+                a.m.look(channel, id)
+                return .Some(if a.m.online { "" } else { a.m.failed.clone() })
+            }
+            .Some("Coven has no message from $who here, so there is no card to show.")
+        }
+        "clearmessages" => { a.m.wipe(i); .Some("") }
+        "popout" => {
+            a.browse = match info.platform {
+                "kick" => "https://kick.com/popout/${info.name}/chat"
+                "youtube" => "https://www.youtube.com/${if info.name.starts_with("UC") { "channel/" } else { "" }}${info.name}/live"
+                _ => "https://www.twitch.tv/popout/${info.name}/chat"
+            }
+            .Some("")
+        }
+        // Those that open the mod tools come here when the user has none.
+        _ => .Some("This account isn't a moderator here.")
+    }
+}
+
+/// Empties a chat on this device. What was said before doesn't come back until the app starts again.
+fn Model.wipe(mut m: Model, i: u64) {
+    m.rooms[i].wiped = m.rooms[i].info.newest
+    m.rooms[i].messages = []
+    m.rooms[i].more = false
+    m.rooms[i].asked = false
+    if m.shows(m.rooms[i].info.id) { m.rooms[i].change = Change { reset: true } }
+}
+
+/// Puts `new` in place of the user's command called `old`, or after the others, or takes `old` away.
+/// False when that can't be, and `failed` says why.
+fn Model.put_own(mut m: Model, old: str, new: Option<protocol.OwnCommand>) -> bool {
+    m.failed = ""
+    if !m.online { m.failed = "Commands can't be changed while the server is out of reach." }
+    else if new is .Some(c) {
+        m.failed = c.wrong()
+        for x in m.own { if x.name == c.name && x.name != old && m.failed.is_empty() { m.failed = "You already have a command called /${c.name}." } }
+        if m.failed.is_empty() && old.is_empty() && m.own.len() >= protocol.MAX_OWN { m.failed = "There can be ${protocol.MAX_OWN} commands. Remove one first." }
+    }
+    if !m.failed.is_empty() { return false }
+    let next: Vec<protocol.OwnCommand> = []
+    let placed = false
+    for c in m.own { if c.name == old { placed = true; if new is .Some(n) { next.push(n.clone()) } } else { next.push(c.clone()) } }
+    if !placed && new is .Some(n) { next.push(n.clone()) }
+    m.own = move next
+    m.ask(.SetCommands { commands: m.own.clone() })
+    true
+}
+
+fn owning(move what: Owning) -> Msg { .Own { what: move what } }
+
+fn App.on_own(mut a: App, what: Owning) {
+    match what {
+        .Edit { form } => { a.m.failed = ""; a.owning = form.clone() }
+        .Name { text } => if a.owning is .Some(f) { a.owning = .Some(OwnForm { command: protocol.OwnCommand { name: text.clone(), text: f.command.text.clone() }, old: f.old.clone() }) }
+        .Says { text } => if a.owning is .Some(f) { a.owning = .Some(OwnForm { command: protocol.OwnCommand { name: f.command.name.clone(), text: text.clone() }, old: f.old.clone() }) }
+        .Save => if a.owning is .Some(f) {
+            let name = std.text.lower(f.command.name.trim())
+            if name.starts_with("/") { name = name[1..name.len()].clone() }
+            let old = f.old.clone()
+            let new = protocol.OwnCommand { name, text: f.command.text.trim().clone() }
+            if a.m.put_own(old, .Some(new)) { a.owning = .None }
+        }
+        .Remove { name } => { let _ = a.m.put_own(name, .None) }
+        .Comma => { a.prefs.comma = !a.prefs.comma; a.save_prefs = true }
+    }
+}
+
+/// The part of the settings about what is put after names.
+fn draw_comma_switch(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "title", "Names you write", 15.0, ui.FACE_SEMIBOLD, l.text)
+    switch(a, mut v, "comma", "Put a comma after a name that is completed at the start of a message", a.prefs.comma, owning(.Comma))
+}
+
+/// The part of the settings about the user's own commands.
+fn draw_own_commands(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "title", "Your commands", 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "why", "Short names for what you write often, on all your devices. Type / in a chat to see all commands.", 13.0, ui.FACE_REGULAR, l.muted)
+    let editing = if a.owning is .Some(f) { f.old.clone() } else { "" }
+    let shown = false
+    for i in 0..a.m.own.len() {
+        let c = a.m.own[i].clone()
+        if c.name == editing { draw_own_form(a, mut v); shown = true; continue }
+        v.row_at("own", i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            say(mut v, "what", "/${c.name}: ${c.text}", 13.0, ui.FACE_REGULAR, l.text)
+            chip(a, mut v, "edit", "Edit", l.text, owning(.Edit { form: .Some(OwnForm { command: c.clone(), old: c.name.clone() }) }))
+            chip(a, mut v, "remove", "Remove", l.text, owning(.Remove { name: c.name.clone() }))
+        }
+    }
+    if shown { return }
+    // The one being edited may have been removed on another device.
+    if a.owning.is_some() { draw_own_form(a, mut v) }
+    else { v.row("add_row", ui.Box {}) { mut v => button(a, mut v, "add", "Add a command", a.m.own.is_empty(), owning(.Edit { form: .Some(OwnForm { command: protocol.OwnCommand { name: "", text: "" } }) })) } }
+}
+
+fn draw_own_form(a: App, mut v: ui.View<Msg>) {
+    let f = match a.owning { .Some(f) => f, .None => return }
+    let l = a.look
+    let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
+    v.col("own_form", ui.Box { gap: 10.0, style: card }) { mut v =>
+        own_field(a, mut v, "name", "Name, such as /hug", f.command.name) { move text => owning(.Name { text }) }
+        own_field(a, mut v, "says", "What it says, such as /me hugs {1}", f.command.text) { move text => owning(.Says { text }) }
+        say(mut v, "how", "{1} is the first word after the command, {2} the second, and {1+} all from the first on. {1;chat} says chat when there is no word. {channel} is the channel and {me} your name. When you answer a message, {user} is who wrote it and {message} what they wrote.", 12.0, ui.FACE_REGULAR, l.muted)
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            button(a, mut v, "save", if f.old.is_empty() { "Add" } else { "Save" }, true, owning(.Save))
+            button(a, mut v, "cancel", "Cancel", false, owning(.Edit { form: .None }))
+        }
+    }
+}
+
+fn own_field(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
+    let l = a.look
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child(key)
+        bg: .Some(l.bg), color: .Some(if value.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+    })
+    v.field(key, label, value, ui.FieldSpec { style: st }, send)
+    v.on_key(.Enter, .{}, owning(.Save))
+}

@@ -10,7 +10,7 @@
 #   try.sh DIR seven PATH         makes the pretend 7TV do something; seven.mjs lists the paths
 #   try.sh DIR down               stops what `up` started
 #
-# Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY [DX], text ..., enter, tab, escape,
+# Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY [DX], text ..., enter, tab, shifttab, escape,
 # home, end, pageup, pagedown, arrowup, arrowdown, cmd KEY,
 # cmdshift KEY, size W H, shot FILE.png (twice the size in points), and press X Y and release X Y
 # for a drag in parts, with move between. alert CHANNEL_ID TEXT acts as if a message deserved a
@@ -22,6 +22,7 @@
 # and `DIR/kick.log` those to a pretend Kick, which has the API. Another has the chat of `kicker`;
 # kick_chat.mjs says how to make things happen there.
 # CHANNELS='modded coventester' up shows those channels instead; the user owns `coventester`.
+# MERGE=1 up shows them in one merged split.
 # tools.mjs has the mod tools. The pretend YouTube has `@streaming` and `@resting`, which the app can
 # add; youtube.mjs says how to give it trouble, and google.mjs has its login and official API.
 # tools.mjs has the mod tools, and private.mjs what needs the second login: `twitch '/tv/predict?room=other'`

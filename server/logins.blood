@@ -159,7 +159,7 @@ fn Hub.undone(mut h: Hub, e: Errand, why: str) {
     if e.plugin is .Some(p) { h.plugin_undone(p, e, why); return }
     if !e.typed.is_empty() { h.tell_seat(e.seat, .Unsent { channel: e.channel, text: e.typed.clone(), reply: e.reply, why: why.clone() }); return }
     match e.task {
-        .Ban { .. } | .Unban { .. } | .Delete { .. } | .Tool { .. } => h.tell_seat(e.seat, .Failed { what: why.clone() })
+        .Ban { .. } | .Unban { .. } | .Delete { .. } | .Tool { .. } | .Chore { .. } => h.tell_seat(e.seat, .Failed { what: why.clone() })
         .Inspect { part, .. } => h.tell_seat(e.seat, .Found { channel: e.channel, found: .Nothing { part, why: why.clone() } })
         .Review { message, .. } => { if h.waiting(message) is .Some(i) { h.held[i].asked = 0 }; h.tell_seat(e.seat, .Failed { what: why.clone() }) }
         .Extra { wish, .. } => if wish.failed(why) is .Some(extra) { h.tell_seat(e.seat, .Extra { channel: e.channel, extra }) }
@@ -196,6 +196,7 @@ fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, te
     if room.is_empty() { return h.unjoined(channel) }
     let order = match read_command(text, platform) { .Ok(o) => o, .Err(why) => return why }
     let mod = h.keys[k].can_moderate(room)
+    let owns = h.keys[k].id == room
     let task: Task = match order {
         .Say { text: said } => {
             let parent = if reply == 0 { "" } else { platform_id_of(channel, reply)? }
@@ -209,8 +210,11 @@ fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, te
         .Timeout { login, seconds, reason } => .Ban { room, whom: Whom { id: "", login }, seconds, reason }
         .Unban { login } => .Unban { room, whom: Whom { id: "", login } }
         .Use { tool } => match h.keys[k].tool(room, tool) { .Ok(task) => task, .Err(why) => return why }
+        .Do { chore } => if plugin.is_some() { return "Only you can use that command, not a plugin." } else { .Chore { room, chore } }
     }
-    if !(task is .Send { .. }) && !mod { return "This account isn't a moderator here." }
+    let who = if protocol.command_of(text) is .Some(c) { c.who } else { protocol.Who.Anyone }
+    if who != .Anyone && !mod { return "This account isn't a moderator here." }
+    if who == .Owner && !owns { return "Twitch lets only the broadcaster do that." }
     if platform == "kick" { task = match kick_task(channel, move task)? { .Ok(t) => t, .Err(why) => return why } }
     if platform == "youtube" { task = match h.youtube_task(k, channel, move task, now_ms)? { .Ok(t) => t, .Err(why) => return why } }
     h.run(k, Errand { task, user, seat, born: now_ms, typed: text.clone(), channel, reply, plugin: plugin.clone() })
@@ -368,12 +372,14 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
             .Unban { whom, .. } => h.tell_seat(e.seat, .Done { what: "${whom.login} can chat again." })
             .Review { message, .. } => h.settle(message)?
             .Tool { tool, .. } => h.tell_seat(e.seat, .Done { what: tool_done(tool) })
+            .Chore { chore, .. } => h.tell_seat(e.seat, .Done { what: chore_done(chore) })
             _ => {}
         }
         .Profile { made_ms, follow } => if e.task is .Look { whom, .. } { h.tell_seat(e.seat, .Profile { user_id: whom.id.clone(), made_ms, follow }) }
         .Found { found } => h.found(e, found)
         .Extra { extra } => h.tell_seat(e.seat, .Extra { channel: e.channel, extra: extra.clone() })
         .Described { about } => if e.plugin is .Some(p) { h.describe_channel(e.user, e.channel, p, about)? }
+        .Told { text } => h.tell_seat(e.seat, .Answered { channel: e.channel, by: protocol.platform_name(e.platform), text: [protocol.Bit { text: text.clone() }], asked: true })
         .Refused { why } => h.undone(e, why)
         .TooLate => if e.task is .Review { message, .. } { h.settle(message)?; h.tell_seat(e.seat, .Failed { what: "It is too late: someone else decided, or Twitch gave up on this message." }) }
         .Unreached => {

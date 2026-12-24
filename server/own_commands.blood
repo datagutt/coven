@@ -1,0 +1,23 @@
+/// The commands each user made. The server only keeps them; the app fills them in, and sends what
+/// comes out like anything else that was typed.
+namespace coven_server
+
+const USER_COMMANDS: str = "CREATE TABLE own_commands(user_id INTEGER PRIMARY KEY, commands TEXT NOT NULL);"
+
+pub fn commands_of(user: i64) -> Vec<protocol.OwnCommand> needs { sql.Db } fails { sql.Error } {
+    unpack<protocol.OwnCommand>(sql"SELECT commands FROM own_commands WHERE user_id = $user".scalar_opt<str>()? ?? "")
+}
+
+/// Takes a user's commands from the device in seat `at` and tells their others.
+fn Hub.set_commands(mut h: Hub, at: u64, user: i64, commands: Vec<protocol.OwnCommand>) needs { sql.Db } fails { sql.Error } {
+    let why = if commands.len() > protocol.MAX_OWN { "There can be ${protocol.MAX_OWN} of them." } else { "" }
+    for c in commands { if why.is_empty() { why = c.wrong() } }
+    if !why.is_empty() {
+        h.seats[at].out.push(.Failed { what: "The server didn't take your commands. $why" })
+        h.seats[at].out.push(.Commands { commands: commands_of(user)? })
+        return
+    }
+    let text = pack(commands)
+    let _ = sql"INSERT INTO own_commands(user_id, commands) VALUES($user, $text) ON CONFLICT(user_id) DO UPDATE SET commands = excluded.commands".exec()?
+    for i in 0..h.seats.len() { if i != at && h.seats[i].session is .Some(s) && s.user_id == user { h.seats[i].out.push(.Commands { commands: commands.clone() }) } }
+}
