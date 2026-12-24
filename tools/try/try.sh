@@ -14,7 +14,8 @@
 # cmdshift KEY, size W H, shot FILE.png (twice the size in points), and press X Y and release X Y
 # for a drag in parts, with move between. alert CHANNEL_ID TEXT acts as if a message deserved a
 # notification; app.log says what is shown. set hidden, set gone and set full act as if the window
-# was covered, minimised or in full screen, and `unset` undoes it. A second click soon after the first counts as a
+# was covered, minimised or in full screen, set light as if the Mac was light, and `unset` undoes it.
+# What the app copies and pastes is in DIR/home/clipboard. A second click soon after the first counts as a
 # right-click. The pretend Twitch has the channels `modded`, where its user is a moderator, and
 # `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log` has the requests,
 # and `DIR/kick.log` those to a pretend Kick, which has the API. Another has the chat of `kicker`;

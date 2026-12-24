@@ -28,6 +28,10 @@ The server keeps everything in `coven.db` in the folder you start it from, and u
 
 A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merged channels it looks through all of them. Click a message to see it in its chat.
 
+## Themes
+
+Settings, *Colours and fonts* changes how Coven looks: colours, fonts, spacing and what a message shows, for everything or for one channel. Your themes are on all your devices. You can send one as text, or share it with the others on your server.
+
 ## Kick and YouTube
 
 Add a Kick channel by its link, like `kick.com/NAME`. A name alone means Twitch. Reading needs no account. Under Settings you can have each channel's platform shown as an icon instead of its name.
