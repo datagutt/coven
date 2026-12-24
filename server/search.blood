@@ -1,0 +1,273 @@
+/// Searching the stored history.
+///
+/// To answer a query our SQLite library reads everything it knows about each word, however little of
+/// it is wanted, and now and then it merges the pieces of an index while everybody waits. So the
+/// index is many small tables, one for every `PART` numbers of `seq`, and a query reads them one at a
+/// time, newest first, with chat handled in between. New messages are added in steps too, because
+/// adding each by itself would write several pages a message.
+///
+/// Every word is stored with its channel in front, as in `c12zhello`, so a search reads only the
+/// channels it is for. Nothing is ever erased from an index: a hit whose message is gone is skipped,
+/// and a table goes when all its messages have expired.
+namespace coven_server
+
+const PART: i64 = 100000
+/// Messages added to the index at a time: about 12 ms of work.
+const ADD: i64 = 500
+/// The least time between two of those, so chat goes first.
+const ADD_EVERY_MS: i64 = 40
+/// How long searches may take before chat is looked after again.
+const TURN_NS: u64 = 10000000
+/// Each word costs time, so there is a limit.
+const MOST_WORDS: u64 = 12
+const MOST_TEXT: u64 = 300
+
+/// A search under way. A seat has one at most.
+pub struct Search {
+    seat: u64
+    id: u64
+    channels: Vec<i64>
+    wanted: Sought
+    /// Everything from here on has been looked at.
+    before: i64
+    hits: Vec<protocol.Hit> = []
+}
+
+/// What a search is for: phrases, each a row of words, and a chatter or "".
+@derive(std.Eq, std.Show)
+pub struct Sought { phrases: Vec<Vec<str>> = [], from: str = "" }
+
+@derive(sql.Row) struct Range { low: i64, high: i64 }
+@derive(sql.Row) struct Spoken { seq: i64, channel_id: i64, kind: i64, login: str, name: str, text: str, notice: str }
+
+fn low(s: str) -> str {
+    let out = ""
+    for c in s.chars() { std.text.push_scalar(mut out, if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    out
+}
+
+fn within(c: u32, from: u32, to: u32) -> bool { c >= from && c <= to }
+
+/// Letters of scripts that don't put spaces between words: Chinese, Japanese, Thai and their
+/// neighbours, and Korean, which glues endings on. Each counts as a word, so any part can be found.
+fn stands_alone(c: u32) -> bool {
+    within(c, 0x3040, 0x30ff) || within(c, 0x3400, 0x9fff) || within(c, 0xac00, 0xd7a3) || c == 0x3005 || within(c, 0x31f0, 0x31ff)
+        || within(c, 0x0e00, 0x0eff) || within(c, 0x1000, 0x109f) || within(c, 0x1780, 0x17ff) || within(c, 0x1100, 0x11ff)
+        || within(c, 0xf900, 0xfaff) || within(c, 0xff66, 0xff9f) || within(c, 0x20000, 0x3ffff)
+}
+
+fn is_picture(c: u32) -> bool { within(c, 0x1f000, 0x1faff) || within(c, 0x2600, 0x27bf) }
+
+/// Punctuation and signs outside ASCII. One that is missing here only hides the word right after it.
+fn is_sign(c: u32) -> bool {
+    (within(c, 0x80, 0xbf) && c != 0xaa && c != 0xb5 && c != 0xba) || c == 0xd7 || c == 0xf7 || within(c, 0x2000, 0x2bff) || within(c, 0x3000, 0x303f)
+        || within(c, 0xfe00, 0xfe1f) || within(c, 0xfe30, 0xfe6f) || within(c, 0xff00, 0xff0f) || within(c, 0xff1a, 0xff20) || within(c, 0xff3b, 0xff40)
+        || within(c, 0xff5b, 0xff65) || c == 0x60c || c == 0x61b || c == 0x61f || c >= 0xe0000
+}
+
+/// Cuts text into the words the index knows. The library itself takes care of case and accents.
+fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in text.chars() {
+        let plain = if c < 128 { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') } else { !stands_alone(c) && !is_picture(c) && !is_sign(c) }
+        if plain { std.text.push_scalar(mut word, c); continue }
+        if !word.is_empty() { out.push(std.mem.replace(mut word, "")) }
+        if is_picture(c) { out.push("e${c.to_u64()}") } else if stands_alone(c) { out.push(std.text.from_scalar(c)) }
+    }
+    if !word.is_empty() { out.push(move word) }
+    out
+}
+
+/// Reads what somebody typed: words, "a phrase" and `from:name`.
+pub fn sought(text: str) -> Sought {
+    let out = Sought {}
+    let quoted = false
+    // `from:` with its name in quotes.
+    let name_next = false
+    for piece in text.split("\"") {
+        if quoted {
+            if name_next { out.from = low(piece.trim()) } else { let p = words_of(piece); if !p.is_empty() { out.phrases.push(move p) } }
+            name_next = false
+        } else {
+            for w in piece.split(" ") {
+                name_next = false
+                if low(w).starts_with("from:") {
+                    let name = w[5..w.len()].clone()
+                    if name.starts_with("@") { name = name[1..name.len()].clone() }
+                    if name.is_empty() { name_next = true } else { out.from = low(name) }
+                    continue
+                }
+                let p = words_of(w)
+                if !p.is_empty() { out.phrases.push(move p) }
+            }
+        }
+        quoted = !quoted
+    }
+    out
+}
+
+/// A name as one word, because parts of names can be far more common than names. `hit` tells apart
+/// those that become the same.
+fn name_word(name: str, channel: i64) -> str { "f${channel}z${std.text.join(words_of(name), "")}" }
+
+/// The library's own way to ask for all of this in one channel.
+fn match_text(s: Sought, channel: i64) -> str {
+    let out = ""
+    if !s.from.is_empty() { out.push("\"${name_word(s.from, channel)}\" ") }
+    for p in s.phrases { out.push("\""); for w in p { out.push("c${channel}z$w ") }; out.push("\" ") }
+    out
+}
+
+fn entry(m: Spoken) -> str {
+    let out = ""
+    let c = m.channel_id
+    out.push("${name_word(m.login, c)} ")
+    if low(m.name) != low(m.login) { out.push("${name_word(m.name, c)} ") }
+    for w in words_of(m.text) { out.push("c${c}z$w ") }
+    // What the platform said about a sub or a raid. Our own notes are not chat.
+    if m.kind == 2 { for w in words_of(m.notice) { out.push("c${c}z$w ") } }
+    out
+}
+
+/// Adds the messages from `from` up to `to`, all of one part, and notes that `range` is done.
+fn add_range(from: i64, to: i64, range: Range) needs { sql.Db } fails { sql.Error } {
+    let part = from / PART
+    let rows = sql"SELECT seq, channel_id, kind, login, name, text, notice FROM messages WHERE seq >= $from AND seq < $to ORDER BY seq".query_as<Spoken>()?
+    let table = sql.frag("words_$part")
+    let fresh = !rows.is_empty() && sql"SELECT part FROM parts WHERE part = $part".scalar_opt<i64>()?.is_none()
+    sql.tx_write() { mut tx: sql.Tx =>
+        if fresh {
+            let _ = tx.exec(sql"CREATE VIRTUAL TABLE $table USING fts5(text, content='')")?
+            let _ = tx.exec(sql"INSERT INTO parts(part) VALUES($part)")?
+        }
+        for m in rows { let _ = tx.exec(sql"INSERT INTO $table(rowid, text) VALUES(${m.seq}, ${entry(m)})")? }
+        let _ = tx.exec(sql"UPDATE indexed SET low = ${range.low}, high = ${range.high}")?
+    }?
+}
+
+/// Adds new messages to the index once there are `least`; false when there weren't.
+fn add_new(least: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let end = sql"SELECT rev FROM counter".scalar<i64>()? + 1
+    let at = sql"SELECT low, high FROM indexed".query_one<Range>()?
+    if end - at.high < least { return false }
+    let to = std.num.min<i64>(std.num.min<i64>(at.high + ADD, end), (at.high / PART + 1) * PART)
+    add_range(at.high, to, Range { low: at.low, high: to })?
+    true
+}
+
+/// Adds messages from before the index was there, newest first; false when all are in it.
+fn add_old() -> bool needs { sql.Db } fails { sql.Error } {
+    let at = sql"SELECT low, high FROM indexed".query_one<Range>()?
+    if at.low == 0 { return false }
+    match sql"SELECT seq FROM messages WHERE seq < ${at.low} ORDER BY seq DESC LIMIT 1".scalar_opt<i64>()? {
+        .Some(newest) => {
+            let from = std.num.max<i64>(newest + 1 - ADD, newest / PART * PART)
+            add_range(from, newest + 1, Range { low: from, high: at.high })?
+        }
+        .None => { let _ = sql"UPDATE indexed SET low = 0".exec()? }
+    }
+    true
+}
+
+/// Drops the parts of the index whose messages have all expired.
+pub fn drop_parts() needs { sql.Db } fails { sql.Error } {
+    let high = sql"SELECT high FROM indexed".scalar<i64>()?
+    for part in sql.column<i64>(sql"SELECT part FROM parts ORDER BY part")? {
+        let end = (part + 1) * PART
+        if end > high || sql"SELECT seq FROM messages WHERE seq >= ${part * PART} AND seq < $end LIMIT 1".scalar_opt<i64>()?.is_some() { continue }
+        sql.tx_write() { mut tx: sql.Tx =>
+            let _ = tx.exec(sql"DROP TABLE ${sql.frag("words_$part")}")?
+            let _ = tx.exec(sql"DELETE FROM parts WHERE part = $part")?
+        }?
+    }
+}
+
+/// Looks once through the newest part this search hasn't finished; false when there is more to do.
+/// `s.before` is 0 when nothing older is left.
+fn look(mut s: Search) -> bool needs { sql.Db } fails { sql.Error } {
+    let part = sql"SELECT part FROM parts WHERE part <= ${(s.before - 1) / PART} ORDER BY part DESC LIMIT 1".scalar_opt<i64>()?
+    let part = match part { .Some(p) if s.before > 0 => p, _ => { s.before = 0; return true } }
+    let table = sql.frag("words_$part")
+    let most = protocol.HITS
+    let found: Vec<(i64, i64)> = []
+    for c in s.channels {
+        let some = sql.column<i64>(sql"SELECT rowid FROM $table WHERE $table MATCH ${match_text(s.wanted, c)} AND rowid < ${s.before} ORDER BY rowid DESC LIMIT ${most.to_i64()}")?
+        for seq in some { found.push((seq, c)) }
+    }
+    found.sort()
+    found.reverse()
+    // A channel gave its newest only, so nothing past this many is sure to be next.
+    let cut = found.len() >= most
+    for (seq, channel) in found.view_of()[0..std.num.min<u64>(found.len(), most)] {
+        s.before = seq
+        if hit(seq, s.wanted.from)? is .Some(message) { s.hits.push(protocol.Hit { channel, message }) }
+        if s.hits.len() >= most { return true }
+    }
+    if !cut { s.before = part * PART }
+    false
+}
+
+/// The message at `seq`, unless it has expired or is by someone whose name only looks like `from`.
+fn hit(seq: i64, from: str) -> Option<protocol.Message> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = $seq".query_opt<Stored>()?
+    match row {
+        .Some(r) => if from.is_empty() || low(r.login) == from || low(r.name) == from { .Some(to_message(r)) } else { .None }
+        .None => .None
+    }
+}
+
+/// Starts a search for the device in seat `at`, in place of the one it had. No `only` means all
+/// the user's channels, and `before` is where an earlier answer stopped, or 0.
+fn Hub.search(mut h: Hub, at: u64, user: i64, id: u64, text: str, only: Vec<i64>, before: i64) needs { sql.Db } fails { sql.Error } {
+    let seat = h.seats[at].id
+    h.searches.retain { s => s.seat != seat }
+    // Nothing to look for: the user closed the search.
+    if text.trim().is_empty() { return }
+    let wanted = sought(text)
+    let words: u64 = if words_of(wanted.from).is_empty() { 0 } else { 1 }
+    for p in wanted.phrases { words += p.len() }
+    let note = if words == 0 { "Type a word, a \"phrase\" or from:name." } else if words > MOST_WORDS || text.len() > MOST_TEXT { "That is too much to look for at once. Use fewer words." } else { "" }
+    if !note.is_empty() { h.seats[at].out.push(.Hits { id, hits: [], before: 0, note }); return }
+    let channels = sql.column<i64>(sql"SELECT channel_id FROM user_channels WHERE user_id = $user")?
+    if !only.is_empty() { channels.retain { c => only.contains(c) } }
+    // What was said a moment ago must be found too.
+    if before == 0 { for _ in 0..3u64 { if !add_new(1)? { break } } }
+    h.searches.push(Search { seat, id, channels, wanted, before: if before == 0 { std.i64.MAX } else { before } })
+}
+
+/// Gives searches, or else the index, a turn. Returns how many nanoseconds the hub may sleep.
+pub fn Hub.tend_searches(mut h: Hub, now_ms: i64) -> u64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let started = std.sys.Clock.now()
+    while !h.searches.is_empty() && std.sys.Clock.now() - started < TURN_NS {
+        let .Ok(s) = (try h.searches.remove(0)) else { break }
+        let at = h.seat(s.seat) ?? continue
+        if !look(mut s)? { h.searches.push(move s); continue }
+        let waits = s.before == 0 && sql"SELECT low FROM indexed".scalar<i64>()? > 0
+        let Search { id, hits, before, .. } = move s
+        h.seats[at].out.push(.Hits { id, hits, before, note: if waits { "Older messages are still being made ready for searching. Try again in a few minutes." } else { "" } })
+    }
+    if !h.searches.is_empty() { return 0 }
+    if now_ms - h.indexed_ms >= ADD_EVERY_MS {
+        h.indexed_ms = now_ms
+        h.indexing = add_new(ADD)? || add_old()?
+    }
+    if h.indexing { ADD_EVERY_MS.to_u64() * 1000000 } else { 1000000000 }
+}
+
+/// The messages up to `seq` and after it, which may be far older than what a client has.
+pub fn around(channel: i64, seq: i64) -> protocol.Event needs { sql.Db } fails { sql.Error } {
+    let (messages, more) = page(channel, seq + 1)?
+    let (after, newer) = page_after(channel, seq)?
+    for m in move after { messages.push(move m) }
+    .Around { channel, seq, messages, more, newer }
+}
+
+/// The page of messages just after `after`, oldest first, and whether there are more.
+pub fn page_after(channel: i64, after: i64) -> (Vec<protocol.Message>, bool) needs { sql.Db } fails { sql.Error } {
+    let limit = protocol.PAGE.to_i64() + 1
+    let rows = sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE channel_id = $channel AND seq > $after ORDER BY seq LIMIT $limit".query_as<Stored>()?
+    let more = rows.len() > protocol.PAGE
+    if more { let _ = try rows.pop() }
+    ([to_message(r) for r in rows], more)
+}

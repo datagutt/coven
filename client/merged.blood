@@ -91,6 +91,9 @@ pub fn Model.older_of(mut m: Model, channels: Vec<i64>) {
     for id in channels { if m.at(id) is .Some(i) && !m.rooms[i].messages.is_empty() && m.rooms[i].messages[0].seq >= floor { m.older(id) } }
 }
 
+/// How many of a room's messages come up to `seq`, that one included.
+fn Room.upto(r: Room, seq: i64) -> u64 { if seq == std.i64.MAX { r.messages.len() } else { place(r.messages, seq + 1).0 } }
+
 /// Messages `at..end` of a room.
 struct Span { room: u64, at: u64, end: u64 }
 
@@ -126,7 +129,10 @@ fn marked(mut k: Ink, sh: ui.Window, m: Model, at: (u64, u64), width: f32) -> Op
 /// `Rows.sync` for a merged split. A channel can catch up later than the others, so here new
 /// messages may belong anywhere.
 pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels: Vec<i64>, width: f32, height: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    // What is here now doesn't fit together until all answers have come.
+    if m.turning(channels) && !r.rows.is_empty() { return false }
     let floor = m.floor(channels)
+    let top = m.ceiling(channels)
     let reset = false
     let sifted = false
     r.more = false
@@ -142,14 +148,17 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
         for seq in c.edited { edited.push((i, seq)) }
         let n = m.rooms[i].messages.len()
         let (from, _) = place(m.rooms[i].messages, floor)
-        every.push(Span { room: i, at: from, end: n })
-        // Those that came, and those that the floor hid until now.
-        let came = std.num.max<u64>(n - std.num.min<u64>(c.added, n), from)
-        let (hid, _) = place(m.rooms[i].messages, r.floor)
-        if from < std.num.min<u64>(hid, came) { missing.push(Span { room: i, at: from, end: std.num.min<u64>(hid, came) }) }
-        if came < n { missing.push(Span { room: i, at: came, end: n }) }
+        let end = std.num.max<u64>(from, m.rooms[i].upto(top))
+        every.push(Span { room: i, at: from, end })
+        // Those that came, and those that the floor or the ceiling hid until now.
+        let came = std.num.min<u64>(n - std.num.min<u64>(c.added, n), m.rooms[i].upto(r.top))
+        let low = std.num.min<u64>(std.num.max<u64>(place(m.rooms[i].messages, r.floor).0, from), end)
+        let high = std.num.min<u64>(std.num.max<u64>(came, low), end)
+        if from < low { missing.push(Span { room: i, at: from, end: low }) }
+        if high < end { missing.push(Span { room: i, at: high, end }) }
     }
     r.floor = floor
+    r.top = top
     let anew = reset || sifted || width != r.width || k.size != r.size
     let taller = height != r.height
     if !anew && missing.is_empty() && edited.is_empty() && !taller { return false }
@@ -200,7 +209,7 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     }
     // More hidden messages change nothing to see.
     let changed = anew || taller || came > 0 || !edited.is_empty() || r.rows.is_empty()
-    if (came > 0 || sifted) && r.short() { r.follow = true }
+    if (came > 0 || sifted) && r.short() && !r.past { r.follow = true }
     if !reset && (!r.follow || r.held) { r.below += under; return changed }
     r.below = 0
     if came > 0 { r.slid = true }

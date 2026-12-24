@@ -1,0 +1,157 @@
+namespace coven
+
+fn hits(from: i64, to: i64) -> Vec<protocol.Hit> { [protocol.Hit { channel: 1, message: x.clone() } for x in heard(from, to)] }
+
+/// Channel 1 shows 100 to 104, around 102, while its newest is 500.
+fn in_the_past() -> Model {
+    let m = joined()
+    m.hear(.Messages { channel: 1, rev: 500, fresh: false, messages: heard(499, 501) })
+    m.out = []
+    m.go_to(1, 102)
+    assert m.out == [.Around { channel: 1, seq: 102 }]
+    m.hear(.Around { channel: 1, seq: 102, messages: heard(100, 105), more: true, newer: true })
+    m.out = []
+    m
+}
+
+test "only the last search's answer counts, and a closed search takes none" {
+    let m = joined()
+    m.out = []
+    m.open_find(false)
+    m.find.typed = "one "
+    m.look_for()
+    m.find.typed = "two"
+    m.look_for()
+    assert m.out == [.Search { id: 1, text: "one", channels: [1], before: 0 }, .Search { id: 2, text: "two", channels: [1], before: 0 }]
+    m.hear(.Hits { id: 1, hits: hits(1, 4), before: 0, note: "" })
+    assert m.find.hits.is_empty() && m.find.looking
+    m.hear(.Hits { id: 2, hits: hits(4, 6), before: 4, note: "" })
+    assert m.find.hits.len() == 2 && !m.find.looking
+    m.out = []
+    m.look_from(4)
+    m.close_find()
+    assert m.out == [.Search { id: 3, text: "two", channels: [1], before: 4 }, .Search { id: 4, text: "", channels: [], before: 0 }]
+    m.hear(.Hits { id: 3, hits: hits(1, 4), before: 0, note: "" })
+    assert m.find.hits.len() == 2 && m.find.at == 0
+    // Opened again it still has what it found; in every channel it looks anew.
+    m.out = []
+    m.open_find(false)
+    assert m.out.is_empty() && m.find.hits.len() == 2
+    m.open_find(true)
+    assert m.out == [.Search { id: 5, text: "two", channels: [], before: 0 }] && m.find.hits.is_empty()
+    // Closed before the answer: asked again when it is opened again.
+    m.close_find()
+    m.out = []
+    m.open_find(true)
+    assert m.out == [.Search { id: 7, text: "two", channels: [], before: 0 }]
+    m.lost()
+    assert !m.find.looking && !m.find.note.is_empty()
+}
+
+test "going to an old message leaves no hole: live ones wait until the pages meet them" {
+    let m = in_the_past()
+    assert texts(m, 0) == "100 101 102 103 104" && m.rooms[0].past.newer && m.rooms[0].more
+    m.hear(.Messages { channel: 1, rev: 501, fresh: false, messages: heard(501, 502) })
+    assert texts(m, 0) == "100 101 102 103 104" && m.rooms[0].info.newest == 501
+    let gone = said(103, "a", "103")
+    gone.deleted = true
+    m.hear(.Messages { channel: 1, rev: 502, fresh: false, messages: [gone] })
+    assert texts(m, 0) == "100 101 102 (103) 104"
+    m.newer(1)
+    m.newer(1)
+    assert m.out == [.Newer { channel: 1, after: 104 }]
+    m.hear(.Newer { channel: 1, messages: heard(105, 107), more: true })
+    m.hear(.Messages { channel: 1, rev: 503, fresh: false, messages: heard(502, 503) })
+    m.newer(1)
+    m.hear(.Newer { channel: 1, messages: heard(107, 109), more: false })
+    m.hear(.Messages { channel: 1, rev: 504, fresh: false, messages: heard(503, 504) })
+    assert texts(m, 0) == "100 101 102 (103) 104 105 106 107 108 503" && !m.rooms[0].past.newer
+}
+
+test "the way back to the newest, and no pages while everything is being replaced" {
+    let m = in_the_past()
+    m.newest(1)
+    m.newer(1)
+    m.older(1)
+    assert m.out == [.Open { channel: 1, after: 0 }]
+    m.hear(.Messages { channel: 1, rev: 501, fresh: true, messages: heard(498, 502) })
+    assert texts(m, 0) == "498 499 500 501" && !m.rooms[0].past.newer && m.rooms[0].past.turning == 0
+    m.hear(.Messages { channel: 1, rev: 502, fresh: false, messages: heard(502, 503) })
+    assert m.rooms[0].messages.len() == 5
+}
+
+test "an answer the user no longer waits for changes nothing" {
+    let m = in_the_past()
+    m.go_to(1, 200)
+    m.go_to(1, 300)
+    m.hear(.Around { channel: 1, seq: 200, messages: heard(198, 203), more: true, newer: true })
+    m.older(1)
+    assert m.rooms[0].messages[0].seq == 100 && m.out.len() == 2
+    m.hear(.Around { channel: 1, seq: 300, messages: heard(298, 303), more: true, newer: true })
+    assert m.rooms[0].messages[0].seq == 298 && m.rooms[0].past.target == 300
+    m.go_to(1, 7)
+    m.hear(.Around { channel: 1, seq: 7, messages: [], more: false, newer: false })
+    assert m.rooms[0].messages[0].seq == 298 && !m.failed.is_empty()
+    // Losing the server forgets what was asked, and coming back adds no newer ones by themselves.
+    m.go_to(1, 200)
+    m.lost()
+    m.hear(.Welcome { user: "me", host: true, channels: [channel(1, "one", 600), channel(2, "two", 0)], tabs: [], images: "" })
+    m.hear(.Messages { channel: 1, rev: 600, fresh: false, messages: heard(599, 601) })
+    assert m.rooms[0].messages.len() == 5 && m.rooms[0].past.turning == 0 && m.rooms[0].past.target == 0 && m.rooms[0].past.newer
+}
+
+test "the channels of a merged split go back and come forward together" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = merged()
+        let _ = a.arrange(sh, 500.0, 400.0)
+        a.m.out = []
+        a.m.go_to(2, 50)
+        assert a.m.out == [.Around { channel: 2, seq: 50 }, .Around { channel: 1, seq: 50 }]
+        a.m.hear(.Around { channel: 2, seq: 50, messages: [said(5, "b", "5"), said(50, "b", "50"), said(70, "b", "70")], more: false, newer: true })
+        // Until both are here the split stays as it was.
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert seen(a) == "202 99 310"
+        a.m.hear(.Around { channel: 1, seq: 50, messages: [x.clone() for x in heard(40, 61) if x.seq != 50], more: true, newer: true })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        // Channel 1 may have said more after 60, so 70 waits.
+        assert seen(a) == "21 40 60" && !row_of(a, 70) && a.panes[0].rows.mark == 50 && a.panes[0].rows.past && !a.panes[0].rows.follow
+        let at = a.panes[0].rows.list.shown()
+        assert at.first <= 10 && at.end > 10
+        // A live message doesn't show, and only the channel that is behind is asked for more.
+        a.m.hear(heard_now(1, [311]))
+        a.m.out = []
+        a.m.newer_of([1, 2])
+        assert a.m.out == [.Newer { channel: 1, after: 60 }]
+        a.m.hear(.Newer { channel: 1, messages: [x.clone() for x in heard(61, 91) if x.seq != 70], more: true })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert seen(a) == "31 40 70" && a.panes[0].rows.below == 0
+        a.m.out = []
+        a.newest(1)
+        assert a.m.out == [.Open { channel: 1, after: 0 }, .Open { channel: 2, after: 0 }]
+        a.m.hear(.Messages { channel: 1, rev: 311, fresh: true, messages: heard(299, 300) })
+        a.m.hear(.Messages { channel: 2, rev: 311, fresh: true, messages: [said(310, "b", "310")] })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert seen(a) == "2 299 310" && a.panes[0].rows.follow && !a.panes[0].rows.past && a.panes[0].rows.mark == 0
+        // When the message is gone, all stay where they are.
+        a.m.go_to(2, 7)
+        a.m.hear(.Around { channel: 2, seq: 7, messages: [], more: false, newer: false })
+        a.m.hear(.Around { channel: 1, seq: 7, messages: heard(1, 9), more: false, newer: true })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert seen(a) == "2 299 310" && !a.m.failed.is_empty() && !a.m.turning([1, 2])
+    }
+}
+
+test "a found message that rules hide is told, and its place shown" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = merged()
+        a.m.hear(.Rules { rules: [protocol.Rule { text: "150", hide: true }] })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        a.m.go_to(2, 150)
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert !row_of(a, 150) && !a.m.done.is_empty() && a.panes[0].rows.rows[a.panes[0].rows.list.shown().first].seq < 150
+    }
+}

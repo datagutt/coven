@@ -1,0 +1,328 @@
+/// Searching the history the server keeps, and looking at old messages in their chat.
+///
+/// A channel's messages are always one unbroken row. Showing an old message that isn't loaded
+/// replaces them all with those around it. From then on the channel is in the past: the server has
+/// newer messages than the last one here, live ones are not added, and the chat doesn't count as
+/// followed. Scrolling down fetches what comes next until the newest is reached. The channels of a
+/// merged split go back together, each to its own messages around that one.
+namespace coven
+
+const FIND_BAR: f32 = 38.0
+const FIND_STATUS: f32 = 26.0
+
+/// How far a channel's messages are from the newest.
+pub struct Past {
+    /// The server has newer messages than these.
+    newer: bool = false
+    /// The next ones have been asked for.
+    asked: bool = false
+    /// Answers under way that replace all messages. Until they are here no page may be asked for,
+    /// because it wouldn't fit what they bring.
+    turning: u64 = 0
+    /// The message to show, or 0, and whether it is this channel's own.
+    target: i64 = 0
+    own: bool = false
+}
+
+/// The search and what it found.
+pub struct Find {
+    /// The channel in whose split it is, or 0 when it is closed.
+    at: i64 = 0
+    /// Look in every channel.
+    everywhere: bool = false
+    typed: str = ""
+    /// What the hits are for: `scope` has the channels, and is empty for all.
+    text: str = ""
+    scope: Vec<i64> = []
+    /// Our number for the last request; answers to others come too late.
+    id: u64 = 0
+    /// The number of the first page's request.
+    first: u64 = 0
+    looking: bool = false
+    hits: Vec<protocol.Hit> = []
+    before: i64 = 0
+    note: str = ""
+    /// Changed since the window last looked.
+    changed: bool = false
+}
+
+/// A hit in words.
+pub struct Line { channel: i64, seq: i64, time: str, name: str, color: ui.Color, place: str, text: str, deleted: bool }
+
+pub enum Finding {
+    /// Opens the search in the current split.
+    Open { everywhere: bool }
+    Go
+    More
+    Close
+    Show { channel: i64, seq: i64 }
+}
+
+/// Searches for what was typed.
+fn Model.look_for(mut m: Model) {
+    let f = std.mem.replace(mut m.find, Find {})
+    m.find = Find { at: f.at, everywhere: f.everywhere, typed: f.typed.clone(), text: f.typed.trim().clone(), scope: if f.everywhere { [] } else { m.mates(f.at) }, id: f.id, looking: f.looking, changed: true }
+    if m.find.text.is_empty() { m.stop_looking(); return }
+    m.look_from(0)
+    m.find.first = m.find.id
+}
+
+/// Asks for the hits before `before`.
+fn Model.look_from(mut m: Model, before: i64) {
+    m.find.changed = true
+    if !m.online { m.find.note = "Searching needs the server, which is out of reach."; return }
+    m.find.id += 1
+    m.find.looking = true
+    m.find.note = ""
+    m.ask(.Search { id: m.find.id, text: m.find.text.clone(), channels: m.find.scope.clone(), before })
+}
+
+/// Tells the server that nobody waits for the answer any more.
+fn Model.stop_looking(mut m: Model) {
+    if !m.find.looking { return }
+    // Without an answer there is nothing to come back to, so opening the search again starts it anew.
+    if m.find.hits.is_empty() { m.find.text = "" }
+    m.find.id += 1
+    m.find.looking = false
+    m.ask(.Search { id: m.find.id, text: "", channels: [], before: 0 })
+}
+
+/// Opens the search in the current split. What it found before stays, unless it was for elsewhere.
+fn Model.open_find(mut m: Model, everywhere: bool) {
+    if m.current == 0 { return }
+    let here = m.mates(m.current)
+    let moved = !m.find.scope.is_empty() && m.find.scope != here
+    m.find.at = m.current
+    m.find.everywhere = everywhere
+    if m.find.scope == (if everywhere { [] } else { here }) && !m.find.text.is_empty() { return }
+    if moved && !everywhere { m.find.typed = "" }
+    m.look_for()
+}
+
+fn Model.close_find(mut m: Model) { m.stop_looking(); m.find.at = 0 }
+
+fn Model.take_hits(mut m: Model, id: u64, move hits: Vec<protocol.Hit>, before: i64, note: str) {
+    if id != m.find.id || !m.find.looking { return }
+    m.find.looking = false
+    m.find.changed = true
+    for h in move hits { m.find.hits.push(move h) }
+    m.find.before = before
+    m.find.note = note.clone()
+}
+
+/// Goes to a message, wherever its channel is shown.
+fn Model.go_to(mut m: Model, channel: i64, seq: i64) {
+    let i = m.at(channel) ?? return
+    m.choose(channel)
+    let (_, here) = place(m.rooms[i].messages, seq)
+    // The message itself is asked for first, so that when it is gone the others stay where they are.
+    let all: Vec<i64> = [channel]
+    for id in m.mates(channel) { if id != channel { all.push(id) } }
+    if here && !m.turning(all) && seq >= m.floor(all) && seq <= m.ceiling(all) { m.rooms[i].past.target = seq; return }
+    if !m.online { m.failed = "That message isn't loaded, and the server is out of reach."; return }
+    for id in all {
+        let r = m.at(id) ?? continue
+        m.rooms[r].past.target = seq
+        m.rooms[r].past.own = id == channel
+        m.rooms[r].past.turning += 1
+        m.ask(.Around { channel: id, seq })
+    }
+}
+
+/// Whether answers are under way that replace the messages of one of these.
+fn Model.turning(m: Model, channels: Vec<i64>) -> bool { for id in channels { if m.at(id) is .Some(i) && m.rooms[i].past.turning > 0 { return true } }; false }
+
+/// Whether the server has newer messages than one of these has here.
+fn Model.in_past(m: Model, channels: Vec<i64>) -> bool { for id in channels { if m.at(id) is .Some(i) && m.rooms[i].past.newer { return true } }; false }
+
+/// The newest `seq` up to which every one of these channels is loaded, like `floor`.
+pub fn Model.ceiling(m: Model, channels: Vec<i64>) -> i64 {
+    let top = std.i64.MAX
+    for id in channels {
+        let i = m.at(id) ?? continue
+        let n = m.rooms[i].messages.len()
+        if m.rooms[i].past.newer && n > 0 { top = std.num.min<i64>(top, m.rooms[i].messages[n - 1].seq) }
+    }
+    top
+}
+
+/// Asks for newer messages of whichever channel keeps the others from going further forward.
+pub fn Model.newer_of(mut m: Model, channels: Vec<i64>) {
+    let top = m.ceiling(channels)
+    for id in channels { if m.at(id) is .Some(i) && !m.rooms[i].messages.is_empty() && m.rooms[i].messages[m.rooms[i].messages.len() - 1].seq <= top { m.newer(id) } }
+}
+
+/// Takes the messages around the one to show.
+fn Model.turn_back(mut m: Model, channel: i64, seq: i64, move messages: Vec<protocol.Message>, more: bool, newer: bool) {
+    let i = m.at(channel) ?? return
+    if m.rooms[i].past.turning > 0 { m.rooms[i].past.turning -= 1 }
+    // The user has gone elsewhere since.
+    if m.rooms[i].past.target != seq { return }
+    // It may have expired since it was found.
+    if m.rooms[i].past.own && !place(messages, seq).1 {
+        for id in m.mates(channel) { if m.at(id) is .Some(k) { m.rooms[k].past.target = 0 } }
+        m.failed = "That message is no longer kept."
+        return
+    }
+    m.rooms[i].messages = move messages
+    m.rooms[i].more = more
+    m.rooms[i].asked = false
+    m.rooms[i].past.newer = newer
+    m.rooms[i].past.asked = false
+    m.rooms[i].change = Change { reset: true }
+}
+
+/// Leaves the past for the newest messages, in every channel of the split that shows `channel`.
+fn Model.newest(mut m: Model, channel: i64) {
+    for id in m.mates(channel) {
+        let i = m.at(id) ?? continue
+        m.rooms[i].past.target = 0
+        if !m.rooms[i].past.newer { continue }
+        if !m.online { m.failed = "The newest messages can't be loaded while the server is out of reach."; return }
+        m.rooms[i].past.turning += 1
+        m.ask(.Open { channel: id, after: 0 })
+    }
+}
+
+/// Asks for the messages after the last one here, once.
+fn Model.newer(mut m: Model, channel: i64) {
+    let i = m.at(channel) ?? return
+    let p = m.rooms[i].past
+    if !m.online || !p.newer || p.asked || p.turning > 0 || m.rooms[i].messages.is_empty() { return }
+    m.rooms[i].past.asked = true
+    m.ask(.Newer { channel, after: m.rooms[i].messages[m.rooms[i].messages.len() - 1].seq })
+}
+
+fn Model.come_forward(mut m: Model, channel: i64, move messages: Vec<protocol.Message>, more: bool) {
+    let i = m.at(channel) ?? return
+    if !m.rooms[i].past.newer { return }
+    m.rooms[i].past.asked = false
+    m.rooms[i].past.newer = more
+    if m.shows(channel) && !m.rooms[i].change.reset { m.rooms[i].change.added += messages.len() }
+    for x in move messages { m.rooms[i].messages.push(move x) }
+}
+
+/// Puts message `seq` in the middle and marks it, or the place where it would be; false when it has no row.
+fn Rows.show(mut r: Rows, seq: i64) -> bool {
+    r.mark = seq
+    if r.rows.is_empty() { return false }
+    let n = std.num.min<u64>(r.find(seq), r.rows.len() - 1)
+    r.relist(n, 0)
+    let _ = r.list.scroll_by((r.rows[n].h - r.height) / 2.0)
+    r.follow = !r.past && r.at_end()
+    r.below = 0
+    r.slid = true
+    r.rows[n].seq == seq
+}
+
+fn Rows.near_end(r: Rows) -> bool { ui.engine.points(r.list.rows.total() - r.list.view - r.list.offset()) < 2.0 * r.height }
+
+/// Fits split `n` to whether its channels are in the past, and shows the message that was asked for;
+/// false when nothing changed. A split that was away comes back at the newest, as always.
+fn App.settle_past(mut a: App, n: u64, came: bool) -> bool {
+    let all = a.panes[n].all()
+    let past = a.m.in_past(all)
+    let changed = a.panes[n].rows.past != past
+    // Pages fetched while going forward aren't news.
+    if a.panes[n].rows.past { a.panes[n].rows.below = 0 }
+    a.panes[n].rows.past = past
+    if past { a.panes[n].rows.follow = false }
+    if a.panes[n].rows.follow { a.panes[n].rows.mark = 0 }
+    if a.m.turning(all) { return changed }
+    let target: i64 = 0
+    for id in all { if a.m.at(id) is .Some(i) { target = std.num.max<i64>(target, std.mem.replace(mut a.m.rooms[i].past.target, 0)) } }
+    if target == 0 { if came { a.m.newest(all[0]) }; return changed }
+    if !a.panes[n].rows.show(target) { a.m.done = "Your rules hide that message." }
+    true
+}
+
+/// Goes to the newest message in a channel.
+fn App.newest(mut a: App, channel: i64) {
+    let i = a.pane(channel) ?? return
+    if !a.panes[i].rows.past { a.panes[i].rows.latest() }
+    a.m.newest(channel)
+}
+
+/// Whether the search covers this channel's split.
+fn App.finds_in(a: App, channel: i64) -> bool { a.m.find.at != 0 && a.m.home(a.m.find.at) == a.m.home(channel) }
+
+/// Where the search's field is in the window's tree, for giving it the keyboard.
+fn App.find_id(a: App, channel: i64) -> ui.Id {
+    let column: u64 = 0
+    for p in a.panes { if p.frame.channel == channel { column = p.frame.column } }
+    ui.Id.root().child("window").child("root").child("body").child("main").child("splits").index(column).child("split").index(channel.to_u64()).child("find").child("bar").child("text")
+}
+
+fn App.finding(mut a: App, what: Finding, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Open { everywhere } => {
+            a.screen = .Chat
+            a.m.open_find(everywhere)
+            if a.m.find.at != 0 { cmds.focus(a.find_id(a.m.find.at)) }
+        }
+        .Go => a.m.look_for()
+        .More => if !a.m.find.looking && a.m.find.before > 0 { let before = a.m.find.before; a.m.look_from(before) }
+        .Close => {
+            let at = a.m.find.at
+            a.m.close_find()
+            if a.speaks() { cmds.focus(a.box_id(at)) }
+        }
+        .Show { channel, seq } => { a.m.close_find(); a.m.go_to(channel, seq) }
+    }
+}
+
+/// Puts the hits in words, when they changed.
+fn App.tell_found(mut a: App) -> bool needs { std.sys.Clock } {
+    if !a.m.find.changed { return false }
+    a.m.find.changed = false
+    let lines: Vec<Line> = []
+    for h in a.m.find.hits {
+        let x = h.message
+        let place = if a.m.at(h.channel) is .Some(i) && a.m.find.scope.len() != 1 { a.m.rooms[i].info.name.clone() } else { "" }
+        let text = if x.notice.is_empty() { x.text.clone() } else if x.text.is_empty() { x.notice.clone() } else { "${x.notice} ${x.text}" }
+        lines.push(Line { channel: h.channel, seq: x.seq, time: a.ink.clock(x.sent_ms), name: if x.name.is_empty() { x.login.clone() } else { x.name.clone() }, color: name_color(x), place, text, deleted: x.deleted })
+    }
+    a.lines = move lines
+    true
+}
+
+/// The search, in place of a split's chat.
+fn draw_find(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let f = a.m.find
+    v.col("find", ui.Box { h: .Fill }) { mut v =>
+        let bar = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets { left: 6.0, top: 5.0, right: 2.0, bottom: 5.0, specified: true } })
+        v.row("bar", ui.Box { h: .Fixed(FIND_BAR), gap: 4.0, align: .Center, style: bar }) { mut v =>
+            field(a, mut v, "text", "Words, a \"phrase\" or from:name", f.typed, .Find, .Find { what: .Go })
+            small(a, mut v, "close", "×", false, 15.0, .Find { what: .Close })
+        }
+        let line = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 4.0, specified: true }, clip_children: true })
+        v.row("status", ui.Box { h: .Fixed(FIND_STATUS), align: .Center, style: line }) { mut v =>
+            let n = a.lines.len()
+            say(mut v, "count", if f.looking { "Looking…" } else if f.text.is_empty() || (n == 0 && !f.note.is_empty()) { "" } else if n == 0 { "Nothing found." } else if f.before > 0 { "The newest $n" } else { "$n found" }, 12.0, ui.FACE_REGULAR, l.muted)
+            small(a, mut v, "here", "Here", !f.everywhere, 12.0, .Find { what: .Open { everywhere: false } })
+            small(a, mut v, "all", "All channels", f.everywhere, 12.0, .Find { what: .Open { everywhere: true } })
+        }
+        // A new search starts at the top.
+        v.scroll("hits${f.first}", ui.Box { h: .Fill }) { mut v =>
+            for n in 0..a.lines.len() {
+                let h = a.lines[n]
+                let st = v.style(ui.Style { pad: ui.Insets.xy(PAD_X, 3.0), hover_bg: .Some(l.raised), opacity: if h.deleted { 0.45 } else { 1.0 } })
+                v.col_ix(n, ui.Box { h: .Hug, style: st }) { mut v =>
+                    v.on_click(.Find { what: .Show { channel: h.channel, seq: h.seq } })
+                    v.row("who", ui.Box { h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                        v.text("time", h.time, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(l.muted) }))
+                        v.text("name", h.name, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(h.color) }))
+                        if !h.place.is_empty() { v.text("place", "in ${h.place}", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(l.muted) })) }
+                        if h.deleted { v.text("gone", "removed", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(l.warn) })) }
+                    }
+                    say(mut v, "text", h.text, 12.5, ui.FACE_REGULAR, l.text)
+                }
+            }
+            v.col("end", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.all(PAD_X) }) { mut v =>
+                if !f.note.is_empty() { say(mut v, "note", f.note, 12.0, ui.FACE_REGULAR, l.warn) }
+                if f.before > 0 && !f.looking { v.row("more", ui.Box { h: .Hug }) { mut v => button(a, mut v, "older", "Show older", false, .Find { what: .More }) } }
+            }
+        }
+    }
+}

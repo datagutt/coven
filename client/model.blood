@@ -22,6 +22,7 @@ pub struct Room {
     /// aren't here, the newest the server has.
     shown: i64 = 0
     marked: i64 = 0
+    past: Past = Past {}
     /// Kept only while the channel is on screen.
     change: Change = Change {}
 }
@@ -79,6 +80,7 @@ pub struct Model {
     person_new: bool = false
     /// The mod tools, while they are open.
     panel: Option<Panel> = .None
+    find: Find = Find {}
     /// Messages to give back to the user.
     unsent: Vec<Unsent> = []
     /// What AutoMod holds back in the channels the user moderates, the oldest first, and a number that changes with it.
@@ -232,7 +234,7 @@ pub fn Model.add(mut m: Model, typed: str, place: Place) {
 /// Asks for messages before the oldest one here, once.
 pub fn Model.older(mut m: Model, id: i64) {
     let i = m.at(id) ?? return
-    if !m.online || !m.rooms[i].more || m.rooms[i].asked || m.rooms[i].messages.is_empty() { return }
+    if !m.online || !m.rooms[i].more || m.rooms[i].asked || m.rooms[i].past.turning > 0 || m.rooms[i].messages.is_empty() { return }
     m.rooms[i].asked = true
     m.ask(.Older { channel: id, before: m.rooms[i].messages[0].seq })
 }
@@ -313,7 +315,8 @@ pub fn Model.lost(mut m: Model) {
     m.coming = .None
     m.out = []
     m.code = .None
-    for i in 0..m.rooms.len() { m.rooms[i].asked = false }
+    if m.find.looking { m.find.looking = false; m.find.note = "The server was lost before it answered. Search again." }
+    for i in 0..m.rooms.len() { m.rooms[i].asked = false; m.rooms[i].past = Past { newer: m.rooms[i].past.newer } }
 }
 
 /// Follows a new list of channels, keeping the messages of those already here.
@@ -326,6 +329,7 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
             room.messages = std.mem.replace(mut old[i].messages, [])
             room.rev = old[i].rev
             room.more = old[i].more
+            room.past = std.mem.replace(mut old[i].past, Past {})
             room.change = std.mem.replace(mut old[i].change, Change {})
             room.asked = old[i].asked && !fresh_start
             room.behind = old[i].behind
@@ -353,7 +357,7 @@ fn Model.edited(mut m: Model, i: u64, seq: i64) { if m.shows(m.rooms[i].info.id)
 fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Vec<protocol.Message>) {
     let id = m.rooms[i].info.id
     let on_screen = m.shows(id)
-    let live = !m.rooms[i].behind
+    let live = !m.rooms[i].behind && !fresh
     m.rooms[i].behind = false
     if fresh {
         m.rooms[i].messages = []
@@ -362,6 +366,8 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
         m.rooms[i].marked = 0
         m.rooms[i].asked = false
         m.rooms[i].more = messages.len() >= protocol.PAGE
+        let left = m.rooms[i].past.turning
+        m.rooms[i].past = Past { turning: if left > 0 { left - 1 } else { 0 }, target: m.rooms[i].past.target }
         if on_screen { m.rooms[i].change = Change { reset: true } }
     }
     m.rooms[i].rev = std.num.max<i64>(m.rooms[i].rev, rev)
@@ -371,6 +377,8 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
         if m.rooms[i].messages.is_empty() || m.rooms[i].messages[m.rooms[i].messages.len() - 1].seq < seq {
             m.rooms[i].info.newest = std.num.max<i64>(m.rooms[i].info.newest, seq)
             m.note(i, x, live)
+            // There are others between this one and ours.
+            if m.rooms[i].past.newer { continue }
             m.rooms[i].messages.push(move x)
             if on_screen && !m.rooms[i].change.reset { m.rooms[i].change.added += 1 }
         } else {
@@ -442,6 +450,9 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Unsent { channel, text, reply, why } => { m.failed = why; m.unsent.push(Unsent { channel, text, reply }) }
         .Done { what } => { m.done = what; let _ = m.used("") }
         .Found { channel, found } => m.found(channel, move found)
+        .Hits { id, hits, before, note } => m.take_hits(id, move hits, before, note)
+        .Around { channel, seq, messages, more, newer } => m.turn_back(channel, seq, move messages, more, newer)
+        .Newer { channel, messages, more } => m.come_forward(channel, move messages, more)
         .Card { card } => if m.person is .Some(p) && p.channel == card.channel && p.user_id == card.user_id {
             let next = p.clone()
             next.card = .Some(card)
