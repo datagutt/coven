@@ -1,0 +1,271 @@
+/// Settings: a list of pages, the chosen one, and a search over all of them.
+///
+/// `App.parts` lists everything there is to set. The list of pages, the pages and the search all
+/// come from it. A new setting needs a name in `Topic`, a line in `App.parts` and one in `draw_topic`.
+namespace coven
+
+/// From this wide on the list of pages stands beside the page. Below it a button opens the list.
+const PAGES_WIDE: f32 = 560.0
+/// Wider than this, a setting's name and its button are too far apart.
+const PAGE_MOST: f32 = 600.0
+const PAGE_ROW: f32 = 28.0
+
+const ACCOUNTS: str = "Accounts"
+const CHAT: str = "Chat"
+const RULES: str = "Highlights and filters"
+
+/// What can be set, by heading.
+@derive(std.Eq, std.Show, Copy) pub enum Topic { Twitch, Kick, Platforms, Paints, Slide, Rules, Alerts, Devices, Invite }
+
+/// Where a topic is.
+pub struct Part {
+    topic: Topic
+    /// The page it is on. Pages are in the order in which this first names them.
+    page: str
+    /// What people may look for that isn't written there. Everything that is written there is found anyway.
+    words: str
+}
+
+/// Which page is open and what is searched for.
+pub struct Pages {
+    at: str = ACCOUNTS
+    typed: str = ""
+    /// The parts that were found. They stay while they are used, also when what is written there changes.
+    hits: Vec<Topic> = []
+    /// In a narrow window, the list is open.
+    listing: bool = false
+}
+
+pub enum Paging {
+    Open { page: str }
+    /// To the next page, or the one before. From a search, to the first or last page it found.
+    Step { by: i64 }
+    Type { text: str }
+    /// Puts the keyboard in the search field.
+    Find
+    List
+    Escape
+}
+
+fn paging(move what: Paging) -> Msg { .Pages { what: move what } }
+
+/// Everything there is to set, in order.
+fn App.parts(a: App) -> Vec<Part> {
+    let devices = if a.m.host { "Devices and invites" } else { "Devices" }
+    let all: Vec<Part> = [
+        Part { topic: .Twitch, page: ACCOUNTS, words: "login log out sign in user name" }
+        Part { topic: .Kick, page: ACCOUNTS, words: "login log out sign in user name" }
+        Part { topic: .Platforms, page: CHAT, words: "logo Twitch Kick YouTube tabs" }
+        Part { topic: .Paints, page: CHAT, words: "colors names cosmetics" }
+        Part { topic: .Slide, page: CHAT, words: "slider swipe moderation mod tools timeout" }
+        Part { topic: .Rules, page: RULES, words: "mentions keywords ignore block mute blacklist phrases users" }
+        Part { topic: .Alerts, page: "Notifications", words: "alerts sound ping mute badge mentions" }
+        Part { topic: .Devices, page: devices.clone(), words: "computer phone link code sign out log out user" }
+    ]
+    if a.m.host { all.push(Part { topic: .Invite, page: devices, words: "friends people users link code host" }) }
+    all
+}
+
+fn draw_topic(a: App, mut v: ui.View<Msg>, topic: Topic) {
+    v.col("$topic", ui.Box { gap: 10.0, max_w: PAGE_MOST }) { mut v =>
+        match topic {
+            .Twitch => draw_accounts(a, mut v, "twitch")
+            .Kick => draw_accounts(a, mut v, "kick")
+            .Platforms => draw_icon_choice(a, mut v)
+            .Paints => draw_paint_switch(a, mut v)
+            .Slide => draw_slide_switch(a, mut v)
+            .Rules => draw_rules(a, mut v)
+            .Alerts => draw_alerts(a, mut v)
+            .Devices => draw_devices(a, mut v)
+            .Invite => draw_invite(a, mut v)
+        }
+    }
+}
+
+/// The pages of these parts, each once.
+fn pages_of(parts: Vec<Part>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in parts { if !out.contains(p.page) { out.push(p.page.clone()) } }
+    out
+}
+
+/// The page on screen: the one last opened, unless it is gone.
+fn App.page(a: App, pages: Vec<str>) -> str { if pages.contains(a.pages.at) { a.pages.at.clone() } else { pages[0].clone() } }
+
+/// All that is written in a part, by drawing it where nobody sees it.
+fn App.written(a: App, p: Part) -> str {
+    let v = ui.View.new<Msg>(64, PAGE_MOST, PAGE_MOST)
+    draw_topic(a, mut v, p.topic)
+    let out = "${p.page} ${p.words}"
+    for i in 0..v.decl.text_at.len() {
+        let from = v.decl.text_at[i].to_u64()
+        out.push(" ")
+        out.push(std.text.from_utf8_lossy(std.buf.slice(v.decl.bytes.items, from, from + v.decl.text_len[i].to_u64())))
+    }
+    out
+}
+
+/// Whether a word in `text` starts with `start`; both are in small letters.
+fn has_start(text: str, start: str) -> bool {
+    let from: u64 = 0
+    while std.text.find_sub_in(text, from, text.len(), start) is .Some(at) {
+        if !joins(before(text, at)) { return true }
+        from = at + start.len()
+    }
+    false
+}
+
+/// The parts in which every word that was typed starts a word.
+fn App.look_up(a: App, typed: str) -> Vec<Topic> {
+    let words: Vec<str> = [w.clone() for w in std.text.split(std.text.lower(typed), " ") if !w.is_empty()]
+    if words.is_empty() { return [] }
+    let out: Vec<Topic> = []
+    for p in a.parts() {
+        let text = std.text.lower(a.written(p))
+        let all = true
+        for w in words { if !has_start(text, w) { all = false } }
+        if all { out.push(p.topic) }
+    }
+    out
+}
+
+fn Pages.searching(p: Pages) -> bool { !p.typed.trim().is_empty() }
+
+fn App.open_settings(mut a: App) {
+    if !(a.screen is .Settings) { a.pages.typed = ""; a.pages.listing = false }
+    a.screen = .Settings
+    a.m.code = .None
+    a.m.failed = ""
+    a.m.ask(.Devices)
+}
+
+fn App.on_pages(mut a: App, what: Paging, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Open { page } => {
+            if !(a.screen is .Settings) { a.open_settings() }
+            a.turn_to(page)
+        }
+        .Step { by } => {
+            let found = a.pages.searching()
+            let pages = pages_of([p.clone() for p in a.parts() if !found || a.pages.hits.contains(p.topic)])
+            if pages.is_empty() { return }
+            let last = pages.len().to_i64() - 1
+            let to = if by < 0 { last } else { 0 }
+            if !found { let at = a.page(pages); for i in 0..pages.len() { if pages[i] == at { to = std.num.clamp<i64>(i.to_i64() + by, 0, last) } } }
+            a.turn_to(pages[to.to_u64()])
+        }
+        .Type { text } => { a.pages.typed = text.clone(); a.pages.hits = a.look_up(text) }
+        .Find => cmds.focus(a.search_id())
+        .List => { a.pages.listing = !a.pages.listing || a.pages.searching(); a.pages.typed = "" }
+        // It first puts away what is open.
+        .Escape => if !a.pages.typed.is_empty() { a.pages.typed = "" } else if a.pages.listing && !a.wide_pages() { a.pages.listing = false } else { a.screen = .Chat; a.m.code = .None }
+    }
+}
+
+fn App.turn_to(mut a: App, page: str) {
+    if page != a.pages.at { a.m.failed = "" }
+    a.pages.at = page.clone()
+    a.pages.typed = ""
+    a.pages.listing = false
+}
+
+fn App.wide_pages(a: App) -> bool { a.window_w >= PAGES_WIDE }
+
+fn App.page_pad(a: App) -> f32 { if a.wide_pages() { 24.0 } else { 16.0 } }
+
+/// How wide a part is.
+fn App.room(a: App) -> f32 { std.f32.min(PAGE_MOST, a.window_w - (if a.wide_pages() { SIDEBAR } else { 0.0 }) - 2.0 * a.page_pad()) }
+
+/// Where the search field is in the window's tree, for giving it the keyboard.
+fn App.search_id(a: App) -> ui.Id { ui.Id.root().child("window").child("root").child("settings").child(if a.wide_pages() { "side" } else { "page" }).child("top").child("find") }
+
+/// The keys that only Settings has. In a page's own text box the arrows move the caret.
+fn page_keys(a: App, mut v: ui.View<Msg>) {
+    v.key(.Escape, .{}, paging(.Escape))
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, paging(.Find))
+    if !a.typing { v.key(.Up, .{}, paging(.Step { by: -1 })); v.key(.Down, .{}, paging(.Step { by: 1 })) }
+}
+
+fn draw_settings(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let parts = a.parts()
+    let pages = pages_of(parts)
+    let page = a.page(pages)
+    let wide = a.wide_pages()
+    v.row("bar", ui.Box { h: .Fixed(STRIP), align: .Center, style: v.style(ui.Style { bg: .Some(l.bar) }) }) { mut v =>
+        v.spacer("lights", .Fixed(std.f32.max(a.lights(), PAD_X)), .Fixed(1.0))
+        say(mut v, "title", "Settings", 13.0, ui.FACE_SEMIBOLD, l.text)
+        small(a, mut v, "back", "Done", false, 12.0, .Back)
+    }
+    draw_banner(a, mut v)
+    v.row("settings", ui.Box { h: .Fill }) { mut v =>
+        let side = v.style(ui.Style { bg: .Some(l.side) })
+        if wide {
+            v.col("side", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, style: side }) { mut v =>
+                v.row("top", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => draw_page_search(a, mut v) }
+                draw_page_list(a, mut v, parts, pages, page)
+            }
+        }
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            if !wide {
+                v.row("top", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(PAD_X, 6.0), style: side }) { mut v =>
+                    chip(a, mut v, "list", "$page ▾", l.text, paging(.List))
+                    draw_page_search(a, mut v)
+                }
+                if a.pages.listing && !a.pages.searching() { draw_page_list(a, mut v, parts, pages, page); return }
+            }
+            // Another page, or another search, starts at the top.
+            v.scroll(if a.pages.searching() { "find ${a.pages.typed}" } else { "at $page" }, ui.Box { h: .Fill, gap: 26.0, pad: ui.Insets.all(a.page_pad()) }) { mut v =>
+                if !a.pages.searching() { for p in parts { if p.page == page { draw_topic(a, mut v, p.topic) } }; return }
+                if a.pages.hits.is_empty() { say(mut v, "none", "No setting has these words. Try another one.", 13.0, ui.FACE_REGULAR, l.muted) }
+                for name in pages {
+                    let here = false
+                    for p in parts { if p.page == name && a.pages.hits.contains(p.topic) { here = true } }
+                    if !here { continue }
+                    v.col("in $name", ui.Box { gap: 20.0, max_w: PAGE_MOST }) { mut v =>
+                        v.row("where", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            say(mut v, "name", "In $name", 12.0, ui.FACE_REGULAR, l.muted)
+                            chip(a, mut v, "open", "Open page", l.text, paging(.Open { page: name.clone() }))
+                        }
+                        for p in parts { if p.page == name && a.pages.hits.contains(p.topic) { draw_topic(a, mut v, p.topic) } }
+                    }
+                }
+            }
+        }
+    }
+    if !a.m.failed.is_empty() {
+        v.row("failed", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(PAD_X, 4.0), style: v.style(ui.Style { bg: .Some(l.side) }) }) { mut v =>
+            say(mut v, "why", a.m.failed, 12.0, ui.FACE_MEDIUM, l.warn)
+            small(a, mut v, "dismiss", "×", false, 15.0, .Dismiss)
+        }
+    }
+}
+
+fn draw_page_search(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let typed = a.pages.typed
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(12.5, ui.FACE_REGULAR), focus_for: v.scope_id().child("find")
+        bg: .Some(l.bg), color: .Some(if typed.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+    })
+    v.field("find", "Find a setting", typed, ui.FieldSpec { h: .Fixed(27.0), style: st }) { move text => paging(.Type { text }) }
+    if a.pages.searching() { v.on_key(.Enter, .{}, paging(.Step { by: 1 })) }
+}
+
+/// The pages by name. While searching, those without a hit are faint.
+fn draw_page_list(a: App, mut v: ui.View<Msg>, parts: Vec<Part>, pages: Vec<str>, page: str) {
+    let l = a.look
+    let found = a.pages.searching()
+    v.scroll("pages", ui.Box { h: .Fill }) { mut v =>
+        for name in pages {
+            let here = !found && name == page
+            let faint = found
+            for p in parts { if p.page == name && a.pages.hits.contains(p.topic) { faint = false } }
+            let st = v.style(ui.Style { pad: ui.Insets.xy(PAD_X, 0.0), bg: .Some(if here { l.raised } else { l.side }), hover_bg: .Some(l.raised), opacity: if faint { 0.45 } else { 1.0 } })
+            v.row(name, ui.Box { h: .Fixed(PAGE_ROW), align: .Center, style: st }) { mut v =>
+                v.on_click(paging(.Open { page: name.clone() }))
+                say(mut v, "name", name, 13.0, if here { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if here || found { l.text } else { l.muted })
+            }
+        }
+    }
+}

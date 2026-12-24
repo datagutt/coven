@@ -11,7 +11,7 @@
 #   try.sh DIR down               stops what `up` started
 #
 # Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY [DX], text ..., enter, escape,
-# home, end, pageup, pagedown, cmd KEY,
+# home, end, pageup, pagedown, arrowup, arrowdown, cmd KEY,
 # cmdshift KEY, size W H, shot FILE.png (twice the size in points), and press X Y and release X Y
 # for a drag in parts, with move between. alert CHANNEL_ID TEXT acts as if a message deserved a
 # notification; app.log says what is shown. set hidden, set gone and set full act as if the window

@@ -60,6 +60,7 @@ pub struct App {
     /// Where a merged split's message box writes to, by the channel the split goes by.
     aims: Map<i64, i64> = Map.new()
     ruling: Option<RuleForm> = .None
+    pages: Pages = Pages {}
     /// The channel the pointer just moved over, and the one that therefore stays put for a while.
     pointed: i64 = 0
     held: i64 = 0
@@ -184,6 +185,7 @@ pub enum Msg {
     Alerts { on: bool }
     AlertSound { on: bool }
     Rules { what: Ruling }
+    Pages { what: Paging }
     Panel { msg: PanelMsg }
     More { msg: MoreMsg }
     Find { what: Finding }
@@ -328,7 +330,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         }
         .SignIn => a.sign_in()
         .Retry => if a.account is .Some(s) { a.busy = true; a.problem = ""; a.tell.push(.SignIn { account: s.clone() }) }
-        .Settings => { a.screen = .Settings; a.m.code = .None; a.m.failed = ""; a.m.ask(.Devices) }
+        .Settings => a.open_settings()
         .Back => { a.screen = .Chat; a.m.code = .None }
         .AddDevice => { a.copied = false; a.m.ask(.AddDevice) }
         .Invite => { a.copied = false; a.m.ask(.Invite { user: "" }) }
@@ -366,6 +368,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Alerts { on } => a.set_alerts(on)
         .AlertSound { on } => { a.prefs.alert_sound = on; a.save_prefs = true }
         .Rules { what } => a.rule(what)
+        .Pages { what } => a.on_pages(what, mut cmds)
         .Panel { msg: m } => a.on_panel(m, mut cmds)
         .More { msg: m } => a.on_more(m)
         .Find { what } => a.finding(what, mut cmds)
@@ -403,9 +406,10 @@ fn App.lit(a: App, t: protocol.Tab) -> Lit {
 /// when nothing changed.
 pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
     a.ink.set_size(a.prefs.size)
+    let resized = a.window_w != w
     a.window_w = w
     a.window_h = h
-    if !(a.screen is .Chat) { return false }
+    if !(a.screen is .Chat) { return resized }
     a.strip = [[]]
     let used: f32 = 0.0
     for n in 0..a.m.tabs.len() {

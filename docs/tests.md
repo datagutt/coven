@@ -383,3 +383,16 @@ Still expensive, not fixed:
 To repeat it: run `bench/twitch.py`, a made-up Twitch. In a copy of the repository, point `server/reader.blood` at `127.0.0.1`, port 16667, without TLS. Build with `--release` and add channels named after their speed: `pm120_a` gets 120 messages a minute. Then `bench/cost.py 15 PID` shows what a process used over 15 seconds. Compare instructions (`minstr`) and wakeups (`int_wk`); CPU percentages change with how fast macOS runs the cores.
 
 Not measured: battery use, a window covered by another, live chat over TLS, and Linux.
+
+## Settings in pages: passed in the scripted app
+
+Run on 24 December 2026 with `tools/try`, against the made-up Twitch, at 1000x720, 640x480 and 340x400. No window was opened.
+
+- Every page was looked at in all three sizes, and nothing overlapped or was cut off. In the narrow window a button opens the list of pages in place of the page.
+- Logging in to Twitch, the explanation of the second login, adding a rule and making an invite link worked on their new pages.
+- A search showed the settings it found, ready to use, under the name of their page. A search for nothing we have said so.
+- Up and down went through the pages, also with the keyboard in the search field. In a rule's text box they left the page alone.
+- With the server gone, removing a rule said why it couldn't at the bottom of the window.
+- A test draws every setting and finds each by what is written there.
+
+Not covered: a real keyboard, and the look with Kick accounts or many rules.
