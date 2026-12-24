@@ -12,6 +12,8 @@ COVEN_URL=http://localhost:8080 ./coven-server   # prints an invite link
 ./coven                                          # paste the link, pick a name
 ```
 
+`tools/bundle.sh` builds the app as `Coven.app`, with an icon. Notifications work only from there. It is for this Mac: giving it to others needs a paid Apple developer account, as the script explains.
+
 The server keeps everything in `coven.db` in the folder you start it from, and up to 1 GB of emotes and badges in `pictures` beside it. The app keeps its sign-in in `~/Library/Application Support/Coven`, or in `$COVEN_HOME` if you set it.
 
 | Keys in the app | |

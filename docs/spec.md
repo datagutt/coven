@@ -34,6 +34,7 @@ Linux, Windows and web clients follow the Mac app. An IRC gateway may come later
 - What users can theme, and when it is built. Proposed: colours, fonts, spacing, message layout and per-channel looks, with themes that can be shared. The build order still has it in step 6, but colours should be read from a theme from step 2 on.
 - The details of the look. The [mockups](https://claude.ai/artifact/Rj33CVWyEukPDQU756CuD5) (private) have a side monitor page in the chosen direction.
 - `/spam` and `/pyramid`. Emote spam is normal in many Twitch chats and some allow small pyramids, so each chat's mods and the user decide what is acceptable, not Coven. Still open: whether to build them and with what limits.
+- What plugins are. The owner likes the idea of plugins that run on the server, work on every device and get only the rights they are given, but hasn't settled it. Proposed: JavaScript files in a sandbox inside the server, with [PsychoScript](https://github.com/anomalyco/psychoscript), which has a version in Blood under the MIT licence.
 
 ## Rules
 

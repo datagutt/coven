@@ -1,8 +1,141 @@
 /// Telling the user about a message when they may be looking elsewhere.
 namespace coven
 
+/// Notifications (native/alerts_mac.m). They need Coven.app; without it all of these do nothing.
+extern service NativeAlerts {
+    /// Call before the window opens.
+    fn start() = "coven_alerts_start"
+    fn state() -> u32 = "coven_alerts_state"
+    fn show(channel: i64, seq: i64, title: [u8], more: [u8], text: [u8], sound: u32) = "coven_alerts_show"
+    fn drop(channel: i64) = "coven_alerts_drop"
+    /// The channel of a notification that was just clicked, or 0.
+    fn clicked() -> i64 = "coven_alerts_clicked"
+}
+
+/// What `NativeAlerts.state` says when this isn't Coven.app, and when macOS was told to refuse.
+const NO_BUNDLE: u32 = 0
+const REFUSED: u32 = 2
+
+/// However much happens, a channel shows one notification in this time, and all together one in
+/// `ANY_NS`. What came in between is counted in the next one.
+const SAME_NS: u64 = 10000000000
+const ANY_NS: u64 = 2000000000
+
 /// Something worth a notification. Whoever finds one puts it in `App.alerts`.
 pub struct Alert { channel: i64, seq: i64, title: str, text: str }
 
-/// Shows them; `looking` says whether the user is looking at Coven's window.
-fn show_alerts(alerts: Vec<Alert>, looking: bool) { let _ = (alerts.len(), looking) }
+/// A channel with alerts the user hasn't seen.
+struct Ring { channel: i64, seq: i64 = 0, unread: u64 = 0, waiting: Option<Alert> = .None, more: u64 = 0 }
+
+pub struct Bell {
+    rings: Vec<Ring> = []
+    /// When each channel last showed one, and when any did.
+    shown: Map<i64, u64> = Map.new()
+    shown_ns: u64 = 0
+    /// The number on the Dock icon.
+    number: u64 = 0
+    /// A clicked notification's channel, until there is such a channel to go to: the click may have
+    /// started the app.
+    going: i64 = 0
+    state: u32 = 1
+}
+
+/// Whether the user can see a channel, `looking` being whether they look at the window at all.
+fn App.sees(a: App, channel: i64, looking: bool) -> bool { looking && a.screen is .Chat && a.pane(channel).is_some() }
+
+/// Takes in new alerts and forgets those the user has seen, here or on another device. Returns the
+/// channels that were forgotten.
+fn App.hush(mut a: App, looking: bool) -> Vec<i64> {
+    for x in std.mem.replace(mut a.alerts, []) {
+        if a.sees(x.channel, looking) { continue }
+        let at = a.bell.rings.len()
+        for i in 0..a.bell.rings.len() { if a.bell.rings[i].channel == x.channel { at = i } }
+        if at == a.bell.rings.len() { a.bell.rings.push(Ring { channel: x.channel }) }
+        a.bell.rings[at].unread += 1
+        a.bell.rings[at].seq = std.num.max<i64>(a.bell.rings[at].seq, x.seq)
+        if !a.prefs.alerts { continue }
+        if a.bell.rings[at].waiting.is_some() { a.bell.rings[at].more += 1 }
+        a.bell.rings[at].waiting = .Some(x.clone())
+    }
+    let gone: Vec<i64> = []
+    let kept: Vec<Ring> = []
+    for r in move std.mem.replace(mut a.bell.rings, []) {
+        let read = if a.m.at(r.channel) is .Some(i) { a.m.rooms[i].info.read >= r.seq } else { true }
+        if read || a.sees(r.channel, looking) { gone.push(r.channel) } else { kept.push(move r) }
+    }
+    a.bell.rings = move kept
+    gone
+}
+
+/// The next notification to show, with how many alerts it also stands for, if it is time for one.
+fn Bell.next(mut b: Bell, now: u64) -> Option<(Alert, u64)> {
+    if b.shown_ns != 0 && now < b.shown_ns + ANY_NS { return .None }
+    for i in 0..b.rings.len() {
+        if b.rings[i].waiting is .Some(x) {
+            if b.shown.lookup(x.channel) is .Some(then) && now < then + SAME_NS { continue }
+            let next = (x.clone(), b.rings[i].more)
+            b.rings[i].waiting = .None
+            b.rings[i].more = 0
+            b.shown_ns = now
+            b.shown.insert(b.rings[i].channel, now)
+            return .Some(next)
+        }
+    }
+    .None
+}
+
+/// Shows what `alerts` holds; `looking` says whether the user is looking at Coven's window. True
+/// when something in the window changed.
+fn show_alerts(mut a: App, looking: bool) -> bool needs { NativeAlerts, ui.desktop.Host, std.sys.Clock } {
+    let changed = false
+    let state = NativeAlerts.state()
+    if state != a.bell.state { a.bell.state = state; changed = a.screen is .Settings }
+    let clicked = NativeAlerts.clicked()
+    if clicked != 0 { a.bell.going = clicked }
+    if a.bell.going != 0 && a.m.at(a.bell.going).is_some() {
+        a.m.choose(a.bell.going)
+        a.screen = .Chat
+        a.bell.going = 0
+        changed = true
+    }
+    for channel in a.hush(looking) { NativeAlerts.drop(channel) }
+    if a.bell.next(std.sys.Clock.now()) is .Some((x, more)) {
+        let also = if more == 0 { "" } else { "and $more more before it" }
+        NativeAlerts.show(x.channel, x.seq, std.bytes.of_str(x.title), std.bytes.of_str(also), std.bytes.of_str(x.text), if a.prefs.alert_sound { 1 } else { 0 })
+    }
+    let number: u64 = 0
+    for r in a.bell.rings { number += r.unread }
+    if number != a.bell.number {
+        a.bell.number = number
+        let _ = try ui.desktop.set_dock_badge(if number == 0 { .None } else if number > 99 { .Some("99+") } else { .Some("$number") })
+    }
+    changed
+}
+
+/// Turns notifications on or off.
+fn App.set_alerts(mut a: App, on: bool) {
+    a.prefs.alerts = on
+    a.save_prefs = true
+    if !on { for i in 0..a.bell.rings.len() { a.bell.rings[i].waiting = .None; a.bell.rings[i].more = 0 } }
+}
+
+/// The part of the settings about notifications.
+fn draw_alerts(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "alerts", "Notifications", 15.0, ui.FACE_SEMIBOLD, l.text)
+    let (what, color) = match a.bell.state {
+        NO_BUNDLE => ("This copy of Coven can't show notifications. Open Coven.app instead.", l.warn)
+        REFUSED => ("macOS doesn't let Coven show notifications. Allow them in System Settings, under Notifications.", l.warn)
+        _ => ("For chats you aren't looking at. The number on the Dock icon counts them either way.", l.muted)
+    }
+    say(mut v, "alerts_how", what, 13.0, ui.FACE_REGULAR, color)
+    switch(a, mut v, "show_alerts", "Show notifications", a.prefs.alerts, .Alerts { on: !a.prefs.alerts })
+    if a.prefs.alerts { switch(a, mut v, "alert_sound", "Play a sound with them", a.prefs.alert_sound, .AlertSound { on: !a.prefs.alert_sound }) }
+}
+
+fn switch(a: App, mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        say(mut v, "label", label, 13.0, ui.FACE_REGULAR, a.look.text)
+        button(a, mut v, "switch", if on { "On" } else { "Off" }, on, move msg)
+    }
+}

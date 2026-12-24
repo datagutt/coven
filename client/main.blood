@@ -44,13 +44,15 @@ fn store_prefs(dir: str, p: Prefs) needs { std.sys.Fs } fails { std.sys.IoError 
 }
 
 fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<FromNet>, wanted: std.sync.Channel<Want>, got: std.sync.Channel<Got>, wake: std.os.Fd) -> u8
-    needs { NativeMouse, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Env, std.sys.Stdio } {
+    needs { NativeMouse, NativeWindow, NativeAlerts, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Env, std.sys.Stdio } {
+    NativeAlerts.start()
     // `tabbed` leaves Cmd+W to us, for closing a split; Shift+Cmd+W closes the window.
     let sh = ui.Window.open(WIDTH, HEIGHT, "Coven", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { tabbed: true })
     if !sh.is_open() { std.sys.Stdio.eprintln("could not open a window"); return 2 }
     defer sh.close()
     let _ = sh.set_min_size(320.0, 240.0)
     NativeMouse.right_clicks()
+    NativeWindow.start()
     let watch = sh.watch_fd(wake.borrow().raw_fd())
     defer { if watch is .Some(w) { let own = w; own.close() } }
     let a = App { device: std.sys.Env.hostname() ?? "Mac", account: load_account(dir), prefs: load_prefs(dir) }
@@ -61,21 +63,27 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
     let ev = std.buf.filled<ui.engine.HostEvent>(32, none)
     let text = ui.OutlineText {}
     let looking = true
+    // Nothing is drawn while the window can't be seen, but the first frame always is.
+    let shown = true
+    let drawn = false
     let seen: u64 = 0
     let quiet = std.bytes.Bytes.new()
     loop {
         for i in 0..32u64 { ev[i] = none }
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut(mut ev, 0, 32)
-            let due = a.gallery.due_ms - std.num.min<u64>(std.sys.Clock.now() / 1000000, a.gallery.due_ms)
-            sh.poll_inputs_with(if w.wants_frame() { 0 } else if a.slide.counting() { TICK_MS } else { std.num.min<u64>(std.num.max<u64>(due, TICK_MS), 1000) }, mut into, mut w, mut a, text, draw, on)
+            let due = if !shown { 1000 } else { a.gallery.due_ms - std.num.min<u64>(std.sys.Clock.now() / 1000000, a.gallery.due_ms) }
+            sh.poll_inputs_with(if shown && w.wants_frame() { 0 } else if a.slide.counting() { TICK_MS } else { std.num.min<u64>(std.num.max<u64>(due, TICK_MS), 1000) }, mut into, mut w, mut a, text, draw, on)
         }
         if !open { return 0 }
         for i in 0..32u64 { if ev[i].kind == ui.engine.EV_FOCUS { looking = true } else if ev[i].kind == ui.engine.EV_BLUR { looking = false } }
         // Empty the pipe before the channel, so nothing arrives unnoticed in between.
         while (try std.sys.Net.recv_upto(wake, mut quiet, 4096)) is .Ok(n) && n > 0 { quiet.clear() }
         if watch is .Some(f) { let _ = f.rearm() }
+        shown = !drawn || NativeWindow.visible() != 0
+        let looks = looking && shown
         let changed = false
+        if (NativeWindow.full() != 0) != a.full { a.full = !a.full; changed = true }
         while news.try_recv() is .Ok(n) { if a.hear(n) { changed = true } }
         while got.try_recv() is .Ok(g) { a.gallery.take(move g, std.sys.Clock.now() / 1000000) }
         if a.save_prefs {
@@ -86,7 +94,7 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
             a.save = false
             if (try store_account(dir, a.account)) is .Err(e) { std.sys.Stdio.eprintln("could not store the account in $dir: ${e.kind.message()}") }
         }
-        show_alerts(std.mem.replace(mut a.alerts, []), looking)
+        if show_alerts(mut a, looks) { changed = true }
         if !a.browse.is_empty() {
             // Only ever Twitch, whatever a server says.
             if !a.browse.starts_with("https://www.twitch.tv/") || (try ui.desktop.open_url(a.browse)).is_err() { a.m.failed = "Could not open the browser." }
@@ -96,11 +104,11 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
         let vp = w.vp()
         if a.arrange(sh, vp.w, vp.h) { changed = true }
         let now = std.sys.Clock.now()
-        let look_now = looking && now - seen > SEEN_EVERY_NS
+        let look_now = looks && now - seen > SEEN_EVERY_NS
         if look_now { seen = now }
         a.attend(look_now)
         let moved = false
-        a.gallery.show(mut sh, a.pictures(), now / 1000000, mut changed, mut moved)
+        if shown { a.gallery.show(mut sh, a.pictures(), now / 1000000, mut changed, mut moved) }
         if a.account is .Some(s) { for key in std.mem.replace(mut a.gallery.want, []) { let _ = wanted.send(Want { account: s.clone(), images: a.gallery.images.clone(), key: key.clone() }) } }
         for r in std.mem.replace(mut a.m.out, []) { a.tell.push(.Say { request: r.clone() }) }
         if a.tell.len() > 0 {
@@ -108,6 +116,8 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
             nudge(wake)
         }
         if changed { w.invalidate() }
+        if !shown { continue }
+        drawn = true
         let kind = w.step_host_with(a, mut sh, draw)
         // A moving emote's next step changes its image, not where anything is.
         if !(kind is ui.engine.FrameKind.Idle) || moved { let _ = sh.present(mut w, if kind is ui.engine.FrameKind.Idle { .Paint } else { kind }, w.wants_frame()) }
@@ -115,7 +125,7 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
 }
 
 pub fn main() -> u8 fails { std.os.Errno } {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, wire.NativeWire, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, NativeMouse } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, wire.NativeWire, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, NativeMouse, NativeWindow, NativeAlerts } {
         let dir = std.sys.Env.var("COVEN_HOME") ?? "${std.sys.Env.var("HOME") ?? "."}/Library/Application Support/Coven"
         let (near, far) = std.os.unix_pair_nonblocking()?
         let asked = std.sync.Channel.unbounded<ToNet>()

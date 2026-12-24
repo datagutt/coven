@@ -1,6 +1,6 @@
 # Decisions
 
-Settled on 23 December 2026.
+Settled on 23 and 24 December 2026.
 
 | Decision | Why |
 |---|---|
@@ -18,3 +18,5 @@ Settled on 23 December 2026.
 | Our own small package for animated WebP, nothing vendored | Blood decodes single WebP frames. Splitting an animation into frames and stacking them is a small job, and it keeps smooth edges that GIF would lose. Reported as [blood#2878](https://github.com/anomalyco/blood/issues/2878). |
 | Stay within the window's 256 images instead of copying Blood's `pkg/ui` | Only pictures on screen are uploaded, one image each, and the one off screen longest makes room. The package is 12 MB and changes daily. If a screen ever shows more than 250 different pictures, the rest stay blank until [blood#2078](https://github.com/anomalyco/blood/issues/2078) is fixed. |
 | Extensive theming by users | Asked for by the owner. What it covers is still open, see [the spec](spec.md#undecided). |
+| Translation: Apple's own in the Mac app, LibreTranslate beside the server for Linux and web | Asked for by the owner. Chat text goes to no outside service. Apple's needs macOS 26. |
+| The mascot and icon is a black cat in a witch's hat | Picked by the owner. "Chat" is French for cat. The drawing is `client/icon.svg`. |
