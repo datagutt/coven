@@ -45,23 +45,76 @@ export function Scale() {
   )
 }
 
+type OS = "windows" | "mac" | "linux"
+const VERSION = process.env.COVEN_VERSION ?? "0.1.0"
+const RELEASES = "https://github.com/datagutt/coven/releases/latest"
+const DL = (file: string) => `${RELEASES}/download/${file}`
+const BUILDS: Record<OS, { label: string; file: string; note: string }> = {
+  windows: { label: "Windows", file: `Coven-${VERSION}-windows-setup.exe`, note: "Windows 10 or 11 (64-bit)" },
+  mac: { label: "Mac", file: `Coven-${VERSION}-mac.dmg`, note: "Apple silicon (M1 or newer)" },
+  linux: { label: "Linux", file: `coven_${VERSION}_amd64.deb`, note: "Ubuntu / Debian (.deb, 64-bit)" },
+}
+function guessOS(): OS {
+  if (typeof navigator === "undefined") return "windows"
+  const ua = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`.toLowerCase()
+  if (ua.includes("mac")) return "mac"
+  if (ua.includes("linux") && !ua.includes("android")) return "linux"
+  return "windows"
+}
+
 export function Adopt() {
-  const found = useSecrets(), [copied, setCopied] = useState(false), all = Object.keys(SECRETS) as Secret[], run = "git clone https://github.com/datagutt/coven && cd coven && COVEN_HOST=chat.example.com docker compose up -d --build"
+  const found = useSecrets(), [os, setOs] = useState<OS>("windows"), [copied, setCopied] = useState(false)
+  const all = Object.keys(SECRETS) as Secret[], build = BUILDS[os]
+  const run = "git clone https://github.com/datagutt/coven && cd coven && COVEN_HOST=chat.example.com docker compose up -d --build"
+  useEffect(() => { setOs(guessOS()) }, [])
   const copy = async () => { try { await navigator.clipboard.writeText(run); setCopied(true); play.ding(); setTimeout(() => setCopied(false), 1800) } catch { /* it can be selected by hand */ } }
   return (
     <section className="adopt" id="adopt">
       <h2><span className="unseen">Adopt the cat</span><Ring lines={["Adopt", "the cat"]} w={500} middle rings={[Y, K, O, P, K, D, Y, K, V, O, K, P, D, K]} count={56} step={15} grow={1.04} /></h2>
       <div className="papers">
         <p className="waiting"><b>It bites.</b> The cat is still learning its manners. This is an early version, so expect a scratch now and then.</p>
-        <ol>
-          <li><b>Take the cat.</b> <a href="https://github.com/datagutt/coven/releases/latest">Download Coven</a> for Mac, Windows or Linux. Your computer will hiss at it the first time: the download page says what to press.</li>
-          <li><b>Let it live with you.</b> Press <i>Use this computer</i>. It reads on when you close the app.</li>
-          <li><b>Add your channels.</b> The cat takes it from there.</li>
-        </ol>
-        <div className="fine">
-          <p><b>A home of its own.</b> The cat can also live on a machine that never sleeps, for all your devices and friends. With Docker:</p>
-          <div className="run"><code>{run}</code><button type="button" onClick={copy}>{copied ? "Copied" : "Copy"}</button></div>
+        <div className="pickup">
+          <div className="pickup-row">
+            <a className="pill yellow" href={DL(build.file)} onClick={() => play.pop(3)}>Download for {build.label}</a>
+            <label className="os-pick">
+              <span className="unseen">Choose your computer</span>
+              <select value={os} onChange={(e) => { setOs(e.target.value as OS); play.pop(1) }}>
+                <option value="windows">Windows</option>
+                <option value="mac">Mac (Apple silicon)</option>
+                <option value="linux">Linux</option>
+              </select>
+            </label>
+          </div>
+          <p className="pickup-meta">
+            <span>{build.note}</span>
+            <a href={RELEASES}>All downloads &amp; source on GitHub</a>
+          </p>
         </div>
+        <ol>
+          {os === "windows" && (
+            <li>
+              <b>Open the installer.</b> Windows will show a blue warning because Coven isn’t signed yet. Press <i>More info</i>, then <i>Run anyway</i>, and follow the installer.
+            </li>
+          )}
+          {os === "mac" && (
+            <li>
+              <b>Allow it once.</b> Drag Coven into <i>Applications</i> and open it. When macOS says it can’t verify the app, press <i>Done</i> (not <i>Move to Bin</i>). Then open <i>System Settings → Privacy &amp; Security</i>, scroll down to Coven, press <i>Open Anyway</i>, and open Coven again.
+            </li>
+          )}
+          {os === "linux" && (
+            <li>
+              <b>Install the package.</b> Open the <code>.deb</code> file, or run <code>sudo apt install ./{build.file}</code>. On another distro or ARM64, grab the <code>.tar.gz</code> from <a href={RELEASES}>GitHub</a>.
+            </li>
+          )}
+          <li><b>Let it live with you.</b> Open Coven and press <i>Use this computer</i>. It keeps reading in the background even when you close the window.</li>
+          <li><b>Add your channels.</b> Type a Twitch name, or paste a Kick or YouTube link. The cat takes it from there.</li>
+        </ol>
+        <details className="selfhost">
+          <summary>Tech-savvy? Run a 24/7 server with Docker or build from GitHub</summary>
+          <p>The cat can also live on a server that never sleeps, for all your devices and friends. With Docker:</p>
+          <div className="run"><code>{run}</code><button type="button" onClick={copy}>{copied ? "Copied" : "Copy"}</button></div>
+          <p className="fine">See the <a href="https://github.com/datagutt/coven">GitHub repository</a> for server settings, portable zips, ARM64 builds, and building from source.</p>
+        </details>
         <p className="fine">It is free, and the code is MIT licensed. The cat itself is not: forks need a pet of their own. TikTok won’t let the cat in. Neither will Macs with Intel inside.</p>
         <p className="fine">Twitch, Kick and YouTube belong to their owners, who have nothing to do with the cat.</p>
       </div>

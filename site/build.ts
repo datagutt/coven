@@ -12,7 +12,10 @@ export async function build(dev = false) {
   await cp("fonts", "out/fonts", { recursive: true })
   await cp("public", "out", { recursive: true })
   await cp("../client/icon.svg", "out/icon.svg")
-  const js = await Bun.build({ entrypoints: ["src/entry.tsx"], minify: !dev, target: "browser", define: { "process.env.NODE_ENV": dev ? '"development"' : '"production"' } })
+  const pkg = await Bun.file("../client/package.blood").text()
+  const version = pkg.match(/^\s*version:\s*"([^"]+)"/m)?.[1] ?? "0.1.0"
+  process.env.COVEN_VERSION = version
+  const js = await Bun.build({ entrypoints: ["src/entry.tsx"], minify: !dev, target: "browser", define: { "process.env.NODE_ENV": dev ? '"development"' : '"production"', "process.env.COVEN_VERSION": JSON.stringify(version) } })
   if (!js.success) throw new AggregateError(js.logs, "the script doesn't build")
   const code = await js.outputs[0].text()
   const cssRaw = (await Promise.all(CSS.map((f) => Bun.file(`src/css/${f}.css`).text()))).join("\n")
