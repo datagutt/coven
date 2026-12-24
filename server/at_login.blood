@@ -1,7 +1,6 @@
 /// Starting the server on this computer when its user logs in to it.
 ///
-/// macOS and Linux so far. Windows has a plain way too, with the same program and arguments: a value
-/// under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Once Coven is signed by an Apple
+/// Once Coven is signed by an Apple
 /// developer account, `SMAppService` can take the place of the file for macOS.
 namespace coven_server
 
@@ -56,8 +55,23 @@ fn desktop_entry(program: str, folder: str) -> str {
 /// Whether the user turned it off in the settings of KDE or GNOME, which note that in the file.
 fn is_off(entry: str) -> bool { entry.contains("\nHidden=true") || entry.contains("\nX-GNOME-Autostart-enabled=false") }
 
+/// native/at_login_windows.c.
+extern service NativeLogin {
+    /// Has Windows run `command` at login, or not, and returns 1 when it will.
+    @target(os = "windows")
+    fn keep(wanted: u32, command: [u8]) -> u32 = "coven_at_login"
+}
+
+/// What Windows is to run: the app beside the server, since Windows would open a console for the server.
+fn windows_command(program: str) -> str {
+    let parts = program.replace("/", "\\").split("\\")
+    parts[parts.len() - 1] = "Coven.exe"
+    "\"${std.text.join(parts, "\\")}\" at-login"
+}
+
 /// Has the system start the server at login, or not, and returns whether it will.
-fn start_at_login(yes: bool, program: str, folder: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+fn start_at_login(yes: bool, program: str, folder: str) -> bool needs { NativeLogin, std.sys.Fs, std.sys.Env } {
+    if std.os.target() is .Windows { return NativeLogin.keep(if yes { 1 } else { 0 }, std.bytes.of_str(windows_command(program))) != 0 }
     let home = std.sys.Env.var("HOME") ?? return false
     match std.os.target() {
         // macOS runs an app that was opened where it was downloaded from a place that won't be there
