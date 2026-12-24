@@ -37,7 +37,7 @@ Homepage: https://coven.im
 Section: net
 Priority: optional
 Installed-Size: $(du -sk "$work/deb/usr" | cut -f1)
-Depends: libc6 (>= 2.36), libgcc-s1, libssl3 | libssl3t64, libwayland-client0, libxkbcommon0, libxcb1, libxcb-randr0, libharfbuzz0b, libfontconfig1, libfreetype6, libvulkan1, ca-certificates
+Depends: libc6 (>= 2.36), libgcc-s1, libssl3 | libssl3t64, libwayland-client0, libxkbcommon0, libxcb1, libxcb-randr0, libharfbuzz0b, libfontconfig1, libfreetype6, libdbus-1-3, libvulkan1, ca-certificates
 Recommends: mesa-vulkan-drivers, xdg-utils, fonts-noto-color-emoji
 Description: Twitch, Kick and YouTube chat in one app
  Coven shows the chats of Twitch, Kick and YouTube in one window, and keeps

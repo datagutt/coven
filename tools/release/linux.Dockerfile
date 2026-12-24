@@ -33,5 +33,11 @@ RUN blood check && blood test
 FROM build AS pack
 RUN tools/release/linux.sh /out /packed
 
+# A system with nothing but what the package asks for must have all its libraries.
+FROM debian:bookworm-slim AS bare
+COPY --from=pack /packed /packed
+RUN apt-get update && apt-get install -y --no-install-recommends /packed/*.deb \
+    && ldd /usr/lib/coven/coven /usr/lib/coven/coven-server > /tmp/needs && ! grep "not found" /tmp/needs
+
 FROM scratch
-COPY --from=pack /packed /
+COPY --from=bare /packed /
