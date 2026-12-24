@@ -1,6 +1,9 @@
-// Stand-ins for translation, which only macOS has.
+// Stand-ins for translation and spelling, which only macOS has.
 #include <stddef.h>
 #include <stdint.h>
+
+void coven_spell_ask(int64_t id, const uint8_t *text, size_t len) { (void)id; (void)text; (void)len; }
+uint64_t coven_spell_answer(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
 
 void coven_translate_start(void) {}
 uint64_t coven_translate_languages(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }

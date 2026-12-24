@@ -16,7 +16,6 @@ const SUGGEST_PICTURE: f32 = 20.0
 @derive(std.Eq, Copy) pub enum Press { Up, Down, Tab, Back, Enter, Escape }
 
 pub enum Suggested {
-    Key { channel: i64, key: Press }
     /// A click on this one.
     Take { channel: i64, n: u64 }
     Wheel { dy: f32 }
@@ -52,31 +51,15 @@ pub struct Tabbing { channel: i64, text: str, told: str, from: u64, to: u64, wor
 /// What a plugin suggests for the end of `text`.
 pub struct Hints { channel: i64, text: str, words: Vec<str> }
 
-/// Where the caret is after `old`, with the caret at `caret`, became `new`: behind what changed.
-fn caret_after(old: str, caret: u64, new: str) -> u64 {
-    // Written or removed right before the caret. In "off" only this tells which f is the new one.
-    let after = old[caret..old.len()]
-    if new.ends_with(after) && (new.starts_with(old[0..caret]) || old.starts_with(new[0..new.len() - after.len()])) { return new.len() - after.len() }
-    let same: u64 = 0
-    while same < old.len() && same < new.len() && old.byte(old.len() - 1 - same) == new.byte(new.len() - 1 - same) { same += 1 }
-    new.floor_char_boundary(new.len() - same)
-}
-
 /// Where the caret is in a channel's box.
 fn App.caret(a: App, channel: i64) -> u64 {
-    let all = (a.typed.lookup(channel) ?? "").len()
-    if a.suggest.channel == channel && a.suggest.length == all { a.suggest.caret } else { all }
+    let text = a.typed.lookup(channel) ?? ""
+    if a.writing_of(channel) is .Some(n) && a.writings[n].field.value == text { a.writings[n].field.selection.caret } else { text.len() }
 }
 
-/// Takes what the user wrote.
-fn App.wrote(mut a: App, channel: i64, text: str) {
-    let caret = caret_after(a.typed.lookup(channel) ?? "", a.caret(channel), text)
-    a.typed.insert(channel, text.clone())
-    a.caret_to(channel, caret)
-}
-
-/// The caret moved, or something was written before it.
-fn App.caret_to(mut a: App, channel: i64, caret: u64) {
+/// Finds what fits the word before the caret, after that moved or something was written.
+fn App.follow(mut a: App, channel: i64) {
+    let caret = a.caret(channel)
     if a.suggest.channel != channel { a.suggest = Suggesting { channel } }
     a.suggest.caret = caret
     a.suggest.length = (a.typed.lookup(channel) ?? "").len()
@@ -152,7 +135,6 @@ fn App.go_to(mut a: App, channel: i64, n: u64) {
 
 fn App.on_suggest(mut a: App, what: Suggested, mut cmds: ui.Cmds<Msg>) {
     match what {
-        .Key { channel, key } => { let _ = a.suggesting(channel, key); cmds.focus(a.box_id(channel)) }
         .Take { channel, n } => { if a.suggests(channel) && n < a.suggest.rows.len() { a.take_suggestion(channel, n) }; cmds.focus(a.box_id(channel)) }
         .Wheel { dy } => {
             a.suggest.turned += dy
@@ -207,7 +189,7 @@ fn Tabbing.end(t: Tabbing) -> u64 { t.shown.len() - (t.text.len() - t.to) }
 fn App.put_word(mut a: App, t: Tabbing, at: u64) {
     let word = "${t.words[at]} "
     a.put_in(t.channel, t.from, t.end(), word)
-    a.caret_to(t.channel, t.from + word.len())
+    a.follow(t.channel)
     a.tabbing = .Some(Tabbing { at, shown: a.typed.lookup(t.channel) ?? "", ..t.clone() })
 }
 
@@ -222,22 +204,19 @@ fn App.take_hints(mut a: App) {
     }
 }
 
-/// Follows the caret, which the window alone knows, and puts the list away when the keyboard goes
-/// elsewhere. False when nothing on screen changed.
+/// Notices what else changed the box, and puts the list away when the keyboard goes elsewhere. False when
+/// nothing on screen changed.
 fn App.tend_suggestions(mut a: App, w: ui.Scene<Msg>) -> bool {
     let open = !a.suggest.rows.is_empty() || a.suggest.hint.is_some()
-    let to: i64 = 0
-    for p in a.panes { if w.focused() == a.box_id(p.frame.channel) { to = a.aim(p.frame.channel) } }
-    if to == 0 || !(a.screen is .Chat) {
+    let to = a.boxed(w.focused())
+    if to == 0 {
         // A click on the list takes the keyboard before it counts.
         if !open || !w.pressed().is_none() { return false }
         a.suggest = Suggesting {}
         return true
     }
-    let text = a.typed.lookup(to) ?? ""
-    let at = match w.eph.caret { .Some(c) if c.field == w.focused() && c.at.to_u64() <= text.len() => c.at.to_u64(), _ => return false }
-    if a.suggest.channel == to && a.suggest.caret == at && a.suggest.length == text.len() { return false }
-    a.caret_to(to, at)
+    if a.suggest.channel == to && a.suggest.caret == a.caret(to) && a.suggest.length == (a.typed.lookup(to) ?? "").len() { return false }
+    a.follow(to)
     open || !a.suggest.rows.is_empty() || a.suggest.hint.is_some()
 }
 
@@ -246,7 +225,7 @@ fn App.suggestion_h(a: App) -> f32 { if !a.suggest.rows.is_empty() && !a.suggest
 
 /// How many fit without covering more than half of the chat.
 fn App.suggestions_fit(a: App, channel: i64) -> u64 {
-    let tall = if a.pane(channel) is .Some(i) { a.panes[i].frame.h - HEAD - BOX } else { 400.0 }
+    let tall = if a.pane(channel) is .Some(i) { a.panes[i].frame.h - HEAD - a.foot(channel) } else { 400.0 }
     std.num.clamp<u64>((std.f32.max(tall, 0.0) / 2.0 / a.suggestion_h()).to_u64(), 2, if a.suggestion_h() == SUGGESTION_TALL { 5 } else { 7 })
 }
 

@@ -30,6 +30,7 @@ fn App.choices(a: App, o: Menu) -> Vec<MenuLine> {
     let channel = o.channel
     let someone = !(x.kind is .System) && !x.user_id.is_empty()
     if someone && a.speaks(channel) && has_replies(a.m.platform(channel)) { out.push(choice("Reply", .ReplyTo { channel, seq: x.seq })) }
+    if someone && a.speaks(channel) { out.push(choice("Mention ${short(if x.name.is_empty() { x.login.clone() } else { x.name.clone() }, 18)}", .Mention { channel, seq: x.seq })) }
     a.translate_choices(channel, x, mut out)
     out.push(choice("Copy message", .Copy { text: if x.text.is_empty() { x.notice.clone() } else { x.text.clone() } }))
     if !someone { return out }
@@ -51,9 +52,11 @@ fn App.choices(a: App, o: Menu) -> Vec<MenuLine> {
     out
 }
 
-/// What a message does with the mouse: a Control-click, which a right-click becomes, opens the menu.
+/// What a message does with the mouse: a Control-click, which a right-click becomes, opens the menu,
+/// and a double click copies a word.
 fn asks_menu(channel: i64, seq: i64, e: ui.InputEvent) -> ui.Reply<Msg> {
     match e.kind {
+        .Down { clicks, button } if clicks == 2 && button is .Left && !e.mods.ctrl => .Send(Msg.CopyWord { channel, seq, x: e.x, y: e.y })
         .Down { .. } => if e.mods.ctrl { .Send(Msg.OpenMenu { menu: Menu { channel, seq, x: e.rect.x + e.x, y: e.rect.y + e.y } }) } else { .Pass }
         // A wheel event goes to the innermost handler only, so it is passed on from here.
         .Wheel { dx, dy, .. } => wheel(channel, dx, dy)
@@ -73,7 +76,11 @@ fn draw_menu(a: App, mut v: ui.View<Msg>) {
     let y = std.f32.max(4.0, std.f32.min(o.y + 1.0, a.window_h - tall - 4.0))
     // A click anywhere else only closes it.
     let cover = v.style(ui.Style { overlay: true })
-    v.stack("menu_cover", ui.Box { h: .Fill, style: cover }) { mut v => v.on_click(.CloseMenu) }
+    v.stack("menu_cover", ui.Box { h: .Fill, style: cover }) { mut v =>
+        v.on_click(.CloseMenu)
+        // The cover keeps the window's own keys away.
+        v.key(.Escape, .{}, .CloseMenu)
+    }
     v.col("menu_place", ui.Box { h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.raised), radius: 7.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
         v.col("menu", ui.Box { w: .Fixed(MENU * a.widen), h: .Hug, pad: ui.Insets.all(5.0), style: st }) { mut v =>

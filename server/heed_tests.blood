@@ -1,0 +1,38 @@
+namespace coven_server
+
+test "clients hear who may write when they open a channel and when it changes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        h.hear(lines(["@emote-only=0;followers-only=-1;r9k=0;room-id=22484632;slow=0;subs-only=0 :tmi.twitch.tv ROOMSTATE #forsen"]), 13000)?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(0, .Open { channel: 1, after: 0 }, 13000)?
+        let told = heard(mut h, 0)
+        assert told[told.len() - 1] == "{\"Modes\":{\"channel\":1,\"modes\":{\"slow\":0,\"followers\":null,\"subscribers\":false,\"emotes\":false,\"unique\":false}}}"
+        // Twitch names only what changed.
+        h.hear(lines(["@room-id=22484632;slow=30 :tmi.twitch.tv ROOMSTATE #forsen", "@room-id=22484632;followers-only=10 :tmi.twitch.tv ROOMSTATE #forsen", "@room-id=22484632;followers-only=10 :tmi.twitch.tv ROOMSTATE #forsen"]), 13000)?
+        let told = heard(mut h, 0)
+        assert told.len() == 2 && told[1].contains("\"slow\":30,\"followers\":10") && heard(mut h, 1).is_empty()
+    }
+}
+
+test "the user hears that they are timed out or banned, and when they can write again" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        for at in 0..2u64 { h.ask(at, .Open { channel: 1, after: 0 }, 13000)?; let _ = heard(mut h, at) }
+        let timeout = "@ban-duration=600;room-id=22484632;target-user-id=7;tmi-sent-ts=13000 :tmi.twitch.tv CLEARCHAT #forsen :kaia"
+        h.hear(lines([timeout, "@ban-duration=5;room-id=22484632;target-user-id=9;tmi-sent-ts=13000 :tmi.twitch.tv CLEARCHAT #forsen :spam"]), 13000)?
+        assert [t.clone() for t in heard(mut h, 0) if t.contains("Silenced")] == ["{\"Silenced\":{\"channel\":1,\"account\":1,\"seconds\":600}}"]
+        assert [t.clone() for t in heard(mut h, 1) if t.contains("Silenced")].is_empty()
+        // Another device is told what is left.
+        h.ask(0, .Open { channel: 1, after: 0 }, 313000)?
+        let told = heard(mut h, 0)
+        assert told[told.len() - 1] == "{\"Silenced\":{\"channel\":1,\"account\":1,\"seconds\":300}}"
+        h.hear(lines(["@room-id=22484632;target-user-id=7;tmi-sent-ts=13000 :tmi.twitch.tv CLEARCHAT #forsen :kaia"]), 314000)?
+        assert [t.clone() for t in heard(mut h, 0) if t.contains("Silenced")] == ["{\"Silenced\":{\"channel\":1,\"account\":1,\"seconds\":null}}"]
+        // Twitch doesn't say that a ban was lifted, but who writes isn't banned.
+        h.hear(lines(["@id=m7;user-id=7;tmi-sent-ts=2000 :kaia!x@x PRIVMSG #forsen :back"]), 400000)?
+        assert [t.clone() for t in heard(mut h, 0) if t.contains("Silenced")] == ["{\"Silenced\":{\"channel\":1,\"account\":1,\"seconds\":0}}"] && h.silences.is_empty()
+    }
+}

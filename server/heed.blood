@@ -1,0 +1,66 @@
+/// Who may write in a channel now: its modes, and which of the users' accounts are timed out or banned
+/// there. Twitch says both in its chat; nothing of it is stored.
+namespace coven_server
+
+/// An account that can't write in a channel until `until_ms`, or at all when that is 0.
+@derive(Copy) pub struct Silence { channel: i64, account: i64, user: i64, until_ms: i64 }
+
+/// What `now` becomes when Twitch says `l`, which names only what changed.
+fn modes_after(now: protocol.Modes, l: Line) -> protocol.Modes {
+    let m = now
+    let slow: Option<u64> = try std.num.parse_u64(l.tag("slow"))
+    let followers: Option<i64> = try std.num.parse_i64(l.tag("followers-only"))
+    m.slow = slow ?? m.slow
+    // -1 when it is off, else the minutes.
+    if followers is .Some(n) { m.followers = if n < 0 { .None } else { .Some(n.to_u64()) } }
+    if !l.tag("subs-only").is_empty() { m.subscribers = l.tag("subs-only") == "1" }
+    if !l.tag("emote-only").is_empty() { m.emotes = l.tag("emote-only") == "1" }
+    if !l.tag("r9k").is_empty() { m.unique = l.tag("r9k") == "1" }
+    m
+}
+
+/// Takes note of what a line from Twitch says about who may write.
+fn Hub.heed(mut h: Hub, channel: i64, l: Line, now_ms: i64) {
+    match l.command {
+        "ROOMSTATE" => {
+            let old = h.modes.lookup(channel)
+            let next = modes_after(old ?? protocol.Modes { slow: 0, followers: .None, subscribers: false, emotes: false, unique: false }, l)
+            if old == .Some(next) { return }
+            h.modes.insert(channel, next)
+            h.tell_channel(channel, .Modes { channel, modes: next })
+        }
+        "CLEARCHAT" => {
+            let who = l.tag("target-user-id")
+            if who.is_empty() { return }
+            let seconds = std.num.parse_i64(l.tag("ban-duration")) ?? 0
+            for k in h.keys {
+                if k.platform != "twitch" || k.id != who { continue }
+                h.silences = [s for s in h.silences if s.channel != channel || s.account != k.account]
+                let s = Silence { channel, account: k.account, user: k.user, until_ms: if seconds > 0 { now_ms + seconds * 1000 } else { 0 } }
+                h.silences.push(s)
+                h.tell_user(k.user, s.event(now_ms))
+            }
+        }
+        // Who writes isn't banned any more, which Twitch doesn't say.
+        "PRIVMSG" => if !h.silences.is_empty() {
+            let who = l.tag("user-id")
+            for s in h.silences.clone() {
+                if s.channel != channel || !(h.key(s.account) is .Some(k) && h.keys[k].id == who) { continue }
+                h.silences = [o for o in h.silences if o.channel != channel || o.account != s.account]
+                h.tell_user(s.user, .Silenced { channel, account: s.account, seconds: .Some(0) })
+            }
+        }
+        _ => {}
+    }
+}
+
+fn Silence.event(s: Silence, now_ms: i64) -> protocol.Event {
+    .Silenced { channel: s.channel, account: s.account, seconds: if s.until_ms == 0 { .None } else { .Some(std.num.max<i64>(0, (s.until_ms - now_ms + 999) / 1000).to_u64()) } }
+}
+
+/// Tells the device in seat `at` who may write in a channel it opens.
+fn Hub.show_modes(mut h: Hub, at: u64, user: i64, channel: i64, now_ms: i64) {
+    if h.modes.lookup(channel) is .Some(modes) { h.seats[at].out.push(.Modes { channel, modes }) }
+    h.silences = [s for s in h.silences if s.until_ms == 0 || s.until_ms > now_ms]
+    for s in h.silences { if s.channel == channel && s.user == user { h.seats[at].out.push(s.event(now_ms)) } }
+}

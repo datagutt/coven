@@ -1,0 +1,27 @@
+# Puts the server's Docker image on ghcr.io when a release is published.
+name: Image
+on:
+  release: { types: [published] }
+permissions: { contents: read, packages: write }
+env: { IMAGE: "ghcr.io/${{ github.repository }}-server", TAG: "${{ github.event.release.tag_name }}" }
+jobs:
+  build:
+    strategy: { matrix: { runner: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -f server/Dockerfile --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --label org.opencontainers.image.licenses=MIT -t "$IMAGE:${TAG#v}-$(uname -m)" .
+          docker push "$IMAGE:${TAG#v}-$(uname -m)"
+        env: { TOKEN: "${{ github.token }}" }
+  both:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$IMAGE:${TAG#v}" ${LATEST:+-t "$IMAGE:latest"} "$IMAGE:${TAG#v}-x86_64" "$IMAGE:${TAG#v}-aarch64"
+        env: { TOKEN: "${{ github.token }}", LATEST: "${{ github.event.release.prerelease && '' || 'yes' }}" }

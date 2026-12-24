@@ -1,0 +1,265 @@
+/// The text in a message box: its lines, and drawing them.
+namespace coven
+
+const BOX_PAD_X: f32 = 8.0
+const BOX_PAD_Y: f32 = 5.0
+/// The box grows to this many lines, and to this much of its split.
+const BOX_LINES: u64 = 6
+const BOX_PART: f32 = 0.4
+
+/// `lo` and `hi` are where the selection was. A line is one from byte `from` up to `to`, and how far in the caret is at each place it can be.
+pub struct Written { text: str = "", width: f32 = 0.0, size: f32 = 0.0, face: u8 = 0, lines: Vec<WrittenLine> = [], high: f32 = 1.0, box_h: f32 = 0.0, emotes: Vec<Boxed> = [], lo: u64 = 0, hi: u64 = 0 }
+
+pub struct WrittenLine { from: u64, to: u64, stops: Vec<(u64, f32)> }
+
+/// What macOS was last told about a message box.
+@derive(std.Eq, Copy) pub struct Described { rect: ui.Rect = ui.Rect.zero(), focused: bool = false, rev: u64 = 0 }
+
+/// What is on screen: also what an input method is composing.
+fn Writing.shown(w: Writing) -> str { if w.field.marked_line.is_empty() { w.field.value.clone() } else { w.field.marked_line.clone() } }
+
+/// Whether the lines are those of the text as it is now.
+fn Writing.current(w: Writing) -> bool { w.page.text == w.shown() }
+
+fn Written.line_of(p: Written, at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..p.lines.len() { if p.lines[i].from <= at { n = i } }
+    n
+}
+
+fn Written.x_of(p: Written, line: u64, at: u64) -> f32 {
+    let x: f32 = 0.0
+    if line >= p.lines.len() { return x }
+    for (byte, there) in p.lines[line].stops { if byte <= at { x = there } }
+    x
+}
+
+/// The place in a line nearest to `x`, or with `inside` the start of the character there.
+fn Written.at_x(p: Written, line: u64, x: f32, inside: bool = false) -> u64 {
+    if line >= p.lines.len() { return 0 }
+    let l = p.lines[line]
+    // The end of a line that goes on is the start of the next one.
+    let n = if line + 1 < p.lines.len() && l.stops.len() > 1 { l.stops.len() - 1 } else { l.stops.len() }
+    let best = l.from
+    let least: f32 = 1.0e9
+    for i in 0..n {
+        let (byte, there) = l.stops[i]
+        let off = std.f32.abs(there - x)
+        if inside && there > x { continue }
+        if off < least { least = off; best = byte }
+    }
+    best
+}
+
+fn Written.hit(p: Written, x: f32, y: f32, inside: bool) -> u64 {
+    if p.lines.is_empty() || y >= p.high * p.lines.len().to_f32() { return if p.lines.is_empty() { 0 } else { p.at_x(p.lines.len() - 1, x, inside) } }
+    p.at_x(if y <= 0.0 { 0 } else { (y / p.high).to_u64() }, x, inside)
+}
+
+/// Whether a line may end before this character without a space, as in Chinese and Japanese.
+fn breaks_before(c: u32) -> bool { (c >= 0x3041 && c < 0xa000) || (c >= 0xac00 && c < 0xd7b0) || c >= 0x20000 }
+
+/// Cuts a text into lines. `parts` are its characters: where each starts, and how wide it is.
+fn wrap(text: str, parts: Vec<(u64, f32)>, width: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    // Where the line could end, and what of its width comes after that.
+    let good: u64 = 0
+    let past: f32 = 0.0
+    let x: f32 = 0.0
+    for (at, w) in parts {
+        let c = std.text.decode_char(text, at).c
+        let blank = c == ' '
+        if at > from && (breaks_before(c) || (!blank && text.byte(at - 1) == ' ')) { good = at; past = 0.0 }
+        // Spaces hang over the edge.
+        if !blank && x + w > width && at > from {
+            if good > from { out.push((from, good)); from = good; x = past } else { out.push((from, at)); from = at; x = 0.0; past = 0.0 }
+        }
+        x += w
+        past += w
+    }
+    out.push((from, text.len()))
+    out
+}
+
+/// Lays out the text of the box of split `f`, if it has one; false when it is as it was.
+fn App.lay_box(mut a: App, sh: ui.Window, f: Frame) -> bool needs { ui.WindowHost } {
+    let channel = a.aim(f.channel)
+    if !a.speaks(channel) { return false }
+    let n = a.hand(channel)
+    let s = a.look_at(a.m.home(channel)).shape
+    // The field is as wide as the buttons next to it leave, which the last frame tells.
+    let width = std.f32.max(20.0, (if a.writings[n].wide > 0.0 { a.writings[n].wide } else { f.w - 12.0 }) - 2.0 * BOX_PAD_X)
+    a.ink.wear(f.channel)
+    let said = a.tell_box(sh, n, width)
+    let text = a.writings[n].shown()
+    let p = a.writings[n].page
+    let lo = a.writings[n].field.selection.start()
+    let hi = a.writings[n].field.selection.end()
+    let drawn = (a.prefs.box_emotes || std.os.target() is .Linux) && a.writings[n].field.marked_line.is_empty()
+    // Which words are pictures depends on where the caret is.
+    let same = p.text == text && p.width == width && p.size == s.size && p.face == s.chat && !p.lines.is_empty() && (if drawn { p.lo == lo && p.hi == hi } else { p.emotes.is_empty() })
+    if same && !a.writings[n].chase && a.writings[n].scroll == 0.0 { return said }
+    if !same {
+        let high = line_height(s.size)
+        if drawn && a.prefs.box_emotes { a.know_emotes(n) }
+        let emotes: Vec<Boxed> = if drawn && a.prefs.box_emotes { a.boxed_emotes(channel, text, lo, hi, high) } else { [] }
+        if drawn && std.os.target() is .Linux { emotes = with_emoji(emotes, text, std.f32.min(high, s.size * 1.3)) }
+        let parts: Vec<(u64, f32)> = []
+        let next: u64 = 0
+        let e: u64 = 0
+        while next < text.len() {
+            let from = next
+            if e < emotes.len() && emotes[e].from == from { next = emotes[e].to; parts.push((from, emotes[e].w)); e += 1; continue }
+            next = text.next_grapheme(from)
+            let one: view str = text[from..next]
+            parts.push((from, a.ink.width(sh, one, BODY)))
+        }
+        let lines: Vec<WrittenLine> = []
+        for (from, to) in wrap(text, parts, width) {
+            let stops: Vec<(u64, f32)> = []
+            let x: f32 = 0.0
+            let done = from
+            // The text up to each picture and up to the end, which the library measures as it draws it.
+            for i in 0..emotes.len() + 1 {
+                if i < emotes.len() && (emotes[i].from < from || emotes[i].from >= to) { continue }
+                let end = if i < emotes.len() { emotes[i].from } else { to }
+                let places: Vec<u64> = []
+                for (at, _) in parts { if at >= done && at < end { places.push(at - done) } }
+                places.push(end - done)
+                let bytes: Vec<u8> = []
+                for b in done..end { bytes.push(text.byte(b)) }
+                let xs: Vec<f32> = []
+                if end > done { let _ = ui.host_field_offsets(sh.host_handle(), bytes, s.size, (s.chat + ui.FACE_REGULAR).to_u64(), places, mut xs) }
+                for k in 0..places.len() - 1 { stops.push((places[k] + done, x + (if k < xs.len() { xs[k] } else { 0.0 }))) }
+                if places.len() - 1 < xs.len() { x += xs[places.len() - 1] }
+                if i < emotes.len() { stops.push((end, x)); x += emotes[i].w; done = emotes[i].to }
+            }
+            stops.push((to, x))
+            lines.push(WrittenLine { from, to, stops: move stops })
+        }
+        let most = std.num.clamp<u64>((f.h * BOX_PART / high).to_u64(), 1, BOX_LINES)
+        a.writings[n].page = Written { text, width, size: s.size, face: s.chat, high, box_h: high * std.num.min<u64>(lines.len(), most).to_f32(), lines: move lines, emotes: move emotes, lo, hi }
+    }
+    let q = a.writings[n].page
+    if a.writings[n].chase {
+        a.writings[n].chase = false
+        let top = q.line_of(a.writings[n].caret()).to_f32() * q.high
+        a.writings[n].scroll = std.f32.min(top, std.f32.max(a.writings[n].scroll, top + q.high - q.box_h))
+    }
+    a.writings[n].scroll = std.num.clamp<f32>(a.writings[n].scroll, 0.0, q.high * q.lines.len().to_f32() - q.box_h)
+    true
+}
+
+/// Where the caret is in what is on screen.
+fn Writing.caret(w: Writing) -> u64 { if w.field.marked_line.is_empty() { w.field.selection.caret } else { w.field.clause.caret } }
+
+/// Where the caret shows, from the corner of the text.
+fn Writing.caret_at(w: Writing) -> (f32, f32) {
+    let n = w.page.line_of(w.caret())
+    (std.f32.min(w.page.x_of(n, w.caret()), w.page.width), n.to_f32() * w.page.high - w.scroll)
+}
+
+fn App.writing_of(a: App, channel: i64) -> Option<u64> {
+    for i in 0..a.writings.len() { if a.writings[i].channel == channel { return .Some(i) } }
+    .None
+}
+
+/// How high the text of a message box is, with the room around it.
+fn App.box_h(a: App, channel: i64) -> f32 {
+    for w in a.writings { if w.channel == channel && w.page.box_h > 0.0 { return w.page.box_h + 2.0 * BOX_PAD_Y } }
+    line_height(a.look_at(a.m.home(channel)).shape.size) + 2.0 * BOX_PAD_Y
+}
+
+fn box_does(channel: i64, empty: bool, pressed: bool, long: bool, e: ui.InputEvent) -> ui.Reply<Msg> {
+    let x = e.x - BOX_PAD_X
+    let y = e.y - BOX_PAD_Y
+    let s = match e.kind {
+        .Down { button, .. } => if button is .Left && !e.mods.ctrl { Stroke.Press { x, y, more: e.mods.shift } } else { return .Take }
+        .Move => if pressed { Stroke.Drag { x, y } } else { return .Pass }
+        .Up { .. } | .Cancel => if pressed { Stroke.Release } else { return .Pass }
+        .Wheel { dy, .. } => if long { Stroke.Turn { dy } } else { return .Pass }
+        .Key { key, .. } => if box_wants(key, e.mods, empty) { Stroke.Key { key, mods: e.mods } } else { return .Pass }
+        .Text { text } => Stroke.Text { text: text.clone() }
+        .Composing { text, caret } => Stroke.Composing { text: text.clone(), caret }
+        _ => return .Pass
+    }
+    .Send(Msg.Box { channel, stroke: s, ns: e.time_ns })
+}
+
+/// The text of a message box.
+fn draw_writing(a: App, mut v: ui.View<Msg>, channel: i64) {
+    let l = a.look
+    let s = a.look_at(a.m.home(channel)).shape
+    // The library's ring would come with every key and go with every click.
+    let st = v.style(ui.Style { radius: 4.0, bg: .Some(l.bg), border_w: 1.0, border: .Some(if a.in_box == channel { l.muted } else { l.line }), clip_children: true })
+    let font = chat_font(s, s.size, ui.FACE_REGULAR)
+    let n = a.writing_of(channel)
+    let empty = n is .Some(i) && a.writings[i].page.text.is_empty() || n.is_none()
+    v.stack("say", ui.Box { h: .Fixed(a.box_h(channel)), style: st }) { mut v =>
+        if empty && n is .Some(i) { let _ = v.paint_text(a.writings[i].hint, ui.PaintText { at: ui.Rect.new(BOX_PAD_X, BOX_PAD_Y, 4000.0, line_height(s.size)), color: l.muted, font }) }
+        if n is .Some(i) { draw_lines(a, mut v, a.writings[i], l, font) }
+    }
+    let (pressed, long) = if n is .Some(i) { (a.writings[i].field.pointer.down, a.writings[i].page.lines.len().to_f32() * a.writings[i].page.high > a.writings[i].page.box_h) } else { (false, false) }
+    v.on_input() { move e => box_does(channel, empty, pressed, long, e) }
+}
+
+fn draw_lines(a: App, mut v: ui.View<Msg>, w: Writing, l: Look, font: ui.Font) {
+    let p = w.page
+    let marked = !w.field.marked_line.is_empty()
+    let sel = if marked { w.field.marked } else { w.field.selection }
+    for n in 0..p.lines.len() {
+        let y = n.to_f32() * p.high - w.scroll
+        if y <= -p.high - BOX_PAD_Y || y >= p.box_h + BOX_PAD_Y { continue }
+        let line = p.lines[n]
+        let lo = std.num.max<u64>(sel.start(), line.from)
+        let hi = std.num.min<u64>(sel.end(), line.to)
+        if lo < hi {
+            let x = p.x_of(n, lo)
+            let to = p.x_of(n, hi)
+            let _ = v.paint_rect(ui.PaintRect { at: if marked { ui.Rect.new(BOX_PAD_X + std.f32.min(x, to), BOX_PAD_Y + y + p.high - 2.0, std.f32.abs(to - x), 1.0) } else { ui.Rect.new(BOX_PAD_X + std.f32.min(x, to), BOX_PAD_Y + y, std.f32.abs(to - x), p.high) }, fill: if marked { l.text } else { ui.Color.mix_srgb(l.bg, l.accent, 0.35) } })
+        }
+        let from = line.from
+        for i in 0..p.emotes.len() + 1 {
+            if i < p.emotes.len() && (p.emotes[i].from < from || p.emotes[i].from >= line.to) { continue }
+            let to = if i < p.emotes.len() { p.emotes[i].from } else { line.to }
+            if from < to { let _ = v.paint_text(p.text[from..to], ui.PaintText { at: ui.Rect.new(BOX_PAD_X + p.x_of(n, from), BOX_PAD_Y + y, 4000.0, p.high), color: l.text, font }) }
+            if i < p.emotes.len() { from = p.emotes[i].to }
+        }
+        draw_misspelled(a, mut v, w, n, y)
+    }
+    if a.in_box == w.channel && (marked || w.field.selection.empty()) {
+        let (x, y) = w.caret_at()
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(BOX_PAD_X + x, BOX_PAD_Y + y + 1.0, 1.5, p.high - 2.0), fill: l.text })
+    }
+    // Last, because nothing can be painted after a picture.
+    for n in 0..p.lines.len() { draw_boxed(a, mut v, p, n, n.to_f32() * p.high - w.scroll) }
+}
+
+/// Tells macOS that a message box is a text box, for VoiceOver and for the shape of the pointer over it,
+/// and to stop composing when the box is left. The library does this for its own boxes only.
+fn App.describe_boxes(mut a: App, mut sh: ui.Window, w: ui.Scene<Msg>) needs { ui.WindowHost } {
+    if (a.in_box == 0 && a.ime_on) || a.drop_marked { a.ime_on = false; a.drop_marked = false; let _ = sh.set_ime_cursor(ui.ImeCursor.inactive()) }
+    for i in 0..a.writings.len() {
+        let channel = a.writings[i].channel
+        let id = a.box_id(channel)
+        // In a merged split only the channel it writes to has the box.
+        let mine = a.aim(channel) == channel
+        let r = if mine && a.screen is .Chat && a.pane(channel).is_some() { w.rect_of(id) ?? ui.Rect.zero() } else { ui.Rect.zero() }
+        let now = Described { rect: r, focused: a.in_box == channel, rev: a.writings[i].field.rev }
+        if now == a.writings[i].told { continue }
+        a.writings[i].told = now
+        if r.w > 0.0 { a.writings[i].field.describe(mut sh, id.bits, "Message", r, now.focused) } else if mine { sh.a11y_removed.push(id.bits); sh.a11y_dirty = true }
+    }
+}
+
+/// Tells macOS where the caret is, which also turns on its input methods. After the frame, as the library
+/// turns them off when it draws one without a box of its own.
+fn App.place_ime(mut a: App, mut sh: ui.Window, w: ui.Scene<Msg>) needs { ui.WindowHost } {
+    let i = a.writing_of(a.in_box) ?? return
+    let r = w.rect_of(a.box_id(a.in_box)) ?? return
+    let (x, y) = a.writings[i].caret_at()
+    let f = a.writings[i].field
+    let bytes = std.bytes.of_str(f.value)
+    a.ime_on = sh.set_ime_cursor(ui.ImeCursor.at(ui.Rect.new(r.x + BOX_PAD_X + x, r.y + BOX_PAD_Y + y, 1.5, a.writings[i].page.high), ui.edit_utf16(bytes, 0, f.value.len(), f.selection.start()), ui.edit_utf16(bytes, 0, f.value.len(), f.selection.end())))
+}

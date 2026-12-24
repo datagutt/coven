@@ -1,0 +1,133 @@
+/// What a message box says about writing here: who may, how long to wait, and why a message wasn't sent.
+/// Also how the same message can be sent twice.
+namespace coven
+
+const SECOND_NS: u64 = 1000000000
+const NOTE_LINE: f32 = 16.0
+/// Twitch refuses a message like the last one for this long.
+const LIKE_NS: u64 = 30 * SECOND_NS
+/// Nothing that shows, but another message to Twitch: the space it would cut off has a mark after it.
+const UNSEEN: str = " \u{34f}"
+
+/// One of the user's accounts that can't write in a channel, for `seconds` or for good.
+@derive(std.Eq, Copy) pub struct Silence { channel: i64, account: i64, seconds: Option<u64>, until: u64 = 0 }
+
+/// A message as it was sent.
+pub struct Said { text: str = "", account: i64 = 0, at: u64 = 0 }
+
+fn Model.silence(mut m: Model, channel: i64, account: i64, seconds: Option<u64>) {
+    m.silences = [s for s in m.silences if s.channel != channel || s.account != account]
+    if seconds != .Some(0) { m.silences.push(Silence { channel, account, seconds }) }
+}
+
+/// Follows the clock: timeouts end.
+fn Model.wait_out(mut m: Model, now: u64) {
+    for i in 0..m.silences.len() { if m.silences[i].until == 0 { m.silences[i].until = if m.silences[i].seconds is .Some(s) { now + s * SECOND_NS } else { std.u64.MAX } } }
+    m.silences = [s for s in m.silences if s.until > now]
+}
+
+fn seconds_left(until: u64, now: u64) -> u64 { if until <= now { 0 } else { (until - now + SECOND_NS - 1) / SECOND_NS } }
+
+/// A time that is counted down, such as `45 s`, `2 min 5 s` or `3 h 20 min`.
+fn countdown(s: u64) -> str {
+    if s < 60 { "$s s" } else if s < 3600 { both(s / 60, "min", s % 60, "s") } else if s < 86400 { both(s / 3600, "h", s % 3600 / 60, "min") } else { both(s / 86400, "days", s % 86400 / 3600, "h") }
+}
+
+fn both(a: u64, x: str, b: u64, y: str) -> str { if b == 0 { "$a $x" } else { "$a $x $b $y" } }
+
+/// Whether what holds for ordinary chatters doesn't for the account that writes in a channel.
+fn App.exempt(a: App, channel: i64) -> bool { a.speaker(channel) is .Some(who) && a.m.accounts[who].mods.contains(channel) }
+
+/// Who may write in a channel, such as `followers only (10 min), slow (30 s)`, or "" when everybody may
+/// or the user may anyway.
+fn App.modes_said(a: App, channel: i64) -> str {
+    let m = a.m.modes.lookup(channel) ?? return ""
+    if a.exempt(channel) { return "" }
+    let out: Vec<str> = []
+    if m.subscribers { out.push("subscribers only") }
+    if m.followers is .Some(n) { out.push(if n == 0 { "followers only" } else { "followers only (${countdown(n * 60)})" }) }
+    if m.emotes { out.push("emotes only") }
+    if m.slow > 0 { out.push("slow (${countdown(m.slow)})") }
+    if m.unique { out.push("no repeated messages") }
+    std.text.join(out, ", ")
+}
+
+/// How many seconds slow mode still asks the user to wait.
+fn App.slow_left(a: App, channel: i64) -> u64 {
+    let m = a.m.modes.lookup(channel) ?? return 0
+    let who = a.speaker(channel) ?? return 0
+    let i = a.writing_of(channel) ?? return 0
+    if m.slow == 0 || a.exempt(channel) || a.writings[i].last.account != a.m.accounts[who].id { return 0 }
+    seconds_left(a.writings[i].last.at + m.slow * SECOND_NS, a.now)
+}
+
+/// What stands above the message box: why the last message wasn't sent, or that the account can't write.
+fn App.note(a: App, channel: i64) -> str {
+    if a.writing_of(channel) is .Some(i) && !a.writings[i].why.is_empty() { return "Not sent. ${a.writings[i].why}" }
+    let who = a.speaker(channel) ?? return ""
+    for s in a.m.silences {
+        if s.channel != channel || s.account != a.m.accounts[who].id { continue }
+        return if s.seconds.is_none() { "${a.m.accounts[who].name} is banned here." } else { "${a.m.accounts[who].name} is timed out here for ${countdown(seconds_left(s.until, a.now))}." }
+    }
+    ""
+}
+
+/// Puts what a box says in words that fit `width` points; false when that is as it was.
+fn App.tell_box(mut a: App, sh: ui.Window, n: u64, width: f32) -> bool needs { ui.WindowHost } {
+    let channel = a.writings[n].channel
+    let who = a.speaker(channel) ?? return false
+    let name = a.m.accounts[who].name.clone()
+    let modes = a.modes_said(channel)
+    let place = if a.m.at(channel) is .Some(i) { a.m.rooms[i].info.name.clone() } else { "" }
+    let hints: Vec<str> = if modes.is_empty() { ["Message $place as $name", "Message as $name"] } else { ["Message $place as $name: $modes", "As $name: $modes", modes.clone()] }
+    let hint = hints[hints.len() - 1].clone()
+    for h in hints { if a.ink.width(sh, h, BODY) <= width { hint = h.clone(); break } }
+    let note = a.note(channel)
+    let wait = a.slow_left(channel)
+    if hint == a.writings[n].hint && note == a.writings[n].note && wait == a.writings[n].wait { return false }
+    let lines = std.f32.ceil(sh.measure_text(note, 12.0, a.look.shape.app + ui.FACE_REGULAR, "") * 1.1 / std.f32.max(40.0, width - 30.0))
+    a.writings[n].note_h = if note.is_empty() { 0.0 } else { lines * NOTE_LINE + 8.0 }
+    a.writings[n].hint = hint.clone()
+    a.writings[n].note = note.clone()
+    a.writings[n].wait = wait
+    true
+}
+
+fn App.note_h(a: App, channel: i64) -> f32 { if a.writing_of(channel) is .Some(i) { a.writings[i].note_h } else { 0.0 } }
+
+fn draw_note(a: App, mut v: ui.View<Msg>, channel: i64) {
+    let i = a.writing_of(channel) ?? return
+    if a.writings[i].note_h == 0.0 { return }
+    let st = v.style(ui.Style { bg: .Some(a.look.side), pad: ui.Insets { left: PAD_X, top: 4.0, right: 2.0, bottom: 4.0, specified: true }, clip_children: true })
+    v.row("note", ui.Box { h: .Fixed(a.writings[i].note_h), gap: 6.0, align: .Center, style: st }) { mut v =>
+        say(mut v, "why", a.writings[i].note, 12.0, ui.FACE_REGULAR, a.look.warn)
+        if !a.writings[i].why.is_empty() { small(a, mut v, "forget", "×", false, 14.0, .ForgetWhy { channel }) }
+    }
+}
+
+/// `text`, changed where nobody sees it when Twitch would refuse it for being like the last one.
+fn App.varied(a: App, channel: i64, text: str) -> str {
+    let i = a.writing_of(channel) ?? return text.clone()
+    let who = a.speaker(channel) ?? return text.clone()
+    let last = a.writings[i].last
+    let same = text.trim() == last.text && last.account == a.m.accounts[who].id && a.now < last.at + LIKE_NS
+    // Twitch lets moderators repeat themselves. A command isn't a message.
+    if !same || !a.prefs.repeat || a.m.platform(channel) != "twitch" || a.exempt(channel) || (text.trim().starts_with("/") && !text.trim().starts_with("/me ")) { return text.clone() }
+    let out = "${text.trim()}$UNSEEN"
+    if out.char_count() > protocol.max_text("twitch") { text.clone() } else { out }
+}
+
+fn without_mark(text: str) -> str { if text.ends_with(UNSEEN) { text[0..text.len() - UNSEEN.len()].clone() } else { text.clone() } }
+
+/// The part of the settings about writing.
+fn draw_writing_choices(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "writing", "Writing messages", 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "repeat_how", "Twitch refuses a message like the one you sent less than 30 seconds before. Coven can add something to it that nobody sees, and then it is sent.", 13.0, ui.FACE_REGULAR, l.muted)
+    switch(a, mut v, "repeat", "Let me repeat a message on Twitch", a.prefs.repeat, .RepeatSwitch)
+    say(mut v, "emotes_how", "An emote in the message box can show as its picture. It is a word again while the cursor is at it.", 13.0, ui.FACE_REGULAR, l.muted)
+    switch(a, mut v, "emotes", "Show emotes as pictures while I write", a.prefs.box_emotes, .BoxEmotes)
+    if !on_mac() { return }
+    say(mut v, "spelling_how", "macOS can underline words it doesn't know, in the languages it is set to check.", 13.0, ui.FACE_REGULAR, l.muted)
+    switch(a, mut v, "spelling", "Check my spelling", a.prefs.spelling, .Spelling)
+}
