@@ -638,4 +638,25 @@ The bundled server with 20 real public channels, in a quiet hour (two messages a
 | Memory | 26 MB resident when idle, 50 MB with the channels; macOS counts 28 MB as its own |
 | Processor | 0.4% of a core over 90 seconds |
 
-Not covered: a real login, and so a real refresh token; macOS starting the server at login, and the notice it shows; the question of macOS's firewall, which was off; another computer on the network; the computer going to sleep; Linux and Windows.
+Not covered: a real login, and so a real refresh token; macOS starting the server at login, and the notice it shows; the question of macOS's firewall, which was off; another computer on the network; the computer going to sleep; Windows.
+
+## The app on Linux: passed on X11 and Wayland without a screen, drawn in software
+
+Run on 24 December 2026 in a Debian 13 container on arm64, against the made-up Twitch, Kick and 7TV of `tools/try`. X11 was Xvfb with openbox, Wayland was sway and labwc without a screen, and Mesa drew in software. A made-up pointer and keyboard clicked and typed. The 376 tests passed there and on a Mac.
+
+- The chat, three splits, the user card, emotes, emoji, suggestions, Settings and themes looked as on the Mac, but for the font and the space for the Mac's window buttons. Seen at 1000x720 and 340x400, in Dark and Light, on X11 with 192 dpi and on Wayland at scale 2. Coven makes things at most 1.6 times as large on X11, because the UI library stops there.
+- A right-click opened the menu, wrote a name, and with Shift answered. A double click copied a word. *Open on Twitch* started a stand-in for `xdg-open` once, with the address as its one argument.
+- All shortcuts in the README were pressed on X11, and the message box's keys, with copying and pasting of emoji and Japanese. On Wayland the box took text with å, and Ctrl+, opened Settings.
+- Japanese, Korean, Arabic, Hebrew, Thai and Hindi came from other installed fonts, and emoji were in colour.
+- Where Wayland's desktop draws no title bar, which was made up by hiding that part of sway and labwc, Coven drew its own. Moving, resizing at a corner and an edge, a double click, and the three buttons worked.
+- Notifications showed in dunst and mako. A click brought a minimised window back at the right channel, on Wayland only with mako: dunst 1.12 doesn't pass on the leave to do so.
+- A made-up portal changed light and dark while the app ran, and its file dialog added a plugin. Without a portal, without anything that shows notifications and without D-Bus, the app ran and said what is missing.
+- Minimised on X11 the app used about 0.4% of a core.
+
+The server on one's own computer, with a made-up home folder:
+
+- One press on *Use this computer* signed in, and a public Twitch channel could be added. The server went on when the app was closed or killed, and the app found the same one again. With *Keep reading while Coven is closed* off, it ended with the app both times. Stop stopped it.
+- The file in `~/.config/autostart` came and went with those switches, and passed `desktop-file-validate`. GLib started the server from it, also from a folder with spaces, quotes, `$` and `%` in its name. One that a desktop had turned off stayed off. With `COVEN_HOME` set there was none.
+- The package that `tools/release/linux.Dockerfile` builds on Debian 12 was installed on Debian 13. The app started from it, and its server too.
+
+Not covered: a real graphics card, Nvidia, a real screen of any kind, and how smooth the app is; an Intel or AMD computer, but for the tests on GitHub; input methods and dead keys; GNOME's and KDE's own desktops, portals and notifications; a desktop starting the server at login; emoji fonts of the newer vector kind, which show in one colour; whether another window covers Coven, which neither X11 nor Wayland tells, so it goes on drawing. Mesa's software driver in Debian 12 can't draw the window.
