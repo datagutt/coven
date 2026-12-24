@@ -27,8 +27,8 @@ fn App.about(a: App, o: Menu) -> Option<protocol.Message> {
 }
 
 fn App.choices(a: App, o: Menu) -> Vec<MenuLine> {
-    // One about a channel in a merged split's title.
-    if o.seq == 0 { return a.source_choices(o.channel) }
+    // One about a split's title, or a channel in it.
+    if o.seq == 0 { let lines = a.source_choices(o.channel); a.filter_choices(o, mut lines); return lines }
     let out: Vec<MenuLine> = []
     let x = a.about(o) ?? return out
     let channel = o.channel
@@ -69,6 +69,11 @@ fn asks_menu(channel: i64, seq: i64, e: ui.InputEvent) -> ui.Reply<Msg> {
     }
 }
 
+/// A right-click on a split's title.
+fn title_menu(channel: i64, e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind { .Down { .. } if e.mods.ctrl => .Send(Msg.OpenMenu { menu: Menu { channel, seq: 0, x: e.rect.x + e.x, y: e.rect.y + e.y } }), _ => .Pass }
+}
+
 fn draw_menu(a: App, mut v: ui.View<Msg>) {
     let o = match a.menu { .Some(o) => o, .None => return }
     let all = a.choices(o)
@@ -76,6 +81,9 @@ fn draw_menu(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let tall: f32 = 10.0
     for c in all { tall += if c.msg.is_some() { MENU_ROW } else { 9.0 } }
+    // One that is taller than the window scrolls.
+    let fits = tall <= a.window_h - 8.0
+    if !fits { tall = a.window_h - 8.0 }
     // Beside the pointer, and inside the window.
     let x = std.f32.max(4.0, std.f32.min(o.x + 1.0, a.window_w - MENU * a.widen - 4.0))
     let y = std.f32.max(4.0, std.f32.min(o.y + 1.0, a.window_h - tall - 4.0))
@@ -88,20 +96,25 @@ fn draw_menu(a: App, mut v: ui.View<Msg>) {
     }
     v.col("menu_place", ui.Box { h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.raised), radius: 7.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
-        v.col("menu", ui.Box { w: .Fixed(MENU * a.widen), h: .Hug, pad: ui.Insets.all(5.0), style: st }) { mut v =>
-            for n in 0..all.len() {
-                if all[n].msg is .Some(msg) {
-                    let row = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), radius: 4.0, hover_bg: .Some(l.line) })
-                    v.row_ix(n, ui.Box { h: .Fixed(MENU_ROW), align: .Center, style: row }) { mut v =>
-                        v.on_click(msg.clone())
-                        say(mut v, "label", all[n].label, 13.0, ui.FACE_REGULAR, if all[n].strong { l.warn } else { l.text })
-                    }
-                } else {
-                    v.row_ix(n, ui.Box { h: .Fixed(9.0), align: .Center }) { mut v =>
-                        let line = v.style(ui.Style { bg: .Some(l.line) })
-                        v.rect("line", ui.Box { h: .Fixed(1.0), style: line })
-                    }
-                }
+        v.col("menu", ui.Box { w: .Fixed(MENU * a.widen), h: if fits { .Hug } else { .Fixed(tall) }, pad: ui.Insets.all(5.0), style: st }) { mut v =>
+            if fits { draw_choices(a, mut v, all) } else { v.scroll("choices", ui.Box { h: .Fill }) { mut v => draw_choices(a, mut v, all) } }
+        }
+    }
+}
+
+fn draw_choices(a: App, mut v: ui.View<Msg>, all: Vec<MenuLine>) {
+    let l = a.look
+    for n in 0..all.len() {
+        if all[n].msg is .Some(msg) {
+            let row = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), radius: 4.0, hover_bg: .Some(l.line) })
+            v.row_ix(n, ui.Box { h: .Fixed(MENU_ROW), align: .Center, style: row }) { mut v =>
+                v.on_click(msg.clone())
+                say(mut v, "label", all[n].label, 13.0, ui.FACE_REGULAR, if all[n].strong { l.warn } else { l.text })
+            }
+        } else {
+            v.row_ix(n, ui.Box { h: .Fixed(9.0), align: .Center }) { mut v =>
+                let line = v.style(ui.Style { bg: .Some(l.line) })
+                v.rect("line", ui.Box { h: .Fixed(1.0), style: line })
             }
         }
     }

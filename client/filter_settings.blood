@@ -1,0 +1,343 @@
+/// Making filters in Settings, and choosing them for a split from its title.
+namespace coven
+
+const FILTERS: str = "Filters for splits"
+const HAS_LINK: str = r#"message.content match ri"(https?://|www\.)\S|\b[\w-]+\.(com|net|org|tv|gg|io|be|me|ly)\b""#
+
+/// A filter being written; without an `id` it is new. The rest is worked out when `filter` changes.
+pub struct FilterForm {
+    filter: protocol.Filter
+    /// For the buttons that make a part out of a word.
+    word: str = ""
+    help: bool = false
+    trouble: Option<filter.Trouble> = .None
+    /// How many of the newest messages here it lets through, and of how many.
+    passed: u64 = 0
+    all: u64 = 0
+}
+
+pub enum Filtering {
+    /// Opens the form for one of the user's filters, or with 0 for a new one.
+    Open { id: i64 }
+    Shut
+    Name { text: str }
+    Text { text: str }
+    Word { text: str }
+    /// Adds a part that must be true too, or takes it away.
+    Part { text: str }
+    Help
+    Save
+    Remove { id: i64 }
+    Own
+    /// Opens the page about filters.
+    Page
+    /// Puts a filter on the split the menu is for, or takes it off. The menu stays.
+    Turn { menu: Menu, id: i64 }
+    /// Takes all filters off a split.
+    All { channel: i64 }
+}
+
+fn filtering(move what: Filtering) -> Msg { .Filters { what: move what } }
+
+fn App.on_filters(mut a: App, what: Filtering) {
+    a.m.failed = ""
+    match what {
+        .Open { id } => {
+            let f = protocol.Filter { id: 0, name: "", text: "" }
+            for x in a.m.filters.kept.list { if x.id == id { f = x.clone() } }
+            a.filtering = .Some(FilterForm { filter: f })
+            a.weigh()
+        }
+        .Shut => a.filtering = .None
+        .Name { text } => if a.filtering is .Some(f) { a.filtering = .Some(FilterForm { filter: protocol.Filter { name: text.clone(), ..f.filter.clone() }, ..f.clone() }) }
+        .Text { text } => a.write_filter(text)
+        .Word { text } => if a.filtering is .Some(f) { a.filtering = .Some(FilterForm { word: text.clone(), ..f.clone() }) }
+        .Part { text } => if a.filtering is .Some(f) { let next = with_part(f.filter.text, text); a.write_filter(next) }
+        .Help => if a.filtering is .Some(f) { a.filtering = .Some(FilterForm { help: !f.help, ..f.clone() }) }
+        .Save => if a.filtering is .Some(f) {
+            if f.trouble.is_some() { a.m.failed = "This filter has a mistake. ${if f.trouble is .Some(t) { t.why.clone() } else { "" }}"; return }
+            let next = protocol.Filter { id: if f.filter.id == 0 { a.m.next_filter() } else { f.filter.id }, name: f.filter.name.trim().clone(), text: f.filter.text.trim().clone() }
+            if next.name.is_empty() { a.m.failed = "Give the filter a name."; return }
+            if a.m.put_filter(next) { a.filtering = .None }
+        }
+        .Remove { id } => { let _ = a.m.put_filter(protocol.Filter { id, name: "", text: "" }, true) }
+        .Own => {
+            if !a.m.online { a.m.failed = "This can't be changed while the server is out of reach."; return }
+            let next = a.m.filters.kept.clone()
+            next.own = !next.own
+            a.m.take_filters(next)
+            a.m.ask(.SetFilters { filters: next })
+        }
+        .Page => { if !(a.screen is .Settings) { a.open_settings() }; a.turn_to(FILTERS) }
+        .Turn { menu, id } => {
+            let on = a.m.strained(menu.channel)
+            if on.contains(id) { on = [x for x in on if x != id] } else { on.push(id) }
+            a.m.put_strain(menu.channel, on)
+            a.menu = .Some(menu.clone())
+        }
+        .All { channel } => a.m.put_strain(channel, [])
+    }
+}
+
+fn App.write_filter(mut a: App, text: str) {
+    if a.filtering is .Some(f) { a.filtering = .Some(FilterForm { filter: protocol.Filter { text: text.clone(), ..f.filter.clone() }, ..f.clone() }) }
+    a.weigh()
+}
+
+/// Reads the filter being written and tries it on the split last used.
+fn App.weigh(mut a: App) {
+    let form = (a.filtering ?? return).clone()
+    form.trouble = .None
+    match filter.Filter.of(form.filter.text) {
+        .Ok(f) => { let (passed, all) = a.m.try_filter(f, a.m.mates(a.m.current)); form.passed = passed; form.all = all }
+        .Err(t) => form.trouble = .Some(t.clone())
+    }
+    a.filtering = .Some(move form)
+}
+
+// ---- Parts
+
+/// Whether `part` is one of those that must all be true.
+fn has_part(text: str, part: str) -> bool { std.text.split(text.trim(), " && ").len() > 0 && " && ${text.trim()} && ".contains(" && $part && ") }
+
+/// The filter with one more part that must be true, or without it when it has that.
+fn with_part(text: str, part: str) -> str {
+    let old = text.trim().clone()
+    if old.is_empty() { return part.clone() }
+    if has_part(old, part) {
+        let left = " && $old && ".replace(" && $part && ", " && ")
+        return if left.len() <= 8 { "" } else { left[4..left.len() - 4].clone() }
+    }
+    // "Or" binds less, so it needs parentheses beside "and".
+    let loose = old.contains("||") && !closed(old)
+    if loose { "($old) && $part" } else { "$old && $part" }
+}
+
+/// Whether every || in it is inside parentheses.
+fn closed(text: str) -> bool {
+    let deep: i64 = 0
+    let quoted = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '"' && (i == 0 || text.byte(i - 1) != '\\') { quoted = !quoted }
+        else if quoted { continue }
+        else if c == '(' { deep += 1 }
+        else if c == ')' { deep -= 1 }
+        else if c == '|' && deep == 0 { return false }
+    }
+    true
+}
+
+fn quoted(word: str) -> str { "\"${word.trim().replace("\\", "").replace("\"", "\\\"")}\"" }
+
+/// What can be added with a click: a name for it, and the part.
+fn filter_parts() -> Vec<(str, str)> {
+    [
+        ("Mods and the streamer", "(author.badges contains \"moderator\" || author.badges contains \"broadcaster\")")
+        ("Subscribers", "author.subbed")
+        ("Your highlights", "flags.highlighted")
+        ("With a link", HAS_LINK)
+        ("First messages", "flags.first_message")
+        ("Subs and gifts", "flags.sub_message")
+        ("With bits or Kicks", "flags.cheer_message")
+        ("No notices", "!flags.system_message")
+    ]
+}
+
+fn word_parts(word: str) -> Vec<(str, str)> {
+    let w = quoted(word)
+    [
+        ("Says it", "message.content contains $w")
+        ("Doesn't say it", "!(message.content contains $w)")
+        ("From them", "author.name == $w")
+        ("Not from them", "author.name != $w")
+    ]
+}
+
+/// What a filter can look like, for the help.
+fn filter_examples() -> Vec<(str, str)> {
+    [
+        ("Questions", "message.content endswith \"?\"")
+        ("Long messages, or from a VIP", "message.length > 100 || author.badges contains \"vip\"")
+        ("From some people", "{\"alice\", \"bob\"} contains author.name")
+        ("No commands", "!(message.content startswith \"!\")")
+        ("Only emphatic words, by a pattern", "message.content match r\"\\b[A-Z]{4,}\\b\"")
+        ("Subscribed for a year", "author.subbed && author.sub_length >= 12")
+        ("The command !song, by what a pattern finds", "(message.content match {r\"^!(\\w+)\", 1}) == \"song\"")
+        ("Only Kick, in merged channels", "channel.platform == \"kick\"")
+    ]
+}
+
+// ---- The page
+
+/// Buttons in as many rows as they need. The library doesn't wrap rows, so this guesses.
+fn draw_wrapped(a: App, mut v: ui.View<Msg>, key: str, room: f32, all: Vec<(str, bool, Msg)>) {
+    let l = a.look
+    let n: u64 = 0
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        while n < all.len() {
+            let first = n
+            let used: f32 = 0.0
+            while n < all.len() {
+                let more = (all[n].0.char_count().to_f32() * 7.5 + 24.0) * a.widen
+                if n > first && used + more > room { break }
+                used += more
+                n += 1
+            }
+            v.row_at("row", first, ui.Box { gap: 4.0 }) { mut v =>
+                for k in first..n {
+                    let on = all[k].1
+                    let st = v.style(ui.Style {
+                        pad: ui.Insets.xy(9.0, 4.0), radius: 4.0, font: ui.Font.sized(12.0, ui.FACE_MEDIUM), focus_for: v.scope_id().child("b$k")
+                        bg: .Some(if on { l.accent } else { l.raised }), hover_bg: .Some(if on { l.accent } else { l.line }), color: .Some(if on { l.on_accent } else { l.text })
+                    })
+                    v.button_styled("b$k", all[k].0, st, all[k].2.clone())
+                }
+                v.space()
+            }
+        }
+    }
+}
+
+/// The part of the settings about filters.
+fn draw_filters(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "title", FILTERS, 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "why", "A filter says which messages a split shows, such as only those from mods. Make one here, then right-click a split's title to put it on. Other splits and alerts stay as they are.", 13.0, ui.FACE_REGULAR, l.muted)
+    let editing: i64 = if a.filtering is .Some(f) { f.filter.id } else { -1 }
+    let shown = false
+    for f in a.m.filters.kept.list {
+        if f.id == editing { draw_filter_form(a, mut v); shown = true; continue }
+        let bad = false
+        for r in a.m.filters.ready { if r.id == f.id && r.filter.is_none() { bad = true } }
+        v.row_at("filter", f.id.to_u64(), ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            say(mut v, "what", "${f.name}: ${short(f.text, 120)}${if bad { " (has a mistake, so it shows nothing)" } else { "" }}", 13.0, ui.FACE_REGULAR, if bad { l.warn } else { l.text })
+            chip(a, mut v, "edit", "Edit", l.text, filtering(.Open { id: f.id }))
+            chip(a, mut v, "remove", "Remove", l.text, filtering(.Remove { id: f.id }))
+        }
+    }
+    // The one being edited may have been removed on another device.
+    if editing >= 0 && !shown { draw_filter_form(a, mut v) }
+    if editing < 0 { v.row("add_row", ui.Box {}) { mut v => button(a, mut v, "add", "Make a filter", a.m.filters.kept.list.is_empty(), filtering(.Open { id: 0 })) } }
+    if !a.m.filters.kept.list.is_empty() { switch(a, mut v, "own", "Always show your own messages", a.m.filters.kept.own, filtering(.Own)) }
+}
+
+fn filter_field(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, face: u8, send: |move str| -> Msg) {
+    let l = a.look
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0), radius: 4.0, font: ui.Font.sized(13.0, if value.is_empty() { ui.FACE_REGULAR } else { face }), focus_for: v.scope_id().child(key)
+        bg: .Some(l.bg), color: .Some(if value.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+    })
+    v.field(key, label, value, ui.FieldSpec { style: st }, send)
+    v.on_key(.Enter, .{}, filtering(.Save))
+}
+
+fn draw_filter_form(a: App, mut v: ui.View<Msg>) {
+    let f = match a.filtering { .Some(f) => f, .None => return }
+    let l = a.look
+    let text = f.filter.text
+    let room = a.room() - 28.0
+    let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
+    v.col("filter_form", ui.Box { gap: 10.0, style: card }) { mut v =>
+        filter_field(a, mut v, "name", "Name, such as Mods", f.filter.name, ui.FACE_REGULAR) { move text => filtering(.Name { text }) }
+        say(mut v, "only", "Show only:", 12.0, ui.FACE_REGULAR, l.muted)
+        draw_wrapped(a, mut v, "parts", room, [(name.clone(), has_part(text, part), filtering(.Part { text: part.clone() })) for (name, part) in filter_parts()])
+        filter_field(a, mut v, "word", "Or a word or a name", f.word, ui.FACE_REGULAR) { move text => filtering(.Word { text }) }
+        if !f.word.trim().is_empty() { draw_wrapped(a, mut v, "words", room, [(name.clone(), has_part(text, part), filtering(.Part { text: part.clone() })) for (name, part) in word_parts(f.word)]) }
+        say(mut v, "all", "The filter. All parts joined with && must be true:", 12.0, ui.FACE_REGULAR, l.muted)
+        filter_field(a, mut v, "text", "Choose something above, or write it yourself", text, ui.FACE_MONO) { move text => filtering(.Text { text }) }
+        // Always as tall as one line, so that little moves while writing.
+        if f.trouble is .Some(t) {
+            say(mut v, "said", if text.trim().is_empty() { "Nothing is chosen yet." } else { t.why }, 13.0, ui.FACE_REGULAR, if text.trim().is_empty() { l.muted } else { l.warn })
+            if !text.trim().is_empty() { draw_mistake(a, mut v, text, t) }
+        } else {
+            let names = [a.m.rooms[a.m.at(id) ?? 0].info.name.clone() for id in a.m.mates(a.m.current) if a.m.at(id).is_some()]
+            say(mut v, "said", if names.is_empty() || f.all == 0 { "This works. There are no messages here to try it on." } else { "Shows ${f.passed} of the last ${many(f.all, "message")} in ${listed(names)}." }, 13.0, ui.FACE_REGULAR, l.text)
+        }
+        let blind = unknown_in(text)
+        if !blind.is_empty() { say(mut v, "blind", "Coven can't know ${listed(blind)}, so that is never true or always empty.", 12.0, ui.FACE_REGULAR, l.warn) }
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            button(a, mut v, "save", if f.filter.id == 0 { "Add" } else { "Save" }, true, filtering(.Save))
+            button(a, mut v, "cancel", "Cancel", false, filtering(.Shut))
+            button(a, mut v, "help", if f.help { "Hide help" } else { "Help" }, false, filtering(.Help))
+        }
+        if f.help { draw_filter_help(a, mut v, text, room) }
+    }
+}
+
+/// The text around a mistake, with the mistake itself in another colour.
+fn draw_mistake(a: App, mut v: ui.View<Msg>, text: str, t: filter.Trouble) {
+    let l = a.look
+    let end = std.num.min<u64>(t.to, text.len())
+    let from = std.num.min<u64>(t.from, end)
+    let start = text.floor_char_boundary(if from > 24 { from - 24 } else { 0 })
+    let stop = text.floor_char_boundary(std.num.min<u64>(from + 30, end))
+    let before = "${if start > 0 { "…" } else { "" }}${text[start..from]}"
+    let bad = if from >= end { "▮" } else { "${text[from..stop]}${if stop < end { "…" } else { "" }}" }
+    v.row("place", ui.Box { align: .Center }) { mut v =>
+        v.text("before", before, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(l.muted) }))
+        v.text("bad", bad, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(l.warn) }))
+        v.space()
+    }
+}
+
+/// A line of the help; a click puts `text` in the filter.
+fn help_line(a: App, mut v: ui.View<Msg>, n: u64, code: str, what: str, text: str) {
+    let l = a.look
+    let st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 3.0), radius: 4.0, hover_bg: .Some(l.line) })
+    v.col_ix(n, ui.Box { style: st }) { mut v =>
+        v.on_click(filtering(.Text { text: text.clone() }))
+        say(mut v, "what", what, 12.0, ui.FACE_REGULAR, l.muted)
+        say(mut v, "code", code, 12.0, ui.FACE_MONO, l.text)
+    }
+}
+
+fn draw_filter_help(a: App, mut v: ui.View<Msg>, text: str, room: f32) {
+    let l = a.look
+    v.col("help_text", ui.Box { gap: 10.0 }) { mut v =>
+        say(mut v, "how", "&& means and, || means or, and ! means not. Compare with ==, !=, <, >, <= and >=. Texts are in quotes and compare with contains, startswith and endswith, where capitals don't matter. After match comes a pattern (regex) such as r\"^gg\", or ri\"^gg\" when capitals don't matter. A list is written {\"a\", \"b\"}. These are Chatterino's filters, so those you find for it work here too.", 12.0, ui.FACE_REGULAR, l.muted)
+        say(mut v, "examples", "Examples. Click one to use it:", 12.0, ui.FACE_SEMIBOLD, l.text)
+        v.col("example", ui.Box { gap: 2.0 }) { mut v =>
+            let all = filter_examples()
+            for n in 0..all.len() { help_line(a, mut v, n, all[n].1, all[n].0, all[n].1) }
+        }
+        say(mut v, "names", "What a filter can ask for. Click one to add it:", 12.0, ui.FACE_SEMIBOLD, l.text)
+        v.col("known", ui.Box { gap: 2.0 }) { mut v =>
+            let all = [k.clone() for k in filter.names() if !k.never]
+            for n in 0..all.len() { help_line(a, mut v, n, all[n].word, all[n].what, if text.trim().is_empty() { all[n].word.clone() } else { "${text.trim()} ${all[n].word}" }) }
+        }
+    }
+}
+
+// ---- A split's title
+
+/// What the menu of a split's title offers about filters.
+fn App.filter_choices(a: App, menu: Menu, mut out: Vec<MenuLine>) {
+    if !out.is_empty() { out.push(MenuLine { label: "" }) }
+    let on = a.m.strained(menu.channel)
+    for f in a.m.filters.kept.list { out.push(choice(if on.contains(f.id) { "Stop filtering by ${short(f.name, 18)}" } else { "Filter by ${short(f.name, 24)}" }, filtering(.Turn { menu: menu.clone(), id: f.id }))) }
+    if !on.is_empty() { out.push(choice("Show everything", filtering(.All { channel: menu.channel }))) }
+    out.push(choice(if a.m.filters.kept.list.is_empty() { "Make a filter…" } else { "Change filters…" }, filtering(.Page)))
+}
+
+/// Says that a split is filtered, and opens the menu to change that.
+fn draw_filtered(a: App, mut v: ui.View<Msg>, i: u64) {
+    let channel = a.panes[i].frame.channel
+    let on = !a.m.strained(channel).is_empty()
+    // Without filters, and where there is little room, a right-click still opens it.
+    if !on && (a.m.filters.kept.list.is_empty() || a.title_room(i) < 260.0) { return }
+    let l = a.look
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), radius: 3.0, hover_bg: .Some(l.line) })
+    v.row("filtered", ui.Box { w: .Hug, h: .Fixed(HEAD - 6.0), align: .Center, style: st }) { mut v =>
+        v.on_click(.CloseMenu)
+        v.text("word", if on { "Filtered" } else { "Filter" }, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if on { l.accent } else { l.muted }) }))
+    }
+    v.on_input() { move e =>
+        match e.kind { .Down { .. } => .Send(Msg.OpenMenu { menu: Menu { channel, seq: 0, x: e.rect.x, y: e.rect.y + e.rect.h } }), _ => .Pass }
+    }
+}
+
+/// Why a split with messages shows none.
+fn App.why_empty(a: App, channel: i64) -> str {
+    if a.m.strained(channel).is_empty() { "Your rules hide everything said here lately." } else { "This split's filters let nothing through that was said here lately. Scroll up to look further back." }
+}
