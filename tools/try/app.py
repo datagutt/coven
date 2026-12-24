@@ -12,8 +12,15 @@ for p in ['client/menu.blood','client/mention.blood','client/laying.blood']:
     open(p,'w').write(s)
 p='client/alerts.blood'; s=open(p).read()
 for a,b in [('needs { NativeAlerts,','needs { std.sys.Stdio, NativeAlerts,'),
-            ('        NativeAlerts.show(','        std.sys.Stdio.eprintln("notification ${x.channel} \'${x.title}\' \'$also\' \'${x.text}\' sound ${a.prefs.alert_sound}")\n        NativeAlerts.show('),
+            ('        NativeAlerts.show(','        std.sys.Stdio.eprintln("notification ${x.channel} \'${x.title}\' \'$also\' \'${x.text}\' sound ${sound ?? "off"}")\n        NativeAlerts.show('),
             ('        a.bell.number = number\n','        a.bell.number = number\n        std.sys.Stdio.eprintln("dock $number")\n')]:
+    assert a in s,a; s=s.replace(a,b,1)
+open(p,'w').write(s)
+# Sounds are written down, not played. One with `broken` in its name can't be played.
+p='client/sounds.blood'; s=open(p).read()
+for a,b in [('needs { NativeAlerts }','needs { std.sys.Stdio, NativeAlerts }'),
+            ('    if NativeAlerts.play(std.bytes.of_str(path)) != 0 { return false }\n','    std.sys.Stdio.eprintln("play \'$path\'")\n    if !path.contains("broken") { return false }\n'),
+            ('let _ = NativeAlerts.play(std.bytes.of_str(""))','std.sys.Stdio.eprintln("play \'\'")')]:
     assert a in s,a; s=s.replace(a,b,1)
 open(p,'w').write(s)
 # Never opens System Settings.
@@ -54,7 +61,7 @@ assert 'NativeLook.solid() != 0' in t
 open(p2,'w').write(t.replace('a.mac_dark = NativeLook.dark() != 0\n','').replace('a.mac_solid = NativeLook.solid() != 0\n',''))
 r('        if a.restyle(mut sh)','        a.mac_dark = !((try std.sys.Fs.exists("$dir/light")) is .Ok(yes) && yes)\n        a.mac_solid = (try std.sys.Fs.exists("$dir/solid")) is .Ok(yes) && yes\n        if a.restyle(mut sh)')
 # The user's clipboard is theirs, and a file dialog would open a window.
-r('if a.fetch_plugin(sh) { changed = true }','if a.paste_plugin || a.pick_plugin { a.paste_plugin = false; a.pick_plugin = false; a.add_plugin((try std.sys.Fs.read_text("$dir/plugin")).ok() ?? ""); changed = true }')
+r('if a.fetch_plugin(sh) { changed = true }','if a.pick_sound { a.pick_sound = false; let _ = a.took_sound(read_file("$dir/chosen").trim()); changed = true }\n        if a.paste_plugin || a.pick_plugin { a.paste_plugin = false; a.pick_plugin = false; a.add_plugin((try std.sys.Fs.read_text("$dir/plugin")).ok() ?? ""); changed = true }')
 r('if a.tend_import(','if a.import.pick { a.import.pick = false; a.import.picking = true; let _ = a.took_old(read_file("$dir/chosen").trim()) }\n        if a.tend_import(')
 r('pub fn main()','''fn read_file(path: str) -> str needs { std.sys.Fs } { let text: Option<str> = try std.sys.Fs.read_text(path); text ?? "" }
 

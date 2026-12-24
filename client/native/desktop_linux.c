@@ -135,12 +135,14 @@ static void drop(int64_t channel) {
     *id = 0;
 }
 
-static void pick(bool json) {
+static void pick(int64_t what) {
     if (dialog[0] != 0) return;
     DBusMessage *m = dbus_message_new_method_call(PORTAL, PORTAL_AT, "org.freedesktop.portal.FileChooser", "OpenFile");
     if (m == NULL) return;
-    const char *parent = "", *title = json ? "Choose a file from Chatterino" : "Add a plugin", *name = json ? "JSON" : "JavaScript", *glob = json ? "*.json" : "*.js", *key = "filters";
-    dbus_uint32_t globs = 0;
+    const char *parent = "", *title = what == 1 ? "Choose a file from Chatterino" : what == 2 ? "Choose a sound" : "Add a plugin";
+    const char *name = what == 1 ? "JSON" : what == 2 ? "Sounds" : "JavaScript", *files = what == 1 ? "*.json" : what == 2 ? "audio/*" : "*.js", *key = "filters";
+    // 0 says that `files` is a pattern for names, 1 that it is a kind of file.
+    dbus_uint32_t kind = what == 2;
     DBusMessageIter i, a, e, v, list, filter, all, one;
     dbus_message_iter_init_append(m, &i);
     dbus_message_iter_append_basic(&i, DBUS_TYPE_STRING, &parent);
@@ -154,8 +156,8 @@ static void pick(bool json) {
     dbus_message_iter_append_basic(&filter, DBUS_TYPE_STRING, &name);
     dbus_message_iter_open_container(&filter, DBUS_TYPE_ARRAY, "(us)", &all);
     dbus_message_iter_open_container(&all, DBUS_TYPE_STRUCT, NULL, &one);
-    dbus_message_iter_append_basic(&one, DBUS_TYPE_UINT32, &globs);
-    dbus_message_iter_append_basic(&one, DBUS_TYPE_STRING, &glob);
+    dbus_message_iter_append_basic(&one, DBUS_TYPE_UINT32, &kind);
+    dbus_message_iter_append_basic(&one, DBUS_TYPE_STRING, &files);
     dbus_message_iter_close_container(&all, &one);
     dbus_message_iter_close_container(&filter, &all);
     dbus_message_iter_close_container(&list, &filter);
@@ -313,7 +315,7 @@ static void serve(void) {
         pthread_mutex_unlock(&lock);
         while (j != NULL) {
             struct job *next = j->next;
-            if (j->what == SHOW) show(j); else if (j->what == DROP) drop(j->channel); else pick(j->channel == 1);
+            if (j->what == SHOW) show(j); else if (j->what == DROP) drop(j->channel); else pick(j->channel);
             free(j->title); free(j->text); free(j);
             j = next;
         }
@@ -405,7 +407,7 @@ uint32_t coven_look_solid(void) { return 0; }
 // 0 when the desktop doesn't say how it is set to look.
 uint32_t coven_look_tells(void) { return atomic_load(&dark) != 2; }
 
-// Opens the desktop's dialog for choosing a file: with 0 a plugin's, with 1 one of Chatterino's.
+// Opens the desktop's dialog for choosing a file: with 0 a plugin's, with 1 one of Chatterino's, with 2 a sound.
 void coven_file_pick(uint32_t what) {
     if (atomic_load(&over)) { take_file(NULL); coven_wake(); } else leave((struct job){ .what = PICK, .channel = what });
 }
@@ -422,7 +424,7 @@ uint64_t coven_file_picked(uint8_t *out, size_t cap) {
     return n;
 }
 
-// ---- Opening a page
+// ---- Other programs
 
 static void *reap(void *child) {
     pid_t pid = (pid_t)(intptr_t)child;
@@ -430,21 +432,16 @@ static void *reap(void *child) {
     return NULL;
 }
 
-// Opens a page in the browser; 0 when that failed. No shell sees the address, and it can't be taken
-// for an option either: `may_open` or `may_follow` has passed it, so it starts with http.
-uint32_t coven_desktop_open(const uint8_t *url, size_t len) {
-    enum { FAILED = 0, DONE = 1 };
-    if (len < 4 || memcmp(url, "http", 4) != 0) return FAILED;
+// Starts a program and doesn't wait for it; false when there is no such program.
+static bool start(char *program, char *arg) {
     extern char **environ;
-    char *address = strndup((const char *)url, len), program[] = "xdg-open";
-    char *args[] = { program, address, NULL };
+    char *args[] = { program, arg, NULL };
     posix_spawn_file_actions_t files;
     posix_spawnattr_t how;
     pid_t pid = 0;
     pthread_t t;
     sigset_t none, usual;
-    if (address == NULL) return FAILED;
-    // The browser it may start outlives us, and gets nothing of ours.
+    // A browser it may start outlives us, and gets nothing of ours.
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_addopen(&files, 0, "/dev/null", 0, 0);
     posix_spawn_file_actions_addclosefrom_np(&files, 3);
@@ -458,9 +455,30 @@ uint32_t coven_desktop_open(const uint8_t *url, size_t len) {
     int failed = posix_spawnp(&pid, program, &files, &how, args, environ);
     posix_spawnattr_destroy(&how);
     posix_spawn_file_actions_destroy(&files);
-    free(address);
-    if (failed != 0) return FAILED;
+    if (failed != 0) return false;
     // It may run for as long as the browser does.
     if (pthread_create(&t, NULL, reap, (void *)(intptr_t)pid) == 0) pthread_detach(t);
-    return DONE;
+    return true;
+}
+
+// Opens a page in the browser; 0 when that failed. No shell sees the address, and it can't be taken
+// for an option either: `may_open` or `may_follow` has passed it, so it starts with http.
+uint32_t coven_desktop_open(const uint8_t *url, size_t len) {
+    if (len < 4 || memcmp(url, "http", 4) != 0) return 0;
+    char *address = strndup((const char *)url, len), program[] = "xdg-open";
+    bool done = address != NULL && start(program, address);
+    free(address);
+    return done;
+}
+
+// Plays a file with whichever program for that there is, or without a path the desktop's sound for messages; 0 when it can't.
+uint32_t coven_alerts_play(const uint8_t *path, size_t len) {
+    char pipewire[] = "pw-play", pulse[] = "paplay", alsa[] = "aplay", themed[] = "canberra-gtk-play", id[] = "--id=message-new-instant";
+    char usual[] = "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga";
+    if (len == 0 && start(themed, id)) return 1;
+    char *file = len == 0 ? strdup(usual) : strndup((const char *)path, len);
+    // A whole path can't be taken for an option.
+    bool done = file != NULL && file[0] == '/' && access(file, R_OK) == 0 && (start(pipewire, file) || start(pulse, file) || start(alsa, file));
+    free(file);
+    return done;
 }

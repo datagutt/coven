@@ -1,0 +1,241 @@
+namespace coven
+
+/// Me7 on Twitch, with these rules.
+fn sieve(rules: Vec<protocol.Rule>) -> Sieve { Sieve.of(rules, [account(7, false, [])]) }
+
+fn judged(rules: Vec<protocol.Rule>, x: protocol.Message, talks: bool = false) -> Verdict { sieve(rules).judge(channel(1, "one", 0), x, talks) }
+
+fn with_facts(facts: protocol.Facts) -> protocol.Message { let x = said(1, "ada", "hi all"); x.facts = .Some(facts.clone()); x }
+
+test "the first highlight that fits gives the colour and the first with a sound the sound, and the rest adds up" {
+    let rules: Vec<protocol.Rule> = [
+        protocol.Rule { text: "cake", color: "none", notify: false, mention: false }
+        protocol.Rule { text: "cake is", color: "#ff0000", notify: false, mention: false }
+        protocol.Rule { text: "is", color: "#00ff0080", sound: .File { name: "a.wav" }, notify: false }
+        protocol.Rule { text: "good", sound: .File { name: "b.wav" } }
+    ]
+    let s = sieve(rules)
+    let v = s.judge(channel(1, "one", 0), said(1, "ada", "cake is good"))
+    // One without a colour leaves that to the next.
+    assert v.marked && v.tint == 0xff000060 && v.notify && v.mention && s.sound(v) == .File { name: "a.wav" }
+    let less = s.judge(channel(1, "one", 0), said(1, "ada", "cake"))
+    assert !less.marked && !less.notify && !less.mention && s.sound(less) == .None
+    // The order is the user's, over Coven's own too.
+    let all = protocol.whole_rules([])
+    let up: Vec<protocol.Rule> = [protocol.Rule { text: "hey", color: "#112233" }]
+    for r in all { up.push(r.clone()) }
+    assert judged(up, said(1, "ada", "hey me7")).tint == 0x11223360 && judged([protocol.Rule { text: "hey", color: "#112233" }], said(1, "ada", "hey me7")).tint == 0
+}
+
+fn coloured(what: protocol.Special) -> protocol.Rule { protocol.Rule { color: "#010203ff", notify: true, mention: true, ..protocol.special_rule(what) } }
+
+test "Coven's own highlights" {
+    for (facts, what) in [(protocol.Facts { first: true }, protocol.Special.First), (protocol.Facts { what: "viewermilestone" }, protocol.Special.Streak), (protocol.Facts { what: "subgift" }, protocol.Special.Sub), (protocol.Facts { reward: "a-b" }, protocol.Special.Reward), (protocol.Facts { what: "highlighted-message" }, protocol.Special.Reward), (protocol.Facts { what: "announcement" }, protocol.Special.Announcement)] {
+        let x = with_facts(facts)
+        let quiet = judged([], x)
+        assert !quiet.notify && !quiet.mention
+        let v = judged([coloured(what)], x)
+        assert v.tint == 0x010203ff && v.notify && v.mention
+        assert judged([protocol.Rule { on: false, ..coloured(what) }], x) == Verdict {}
+        assert judged([coloured(what)], said(1, "ada", "hi all")) == Verdict {}
+    }
+    // An announcement's own colour goes first, unless the user says otherwise.
+    let blue = with_facts(protocol.Facts { what: "announcement", color: "BLUE" })
+    assert judged([], blue).tint == 0x6694ff64 && judged([coloured(.Announcement)], blue).tint == 0x6694ff64 && judged([protocol.Rule { over: true, ..coloured(.Announcement) }], blue).tint == 0x010203ff
+    let raid = said(1, "", "")
+    raid.kind = .Notice
+    raid.notice = "Ada is raiding"
+    assert judged([], raid) == Verdict {} && judged([coloured(.Notice)], raid).notify
+    // A whisper only gets a colour the user chose, and is a highlight only when it is to them.
+    let psst = protocol.Message { to: .Some(protocol.Peer { login: "me7", name: "Me7" }), ..said(1, "ada", "psst") }
+    assert judged([], psst).notify && !judged([], psst).marked && judged([coloured(.Whisper)], psst).tint == 0x010203ff
+    assert !judged([protocol.Rule { notify: false, ..protocol.special_rule(.Whisper) }], psst).notify && !judged([], protocol.Message { login: "me7", ..psst.clone() }).notify
+    // What the user writes is only highlighted when they want that, and never tells them.
+    let mine = said(1, "me7", "cake")
+    assert judged([protocol.Rule { text: "cake" }], mine) == Verdict {}
+    let v = judged([coloured(.Own)], mine)
+    assert v.tint == 0 && !v.marked
+    let on = judged([protocol.Rule { on: true, ..coloured(.Own) }], mine)
+    assert on.tint == 0x010203ff && on.mention && !on.notify && on.sound == 0
+    assert judged([protocol.Rule { on: false, ..coloured(.Name) }], said(1, "ada", "me7 hi")) == Verdict {}
+}
+
+fn in_thread(seq: i64, who: str, to: str, thread: i64) -> protocol.Message {
+    let x = said(seq, who, "@$to sure")
+    x.reply = .Some(protocol.Reply { name: to.clone(), text: "ok?", thread })
+    x
+}
+
+fn in_two(mut m: Model, x: protocol.Message) { m.hear(.Messages { channel: 2, rev: 50, fresh: false, messages: [x.clone()] }) }
+
+test "answers, and threads the user takes part in" {
+    let m = joined()
+    m.accounts = [account(7, false, [])]
+    m.sift()
+    in_two(mut m, in_thread(10, "ada", "bo", 5))
+    assert m.alerts.is_empty() && m.rooms[1].threads.is_empty()
+    // The user answers there, and from then on hears of it.
+    in_two(mut m, in_thread(11, "me7", "bo", 5))
+    in_two(mut m, in_thread(12, "ada", "bo", 5))
+    in_two(mut m, in_thread(13, "ada", "bo", 6))
+    assert [a.seq for a in m.alerts] == [12] && m.rooms[1].marked == 12
+    // Being answered counts as well, and turned off neither does.
+    in_two(mut m, in_thread(14, "bo", "Me7", 7))
+    in_two(mut m, in_thread(15, "ada", "bo", 7))
+    assert [a.seq for a in m.alerts] == [12, 14, 15]
+    m.rules = [protocol.Rule { on: false, ..protocol.special_rule(.Thread) }]
+    m.sift()
+    in_two(mut m, in_thread(16, "ada", "Me7", 7))
+    assert m.alerts.len() == 3
+}
+
+/// Whether a rule fits a message that also says the user's name.
+fn reddens(r: protocol.Rule, x: protocol.Message) -> bool { judged([protocol.Rule { on: false, ..protocol.special_rule(.Name) }, protocol.Rule { color: "#ff0000", ..r.clone() }], x).tint == 0xff000060 }
+
+test "chatters by name or pattern, badges, and those who are never highlighted" {
+    let x = said(1, "ada_bot", "cake for me7")
+    x.name = "Ada_Bot"
+    x.facts = .Some(protocol.Facts { badges: ["subscriber/12", "vip"] })
+    assert reddens(protocol.Rule { text: "Ada_bot", chatter: true }, x) && reddens(protocol.Rule { text: "_bot$", chatter: true, how: .Regex }, x) && !reddens(protocol.Rule { text: "bot", chatter: true }, x) && !reddens(protocol.Rule { text: "^bot", chatter: true, how: .Regex }, x)
+    assert reddens(protocol.Rule { text: "subscriber", badge: true }, x) && reddens(protocol.Rule { text: "vip", badge: true }, x) && reddens(protocol.Rule { text: "Subscriber/12", badge: true }, x) && reddens(protocol.Rule { text: "moderator,vip", badge: true }, x)
+    assert !reddens(protocol.Rule { text: "subscriber/1", badge: true }, x) && !reddens(protocol.Rule { text: "sub", badge: true }, x) && !reddens(protocol.Rule { text: "moderator", badge: true }, x)
+    // Whatever else fits, wherever it stands in the list.
+    for never in [protocol.Rule { text: "ada_bot", chatter: true, never: true }, protocol.Rule { text: "bot$", chatter: true, how: .Regex, never: true }] { assert judged([protocol.Rule { text: "cake" }, never.clone()], x) == Verdict {} }
+}
+
+test "patterns see what was written, without the name before an answer" {
+    let x = said(1, "ada", "@bo cakes, all of them")
+    x.reply = .Some(protocol.Reply { name: "bo", text: "what?" })
+    assert judged([protocol.Rule { text: "^cakes?,", how: .Regex }], x).notify && !judged([protocol.Rule { text: "^Cakes", how: .Regex, exact: true }], x).notify && !judged([protocol.Rule { text: "bo" }], x).notify && !judged([protocol.Rule { text: "cake" }], x).notify && judged([protocol.Rule { text: "ake", how: .Within }], x).notify
+    // One that doesn't work finds nothing.
+    assert !judged([protocol.Rule { text: "(cakes", how: .Regex }], x).notify
+}
+
+test "a pattern that takes too long is turned off, and the others go on" {
+    provide { std.sys.Host } {
+        let m = joined()
+        m.rules = [protocol.Rule { text: "(a+)+$", how: .Regex }, protocol.Rule { text: "ca[kt]e", how: .Regex }]
+        m.sift()
+        // Until they were tried, they aren't used.
+        assert m.sieve.waits.len() == 2 && !m.judge(1, said(9, "ada", "cake")).notify
+        assert m.try_patterns() && m.sieve.waits.is_empty() && m.judge(1, said(9, "ada", "cake")).notify
+        assert [r.on for r in m.rules] == [false, true] && m.failed.contains("(a+)+$") && m.out.contains(.SetRules { rules: m.rules.clone() })
+        assert !m.try_patterns()
+        // One that only a later message makes slow is noticed then.
+        m.failed = ""
+        m.sieve = Sieve.of(m.rules, [])
+        for i in 0..m.sieve.rules.len() { if m.sieve.rules[i].rule.text == "ca[kt]e" { m.sieve.rules[i].slow.set(true) } }
+        assert !m.judge(1, said(9, "ada", "cake")).notify && m.try_patterns() && !m.rules[1].on && m.failed.contains("ca[kt]e")
+    }
+}
+
+test "colours, and what the theme makes of them" {
+    assert tint_of("#ff8800") == 0xff880060 && tint_of("#FF880080") == 0xff880080
+    for bad in ["", "none", "#ff880000", "#ff88", "red", "#gg0000"] { assert tint_of(bad) == 0 }
+    for name in ["Dark", "Light", "High contrast"] {
+        let l = look_of(built_in(name) ?? protocol.Theme {})
+        assert l.tinted(0) == l.marked
+        for (_, color) in TINTS { for (_, part) in STRENGTHS {
+            let back = l.tinted(tint_of("$color$part"))
+            assert contrast(l.text, back) >= 4.5 && back != l.bg
+        } }
+        for strong in [0xffffffffu32, 0x000000ff, 0xffff00ff] { assert contrast(l.text, l.tinted(strong)) >= 4.5 }
+    }
+}
+
+test "only what was changed is kept, and what an older Coven kept still works" {
+    let all = protocol.whole_rules([])
+    assert all.len() == protocol.SPECIALS_ABOVE.len() + protocol.SPECIALS_BELOW.len() && protocol.own_rules(all).is_empty()
+    let cake = protocol.Rule { text: "cake" }
+    let off = protocol.Rule { on: false, ..protocol.special_rule(.Thread) }
+    let some = protocol.whole_rules([cake.clone(), off.clone()])
+    assert protocol.own_rules(some) == [cake.clone(), off.clone()] && some[5] == cake && some[6] == protocol.special_rule(.Own) && some[7] == off
+    // Another order needs all of them.
+    let moved: Vec<protocol.Rule> = [cake.clone()]
+    for r in all { moved.push(r.clone()) }
+    assert protocol.own_rules(moved) == moved && protocol.whole_rules(moved) == moved
+    // The server makes an ignored phrase of what hides.
+    let m = joined()
+    m.hear(.Rules { rules: std.json.decode<Vec<protocol.Rule>>("[{\"text\":\"game\",\"chatter\":false,\"hide\":false,\"channel\":0,\"notify\":true},{\"text\":\"bot\",\"chatter\":true,\"hide\":true}]")? })
+    assert m.rules == [protocol.Rule { text: "game" }] && m.judge(0, said(1, "ada", "good game")) == Verdict { marked: true, notify: true, mention: true, sound: 6 }
+}
+
+fn light(mut a: App, what: Lighting) { let _ = on(mut a, lighting(what.clone()), ui.Cmds.new<Msg>()) }
+
+test "adding a word takes a field and Enter" {
+    let a = in_settings(false)
+    light(mut a, .Type { text: " cake " })
+    light(mut a, .Add)
+    assert a.m.rules == [protocol.Rule { text: "cake" }] && a.lights.typed.is_empty() && a.lights.form.is_none()
+    light(mut a, .Add)
+    assert !a.m.failed.is_empty() && a.m.rules.len() == 1
+}
+
+test "the form changes one highlight, its place and Coven's own" {
+    let a = in_settings(false)
+    a.m.rules = [protocol.Rule { text: "one" }, protocol.Rule { text: "two" }]
+    let all = a.m.lights()
+    assert [r.text.clone() for r in all if r.special.is_none()] == ["one", "two"]
+    light(mut a, .Edit { rule: .Some(all[6].clone()) })
+    let f = a.lights.form ?? LightForm { rule: protocol.Rule { text: "" } }
+    assert f.place == 6 && f.rule.text == "two"
+    light(mut a, .Change { rule: protocol.Rule { text: "(two", how: .Regex, color: "#123456" } })
+    light(mut a, .Save)
+    assert a.m.failed.starts_with("This pattern doesn't work") && a.lights.form.is_some()
+    light(mut a, .Text { text: "two|2" })
+    for _ in 0..9u64 { light(mut a, .Move { by: -1 }) }
+    light(mut a, .Save)
+    assert a.lights.form.is_none() && a.m.lights()[0] == protocol.Rule { text: "two|2", how: .Regex, color: "#123456" }
+    // One of Coven's own can be turned off, and be as it was.
+    let name = protocol.special_rule(.Name)
+    light(mut a, .Turn { rule: name.clone() })
+    assert a.m.rules.contains(protocol.Rule { on: false, ..name.clone() })
+    light(mut a, .Edit { rule: .Some(protocol.Rule { on: false, ..name.clone() }) })
+    light(mut a, .Remove)
+    assert a.m.lights().contains(name) && !a.m.rules.contains(protocol.Rule { on: false, ..name.clone() })
+    light(mut a, .Edit { rule: .Some(protocol.Rule { text: "one" }) })
+    light(mut a, .Remove)
+    assert [r.text.clone() for r in a.m.lights() if r.special.is_none()] == ["two|2"]
+}
+
+test "a highlight can be tried before it is kept" {
+    provide { std.sys.Host } {
+        let a = talking()
+        a.open_settings()
+        a.m.hear(.Messages { channel: 1, rev: 50, fresh: true, messages: [said(1, "ada", "cakes"), said(2, "bo", "a cake"), said(3, "bo", "tea")] })
+        light(mut a, .New)
+        light(mut a, .Text { text: "cake" })
+        light(mut a, .Sample { text: "Cake!" })
+        assert a.tend_lights() && a.lights.fits && a.lights.found == 1 && a.lights.among == 3 && a.lights.one == "bo: a cake" && !a.tend_lights()
+        if a.lights.form is .Some(f) { light(mut a, .Change { rule: protocol.Rule { how: .Regex, text: "cakes?$", ..f.rule.clone() } }) }
+        assert a.tend_lights() && !a.lights.fits && a.lights.found == 2
+        for (bad, why) in [("(cake", "doesn't work"), ("(c+)+$", "takes too long")] {
+            light(mut a, .Text { text: bad.clone() })
+            assert a.tend_lights() && a.lights.wrong.contains(why) && a.lights.found == 0
+        }
+        // Everything there is to choose can be drawn.
+        for r in [protocol.Rule { text: "vip", badge: true }, protocol.Rule { text: "x", chatter: true, never: true }, protocol.special_rule(.AutoMod), protocol.special_rule(.Announcement)] {
+            light(mut a, .Change { rule: r.clone() })
+            let _ = a.tend_lights()
+            assert !a.written(Part { topic: .Highlights, page: RULES, words: "" }).is_empty()
+        }
+    }
+}
+
+test "what AutoMod holds back can be told about" {
+    let m = joined()
+    let held = protocol.Held { channel: 1, id: "h1", login: "ada", name: "Ada", text: "rude", why: "" }
+    m.hear(.Held { held: [held.clone()] })
+    assert m.alerts.is_empty() && m.held.len() == 1
+    m.rules = [protocol.Rule { notify: true, ..protocol.special_rule(.AutoMod) }]
+    m.sift()
+    m.hear(.Held { held: [held.clone(), protocol.Held { id: "h2", ..held.clone() }] })
+    assert m.alerts.len() == 1 && m.alerts[0].title == "AutoMod in one" && m.alerts[0].text == "Ada: rude"
+    // And they are, although no message came with it.
+    let a = talking()
+    a.m.rules = m.rules.clone()
+    a.m.sift()
+    let _ = a.hear(.Heard { event: .Held { held: [held.clone()] } })
+    let _ = a.hush(false)
+    assert a.bell.rings.len() == 1
+}

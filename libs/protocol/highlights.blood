@@ -1,0 +1,127 @@
+/// What messages are highlighted for besides words, chatters and badges, and how that sounds.
+namespace protocol
+
+/// What Coven highlights by itself. In a list of rules each may be there once; those that aren't are as
+/// `special_rule` has them.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Special {
+    /// The first message someone ever wrote in a channel.
+    First
+    /// Someone who watched many streams in a row.
+    Streak
+    /// Subs, renewed and given ones too.
+    Sub
+    Whisper
+    /// The user's own name.
+    Name
+    /// What the user wrote.
+    Own
+    /// Answers to the user, and in threads they take part in.
+    Thread
+    Announcement
+    /// Paid for with channel points.
+    Reward
+    /// Held back by AutoMod.
+    AutoMod
+    /// Any other notice of a platform, such as a raid.
+    Notice
+}
+
+/// The order that Chatterino gives them. What the user adds goes between the two groups.
+pub const SPECIALS_ABOVE: Vec<Special> = [.First, .Streak, .Sub, .Whisper, .Name]
+pub const SPECIALS_BELOW: Vec<Special> = [.Own, .Thread, .Announcement, .Reward, .AutoMod, .Notice]
+
+/// The sound of a rule. Files are on the devices, which know them by a name.
+@derive(std.Json, std.Eq, std.Show)
+pub enum Sound {
+    /// The usual one if the rule notifies, else none.
+    Auto
+    None
+    Usual
+    File { name: str }
+}
+
+/// How Coven highlights something as long as the user didn't change it.
+pub fn special_rule(what: Special) -> Rule {
+    let r = Rule { text: "", special: .Some(what), notify: false, mention: false }
+    match what {
+        .Name | .Thread => { r.notify = true; r.mention = true }
+        .Whisper => r.notify = true
+        .First => r.color = "#487f3f3c"
+        .Reward => r.color = "#1c7e8d3c"
+        .Own => { r.on = false; r.color = "#0076dd73" }
+        _ => {}
+    }
+    r
+}
+
+/// All of a user's rules in their order, with Coven's own that aren't in their list, each after the one
+/// it comes after by itself.
+pub fn whole_rules(rules: Vec<Rule>) -> Vec<Rule> {
+    let out = [r.clone() for r in rules]
+    let at: u64 = 0
+    for what in SPECIALS_ABOVE { at = put_special(mut out, what, at) }
+    // What the user added is above the first of these.
+    at = out.len()
+    for i in 0..out.len() { if out[i].special is .Some(what) && SPECIALS_BELOW.contains(what) { at = i; break } }
+    for what in SPECIALS_BELOW { at = put_special(mut out, what, at) }
+    out
+}
+
+/// Puts one of Coven's own at a place unless it is there somewhere, and returns the place after it.
+fn put_special(mut rules: Vec<Rule>, what: Special, at: u64) -> u64 {
+    for i in 0..rules.len() { if rules[i].special == .Some(what) { return i + 1 } }
+    rules.insert(at, special_rule(what)) ?? ()
+    at + 1
+}
+
+/// The rules worth keeping: without those of Coven's own that are as they would be anyway.
+pub fn own_rules(all: Vec<Rule>) -> Vec<Rule> {
+    let out: Vec<Rule> = [r.clone() for r in all if !(r.special is .Some(what) && r == special_rule(what))]
+    if whole_rules(out) == all { out } else { all.clone() }
+}
+
+/// Why the server doesn't take these rules, or "".
+pub fn wrong_rules(rules: Vec<Rule>) -> str {
+    let own: u64 = 0
+    let there: Vec<Special> = []
+    for r in rules {
+        if r.special is .Some(what) { if there.contains(what) { return "One of Coven's own highlights is there twice." }; there.push(what) } else { own += 1; if r.text.trim().is_empty() { return "A rule needs a word, a name or a badge." } }
+        if r.text.char_count() > MAX_RULE { return "A rule can have $MAX_RULE characters." }
+        if r.color.len() > 9 || (r.sound is .File { name } && name.char_count() > MAX_SOUND) { return "A rule's colour or sound isn't right." }
+    }
+    if own > MAX_RULES { return "There can be $MAX_RULES rules. Remove some first." }
+    if std.json.encode(rules).len() > MAX_RULES_BYTES { return "Your rules are too long together. Remove some first." }
+    ""
+}
+
+/// What someone wrote, without the name that Twitch puts before an answer.
+pub fn Message.said(x: Message) -> str {
+    if x.reply is .Some(r) && x.text.len() > r.name.len() + 2 && x.text.starts_with("@${r.name} ") { x.text[r.name.len() + 2..x.text.len()].clone() } else { x.text.clone() }
+}
+
+/// Whether one of the badges is the one a rule names. Without a version it is for all of them, and there
+/// may be several with commas between.
+pub fn Facts.has_badge(f: Facts, rule: str) -> bool {
+    for want in std.text.split(rule, ",") {
+        for b in f.badges {
+            let name = std.text.lower(b)
+            // The other platforms' badge for whom Twitch calls partners.
+            if name == want || (want == "partner" && name == "verified") || (!want.contains("/") && !want.is_empty() && name.starts_with("$want/")) { return true }
+        }
+    }
+    false
+}
+
+/// Which of Coven's own highlights is for what the platform says a message is.
+pub fn Facts.sort(f: Facts) -> Option<Special> {
+    match f.what {
+        "sub" | "resub" | "subgift" | "submysterygift" => .Some(.Sub)
+        "announcement" => .Some(.Announcement)
+        "viewermilestone" | "modiversary" => .Some(.Streak)
+        "highlighted-message" => .Some(.Reward)
+        _ => if f.reward.is_empty() { .None } else { .Some(.Reward) }
+    }
+}
+
+pub fn Message.sort(x: Message) -> Option<Special> { if x.facts is .Some(f) { f.sort() } else { .None } }

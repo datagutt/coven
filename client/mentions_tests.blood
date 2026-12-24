@@ -69,6 +69,45 @@ test "a mention from before is among them, and lights no tab" {
     assert fed(a.m) == "1:1x 1:30 2:35 1:45"
 }
 
+test "only highlights that are to be among the mentions bring messages there" {
+    let a = mentioning()
+    let whispers = protocol.Rule { mention: true, ..protocol.special_rule(.Whisper) }
+    a.m.hear(.Rules { rules: [protocol.Rule { text: "cake", mention: false }, protocol.Rule { text: "^pie", how: .Regex }] })
+    assert !a.m.sieve.waits.is_empty()
+    provide { std.sys.Clock.Live } { assert a.m.try_patterns() }
+    assert a.m.feed.due
+    a.attend(true)
+    a.m.hear(.Mentions { id: 1, hits: [hit(1, 20, "cake"), hit(1, 19, "pies"), hit(1, 18, "a pie")], before: 0, read: 35 })
+    let news: Vec<protocol.Message> = [said(60, "ada", "cake too"), said(61, "ada", "pie too"), fetched(62, "ada", "cake was"), fetched(63, "ada", "pie was")]
+    a.m.hear(.Messages { channel: 1, rev: 63, fresh: false, messages: news })
+    assert fed(a.m) == "1:19 1:30 2:35 1:61 1:63" && a.m.alerts.len() == 2
+    // A whisper is one only when the user wants that.
+    a.m.hear(.Channels { channels: [channel(1, "one", 40), channel(2, "two", 50), channel(protocol.WHISPERS, "Whispers", 0)] })
+    came(mut a.m, [whisper(70, "zork", "me7", "psst")])
+    a.m.hear(.Rules { rules: [whispers] })
+    came(mut a.m, [whisper(71, "zork", "me7", "psst")])
+    assert !fed(a.m).contains(":70") && fed(a.m).contains(":71")
+}
+
+test "while there is little to show, older mentions are asked for, but not for ever" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(600.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = mentioning()
+        let asks: u64 = 0
+        for k in 0..30i64 {
+            let _ = a.arrange(sh, 600.0, 400.0)
+            a.m.out = []
+            a.attend(true)
+            if !a.m.feed.asked { continue }
+            asks += 1
+            a.m.hear(.Mentions { id: a.m.feed.id, hits: [], before: 1000 - k, read: 0 })
+        }
+        // The first is for the newest.
+        assert asks == MOST_LOOKS + 1
+    }
+}
+
 test "new rules and a new connection have the mentions looked for again" {
     let a = mentioning()
     a.attend(true)
@@ -112,4 +151,3 @@ test "the split names each channel, follows, and can be answered from" {
         assert a.m.out.contains(.Around { channel: 2, seq: 35 })
     }
 }
-

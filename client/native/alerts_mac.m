@@ -100,6 +100,20 @@ void coven_alerts_show(int64_t channel, int64_t seq, const uint8_t *title, size_
     }
 }
 
+// Main thread. Plays a file, or without a path the sound the user chose for alerts; 0 when it can't. A new one
+// ends the one before.
+uint32_t coven_alerts_play(const uint8_t *path, size_t len) {
+    static NSSound *playing = nil;
+    if (len == 0) { NSBeep(); return 1; }
+    @autoreleasepool {
+        NSSound *next = [[NSSound alloc] initWithContentsOfFile:words(path, len) byReference:YES];
+        if (next == nil) return 0;
+        [playing stop];
+        playing = next;
+        return [playing play];
+    }
+}
+
 // Takes a channel's notifications off the screen and out of Notification Center.
 void coven_alerts_drop(int64_t channel) {
     if (center == nil) return;

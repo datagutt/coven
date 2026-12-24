@@ -34,6 +34,10 @@ const OLD_CHANNELS: u64 = 300
 @derive(std.Eq, std.Show) pub struct Brought {
     tabs: Vec<OldTab> = []
     highlights: Vec<protocol.Rule> = []
+    /// The files of their sounds, whether there are sounds for the chat in view too, and the Twitch channels without any.
+    sounds: Vec<SoundFile> = []
+    near: bool = false
+    muted: Vec<str> = []
     ignores: Vec<protocol.Ignore> = []
     /// Whether people blocked on Twitch are hidden, and where not, when that isn't what Chatterino starts with.
     people: Option<(bool, protocol.Spare)> = .None
@@ -235,19 +239,9 @@ pub fn Brought.take_settings(mut b: Brought, file: [u8]) -> bool {
         b.side = if n == 0.0 { "top" } else if n == 1.0 { "left" } else if n == 2.0 { "right" } else if n == 3.0 { "bottom" } else { "" }
     }
     if old_in(c, "highlighting") is .Some(h) {
-        // Newer ones have all kinds in one list, and leave the old lists in the file.
-        if old_in(h, "highlights2") is .Some(l) { let all = l; while old_next(mut all) is .Some(x) { b.new_highlight(x) } }
-        else {
-            let words = old_list(h, "highlights")
-            while old_next(mut words) is .Some(x) { b.highlight(old_text(x, "pattern"), false, old_flag(x, "regex", false), old_flag(x, "case", false), old_flag(x, "alert", false) || old_flag(x, "sound", false)) }
-            let users = old_list(h, "users")
-            while old_next(mut users) is .Some(x) { b.highlight(old_text(x, "pattern"), true, old_flag(x, "regex", false), old_flag(x, "case", false), old_flag(x, "alert", false) || old_flag(x, "sound", false)) }
-            let badges = old_list(h, "badges")
-            while old_next(mut badges) is .Some(x) { b.leave(.Highlights, "highlight", NO_BADGES, old_name(old_text(x, "displayName"))) }
-        }
-        let never = old_list(h, "blacklist")
-        while old_next(mut never) is .Some(x) { b.leave(.Highlights, "name", "that Chatterino never highlights, which Coven has no setting for", old_name(old_text(x, "pattern"))) }
+        b.take_highlights(h)
     }
+    if old_in(c, "pings") is .Some(p) { b.take_muted(p) }
     if old_in(c, "ignore") is .Some(i) {
         let phrases = old_list(i, "phrases")
         while old_next(mut phrases) is .Some(x) { b.ignore(x) }
@@ -266,29 +260,9 @@ pub fn Brought.take_settings(mut b: Brought, file: [u8]) -> bool {
     true
 }
 
-const NO_BADGES: str = "for a badge, which Coven doesn't have"
-const NO_REGEX: str = "with a pattern (regex), which Coven doesn't have"
-const NO_CASE: str = "that tell capital letters from small ones, which Coven doesn't"
-const TOO_MANY: str = "over the ${protocol.MAX_RULES} rules Coven has room for"
 const TOO_LONG: str = "with more than ${protocol.MAX_RULE} characters, which is as long as Coven's can be"
 const NO_LETTERS: str = "with characters that can't be written"
 const BAD_PATTERN: str = "with a pattern (regex) that doesn't work"
-
-/// One in the list that has all kinds.
-fn Brought.new_highlight(mut b: Brought, x: std.json.Cursor) {
-    let kind = old_text(x, "type")
-    // Without one it is built in: the user's own name, subs and the like.
-    if kind.is_empty() { return }
-    let text = old_text(x, if kind == "user" { "username" } else { "pattern" })
-    if !old_flag(x, "enabled", true) { b.leave(.Highlights, "highlight", "that are turned off in Chatterino", old_name(if text.is_empty() { old_text(x, "name") } else { text })); return }
-    let notify = old_flag(x, "alert", true) || !old_text(x, "sound").is_empty()
-    match kind {
-        "message" => b.highlight(text, false, old_flag(x, "regex", false), old_flag(x, "caseSensitive", false), notify)
-        "user" => b.highlight(text, true, old_flag(x, "regex", false), old_flag(x, "caseSensitive", false), notify)
-        "badge" => b.leave(.Highlights, "highlight", NO_BADGES, old_name(old_text(x, "name")))
-        _ => b.leave(.Highlights, "highlight", "of a kind that Coven doesn't have", old_name(old_text(x, "name")))
-    }
-}
 
 /// Small letters and capitals are the same in some scripts, and in numbers.
 fn caseless(s: str) -> bool { std.text.lower(s) == std.text.upper(s) }
@@ -296,19 +270,7 @@ fn caseless(s: str) -> bool { std.text.lower(s) == std.text.upper(s) }
 fn has_control(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < 32 { return true } }; false }
 
 /// How it starts and ends as a word: whether a letter next to it would make it another one.
-fn edges(s: str) -> (bool, bool) { (joins(after(s, 0)), joins(before(s, s.len()))) }
-
-fn Brought.highlight(mut b: Brought, text: str, user: bool, regex: bool, exact: bool, notify: bool) {
-    if text.trim().is_empty() { return }
-    let why = if regex { NO_REGEX } else if exact && !user && !caseless(text) { NO_CASE } else if text.char_count() > protocol.MAX_RULE { TOO_LONG } else { "" }
-    // Next to other signs or letters Chatterino doesn't find these, and Coven does.
-    if why.is_empty() && !user && edges(text) != (true, true) { why = "that Coven would find in more places, because of how they start or end" }
-    if why.is_empty() && has_control(text) { why = "with characters that can't be written" }
-    if !why.is_empty() { b.leave(.Highlights, "highlight", why, old_name(text)); return }
-    let r = protocol.Rule { text: text.trim().clone(), chatter: user, notify }
-    if b.highlights.contains(r) { return }
-    if b.highlights.len() >= protocol.MAX_RULES { b.leave(.Highlights, "highlight", TOO_MANY, old_name(text)) } else { b.highlights.push(move r) }
-}
+fn edges(s: str) -> (bool, bool) { (finder.joins(finder.after(s, 0)), finder.joins(finder.before(s, s.len()))) }
 
 fn Brought.ignore(mut b: Brought, x: std.json.Cursor) {
     let p = protocol.Ignore { text: old_text(x, "pattern"), how: if old_flag(x, "regex", false) { .Regex } else { .Within }, exact: old_flag(x, "caseSensitive", true), hide: old_flag(x, "isBlock", false), with: old_text(x, "replaceWith") }

@@ -22,6 +22,8 @@ pub struct Room {
     /// aren't here, the newest the server has.
     shown: i64 = 0
     marked: i64 = 0
+    /// The threads the user takes part in, each from the message on with which they joined.
+    threads: Vec<(i64, i64)> = []
     past: Past = Past {}
     /// Kept only while the channel is on screen.
     change: Change = Change {}
@@ -380,6 +382,7 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
             room.behind = old[i].behind
             room.shown = old[i].shown
             room.marked = old[i].marked
+            room.threads = old[i].threads.clone()
             room.wiped = old[i].wiped
             room.info.newest = std.num.max<i64>(info.newest, old[i].info.newest)
         } }
@@ -429,6 +432,7 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
         m.said(id, x)
         if m.rooms[i].messages.is_empty() || m.rooms[i].messages[m.rooms[i].messages.len() - 1].seq < seq {
             m.rooms[i].info.newest = std.num.max<i64>(m.rooms[i].info.newest, seq)
+            m.join_thread(i, x)
             m.note(i, x, live)
             // There are others between this one and ours.
             if m.rooms[i].past.newer { continue }
@@ -499,7 +503,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Failed { what } => { if !m.used(what) { m.failed = what }; m.adding = ""; m.adding_plugin = false; m.closing.lost() }
         .Accounts { accounts } => { m.lists.log_in(m.accounts, accounts); m.accounts = accounts; m.sift(); if !(m.ignores.spare is .Nowhere) { m.veil_anew() }; m.recheck_held(); m.streams.asked_ns = 0 }
         .Google { host, own, back } => m.google = Googles { host, own, back }
-        .Rules { rules } => { m.rules = rules; m.sift() }
+        .Rules { rules } => { m.rules = [r.clone() for r in rules if !r.hide]; m.sift() }
         .Filters { filters } => m.take_filters(filters)
         .Ignores { ignores } => { m.ignores = ignores; m.veil_anew() }
         .Nicknames { nicknames } => { m.nicknames = nicknames; m.veil_anew() }

@@ -80,7 +80,7 @@ Drag a split by its name to a side of another one, to an edge of the window or t
 
 While you add a channel, *Or show* has splits that aren't one channel's chat:
 
-- *Mentions* has the messages from all your channels that a highlight found or that mention you, also from while the app was closed.
+- *Mentions* has the messages from all your channels that mention you or that a highlight shows there, also from while the app was closed.
 - *Live* says which of your channels are live, and which others that you follow on Twitch. If you logged in to Twitch before Coven had this, log in again to see those you follow.
 - *AutoMod* has what Twitch holds back in all channels where you are a moderator.
 - *Whispers* has the whispers of your Twitch accounts.
@@ -89,7 +89,11 @@ While you add a channel, *Or show* has splits that aren't one channel's chat:
 
 In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
 
-What Coven can't do the same way stays behind, and the page says what and why. That goes for highlights with patterns (regex) and the split that follows what you watch in the browser. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
+What Coven can't do the same way stays behind, and the page says what and why. That goes for the split that follows what you watch in the browser. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
+
+## Highlights
+
+Settings, *Highlights* takes a word and Enter. *More* finds parts of words, patterns (regex), chatters and badges too, and gives each its own colour and sound. Your name, answers to you, subs, first messages and the rest that Coven highlights by itself are in the same list, to change or turn off. The list is on all your devices. Sound files stay on the device where you chose them; others play their usual sound.
 
 ## Hide, replace and rename
 

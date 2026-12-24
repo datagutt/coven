@@ -101,9 +101,12 @@ pub struct App {
     ime_on: bool = false
     /// Where a merged split's message box writes to, by the channel the split goes by.
     aims: Map<i64, i64> = Map.new()
+    lights: Lights = Lights {}
+    /// The user asked for a file with a sound, and whether it is for the rule being edited.
+    pick_sound: bool = false
+    sound_pick: Option<bool> = .None
     /// The account that whispers in their own split, or 0 for the one that writes on Twitch.
     whisper_as: i64 = 0
-    ruling: Option<RuleForm> = .None
     ignoring: IgnorePage = IgnorePage {}
     nicking: NickForm = NickForm {}
     pages: Pages = Pages {}
@@ -173,7 +176,7 @@ pub struct App {
 /// What this device remembers about how it looks.
 /// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
 
 /// `also` has the other channels of a merged split, and `inline` says that whispers are among the messages.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, rows: Rows = Rows {} }
@@ -268,7 +271,8 @@ pub enum Msg {
     Follow { url: str }
     Alerts { on: bool }
     AlertSound { on: bool }
-    Rules { what: Ruling }
+    Lights { what: Lighting }
+    Sounds { what: Sounding }
     Filters { what: Filtering }
     Ignore { what: Ignoring }
     Nick { what: Nicking }
@@ -286,7 +290,7 @@ pub enum Msg {
     Whisper { what: Whispering }
 }
 
-@derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Rule, Find }
+@derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Find }
 
 pub fn refusal(why: protocol.Refusal) -> str {
     match why {
@@ -436,7 +440,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .TabsAt { side } => { a.prefs.tabs = side; a.prefs.hide_tabs = false; a.strip_tab = 0; a.save_prefs = true }
         .TabsSwitch => { a.prefs.hide_tabs = !a.prefs.hide_tabs; a.save_prefs = true }
         .Icons { on } => { a.prefs.icons = on; a.save_prefs = true }
-        .Type { field, text } => match field { .Link => a.link = text.clone(), .Name => a.name = text.clone(), .Add => a.add = text.clone(), .Find => a.m.find.typed = text.clone(), .Rule => if a.ruling is .Some(f) { a.ruling = .Some(RuleForm { rule: protocol.Rule { text, ..f.rule.clone() }, old: f.old.clone() }) } }
+        .Type { field, text } => match field { .Link => a.link = text.clone(), .Name => a.name = text.clone(), .Add => a.add = text.clone(), .Find => a.m.find.typed = text.clone() }
         .AddChannel => {
             if a.add.trim().is_empty() { return move cmds }
             a.m.add(a.add, a.adding ?? .Tab)
@@ -493,7 +497,8 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Follow { url } => a.follow = url.clone()
         .Alerts { on } => a.set_alerts(on)
         .AlertSound { on } => { a.prefs.alert_sound = on; a.save_prefs = true }
-        .Rules { what } => a.rule(what)
+        .Lights { what } => a.on_lights(what)
+        .Sounds { what } => a.on_sounds(what)
         .Ignore { what } => a.on_ignore(what)
         .Nick { what } => a.on_nick(what)
         .Pages { what } => a.on_pages(what, mut cmds)
@@ -542,7 +547,9 @@ fn App.lit(a: App, t: protocol.Tab) -> Lit {
 /// Finds a place for everything in a window `w` by `h` points large, and fills the splits; false
 /// when nothing changed.
 pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
-    let tried = a.tend_filters()
+    let tried = a.m.try_patterns()
+    if a.tend_filters() { tried = true }
+    if a.tend_lights() { tried = true }
     let resized = a.m.tend_veil() || tried || a.window_w != w
     a.window_w = w
     a.window_h = h
@@ -550,7 +557,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     a.lay_tabs(sh, w, h)
     let (here, grips) = a.frames_now(a.wide, a.tall)
     a.grips = grips
-    let changed = a.wait()
+    let changed = a.wait() || tried
     a.dress_whispers(a.now)
     if a.tell_person() { changed = true }
     if a.tell_more() { changed = true }

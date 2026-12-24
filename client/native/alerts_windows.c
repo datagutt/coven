@@ -3,6 +3,8 @@
 // runs on the window's thread.
 #include "coven_windows.h"
 #include <shellapi.h>
+#include <mmsystem.h>
+#include <wchar.h>
 
 static BOOL shown = FALSE;
 static int64_t about = 0;
@@ -57,6 +59,20 @@ void coven_alerts_show(int64_t channel, int64_t seq, const uint8_t *title, size_
     // The icon is lost when Explorer starts again.
     if (!shown || !Shell_NotifyIconW(NIM_MODIFY, &n)) shown = Shell_NotifyIconW(NIM_ADD, &n);
     about = channel;
+}
+
+// Plays a file, or without a path Windows' own sound for messages; 0 when it can't. A new one ends the one before.
+uint32_t coven_alerts_play(const uint8_t *path, size_t len) {
+    wchar_t file[1024], open[1100];
+    if (len == 0) return PlaySoundW(L"Notification.IM", NULL, SND_ALIAS | SND_ASYNC) != 0;
+    int n = len < 1024 ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)path, (int)len, file, 1023) : 0;
+    if (n <= 0) return 0;
+    file[n] = 0;
+    // It goes into a command between quotes, which no file has in its name.
+    if (wcschr(file, L'"') != NULL) return 0;
+    (void)mciSendStringW(L"close coven", NULL, 0, NULL);
+    (void)swprintf(open, ARRAYSIZE(open), L"open \"%ls\" alias coven", file);
+    return mciSendStringW(open, NULL, 0, NULL) == 0 && mciSendStringW(L"play coven", NULL, 0, NULL) == 0;
 }
 
 void coven_alerts_end(void) {

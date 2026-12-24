@@ -79,11 +79,11 @@ test "everything comes over beside what was there, and a second time nothing doe
     assert tab_names(a.m) == ["one", "two", "one | red", "red", "green / blue / red"]
     assert [r.clone() for r in sent if r is .Add { .. }].len() == 3
     assert sent.contains(.Arrange { tabs: a.m.tabs.clone() })
-    assert a.m.rules == [protocol.Rule { text: "coven" }] && a.m.ignores.phrases == [protocol.Ignore { text: "!drop!", how: .Within }] && a.m.nicknames == [protocol.Nickname { name: "zork", shown: "Boss" }]
+    assert a.m.rules == [protocol.Rule { text: "coven", color: "#2828284b" }, protocol.Rule { text: "^x$", how: .Regex, sound: .None }] && a.m.ignores.phrases == [protocol.Ignore { text: "!drop!", how: .Within }] && a.m.nicknames == [protocol.Nickname { name: "zork", shown: "Boss" }]
     assert sent.contains(.SetIgnores { ignores: a.m.ignores.clone() }) && sent.contains(.SetNicknames { nicknames: a.m.nicknames.clone() })
     assert sent.contains(.SetRules { rules: a.m.rules.clone() }) && sent.contains(.SetCommands { commands: a.m.own.clone() })
-    assert a.import.came == "New in Coven: 3 tabs, 3 channels, 1 highlight, 1 ignored phrase, 1 nickname and 2 commands."
-    assert a.import.stayed == ["Highlights with a pattern (regex), which Coven doesn't have: 1 (^x$)"]
+    assert a.import.came == "New in Coven: 3 tabs, 3 channels, 2 highlights, 1 ignored phrase, 1 nickname and 2 commands."
+    assert a.import.stayed.is_empty()
     let tabs = a.m.tabs.clone()
     do_import(mut a, .Again)
     do_import(mut a, .Start)
@@ -183,7 +183,7 @@ test "when the server is lost midway it goes on afterwards, and nothing comes tw
         let names = tab_names(a.m)
         names.sort()
         assert names == ["green / blue / red", "one", "one | red", "red", "two"]
-        assert a.m.rules.len() == 1 && a.m.ignores.phrases.len() == 1 && a.m.nicknames.len() == 1 && a.m.own.len() == 2
+        assert a.m.rules.len() == 2 && a.m.ignores.phrases.len() == 1 && a.m.nicknames.len() == 1 && a.m.own.len() == 2
     }
 }
 
@@ -206,22 +206,22 @@ test "only what is wanted, and never more than fits" {
     do_import(mut a, .Switch { what: .Tabs })
     do_import(mut a, .Switch { what: .Commands })
     do_import(mut a, .Switch { what: .Nicknames })
-    a.m.rules = [protocol.Rule { text: "r$i" } for i in 0..150u64]
+    a.m.rules = [protocol.Rule { text: "r$i" } for i in 0..protocol.MAX_RULES - 1]
     a.m.ignores.phrases = [protocol.Ignore { text: "p$i" } for i in 0..299u64]
     a.import.brought.ignores.push(protocol.Ignore { text: "over" })
     a.import.brought.people = .Some((false, .Nowhere))
     do_import(mut a, .Start)
     let sent = go_through(mut a, [])
-    assert sent.len() == 1 && a.m.rules.len() == 150 && a.m.ignores.phrases.len() == 300 && !a.m.ignores.blocked && a.m.tabs.len() == 2 && a.m.own.is_empty() && a.m.nicknames.is_empty()
-    assert a.import.came == "New in Coven: 1 ignored phrase and what happens to people you blocked."
-    assert a.import.stayed[0..2] == ["Highlights over the 150 rules Coven has room for: 1 (coven)", "Ignored phrases that there was no more room for: 1 (over)"]
+    assert sent.len() == 2 && a.m.rules.len() == protocol.MAX_RULES && a.m.ignores.phrases.len() == 300 && !a.m.ignores.blocked && a.m.tabs.len() == 2 && a.m.own.is_empty() && a.m.nicknames.is_empty()
+    assert a.import.came == "New in Coven: 1 highlight, 1 ignored phrase and what happens to people you blocked."
+    assert a.import.stayed[0..2] == ["Highlights over the 250 rules Coven has room for: 1 (^x$)", "Ignored phrases that there was no more room for: 1 (over)"]
     // One with the same name is kept, and the texts of all of them must fit in one request.
     let b = on_page()
     b.m.own = [protocol.OwnCommand { name: "hug", text: "mine" }]
     for i in 0..60u64 { b.import.brought.commands.push(protocol.OwnCommand { name: "c$i", text: "草".repeat(500) }) }
     do_import(mut b, .Start)
     for r in go_through(mut b, []) { assert std.json.encode(r).len() < 65536 }
-    assert b.m.own[0].text == "mine" && b.m.own.len() > 30 && b.m.own.len() < 61 && b.import.stayed.len() == 3
+    assert b.m.own[0].text == "mine" && b.m.own.len() > 30 && b.m.own.len() < 61 && b.import.stayed.len() == 2
     do_import(mut b, .Again)
     for k in [Bring.Tabs, Bring.Highlights, Bring.Ignores, Bring.Nicknames, Bring.Commands] { do_import(mut b, .Switch { what: k }) }
     do_import(mut b, .Start)
@@ -251,7 +251,7 @@ test "logins in the file end up nowhere" {
             a.import.read_files()
             let whole = text == old_settings()
             assert a.import.problems.len() == (if whole { 0 } else { 1 }) && a.import.brought.tabs.len() == 3
-            assert (a.import.brought.highlights.len() == 1) == whole
+            assert (a.import.brought.highlights.len() == 2) == whole
             let all = "${a.import.brought} ${a.import.problems}"
             let part = Part { topic: .Chatterino, page: IMPORT, words: "" }
             all.push(a.written(part))
@@ -277,8 +277,9 @@ test "one of Chatterino's files is never taken for a plugin" {
 test "the page says what it found, and someone without channels gets an offer" {
     let part = Part { topic: .Chatterino, page: IMPORT, words: "" }
     let a = on_page()
+    a.import.brought.leave(.Highlights, "highlight", "with a filter", "")
     let text = a.written(part)
-    for x in ["3 tabs with 4 channels", "one, red, green and blue", "1 highlight", "/hug", "What stays behind", "Choose another file"] { assert text.contains(x) }
+    for x in ["3 tabs with 4 channels", "one, red, green and blue", "2 highlights", "/hug", "What stays behind", "Choose another file"] { assert text.contains(x) }
     a.import.dir = ""
     assert a.written(part).contains("aren't where they usually are")
     a.import.dir = "/old"

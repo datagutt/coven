@@ -40,6 +40,33 @@ test "names, answers and rules are found in all of a user's channels, and nobody
     }
 }
 
+fn wanting(what: protocol.Special) -> protocol.Rule { protocol.Rule { on: true, mention: true, ..protocol.special_rule(what) } }
+
+test "every kind of rule finds its mentions" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_names()?
+        let sub = Incoming { channel: 1, what: .Said { platform_id: "s", tags: "msg-id=resub", message: protocol.Message { seq: 0, kind: .Notice, user_id: "9", login: "ada", text: "a year", notice: "Ada subscribed.", sent_ms: DAY } } }
+        let _ = record([tagged(1, "9", "one", "badges=vip/1,subscriber/12", "one"), tagged(1, "9", "two", "first-msg=1", "two"), tagged(1, "9", "three", "custom-reward-id=a-b", "three"), move sub, tagged(1, "9", "Cakes", "", "Cakes"), tagged(1, "9", "me four", "", "me four"), wrote(1, "zed_bot", "z", "beep me_too"), wrote(1, "me_too", "d", "mine")], DAY)?
+        let off = protocol.Rule { on: false, ..protocol.special_rule(.Name) }
+        let cases: Vec<(protocol.Rule, str)> = [
+            (protocol.Rule { text: "vip", badge: true }, "one"), (protocol.Rule { text: "subscriber/6", badge: true }, ""), (wanting(.First), "two"), (wanting(.Reward), "three"), (wanting(.Sub), "a year"), (wanting(.Own), "mine")
+            (protocol.Rule { text: "ake", how: .Within }, "Cakes"), (protocol.Rule { text: "cake", how: .Within, exact: true }, ""), (protocol.Rule { text: "^(cakes|three)$", how: .Regex }, "Cakes | three"), (protocol.Rule { text: "(ab", how: .Regex }, "")
+            (protocol.Rule { text: "_bot$", chatter: true, how: .Regex }, "beep me_too"), (protocol.Rule { text: "ake", how: .Within, mention: false }, ""), (protocol.Rule { text: "ake", how: .Within, on: false }, "")
+        ]
+        for (rule, found) in cases {
+            let _ = sql"DELETE FROM rules".exec()?
+            h.ask(0, .SetRules { rules: [rule.clone(), off.clone()] }, 1)?
+            assert mentioned(mut h, 0)?.replace("1:", "") == found
+        }
+        h.ask(0, .SetRules { rules: [protocol.Rule { text: "bot", chatter: true, how: .Within, never: true }] }, 1)?
+        assert mentioned(mut h, 0)? == "1:me four"
+        // A pattern that takes too long finds nothing and doesn't hold up the others.
+        let _ = record([tagged(1, "9", "${"a".repeat(400)}!", "", "${"a".repeat(400)}!")], DAY)?
+        h.ask(0, .SetRules { rules: [protocol.Rule { text: "(a+)+(a+)+(a+)+$", how: .Regex }, protocol.Rule { text: "three" }, off] }, 1)?
+        assert mentioned(mut h, 0)? == "1:three"
+    }
+}
+
 test "mentions come in pages, and how far they were seen reaches the other devices" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let h = with_names()?

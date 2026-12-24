@@ -169,6 +169,23 @@ Run on 24 December 2026 with the app driven by a script, at 1000 by 720 points a
 
 Not covered: a real account, a second real device (a script stood in for it), and notifications: highlighted messages are only queued for them, and only tests have checked that.
 
+### Everything Chatterino highlights
+
+Run later on 24 December 2026 in the same way, with what the app would play and notify written to a log.
+
+- Highlighted by a word, a phrase, a pattern, a chatter and a badge, on Twitch and by a badge on Kick, each in its own colour, in the dark and the light theme. A chatter who is never highlighted wasn't. Highlights that aren't mentions had no edge.
+- First messages, subs, watch streaks, raids, announcements in their own colour, messages for channel points, the user's name, what the user writes, and a thread they had written in.
+- Typed a pattern that is missing a `)`: the form said so at once. `(a+)+$` was turned off with a message, and the other highlights went on.
+- Imported 159 highlights from a made-up Chatterino, with their colours, a sound file and the names never to be highlighted. A pattern that doesn't work, a sound from the web and a filter were named among what stays behind.
+- The sound that belongs to a highlight was asked for, also for the chat in view when that is chosen. A channel without sounds still had its notification. A message that AutoMod held was told about.
+- The list, the form and the page about notifications fitted a window of 340 by 400.
+- With 159 highlights, 101 of them patterns, and 40 channels with 200 messages a second together, the app used 3.3% of a core, and 1.5% without the highlights: about 0.09 ms for each message. 300 turns of the wheel took 220 ms of processor time, and 250 ms without. The server used 2.8% and 2.7%.
+- After whispers, filters and mentions were merged in, the same 159 highlights cost about 0.5 million instructions for each message, measured twice with and without them in the same run. 300 turns of the wheel took 270 ms, and 180 ms without. Typing was as quick.
+- The highlight for whispers: turned off there was no notification, and with a colour a whisper shown in a chat had that. In the whispers' own split none has a colour.
+- The split with mentions had what a pattern finds, also from before the app had them. With 160 highlights and 23,000 stored messages it found the only three there were, for about 0.9 seconds of the server's processor time.
+
+Not covered: hearing any sound, on any system; the sounds and the file picker on Windows and Linux, whose code was only compiled; first messages, watch streaks and channel points from the real Twitch.
+
 ## Logging in to Kick, sending and moderating: passed against a made-up Kick
 
 Run on 24 December 2026 with the app driven by a script, and a small program that answers like Kick's login and API. Nothing was tried with the real Kick. The Kick channels and their messages were put in the database by hand, because this version can't read Kick yet.

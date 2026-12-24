@@ -1,0 +1,269 @@
+/// Chatterino's highlights as Coven's: the lists and values under `highlighting` in its settings.json.
+namespace coven
+
+// What Chatterino puts around a phrase, so that it stands alone.
+const OLD_START: str = "(?:\\b|\\s|^)"
+const OLD_END: str = "(?:\\b|\\s|$)"
+
+/// The colour Chatterino gives what has none of its own.
+const OLD_COLOR: str = "#7f7f3f49"
+/// The sound Chatterino usually plays, by its own name for it. It has three more.
+const OLD_PING: str = "001-ping2"
+
+const TOO_MANY: str = "over the ${protocol.MAX_RULES} rules Coven has room for"
+
+/// Chatterino's own highlights: their name in the new list, Coven's for them, and how they are as long as
+/// nobody changes them: shown in mentions, with an alert, with a sound, and the colour.
+const OLD_OWN: Vec<(str, protocol.Special, bool, bool, bool, str)> = [
+    ("firstmessage", .First, false, false, false, "#3c487f3f")
+    ("watchstreak", .Streak, false, false, false, "#460082ff")
+    ("subscriptions", .Sub, false, false, false, "#64c466ff")
+    ("whispers", .Whisper, false, false, false, OLD_COLOR)
+    ("yourusername", .Name, true, true, true, OLD_COLOR)
+    ("yourmessages", .Own, false, false, false, "#730076dd")
+    ("subscribedthread", .Thread, true, true, true, "#3c8f3018")
+    ("announcements", .Announcement, false, false, false, "#64ff66ed")
+    ("channelpoints", .Reward, false, false, false, "#3c1c7e8d")
+    ("automodcaught", .AutoMod, false, false, false, "#7f404040")
+    ("uncategorizednotification", .Notice, false, false, false, "#64c466ff")
+]
+
+/// What a highlight says in either list. What it doesn't say is none.
+struct OldMark { on: Option<bool> = .None, mention: Option<bool> = .None, alert: Option<bool> = .None, sound: Option<str> = .None, color: Option<str> = .None, over: Option<bool> = .None }
+
+/// Reads all highlights, in the order in which Chatterino tries them.
+fn Brought.take_highlights(mut b: Brought, h: std.json.Cursor) {
+    let all: Vec<protocol.Rule> = []
+    // Newer ones have all kinds in one list, and leave the old lists in the file.
+    if old_in(h, "highlights2") is .Some(l) { let list = l; while old_next(mut list) is .Some(x) { b.new_highlight(mut all, x) } }
+    else {
+        for (what, keys) in OLD_KEYS_ABOVE { b.old_own(mut all, h, what, keys) }
+        for (key, chatter, badge) in [("highlights", false, false), ("users", true, false), ("badges", false, true)] {
+            let list = old_list(h, key)
+            while old_next(mut list) is .Some(x) {
+                let mark = OldMark { mention: .Some(old_flag(x, "showInMentions", true)), alert: .Some(old_flag(x, "alert", true)), sound: .Some(old_sound(old_flag(x, "sound", false), old_text(x, "soundUrl"))), color: .Some(old_text(x, "color")) }
+                b.highlight(mut all, protocol.Rule { text: old_text(x, if badge { "name" } else { "pattern" }), chatter, badge, exact: old_flag(x, "case", false) }, old_flag(x, "regex", false), mark)
+            }
+        }
+        for (what, keys) in OLD_KEYS_BELOW { b.old_own(mut all, h, what, keys) }
+    }
+    let never = old_list(h, "blacklist")
+    let at = new_place(all)
+    let names: Vec<protocol.Rule> = []
+    while old_next(mut never) is .Some(x) { b.highlight(mut names, protocol.Rule { text: old_text(x, "pattern"), chatter: true, never: true }, old_flag(x, "regex", false), OldMark {}) }
+    for r in names { all.insert(at, r.clone()) ?? (); at += 1 }
+    b.highlights = protocol.own_rules(protocol.whole_rules(all))
+    b.near = old_flag(h, "alwaysPlaySound", false)
+}
+
+/// One in the list that has all kinds.
+fn Brought.new_highlight(mut b: Brought, mut all: Vec<protocol.Rule>, x: std.json.Cursor) {
+    let mark = OldMark { on: old_yes(x, "enabled"), mention: old_yes(x, "showInMentions"), alert: old_yes(x, "alert"), sound: old_word(x, "sound"), color: old_word(x, "backgroundColor"), over: old_yes(x, "overrideColoredAnnouncements") }
+    match old_text(x, "type") {
+        // Without a kind it is one of Chatterino's own.
+        "" => {
+            let id = old_text(x, "id")
+            for (name, what, _, _, _, _) in OLD_OWN { if name == id { b.add_own(mut all, what, mark); return } }
+            if id == "lowtrustuser" && ((mark.on ?? true) == false || (mark.alert ?? false) || !(mark.sound ?? "").is_empty()) { b.leave(.Highlights, "highlight", "for chatters Twitch finds suspicious, whom Coven doesn't mark", "") }
+        }
+        "message" => b.highlight(mut all, protocol.Rule { text: old_text(x, "pattern"), exact: old_flag(x, "caseSensitive", false) }, old_flag(x, "regex", false), mark)
+        "user" => b.highlight(mut all, protocol.Rule { text: old_text(x, "username"), chatter: true }, false, mark)
+        "badge" => b.highlight(mut all, protocol.Rule { text: old_text(x, "badgeName"), badge: true }, false, mark)
+        "filter" => b.leave(.Highlights, "highlight", "with a filter, which Coven's don't have", old_name(old_text(x, "name")))
+        _ => b.leave(.Highlights, "highlight", "of a kind that Coven doesn't have", old_name(old_text(x, "name")))
+    }
+}
+
+/// Adds one that the user made. `r` says what it looks for.
+fn Brought.highlight(mut b: Brought, mut all: Vec<protocol.Rule>, r: protocol.Rule, regex: bool, mark: OldMark) {
+    if r.text.trim().is_empty() { return }
+    let text = r.text.clone()
+    let r = protocol.Rule { text: if regex { text.clone() } else { text.trim().clone() }, how: if regex { .Regex } else { .Word }, ..r.clone() }
+    if !regex && (r.chatter || r.badge || caseless(text)) { r.exact = false }
+    if !regex && !r.chatter && !r.badge && edges(text) != (true, true) {
+        // Coven would find these next to other letters or signs, where Chatterino doesn't.
+        r.text = "$OLD_START${finder.literal(text)}$OLD_END"
+        r.how = .Regex
+    }
+    let why = if has_control(text) { "with characters that can't be written" }
+        else if r.text.char_count() > protocol.MAX_RULE { TOO_LONG }
+        else if r.how == .Regex && finder.Finder.of(r.text, .Regex, r.exact).is_err() { "with a pattern that doesn't work in Coven" }
+        else { "" }
+    if !why.is_empty() { b.leave(.Highlights, "highlight", why, old_name(text)); return }
+    if !r.never {
+        r.on = mark.on ?? true
+        r.mention = mark.mention ?? true
+        r.notify = mark.alert ?? true
+        r.sound = b.sound_from(mark.sound ?? "", r.notify, old_name(text))
+        r.color = color_from(mark.color ?? "", OLD_COLOR)
+    }
+    if !all.contains(r) { all.push(move r) }
+}
+
+/// Adds one of Chatterino's own. Only what the user changed there changes in Coven.
+fn Brought.add_own(mut b: Brought, mut all: Vec<protocol.Rule>, what: protocol.Special, mark: OldMark) {
+    let r = protocol.special_rule(what)
+    for (_, one, mention, alert, sound, color) in OLD_OWN {
+        if one != what { continue }
+        r.on = mark.on ?? r.on
+        if (mark.mention ?? mention) != mention { r.mention = !mention }
+        let usual = if sound { OLD_PING } else { "" }
+        let now = mark.sound ?? usual
+        if (mark.alert ?? alert) != alert || now != usual { r.notify = mark.alert ?? alert; r.sound = b.sound_from(now, r.notify, special_said(what)) }
+        let new = color_from(mark.color ?? color, color)
+        if !new.is_empty() { r.color = new }
+        if what is .Announcement { r.over = mark.over ?? false }
+    }
+    for y in all { if y.special == .Some(what) { return } }
+    all.push(move r)
+}
+
+/// `#aarrggbb`, or "" when it is the usual one or none that can be read.
+fn color_from(old: str, usual: str) -> str {
+    let c = std.text.lower(old.trim())
+    if c == usual || c.is_empty() { return "" }
+    if c == "none" { return "none" }
+    let new = if c.len() == 9 { "#${c[3..9]}${c[1..3]}" } else { c }
+    if tint_of(new) != 0 { new } else if new.len() == 9 && new.ends_with("00") { "none" } else { "" }
+}
+
+fn old_sound(on: bool, url: str) -> str { if !on { "" } else if url.is_empty() { OLD_PING } else { url.clone() } }
+
+/// Chatterino's name or address of a sound as one of Coven's. Files are remembered with their place.
+fn Brought.sound_from(mut b: Brought, old: str, notify: bool, name: str) -> protocol.Sound {
+    if old.is_empty() { return if notify { .None } else { .Auto } }
+    let usual: protocol.Sound = if notify { .Auto } else { .Usual }
+    if old.starts_with("file:") { return .File { name: keep_sound(mut b.sounds, path_from(old)) } }
+    if old.contains("://") { b.leave(.Highlights, "sound", "from the web, for which Coven plays the usual one", name) }
+    usual
+}
+
+/// The path in a `file://` address.
+fn path_from(url: str) -> str {
+    let rest = url[5..url.len()].clone()
+    while rest.starts_with("//") { rest = rest[1..rest.len()].clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < rest.len() {
+        let code: Option<u64> = if rest.byte(i) == '%' && i + 2 < rest.len() && rest.is_char_boundary(i + 3) { try std.num.parse_u64_radix(rest[i + 1..i + 3], 16) } else { .None }
+        if code is .Some(c) { out.push_byte(c.to_u8()); i += 3 } else { out.push_byte(rest.byte(i)); i += 1 }
+    }
+    let path = out.to_str() ?? rest
+    // Such as `/C:/ping.wav`.
+    if path.len() > 2 && path.byte(2) == ':' { path[1..path.len()].clone() } else { path }
+}
+
+// ---- The older lists
+
+/// Where the older lists have what one of Chatterino's own does.
+struct OldKeys { on: str, mention: str = "", alert: str = "", sound: str = "", file: str = "", color: str = "" }
+
+const OLD_KEYS_ABOVE: Vec<(protocol.Special, OldKeys)> = [
+    (.First, OldKeys { on: "firstMessageHighlight/highlighted", color: "firstMessageHighlightColor" })
+    (.Streak, OldKeys { on: "watchStreak/enabled", color: "watchStreak/color" })
+    (.Sub, OldKeys { on: "subHighlight/subsHighlighted", alert: "subHighlight/enableTaskbarFlashing", sound: "subHighlight/enableSound", file: "subHighlightSoundUrl", color: "subHighlightColor" })
+    (.Whisper, OldKeys { on: "whisperHighlight/whispersHighlighted", alert: "whisperHighlight/enableTaskbarFlashing", sound: "whisperHighlight/enableSound", file: "whisperHighlightSoundUrl", color: "whisperHighlightColor" })
+    (.Name, OldKeys { on: "selfHighlight/nameIsHighlightKeyword", mention: "selfHighlight/showSelfHighlightInMentions", alert: "selfHighlight/enableTaskbarFlashing", sound: "selfHighlight/enableSound", file: "selfHighlightSoundUrl", color: "selfHighlightColor" })
+]
+const OLD_KEYS_BELOW: Vec<(protocol.Special, OldKeys)> = [
+    (.Own, OldKeys { on: "selfMessageHighlight/enabled", mention: "selfMessageHighlight/showInMentions", color: "selfMessageHighlight/color" })
+    (.Thread, OldKeys { on: "thread/nameIsHighlightKeyword", mention: "thread/showSelfHighlightInMentions", alert: "thread/enableTaskbarFlashing", sound: "thread/enableSound", file: "threadHighlightSoundUrl", color: "threadHighlightColor" })
+    (.Announcement, OldKeys { on: "announcement/enabled", color: "announcement/color" })
+    (.Reward, OldKeys { on: "redeemedHighlight/highlighted", color: "redeemedHighlightColor" })
+    (.AutoMod, OldKeys { on: "automod/enabled", mention: "automod/showInMentions", alert: "automod/enableTaskbarFlashing", sound: "automod/enableSound", file: "automod/soundUrl", color: "automod/color" })
+]
+
+fn old_yes(c: std.json.Cursor, key: str) -> Option<bool> { match (try c.opt_bool(key)) { .Ok(v) => v, .Err(_) => .None } }
+fn old_word(c: std.json.Cursor, key: str) -> Option<str> { match (try c.opt_str(key)) { .Ok(v) => v, .Err(_) => .None } }
+
+// These follow a path such as `automod/enabled`.
+fn yes_at(h: std.json.Cursor, path: str) -> Option<bool> {
+    let i = std.text.find(path, "/") ?? return old_yes(h, path)
+    if old_in(h, path[0..i]) is .Some(c) { yes_at(c, path[i + 1..path.len()]) } else { .None }
+}
+fn word_at(h: std.json.Cursor, path: str) -> Option<str> {
+    let i = std.text.find(path, "/") ?? return old_word(h, path)
+    if old_in(h, path[0..i]) is .Some(c) { word_at(c, path[i + 1..path.len()]) } else { .None }
+}
+
+fn Brought.old_own(mut b: Brought, mut all: Vec<protocol.Rule>, h: std.json.Cursor, what: protocol.Special, k: OldKeys) {
+    let url = word_at(h, k.file) ?? ""
+    let usual = what is .Name | .Thread
+    let on = yes_at(h, k.sound)
+    let sound: Option<str> = if on.is_some() || !url.is_empty() { .Some(old_sound(on ?? usual, url)) } else { .None }
+    let color = word_at(h, k.color)
+    let over: Option<bool> = if yes_at(h, "announcement/coloredAnnouncement/enabled") is .Some(own) { .Some(!own) } else { .None }
+    b.add_own(mut all, what, OldMark { on: yes_at(h, k.on), mention: yes_at(h, k.mention), alert: yes_at(h, k.alert), sound, color: if color == .Some("") { .None } else { color }, over })
+}
+
+// ---- Adding them
+
+/// The channels in which highlights make no sound.
+fn Brought.take_muted(mut b: Brought, c: std.json.Cursor) {
+    let list = old_list(c, "muted")
+    while old_next(mut list) is .Some(x) { if (try x.as_str()) is .Ok(name) { b.muted.push(std.text.lower(name)) } }
+}
+
+/// Whether it is one of Coven's own as it always was.
+fn is_as_ever(r: protocol.Rule) -> bool { r.special is .Some(what) && r == protocol.special_rule(what) }
+
+/// What a highlight looks for, in a list of names.
+fn light_name(r: protocol.Rule) -> str {
+    if r.special is .Some(what) { return std.text.split(std.text.split(special_said(what), ":")[0], ",")[0].clone() }
+    if r.badge { for (key, label) in BADGES { if key == r.text { return label.clone() } } }
+    old_words(r) ?? r.text
+}
+
+/// The phrase in a pattern that was made from one.
+fn old_words(r: protocol.Rule) -> Option<str> {
+    if r.how != .Regex || !r.text.starts_with(OLD_START) || !r.text.ends_with(OLD_END) || r.text.len() < OLD_START.len() + OLD_END.len() { return .None }
+    let inside = r.text[OLD_START.len()..r.text.len() - OLD_END.len()]
+    let out = ""
+    let after = false
+    for c in inside.chars() { if c == '\\' && !after { after = true } else { std.text.push_char(mut out, c); after = false } }
+    if finder.literal(out) == inside { .Some(out) } else { .None }
+}
+
+/// Puts what isn't there yet among the highlights and returns that. Those that don't fit any more go to `late`.
+fn add_lights(mut m: Model, want: Vec<protocol.Rule>, mut late: Brought) -> Vec<protocol.Rule> {
+    // Someone without any gets the order they had.
+    let fresh = m.rules.is_empty()
+    let next = m.lights()
+    if fresh { next = [] }
+    let came: Vec<protocol.Rule> = []
+    for x in want {
+        if fresh && x.special.is_some() { next.push(x.clone()); if !is_as_ever(x) { came.push(x.clone()) }; continue }
+        if is_as_ever(x) { continue }
+        let there = false
+        let changed = false
+        for i in 0..next.len() {
+            let y = next[i]
+            if x.special.is_some() { if y.special == x.special && is_as_ever(y) { next[i] = x.clone(); changed = true; break } }
+            else if y.special.is_none() && y.channel == 0 && y.chatter == x.chatter && y.badge == x.badge && y.never == x.never && y.how == x.how && y.exact == x.exact && std.text.lower(y.text) == std.text.lower(x.text) { there = true }
+        }
+        if changed { came.push(x.clone()) }
+        if there || x.special.is_some() { continue }
+        let at = if fresh { next.len() } else { new_place(next) }
+        next.insert(at, x.clone()) ?? ()
+        if protocol.wrong_rules(next).is_empty() { came.push(x.clone()) } else { let _ = try next.remove(at); late.leave(.Highlights, "highlight", TOO_MANY, light_name(x)) }
+    }
+    if came.is_empty() { return came }
+    m.rules = protocol.own_rules(if fresh { protocol.whole_rules(next) } else { next })
+    came
+}
+
+/// Gives the files of `b` the names that this device knows them by.
+fn App.take_sounds(mut a: App, mut b: Brought) {
+    let new = a.prefs.sounds.clone()
+    for i in 0..b.highlights.len() {
+        let sound = b.highlights[i].sound.clone()
+        if sound is .File { name } { for f in b.sounds { if f.name == name { b.highlights[i].sound = .File { name: keep_sound(mut new, f.path) } } } }
+    }
+    if new != a.prefs.sounds { a.prefs.sounds = new; a.save_prefs = true }
+}
+
+/// Follows what Chatterino has set for sounds, unless the user already chose something here.
+fn App.take_quiet(mut a: App, b: Brought) {
+    if b.near && a.prefs.near is .Unseen { a.prefs.near = .Also; a.save_prefs = true }
+    for name in b.muted { if a.m.named(Address { platform: "twitch", name: name.clone() }) is .Some(id) && !a.prefs.muted.contains(id) { a.prefs.muted.push(id); a.save_prefs = true } }
+}

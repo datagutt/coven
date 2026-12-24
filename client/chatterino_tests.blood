@@ -104,29 +104,64 @@ test "no more channels than the server can take in a while" {
 }
 
 /// `on` is a name whose value is true.
-fn old_mark(text: str, on: str = "nothing") -> str { "{\"pattern\":\"$text\",\"showInMentions\":true,\"alert\":false,\"sound\":false,\"regex\":false,\"case\":false,\"soundUrl\":\"\",\"color\":\"#4b282828\"}".replace("\"$on\":false", "\"$on\":true") }
+fn old_mark(text: str, on: str = "nothing") -> str { "{\"pattern\":\"$text\",\"showInMentions\":true,\"alert\":false,\"sound\":false,\"regex\":false,\"case\":false,\"soundUrl\":\"\",\"color\":\"#7f7f3f49\"}".replace("\"$on\":false", "\"$on\":true") }
 
 fn set(text: str) -> Brought { let b = Brought {}; assert b.take_settings(std.bytes.of_str(text)); b }
 
-test "highlights come over only when Coven finds the same" {
-    let marks: Vec<str> = [old_mark("coven"), old_mark("Good Game", "alert"), old_mark("^gg$", "regex"), old_mark("GG", "case"), old_mark("123", "case"), old_mark("@me"), old_mark("x".repeat(61)), old_mark("coven")]
+test "highlights come over with what they do" {
+    let marks: Vec<str> = [old_mark("coven"), old_mark("Good Game", "alert"), old_mark("^gg$", "regex"), old_mark("GG", "case"), old_mark("123", "case"), old_mark("@me"), old_mark("x".repeat(501)), old_mark("coven"), old_mark("(ab", "regex")]
     let users: Vec<str> = [old_mark("Friend_1", "sound"), old_mark("a.*", "regex")]
     let b = set("{\"appearance\":{\"tabDirection\":1},\"highlighting\":{\"highlights\":[${std.text.join(marks, ",")}],\"users\":[${std.text.join(users, ",")}],\"badges\":[{\"name\":\"broadcaster\",\"displayName\":\"Broadcaster\",\"alert\":false}],\"blacklist\":[{\"pattern\":\"nightbot\",\"regex\":false}]}}")
     assert b.highlights == [
         protocol.Rule { text: "coven", notify: false }
-        protocol.Rule { text: "Good Game" }
+        protocol.Rule { text: "Good Game", sound: .None }
+        protocol.Rule { text: "^gg$", how: .Regex, notify: false }
+        protocol.Rule { text: "GG", exact: true, notify: false }
         protocol.Rule { text: "123", notify: false }
-        protocol.Rule { text: "Friend_1", chatter: true }
+        protocol.Rule { text: "(?:\\b|\\s|^)\\@me(?:\\b|\\s|$)", how: .Regex, notify: false }
+        protocol.Rule { text: "Friend_1", chatter: true, notify: false, sound: .Usual }
+        protocol.Rule { text: "a.*", chatter: true, how: .Regex, notify: false }
+        protocol.Rule { text: "broadcaster", badge: true, notify: false }
+        protocol.Rule { text: "nightbot", chatter: true, never: true }
     ]
     assert b.side == "left" && b.ignores.is_empty()
-    assert [x.names.len() for x in b.behind] == [2, 1, 1, 1, 1, 1]
-    assert b.lines()[0] == "Highlights with a pattern (regex), which Coven doesn't have: 2 (^gg$ and a.*)"
+    assert b.lines() == ["Highlights with more than 500 characters, which is as long as Coven's can be: 1 (${"x".repeat(30)}…)", "Highlights with a pattern that doesn't work in Coven: 1 ((ab)"]
+    assert [light_name(r) for r in b.highlights][5] == "@me" && light_name(b.highlights[8]) == "Broadcaster"
 }
 
 test "the newer list of highlights is used instead of the old ones" {
-    let b = set(r##"{"highlighting":{"highlights":[{"pattern":"old"}],"highlights2":[{"id":"firstmessage"},{"id":"yourusername","enabled":false},{"alert":true,"backgroundColor":"#11111111","caseSensitive":false,"id":"1","pattern":"my phrase","regex":false,"showInMentions":true,"sound":"","type":"message"},{"alert":false,"id":"2","pattern":"quiet","type":"message"},{"enabled":false,"id":"3","pattern":"off","type":"message"},{"id":"4","type":"user","username":"friend"},{"id":"5","type":"badge","name":"Mods"},{"id":"6","type":"filter","name":"Mine"}]},"misc":{"settingsVersion":1}}"##)
-    assert b.highlights == [protocol.Rule { text: "my phrase" }, protocol.Rule { text: "quiet", notify: false }, protocol.Rule { text: "friend", chatter: true }]
-    assert b.behind.len() == 3 && b.side.is_empty()
+    let b = set(r##"{"highlighting":{"highlights":[{"pattern":"old"}],"highlights2":[{"id":"firstmessage"},{"id":"yourusername","enabled":false},{"alert":true,"backgroundColor":"#11111111","caseSensitive":false,"id":"1","pattern":"my phrase","regex":false,"showInMentions":true,"sound":"","type":"message"},{"alert":false,"id":"2","pattern":"quiet","type":"message"},{"enabled":false,"id":"3","pattern":"off","type":"message"},{"id":"4","type":"user","username":"friend"},{"id":"5","type":"badge","badgeName":"moderator","sound":"003-cat-fox_alex-fx-jump-3","backgroundColor":"#80ff0000"},{"id":"7","type":"message","pattern":"(a|b)","regex":true,"caseSensitive":true,"showInMentions":false,"backgroundColor":"none","sound":"file:///home/me/my%20ping.wav"},{"id":"8","type":"message","pattern":"web","sound":"https://example.com/a.wav"},{"id":"6","type":"filter","name":"Mine"}]},"misc":{"settingsVersion":1}}"##)
+    let own = [r.clone() for r in b.highlights if r.special.is_some() && !is_as_ever(r)]
+    assert own == [protocol.Rule { on: false, ..protocol.special_rule(.Name) }]
+    assert [r.clone() for r in b.highlights if r.special.is_none()] == [
+        protocol.Rule { text: "my phrase", sound: .None, color: "#11111111" }
+        protocol.Rule { text: "quiet", notify: false }
+        protocol.Rule { text: "off", on: false, sound: .None }
+        protocol.Rule { text: "friend", chatter: true, sound: .None }
+        protocol.Rule { text: "moderator", badge: true, color: "#ff000080" }
+        protocol.Rule { text: "(a|b)", how: .Regex, exact: true, mention: false, color: "none", sound: .File { name: "my ping.wav" } }
+        protocol.Rule { text: "web" }
+    ]
+    assert b.sounds == [SoundFile { name: "my ping.wav", path: "/home/me/my ping.wav" }] && b.side.is_empty()
+    assert b.lines() == ["Sounds from the web, for which Coven plays the usual one: 1 (web)", "Highlights with a filter, which Coven's don't have: 1 (Mine)"]
+}
+
+test "what Chatterino highlights by itself comes over where it was changed" {
+    // Untouched, there is nothing to bring, in the new list neither.
+    let ids = [name.clone() for (name, _, _, _, _, _) in OLD_OWN]
+    let usual = std.text.join(["{\"id\":\"$id\"}" for id in ids], ",")
+    assert set("{\"highlighting\":{}}").highlights.is_empty()
+    // The new list has the user's own message below the subs, so all of it is needed for the order.
+    assert [r.clone() for r in set("{\"highlighting\":{\"highlights2\":[$usual]}}").highlights if !is_as_ever(r)].is_empty()
+    let b = set(r##"{"highlighting":{"selfHighlight":{"nameIsHighlightKeyword":true,"enableSound":false},"selfHighlightColor":"#ff102030","whisperHighlight":{"enableSound":true},"whisperHighlightSoundUrl":"file:///C:/a%2Fb.wav","selfMessageHighlight":{"enabled":true},"announcement":{"color":"#ff000001","coloredAnnouncement":{"enabled":false}},"automod":{"enabled":false},"alwaysPlaySound":true},"pings":{"muted":["One",5]}}"##)
+    assert b.highlights == [
+        protocol.Rule { sound: .File { name: "b.wav" }, notify: false, ..protocol.special_rule(.Whisper) }
+        protocol.Rule { sound: .None, color: "#102030ff", ..protocol.special_rule(.Name) }
+        protocol.Rule { on: true, ..protocol.special_rule(.Own) }
+        protocol.Rule { color: "#000001ff", over: true, ..protocol.special_rule(.Announcement) }
+        protocol.Rule { on: false, ..protocol.special_rule(.AutoMod) }
+    ]
+    assert b.sounds == [SoundFile { name: "b.wav", path: "C:/a/b.wav" }] && b.near && b.muted == ["one"]
 }
 
 fn old_ignore(text: str) -> str { "{\"pattern\":\"$text\",\"regex\":false,\"isBlock\":true,\"replaceWith\":\"***\",\"caseSensitive\":false}" }
@@ -156,11 +191,12 @@ test "nicknames come over" {
 
 test "what is brought over matches as in Chatterino" {
     // By its source: a highlight stands between word borders, spaces or ends, and an ignored phrase is anywhere.
-    let b = set("{\"highlighting\":{\"highlights\":[${old_mark("good game")}]},\"ignore\":{\"phrases\":[{\"pattern\":\"!drop!\",\"isBlock\":true,\"caseSensitive\":false}]}}")
+    let b = set("{\"highlighting\":{\"highlights\":[${old_mark("good game")},${old_mark(":)")},${old_mark("Yes?", "case")},${old_mark("^b+$", "regex")}]},\"ignore\":{\"phrases\":[{\"pattern\":\"!drop!\",\"isBlock\":true,\"caseSensitive\":false}]}}")
     let m = joined()
+    for r in b.highlights { let _ = m.good.insert(r.text.clone()) }
     m.hear(.Rules { rules: b.highlights.clone() })
     m.hear(.Ignores { ignores: protocol.Ignores { phrases: b.ignores.clone() } })
-    for (text, marked, hidden) in [("Good Game all", true, false), ("a good game!", true, false), ("good games", false, false), ("agood game", false, false), ("x!DROP!y", false, true), ("!drop", false, false)] {
+    for (text, marked, hidden) in [("Good Game all", true, false), ("a good game!", true, false), ("good games", false, false), ("agood game", false, false), ("x!DROP!y", false, true), ("!drop", false, false), ("ok :) then", true, false), (":)", true, false), ("ok:)", true, false), ("(:))", false, false), ("Yes? ok", true, false), ("yes? ok", false, false), ("BBB", true, false), ("a b", false, false)] {
         let v = m.judge(0, said(1, "a", text))
         assert v.marked == marked && v.hidden == hidden
     }
