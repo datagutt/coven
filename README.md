@@ -6,7 +6,7 @@ Twitch, Kick and YouTube chat in one native app for Mac, Linux and Windows, with
 
 It has tabs, splits and merged channels, emotes and badges, search, themes and translation. Log in, and you can write, reply and moderate too.
 
-**There is no stable release yet.** You build it yourself, things change without warning, the Linux app is new and hasn't been on many computers, and the Windows app hasn't been on a real one yet. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you need to build them.
+**There is no stable release yet.** You build it yourself, things change without warning, the Linux app is new and hasn't been on many computers, and the Windows app has only been tried on GitHub's computers. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you need to build them.
 
 ## Use it on your own computer
 
