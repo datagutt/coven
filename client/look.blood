@@ -59,6 +59,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: if a.look.solid < 1.0 && !(a.screen is .SignIn) { .None } else { .Some(a.look.sheet(a.look.bg)) } })
     v.stack("window", ui.Box { h: .Fill }) { mut v =>
       v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        draw_title_bar(a, mut v)
         if a.screen is .SignIn { draw_sign_in(a, mut v); return }
         if a.screen is .Settings { draw_settings(a, mut v); return }
         draw_strip(a, mut v)
@@ -84,20 +85,24 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
       if a.screen is .Chat { draw_picker(a, mut v); draw_menu(a, mut v) }
     }
     dress(a.look, mut v)
+    // The Mac does this by itself.
+    if !on_mac() { v.key(.Char { ch: 'w' }, ui.Mods { cmd: true, shift: true }, .Frame { act: .Close }) }
     if a.screen is .SignIn { return }
     let cmd = ui.Mods { cmd: true }
     let cmd_shift = ui.Mods { cmd: true, shift: true }
     for n in 0..9u64 { v.key(.Char { ch: 49 + n.to_u32() }, cmd, .ChooseNth { n }) }
     v.key(.Char { ch: ',' }, cmd, .Settings)
-    v.key(.Tab, ui.Mods { ctrl: true }, .Turn { by: 1 })
-    v.key(.Tab, ui.Mods { ctrl: true, shift: true }, .Turn { by: -1 })
+    // The Ctrl key is `cmd` everywhere but on a Mac.
+    v.key(.Tab, ui.Mods { ctrl: on_mac(), cmd: !on_mac() }, .Turn { by: 1 })
+    v.key(.Tab, ui.Mods { ctrl: on_mac(), cmd: !on_mac(), shift: true }, .Turn { by: -1 })
     v.key(.Char { ch: 't' }, cmd, .StartAdding { place: .Tab })
     v.key(.Char { ch: 'd' }, cmd, .StartAdding { place: .Beside })
     v.key(.Char { ch: 'd' }, cmd_shift, .StartAdding { place: .Below })
     v.key(.Char { ch: 'b' }, cmd, .Channels)
     v.key(.Char { ch: 'f' }, cmd_shift, .Find { what: .Open { everywhere: true } })
-    v.key(.Char { ch: '=' }, cmd, .Bigger { by: 1.0 })
-    v.key(.Char { ch: '=' }, cmd_shift, .Bigger { by: 1.0 })
+    // The key with + on it, which some systems and keyboards call =.
+    let plus: [u32; 2] = ['=', '+']
+    for ch in plus { v.key(.Char { ch }, cmd, .Bigger { by: 1.0 }); v.key(.Char { ch }, cmd_shift, .Bigger { by: 1.0 }) }
     v.key(.Char { ch: '-' }, cmd, .Bigger { by: -1.0 })
     v.key(.Char { ch: '0' }, cmd, .Bigger { by: 0.0 })
     if a.screen is .Settings { page_keys(a, mut v) } else {
@@ -339,7 +344,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
 fn draw_mark(a: App, mut v: ui.View<Msg>, key: str, m: Mark, w: f32, l: Look, s: Shape) {
     if !m.emoji.is_empty() {
         v.row(key, ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
-            v.icon("emoji", m.emoji, ui.Size { w: m.w, h: m.h }, ui.IconSpec { kind: .Emoji, tint: .Native {} })
+            draw_emoji(a, mut v, "emoji", m.emoji, m.w, m.h)
         }
         return
     }
@@ -407,10 +412,10 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                             if found { color = readable(color, shown_as(l.found, l.solid)) }
                             // Its width is known. Measured again it can come out a hair wider, and wrap.
                             let look = v.style(ui.Style { font: chat_font(s, pt, face), color: .Some(color), skip_text_measure: true })
-                            let h: ui.Sizing = .Fixed(std.f32.ceil(pt * 1.2))
+                            let h: ui.Sizing = .Fixed(std.f32.ceil(pt * s.tall))
                             if run.style_ix == NAME && s.name_colors && a.brush(channel, row.user_id) is .Some(b) {
                                 if found { b = [readable(c, shown_as(l.found, l.solid)) for c in b] }
-                                draw_painted(a, mut v, "$k", part, b, l.text, chat_font(s, pt, face), std.f32.ceil(pt * 1.2), .Some(w), s)
+                                draw_painted(a, mut v, "$k", part, b, l.text, chat_font(s, pt, face), std.f32.ceil(pt * s.tall), .Some(w), s)
                             }
                             else if row.mixed { v.text_box("$k", "\u{200e}$part", .Fixed(w), h, look) } else { v.text_box("$k", part, .Fixed(w), h, look) }
                             if run.style_ix == NAME && !row.user_id.is_empty() {

@@ -93,7 +93,7 @@ pub fn App.put_in(mut a: App, channel: i64, from: u64, to: u64, text: str) {
 /// Whether a message box wants a key. The others are for the app's shortcuts.
 fn box_wants(key: ui.KeyIn, mods: ui.Mods, empty: bool) -> bool {
     match key {
-        .Enter => !mods.cmd
+        .Enter => !mods.cmd || !on_mac()
         .Tab => !mods.ctrl && !mods.cmd && !mods.opt
         .Escape => true
         .Up | .Down => !mods.ctrl
@@ -141,7 +141,8 @@ fn App.box_key(mut a: App, n: u64, key: ui.KeyIn, mods: ui.Mods, ns: u64) {
         if press is .Some(p) && a.suggesting(channel, p) { return }
     }
     match key {
-        .Enter => { a.say(channel, mods.ctrl); return }
+        // The Ctrl key keeps the text, and is `cmd` everywhere but on a Mac.
+        .Enter => { a.say(channel, if on_mac() { mods.ctrl } else { mods.cmd }); return }
         .Up | .Down => { a.climb(n, key is .Up, mods); return }
         _ => {}
     }
@@ -176,11 +177,12 @@ fn Writing.change(mut w: Writing, what: ui.FieldOperation, ns: u64) {
     let _ = w.field.apply_change(ui.FieldChange { operation: what, selection: w.field.selection, time_ns: ns })
 }
 
-/// Where the caret goes from where it is. With Command a line is one as the user sees it, else all of the text.
+/// Where the caret goes from where it is. With Command on a Mac, and without Ctrl elsewhere, a line is one
+/// as the user sees it, else all of the text.
 fn Writing.step(w: Writing, right: bool, unit: ui.CaretUnit, mods: ui.Mods) -> u64 {
     let caret = w.field.selection.caret
     let text = w.field.value
-    if unit is .Line && mods.cmd && w.current() && !w.page.lines.is_empty() {
+    if unit is .Line && mods.cmd == on_mac() && w.current() && !w.page.lines.is_empty() {
         let n = w.page.line_of(caret)
         let l = w.page.lines[n]
         // The end of a line is also the start of the next, where the caret would show, so it stays before the space.

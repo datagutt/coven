@@ -1,0 +1,173 @@
+/// What is different on Linux: where things are kept, the title bar some desktops leave to the app,
+/// emoji, and the system's dialog for choosing a file.
+namespace coven
+
+/// native/window_linux.c, look_linux.c and desktop_linux.c.
+extern service NativeDesktop {
+    /// The window waits for the other end of this socket, so writing to it wakes the window.
+    @target(os = "linux")
+    fn wake_by(fd: i32) = "coven_desktop_wake_by"
+    /// Opens a page in the browser; 0 when it couldn't.
+    @target(os = "linux")
+    fn open(url: [u8]) -> u32 = "coven_desktop_open"
+    /// How large the desktop wants things to be, in thousandths. 1000 when the UI library knows.
+    @target(os = "linux")
+    fn scale() -> u32 = "coven_window_scale"
+    /// 1 when nobody draws a title bar unless we do. `w` by `h` is how large the window is.
+    @target(os = "linux")
+    fn bare(w: f32, h: f32) -> u32 = "coven_window_bare"
+    @target(os = "linux")
+    fn act(what: u32) = "coven_window_act"
+    /// 0 when the desktop doesn't say whether it is light or dark.
+    @target(os = "linux")
+    fn tells() -> u32 = "coven_look_tells"
+    /// Opens the desktop's dialog for choosing a file. It doesn't wait for the user.
+    @target(os = "linux")
+    fn pick() = "coven_file_pick"
+    /// Writes the path that was chosen since the last call and returns its length, or 0. The path is
+    /// "?" when the desktop has no such dialog.
+    @target(os = "linux")
+    fn picked(mut out: [u8]) -> u64 = "coven_file_picked"
+}
+
+/// native/look_linux.c. The fetchers call it, at the same time.
+shareable extern service NativeEmoji {
+    /// Draws an emoji as `side` by `side` points; 0 when there is no picture of it.
+    @target(os = "linux")
+    fn draw(text: [u8], side: u32, mut out: [u8]) -> u32 = "coven_look_emoji"
+}
+
+fn on_mac() -> bool { std.os.target() is .MacOs }
+
+/// What the app calls the computer it runs on.
+fn computer() -> str { if on_mac() { "Mac" } else { "computer" } }
+
+/// Where this device's token and look are kept, unless `COVEN_HOME` says.
+fn data_dir(home: str, data: Option<str>, linux: bool) -> str {
+    if !linux { return "$home/Library/Application Support/Coven" }
+    // One that isn't a full path counts as not set, by the rules for these folders.
+    if data is .Some(d) && d.starts_with("/") { return "$d/coven" }
+    "$home/.local/share/coven"
+}
+
+// ---- The title bar
+
+/// GNOME draws none under Wayland.
+const TITLE: f32 = 28.0
+
+/// What the title bar can do, by the numbers that `NativeDesktop.act` takes. `Close` is done here.
+@derive(Copy)
+pub enum FrameAct { Move, Minimise, Resize, Close }
+
+/// Learns what the desktop leaves to us; true when that changed. The window is `w` by `h` points.
+fn App.ask_desktop(mut a: App, w: f32, h: f32) -> bool needs { NativeDesktop } {
+    if std.os.target() is .Linux {
+        let bar = if NativeDesktop.bare(w, h) != 0 { TITLE } else { 0.0 }
+        let tells = NativeDesktop.tells() != 0
+        if bar == a.title && tells == a.tells { return false }
+        a.title = bar
+        a.tells = tells
+        return true
+    }
+    false
+}
+
+/// Does what the user asked of the title bar; true when that is to close the window.
+fn App.act_frame(mut a: App, sh: ui.Window) -> bool needs { NativeDesktop, ui.WindowHost } {
+    let what = a.frame_act ?? return false
+    a.frame_act = .None
+    if std.os.target() is .Linux {
+        match what {
+            .Close => return true
+            .Minimise => NativeDesktop.act(1)
+            .Resize => NativeDesktop.act(2)
+            .Move => {
+                NativeDesktop.act(0)
+                // The desktop has the pointer now, and nobody tells us when the button is let go.
+                let _ = sh.post_event(ui.engine.EV_UP, 0, 0, 0)
+            }
+        }
+    }
+    false
+}
+
+fn draw_title_bar(a: App, mut v: ui.View<Msg>) {
+    if a.title == 0.0 { return }
+    let l = a.look
+    v.row("title_bar", ui.Box { h: .Fixed(a.title), align: .Center, style: v.style(ui.Style { bg: .Some(l.bar) }) }) { mut v =>
+        v.row("hold", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(PAD_X, 0.0) }) { mut v => say(mut v, "name", "Coven", 12.0, ui.FACE_SEMIBOLD, l.muted) }
+        v.on_drag() { e => if e.kind is .Move && std.f32.abs(e.dx) + std.f32.abs(e.dy) > 3.0 { .Some(Msg.Frame { act: .Move }) } else { .None } }
+        v.on_input() { move e => if e.kind is .Down { clicks, .. } && clicks == 2 { .Send(Msg.Frame { act: .Resize }) } else { .Pass } }
+        let ink = v.style(ui.Style { bg: .Some(l.muted) })
+        let ring = v.style(ui.Style { border_w: 1.0, border: .Some(l.muted) })
+        let st = v.style(ui.Style { hover_bg: .Some(l.raised) })
+        for (key, act) in [("minimise", FrameAct.Minimise), ("resize", FrameAct.Resize)] {
+            v.row(key, ui.Box { w: .Fixed(TITLE + 8.0), h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+                v.on_click(.Frame { act })
+                if act is .Minimise { v.rect("sign", ui.Box { w: .Fixed(9.0), h: .Fixed(1.0), style: ink }) } else { v.rect("sign", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: ring }) }
+            }
+        }
+        small(a, mut v, "close", "×", false, 17.0, .Frame { act: .Close })
+    }
+}
+
+// ---- Emoji
+
+const EMOJI_KEY: str = "emoji:"
+/// Points along a side. Chat shows them at about 18, which is 36 on a screen with small points.
+const EMOJI_SIDE: u64 = 48
+
+/// The gallery's name for an emoji, or "" where the UI library draws them itself. On Linux it draws
+/// letters in one colour only, so there they are pictures.
+fn emoji_key(text: str) -> str { if std.os.target() is .Linux { "$EMOJI_KEY$text" } else { "" } }
+
+/// The picture `key` stands for, or none when it isn't an emoji's.
+fn emoji_picture(key: str) -> Option<Option<pictures.Picture>> needs { NativeEmoji } {
+    if !key.starts_with(EMOJI_KEY) { return .None }
+    if std.os.target() is .Linux {
+        let size = EMOJI_SIDE * EMOJI_SIDE * 4
+        let room = std.buf.filled<u8>(size, 0)
+        let into: [u8] = std.buf.slice_mut(mut room, 0, size)
+        if NativeEmoji.draw(std.bytes.of_str(key[EMOJI_KEY.len()..key.len()]), EMOJI_SIDE.to_u32(), mut into) != 0 {
+            let frame: Vec<u8> = [room[i] for i in 0..size]
+            return .Some(.Some(pictures.Picture { w: EMOJI_SIDE, h: EMOJI_SIDE, frames: [move frame], ends_ms: [0] }))
+        }
+    }
+    .Some(.None)
+}
+
+fn draw_emoji(a: App, mut v: ui.View<Msg>, key: str, text: str, w: f32, h: f32) {
+    let name = emoji_key(text)
+    if name.is_empty() || a.gallery.missing(name) { v.icon(key, text, ui.Size { w, h }, ui.IconSpec { kind: .Emoji, tint: .Native {} }); return }
+    let id = a.gallery.image(name)
+    if id.is_none() { v.spacer(key, .Fixed(w), .Fixed(h)) } else { v.image(key, ui.Size { w, h }, id) }
+}
+
+/// Adds the emoji of a text to its emotes, as pictures `side` points wide.
+fn with_emoji(emotes: Vec<Boxed>, text: str, side: f32) -> Vec<Boxed> {
+    let out: Vec<Boxed> = []
+    let from: u64 = 0
+    for i in 0..emotes.len() + 1 {
+        let parts: Vec<Piece> = []
+        cut_text(mut parts, text, from, if i < emotes.len() { emotes[i].from } else { text.len() })
+        for p in parts { if p is .Emoji { from, to } { out.push(Boxed { from, to, key: emoji_key(text[from..to]), w: side, h: side }) } }
+        if i < emotes.len() { from = emotes[i].to; out.push(emotes[i].clone()) }
+    }
+    out
+}
+
+// ---- Files
+
+/// The path the user chose in the desktop's dialog since the last call.
+fn picked_file() -> Option<str> needs { NativeDesktop } {
+    if std.os.target() is .Linux {
+        let room = std.buf.filled<u8>(4096, 0)
+        let into: [u8] = std.buf.slice_mut(mut room, 0, 4096)
+        let n = std.num.min<u64>(NativeDesktop.picked(mut into), 4096)
+        if n == 0 { return .None }
+        let all = std.bytes.Bytes.new()
+        for i in 0..n { all.push_byte(room[i]) }
+        return .Some(all.to_str() ?? "?")
+    }
+    .None
+}
