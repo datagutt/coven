@@ -71,6 +71,7 @@ build)
   if [ -z "${FILM:-}" ]; then
     sed -i.bak "s/Site.new(host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/abouts.blood
     sed -i.bak "s/Site.new(q.host, 443, true)/Site.new(\"localhost\", $emotes, false)/; s/Site.new(\"7tv.io\", 443, true)/Site.new(\"localhost\", $emotes, false)/" server/lists.blood
+    sed -i.bak "s/Site.new(\"7tv.io\", 443, true)/Site.new(\"localhost\", $emotes, false)/" server/presence.blood
     sed -i.bak "s/Site.new(host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/pictures.blood
   fi
   # What is on is asked for every few seconds, and a stream is over sooner.
@@ -81,6 +82,8 @@ build)
   for app in "TwitchApp { id" "KickApp { id" "GoogleSite { back"; do grep -o "$app: [^}]*}" server/main.blood | grep -q localhost || { echo "no pretend service for $app"; exit 1; }; done
   grep -q 'site: "localhost", pusher: "localhost"' server/main.blood || { echo "no pretend chat of Kick"; exit 1; }
   [ "$(grep -o 'Site.new("localhost"' server/on_air.blood | wc -l)" -eq 2 ] || { echo "no pretend service for what is on"; exit 1; }
+  # Whatever is added later mustn't reach a real service either. Only pictures of paints come from 7TV itself.
+  real=$(grep -n '443, true' server/*.blood | grep -v '_tests.blood\|cdn.7tv.app'); [ -z "$real" ] || { echo "no pretend service for:"; echo "$real"; exit 1; }
   sed -i.bak "s/LOCAL_PORT: u16 = [0-9]*/LOCAL_PORT: u16 = $((base + 9))/" libs/protocol/local.blood
   rm -f server/*.bak libs/protocol/*.bak; [ -z "${FILM:-}" ] || python3 tools/try/film/film.py $((base + 8)) || exit 1
   blood pkg lock > /dev/null 2>&1

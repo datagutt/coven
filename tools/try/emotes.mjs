@@ -43,7 +43,8 @@ if(process.env.EMOTES_PORT) http.createServer((q,s)=>{const u=new URL(q.url,'htt
  if(p==='/switch'){switched.add(u.searchParams.get('id')); return json({})}
  // The user, 1000, has emotes of their own there.
  if(p===`/v3/emote-sets/${setOf('91000')}`) return json({id:setOf('91000'),emotes:times(6,n=>seven(n+95000,'Mine'))});
- if(p.startsWith('/v3/users/')){const id=p.split('/')[4], other=switched.has(id); return json({id,user:{id:ownerOf(id),emote_sets:id==='1000'?[{id:setOf('91000'),flags:4}]:[]},emote_set:{id:other?setOf('8'+id):setOf(id),emotes:times(other?50:many,n=>seven(other?n+4000:n,other?'Xmas':''))}})}
+ if(p.endsWith("/presences")){let b="";q.on("data",d=>b+=d).on("end",()=>{console.log("seen",b);json({})});return}
+ if(p.startsWith("/v3/users/")){const id=p.split('/')[4], other=switched.has(id); return json({id,user:{id:ownerOf(id),emote_sets:id==='1000'?[{id:setOf('91000'),flags:4}]:[]},emote_set:{id:other?setOf('8'+id):setOf(id),emotes:times(other?50:many,n=>seven(other?n+4000:n,other?'Xmas':''))}})}
  // Ada is a moderator with FrankerFaceZ's badge, Bertil works on BetterTTV and Cleo on Chatterino.
  if(p==='/v1/badges/ids') return json({badges:[{id:3,title:'FFZ Supporter',color:'#755000'}],users:{3:[5000]}});
  if(p==='/3/cached/badges/twitch') return json([{id:'x',name:'bertil',providerId:'5001',badge:{type:1,description:'BetterTTV Developer',svg:'https://cdn.betterttv.net/badges/developer.svg'}}]);

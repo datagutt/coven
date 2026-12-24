@@ -210,7 +210,7 @@ Under Settings, *Commands* you can make your own: `/hug` with the text `/me hugs
 
 The face beside the message box, or ⌘E, shows every emote you can write there: the channel's, those of 7TV, BetterTTV and FrankerFaceZ, your own from subscriptions and those that 7TV lets only you use, and emoji. Type to search, choose with a click or with the arrows and Enter, and hold Shift to choose several. Right-click one to make it a favourite; favourites and the last used are on all your devices. Someone who logged in to Twitch before Coven had this has to log in again in Settings to see their own emotes.
 
-When emotes are added or removed on 7TV or BetterTTV, they work right away, and a line in the chat says so. The line can be turned off under Settings, *Chat*. For the emotes that only you can use, the server asks 7TV about the Twitch and Kick accounts you logged in with.
+When emotes are added or removed on 7TV or BetterTTV, they work right away, and a line in the chat says so. The line can be turned off under Settings, *Chat*. For the emotes that only you can use, the server asks 7TV about the Twitch and Kick accounts you logged in with. When you write in a chat, it also tells 7TV which chat that is, no more than once a minute, as 7TV's own extension does. Others then see your paint, your badge and those emotes. Settings, *Chat*, *You on 7TV* turns off both.
 
 On Kick, the emotes for subscribers are shown to everybody, because Kick doesn't say whether you are one. On YouTube there are only emoji: it tells nobody outside which emoji a channel has.
 

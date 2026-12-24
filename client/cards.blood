@@ -18,6 +18,8 @@ pub enum Carded {
     Role { mod: bool, on: bool }
     /// Shows notes after messages, or stops it.
     Notes
+    /// Lets 7TV know about the user's accounts, or stops it.
+    Seen
 }
 
 fn carding(move what: Carded) -> Msg { .Card { what: move what } }
@@ -109,7 +111,21 @@ fn App.on_card(mut a: App, what: Carded) {
             a.m.ask(.Use { channel: p.channel, account, tool: if mod { .Mod { who, on } } else { .Vip { who, on } } })
         }
         .Notes => { a.prefs.notes = !a.prefs.notes; a.save_prefs = true }
+        .Seen => if a.m.online { a.m.ask(.BeSeen { on: !a.m.seen }) } else { a.m.failed = "This can't be changed while the server is out of reach." }
     }
+}
+
+fn Model.take_role(mut m: Model, channel: i64, login: str, mod: bool, on: bool) {
+    let newest: i64 = 0
+    if m.at(channel) is .Some(i) { for x in m.rooms[i].messages { if x.login == login { newest = x.seq } } }
+    if m.person is .Some(p) && p.channel == channel && p.card is .Some(c) && c.login == login && c.messages.len() > 0 { newest = std.num.max<i64>(newest, c.messages[c.messages.len() - 1].seq) }
+    m.roles.insert("$channel $login $mod", (on, newest))
+    m.person_new = true
+}
+
+/// What the user made of someone since message `newest`, which is their last; or `was`.
+fn Model.role(m: Model, channel: i64, login: str, mod: bool, newest: i64, was: bool) -> bool {
+    if m.roles.lookup("$channel $login $mod") is .Some((on, at)) && newest <= at { on } else { was }
 }
 
 /// The first `most` characters.
@@ -137,7 +153,16 @@ fn Told.learn(mut t: Told, x: protocol.Message, off: Plates) {
     t.mod = names.contains("moderator") || names.contains("lead_moderator")
     t.vip = names.contains("vip")
     t.owner = names.contains("broadcaster")
-    if f.months > 0 { t.facts.push(if f.months == 1 { "Subscribed for 1 month" } else { "Subscribed for ${f.months} months" }) }
+}
+
+/// Adds for how long they subscribed: as their newest message says it, or else with the day it was said.
+fn App.tell_months(mut a: App, mut t: Told, c: protocol.Card) needs { std.sys.Clock } {
+    let now: u64 = 0
+    if c.messages.len() > 0 { if c.messages[c.messages.len() - 1].facts is .Some(f) { now = f.months } }
+    let n = if now > 0 { now } else { c.months }
+    if n == 0 { return }
+    let long = if n == 1 { "1 month" } else { "$n months" }
+    t.facts.push(if now > 0 { "Subscribed for $long" } else { "Subscribed for $long as of ${a.ink.day(c.months_ms)}" })
 }
 
 /// Says why a card tells so little. Kick answers anybody, and the others only those who are logged in.
@@ -217,6 +242,14 @@ fn draw_card_ways(a: App, mut v: ui.View<Msg>, p: Person) {
         v.space()
     }
     if narrow { v.row("choices", ui.Box { gap: 4.0 }) { mut v => draw_card_choices(a, mut v, p); v.space() } }
+}
+
+/// The part of the settings about what 7TV may know.
+fn draw_seen_switch(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "title", "You on 7TV", 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "how", "When you write in a Twitch or Kick chat, your server tells 7TV which chat that is, as 7TV's own extension does. Others then see your 7TV paint and badge, and the emotes that only you can use. The server also asks 7TV which emotes those are. Turned off, it does neither.", 13.0, ui.FACE_REGULAR, l.muted)
+    switch(a, mut v, "seen", "Let 7TV know about my accounts", a.m.seen, carding(.Seen))
 }
 
 /// The part of the settings about notes.

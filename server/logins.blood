@@ -145,6 +145,7 @@ fn Hub.log_out(mut h: Hub, user: i64, account: i64, now_ms: i64) needs { sql.Db 
     if !token.is_empty() && !h.shares_login(user, h.keys[k].platform, h.keys[k].id, h.keys[k].app, account) { h.errands.push(Errand { task: .Revoke, platform: h.keys[k].platform.clone(), token, user, seat: 0, born: now_ms }) }
     let twitch = h.keys[k].platform == "twitch"
     let _ = try h.keys.swap_remove(k)
+    h.relist = true
     if twitch { h.show_whispers(user)? }
     h.tell_accounts(user)?
     let blocked = h.blocks_of(user)?
@@ -225,6 +226,7 @@ fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, te
     if who == .Owner && !owns { return "${protocol.platform_name(platform)} lets only the broadcaster do that." }
     if platform == "kick" { task = match kick_task(channel, h.with_kick_emotes(channel, move task))? { .Ok(t) => t, .Err(why) => return why } }
     if platform == "youtube" { task = match h.youtube_task(k, channel, move task, now_ms)? { .Ok(t) => t, .Err(why) => return why } }
+    if task is .Send { .. } { h.be_seen(k, channel, now_ms) }
     h.run(k, Errand { task, user, seat, born: now_ms, typed: text.clone(), channel, reply, plugin: plugin.clone() })
     ""
 }
@@ -397,7 +399,12 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
             .Ban { whom, seconds, .. } => h.tell_seat(e.seat, .Done { what: if seconds == 0 { "${whom.login} is banned." } else { "${whom.login} is timed out for ${long(seconds)}." } })
             .Unban { whom, .. } => h.tell_seat(e.seat, .Done { what: "${whom.login} can chat again." })
             .Review { message, .. } => h.settle(message)?
-            .Tool { tool, .. } => h.tell_seat(e.seat, .Done { what: tool_done(tool) })
+            .Tool { tool, .. } => {
+                h.tell_seat(e.seat, .Done { what: tool_done(tool) })
+                // Their next message has the badge; the card can know at once.
+                let made: Option<(str, bool, bool)> = match tool { .Mod { who, on } => .Some((who.clone(), true, on)), .Vip { who, on } => .Some((who.clone(), false, on)), _ => .None }
+                if made is .Some((login, mod, on)) { h.tell_seat(e.seat, .Role { channel: e.channel, login, mod, on }) }
+            }
             .Chore { chore, .. } => h.tell_seat(e.seat, .Done { what: chore_done(chore) })
             _ => {}
         }

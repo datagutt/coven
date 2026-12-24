@@ -131,3 +131,33 @@ test "streamer mode hides notes and faces" {
     a.card_pictures(mut keys)
     assert !a.m.hide_notes && keys == ["face/abc.png"]
 }
+
+test "the card knows at once whom the user made a moderator, until a newer message says" {
+    provide { std.sys.Clock.Live } {
+        let a = with_card([])
+        assert !a.told.mod
+        a.m.hear(.Role { channel: 1, login: "kaia", mod: true, on: true })
+        let _ = a.tell_person()
+        assert a.told.mod && !a.told.vip
+        assert a.m.role(1, "kaia", true, 3, false) && !a.m.role(1, "kaia", true, 4, false) && !a.m.role(2, "kaia", true, 3, false)
+    }
+}
+
+test "months subscribed have their day when the newest message doesn't say" {
+    provide { std.sys.Clock.Live } {
+        let a = with_card([])
+        let c = protocol.Card { channel: 1, user_id: "7", login: "kaia", name: "Kaia", color: "", said: 1, messages: [protocol.Message { seq: 3, kind: .Chat, user_id: "7", login: "kaia", text: "hi", sent_ms: 1000 }], months: 8, months_ms: 1700000000000 }
+        a.m.hear(.Card { card: c })
+        let _ = a.tell_person()
+        assert a.told.facts.any({ f => f.starts_with("Subscribed for 8 months as of ") })
+    }
+}
+
+test "what 7TV may know is changed on the server" {
+    let a = App {}
+    a.m.online = true
+    a.on_card(.Seen)
+    assert a.m.seen && a.m.out == [.BeSeen { on: false }]
+    a.m.hear(.Seen { on: false })
+    assert !a.m.seen
+}

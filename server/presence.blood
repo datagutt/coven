@@ -1,0 +1,66 @@
+/// Lets 7TV know that the accounts here are in a chat when they write there, as its own extension does. It
+/// then shows everybody their paint, badge and personal emotes. A user can turn that off, and then 7TV is
+/// asked nothing about their accounts either.
+namespace coven_server
+
+const UNSEEN: str = "CREATE TABLE unseen(user_id INTEGER PRIMARY KEY);"
+/// 7TV is told about an account in a channel no more often than this.
+const SEEN_MS: i64 = 60000
+/// Accounts in channels remembered before starting over.
+const MAX_SEEN: u64 = 1000
+
+@derive(sql.Row) struct UnseenRow { user_id: i64 }
+
+fn stored_unseen() -> Set<i64> needs { sql.Db } fails { sql.Error } {
+    let out: Set<i64> = Set.new()
+    for r in sql"SELECT user_id FROM unseen".query_as<UnseenRow>()? { let _ = out.insert(r.user_id) }
+    out
+}
+
+/// Has 7TV told about this user's accounts from now on, or no longer.
+fn Hub.set_seen(mut h: Hub, user: i64, on: bool) needs { sql.Db } fails { sql.Error } {
+    if on {
+        let _ = sql"DELETE FROM unseen WHERE user_id = $user".exec()?
+        let _ = h.changes.unseen.remove(user)
+    } else {
+        let _ = sql"INSERT OR IGNORE INTO unseen(user_id) VALUES($user)".exec()?
+        let _ = h.changes.unseen.insert(user)
+    }
+    h.relist = true
+    h.tell_user(user, .Seen { on })
+}
+
+/// An account writes in a channel, where 7TV may be told so.
+fn Hub.be_seen(mut h: Hub, k: u64, channel: i64, now_ms: i64) {
+    if h.changes.unseen.contains(h.keys[k].user) { return }
+    let who = "${h.keys[k].platform} ${h.keys[k].id}"
+    let room = h.wardrobe.rooms.lookup(channel) ?? return
+    if !h.own_people().contains(who) { return }
+    let key = "$who $room"
+    if h.changes.seen_ms.lookup(key) is .Some(at) && now_ms - at < SEEN_MS { return }
+    if h.changes.seen_ms.len() >= MAX_SEEN { h.changes.seen_ms = Map.new() }
+    h.changes.seen_ms.insert(key, now_ms)
+    h.changes.seen.push((who, room))
+    h.relist = true
+}
+
+/// What 7TV is told: `id` is its own number for someone, and `room` is such as `twitch 123`.
+fn presence(id: str, room: str) -> (str, str) {
+    let (platform, number) = cut(room, " ")
+    ("/v3/users/$id/presences", "{\"kind\":1,\"data\":{\"id\":\"$number\",\"platform\":\"${std.text.upper(platform)}\"}}")
+}
+
+/// Tells 7TV what waits for that. When it can't be had, the next message tells it.
+fn Reading.tell_seen(mut r: Reading) needs { wire.NativeWire, std.sys.Clock } {
+    let all = std.mem.replace(mut r.seen, [])
+    if all.is_empty() { return }
+    let site = fetch.Site.new("7tv.io", 443, true)
+    for (who, room) in all {
+        let id = match r.ids.lookup(who) { .Some(id) => id, .None => { r.due.insert("own $who", 0); continue } }
+        if id.is_empty() { continue }
+        let (path, body) = presence(id, room)
+        let said: Option<fetch.Reply> = try site.ask(path, "Content-Type: application/json\r\n", body, MAX_LIST)
+        if said.is_none() { break }
+    }
+    fetch.Site.close(move site)
+}

@@ -1,0 +1,53 @@
+namespace coven_server
+
+test "7TV is told where somebody writes, once a minute, until they turn it off" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        let me = "${h.keys[0].platform} ${h.keys[0].id}"
+        let account = h.keys[0].account
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.relist = false
+        h.ask(0, .Send { channel: 1, account, text: "hello", reply: 0 }, 20000)?
+        assert h.changes.seen == [(me.clone(), "twitch 22484632")] && h.relist
+        h.ask(0, .Send { channel: 1, account, text: "again", reply: 0 }, 30000)?
+        assert h.changes.seen.len() == 1
+        h.ask(0, .Send { channel: 1, account, text: "later", reply: 0 }, 90000)?
+        assert h.changes.seen.len() == 2
+        h.changes.seen = []
+        h.ask(0, .BeSeen { on: false }, 95000)?
+        assert heard(mut h, 0).contains("{\"Seen\":{\"on\":false}}") && h.own_people().is_empty()
+        h.ask(0, .Send { channel: 1, account, text: "hidden", reply: 0 }, 200000)?
+        assert h.changes.seen.is_empty()
+        // It is remembered over a restart, and for this user only.
+        let next = Hub.new()?
+        assert next.changes.unseen.contains(1) && !next.changes.unseen.contains(2)
+        h.ask(0, .BeSeen { on: true }, 210000)?
+        assert h.own_people() == [me] && !Hub.new()?.changes.unseen.contains(1)
+    }
+}
+
+test "what 7TV is told, and who is asked about again" {
+    let (path, body) = presence("01FXAZHZ8R000AKNX2D4G4XNPB", "kick 668")
+    assert path == "/v3/users/01FXAZHZ8R000AKNX2D4G4XNPB/presences" && body == "{\"kind\":1,\"data\":{\"id\":\"668\",\"platform\":\"KICK\"}}"
+    let r = Reading { rooms: [Listed { channel: 0, id: "", login: "" }] }
+    r.take(Rooms { rooms: [], people: ["twitch 1", "twitch 2"], seen: [("twitch 1", "twitch 5"), ("twitch 2", "twitch 5")] })
+    r.due.insert("own twitch 1", 99)
+    r.due.insert("own twitch 2", 99)
+    // Somebody who turned it off isn't told about, even when that waited.
+    r.take(Rooms { rooms: [], people: ["twitch 1"] })
+    assert r.seen == [("twitch 1", "twitch 5")] && r.due.contains("own twitch 1")
+    r.take(Rooms { rooms: [], people: ["twitch 1", "twitch 2"] })
+    assert r.due.contains("own twitch 1") && !r.due.contains("own twitch 2")
+}
+
+test "a card says for how long somebody subscribed, though their newest message doesn't" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = watching()?
+        h.hear(lines(["@id=s1;badge-info=subscriber/13;user-id=77;tmi-sent-ts=5000 :ada!x@x PRIVMSG #forsen :one", "@id=s2;badge-info=subscriber/14;user-id=77;tmi-sent-ts=6000 :ada!x@x PRIVMSG #forsen :two"]), 6000)?
+        // The second channel of a shared chat says it too, about itself.
+        h.hear(lines(["@id=s3;badge-info=;source-badge-info=subscriber/40;user-id=77;tmi-sent-ts=7000 :ada!x@x PRIVMSG #forsen :three", "@id=s4;badge-info=;user-id=78;tmi-sent-ts=7000 :bo!x@x PRIVMSG #forsen :hi"]), 7000)?
+        assert card(1, "77")? is .Some(c) && c.months == 14 && c.months_ms == 6000 && c.messages.len() == 3
+        assert card(1, "78")? is .Some(d) && d.months == 0
+    }
+}

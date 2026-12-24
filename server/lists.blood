@@ -15,8 +15,8 @@ const MAX_LIST: u64 = 33554432
 @derive(std.Eq) pub struct Listed { channel: i64, id: str, login: str, platform: str = "twitch" }
 
 /// Hub to lists: the complete set of channels, those whose list on 7TV has to be read now, and the accounts,
-/// such as `twitch 123`, whose personal emotes we want.
-pub struct Rooms { rooms: Vec<Listed>, now: Vec<i64> = [], people: Vec<str> = [] }
+/// such as `twitch 123`, whose personal emotes we want. `seen` is which of them write in which channel.
+pub struct Rooms { rooms: Vec<Listed>, now: Vec<i64> = [], people: Vec<str> = [], seen: Vec<(str, str)> = [] }
 
 struct Question { host: str, path: str, headers: str = "", body: str = "" }
 
@@ -66,16 +66,17 @@ fn ask(source: Source, r: Listed) -> Offer needs { wire.NativeWire, std.sys.Cloc
     Offer { channel: r.channel, source, known: read_offer(source, r.channel == 0, text)?, room: if source is .Ffz && r.channel != 0 { read_room_badges(text) } else { [] } }
 }
 
-/// The personal sets that 7TV has for an account of ours, and what is in them.
-fn ask_own(who: str) -> Vec<Worn> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+/// 7TV's own number for an account of ours, or "", and the personal sets it has there with what is in them.
+fn ask_own(who: str) -> (str, Vec<Worn>) needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
     let out: Vec<Worn> = []
     let site = fetch.Site.new("7tv.io", 443, true)
     defer fetch.Site.close(move site)
     let (platform, id) = cut(who, " ")
     let a = site.ask("/v3/users/$platform/$id", "", "", MAX_LIST)?
-    if a.status == 404 { return out }
+    if a.status == 404 { return ("", move out) }
     if a.status != 200 { fail wire.Fault.Failed }
     let u = std.json.decode<SevenUser>(a.body.to_str() ?? fail wire.Fault.Failed)?
+    let id_there = if u.user is .Some(p) && seven_id(p.id) { p.id.clone() } else { "" }
     let sets = if u.user is .Some(p) { p.emote_sets ?? [] } else { [] }
     for s in sets {
         if s.flags & 4 == 0 || !seven_id(s.id) { continue }
@@ -85,16 +86,20 @@ fn ask_own(who: str) -> Vec<Worn> needs { wire.NativeWire, std.sys.Clock } fails
         out.push(.Emotes { shift: .Set { id: s.id.clone(), known: .Some(known) } })
         out.push(.Emotes { shift: .Has { who: [who.clone()], set: s.id.clone(), on: true } })
     }
-    out
+    (id_there, move out)
 }
 
 /// What the task has to read, and when each is due.
-struct Reading { rooms: Vec<Listed>, people: Vec<str> = [], due: Map<str, u64> = Map.new() }
+struct Reading { rooms: Vec<Listed>, people: Vec<str> = [], due: Map<str, u64> = Map.new(), ids: Map<str, str> = Map.new(), seen: Vec<(str, str)> = [] }
 
 fn Reading.take(mut r: Reading, next: Rooms) {
     r.rooms = [r.rooms[0].clone()]
     for x in next.rooms { r.rooms.push(x.clone()) }
+    // Whoever is new here, or back, is asked about soon.
+    for who in next.people { if !r.people.contains(who) { let _ = r.due.remove("own $who") } }
     r.people = next.people.clone()
+    r.seen = [(who.clone(), room.clone()) for (who, room) in r.seen if r.people.contains(who)]
+    for x in next.seen { r.seen.push(x.clone()) }
     // 7TV may still give the old list the first time.
     for c in next.now { r.due.insert("$c 7tv", 0); r.due.insert("$c twice", 0) }
 }
@@ -105,11 +110,15 @@ fn Reading.read_own(mut r: Reading, hub: std.sync.Channel<ToHub>, wake: std.sys.
     for who in r.people {
         let at = r.due.lookup("own $who") ?? 0
         if at > now { soonest = std.num.min<u64>(soonest, at); continue }
-        let got: Option<Vec<Worn>> = try ask_own(who)
+        let got: Option<(str, Vec<Worn>)> = try ask_own(who)
         r.due.insert("own $who", now + if got.is_some() { REFRESH_NS } else { AGAIN_NS })
-        if move got is .Some(news) && !news.is_empty() {
-            if hub.send(.Worn(move news)) is .Err(e) { discard(move e) }
-            wake.wake()
+        if move got is .Some(found) {
+            let (id, news) = move found
+            r.ids.insert(who.clone(), id)
+            if !news.is_empty() {
+                if hub.send(.Worn(move news)) is .Err(e) { discard(move e) }
+                wake.wake()
+            }
         }
         return true
     }
@@ -129,6 +138,7 @@ pub fn keep_lists(asked: std.sync.Channel<Rooms>, hub: std.sync.Channel<ToHub>, 
                 .Err(_) => break
             }
         }
+        all.tell_seen()
         // One question at a time, so a closing server never waits for more than one.
         let first: Option<(Source, Listed)> = .None
         let soonest = std.sys.Clock.now() + REFRESH_NS
