@@ -94,6 +94,20 @@ How it behaves:
 
 Not covered: a real account, whether Twitch's API treats `/me` as chat does, several accounts in the real app (only in tests), and AutoMod, which isn't built.
 
+## YouTube live chat, reading: passed
+
+Run on 24 December 2026 without an account, against real live streams and against `tools/try/youtube.mjs`, a made-up YouTube that can give trouble.
+
+- Read two busy streams, @KaiCenatLive and @TypicalGamer, for about 20 minutes over several runs: 19 requests and 300 kB a minute together, about 0.1% of a core and 16 MB of memory. YouTube asks for 10 seconds between questions, so chat arrives in batches.
+- Asked at that pace, no message was missing compared with asking every 4 seconds, on five streams for one to three minutes.
+- Added channels by handle, id and link to a video. An unknown one was refused. An offline channel, and one whose stream has chat turned off, showed as offline.
+- All 32 channel emoji and member badges seen came through the server's picture cache.
+- After a restart with 25 seconds of silence there were no doubles.
+- With the made-up YouTube: "too many requests" for 40 seconds, a web page instead of an answer, errors, and no server at all. Each was asked again after 5, 10, 20 and more seconds, reading went on where it was, and nothing came twice. After 130 seconds of refusals the chat said how long it had been missing.
+- A stream that ended showed as offline after 10 seconds, and its chat came back by itself after it started again.
+
+Not covered: a real stream ending, consent pages and region walls, streams for members or adults only, gifted memberships (the test's answers are written after what others describe), and Linux.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.
