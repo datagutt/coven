@@ -9,9 +9,11 @@ const heads='pepe cat dog frog owl fox bear duck goose crab rat wolf moon sun st
 export const name=(n,mark='')=>heads[n%17]+tails[(n*7+(n/17|0))%17]+mark+(n<289?'':(n/289|0));
 // Mostly 32 by 32, some wide or low, one very wide, every tenth on top of others, every third moving.
 export const shape=n=>({k:n%10===9?'z':n%3===0?'m':'s', w:n%50===7?256:n%7===3?96:n%11===5?20:32, h:n%11===5?18:32});
-const seven=(n,mark)=>{const {k,w,h}=shape(n); return {id:`01TRYPICTURE${k}${pad(w,3)}${pad(h,3)}${pad(n,5)}`,name:name(n,mark),flags:k==='z'?1:0,data:{flags:k==='z'?256:0,host:{url:'//x',files:[{name:'1x.webp',width:w,height:h}]}}}};
+export const seven=(n,mark)=>{const {k,w,h}=shape(n); return {id:`01TRYPICTURE${k}${pad(w,3)}${pad(h,3)}${pad(n,5)}`,name:name(n,mark),flags:k==='z'?1:0,data:{flags:k==='z'?256:0,host:{url:'//x',files:[{name:'1x.webp',width:w,height:h}]}}}};
 const digits=n=>`${n%3===0?2:1}${pad(28,3)}${pad(28,3)}${pad(n,4)}`;
-const bttv=(n,mark)=>({id:'a'.repeat(13)+digits(n),code:name(n,mark),imageType:'png'});
+// 7TV's ids for a channel's set and its streamer. `/switch?id=2000` gives them another set, with fewer emotes.
+const switched=new Set(); export const setOf=id=>`01TRYSET${pad(id,16)}`, ownerOf=id=>`01TRYOWNER${pad(id,14)}`;
+export const bttv=(n,mark)=>({id:'a'.repeat(13)+digits(n),code:name(n,mark),imageType:'png'});
 const ffz=(n,mark)=>({id:+digits(n),name:name(n,mark),width:28,height:28,...(n%3===0?{animated:{1:'x'}}:{})});
 const times=(n,f)=>Array.from({length:n},(_,i)=>f(i));
 const crcs=times(256,n=>{for(let k=0;k<8;k++) n=n&1?0xedb88320^(n>>>1):n>>>1; return n>>>0});
@@ -36,11 +38,19 @@ if(process.env.EMOTES_PORT) http.createServer((q,s)=>{const u=new URL(q.url,'htt
  if(p==='/slow'){slow=+u.searchParams.get('ms'); return json({slow})}
  if(p==='/none'){none=+u.searchParams.get('on'); return json({none})}
  if(p==='/v3/emote-sets/global') return json({emotes:times(60,n=>seven(n+90000,'G'))});
- if(p.startsWith('/v3/users/')) return json({emote_set:{emotes:times(many,n=>seven(n,''))}});
+ if(p==='/switch'){switched.add(u.searchParams.get('id')); return json({})}
+ // The user, 1000, has emotes of their own there.
+ if(p===`/v3/emote-sets/${setOf('91000')}`) return json({id:setOf('91000'),emotes:times(6,n=>seven(n+95000,'Mine'))});
+ if(p.startsWith('/v3/users/')){const id=p.split('/')[4], other=switched.has(id); return json({id,user:{id:ownerOf(id),emote_sets:id==='1000'?[{id:setOf('91000'),flags:4}]:[]},emote_set:{id:other?setOf('8'+id):setOf(id),emotes:times(other?50:many,n=>seven(other?n+4000:n,other?'Xmas':''))}})}
+ // Ada is a moderator with FrankerFaceZ's badge, Bertil works on BetterTTV and Cleo on Chatterino.
+ if(p==='/v1/badges/ids') return json({badges:[{id:3,title:'FFZ Supporter',color:'#755000'}],users:{3:[5000]}});
+ if(p==='/3/cached/badges/twitch') return json([{id:'x',name:'bertil',providerId:'5001',badge:{type:1,description:'BetterTTV Developer',svg:'https://cdn.betterttv.net/badges/developer.svg'}}]);
+ if(p==='/gql') return json({data:{badges:[['moderator','1','Moderator',1],['vip','1','VIP',2],['subscriber','3','3-Month Subscriber',3],['subscriber','12','1-Year Subscriber',4],['broadcaster','1','Broadcaster',5]].map(([setID,version,title,n])=>({setID,version,title,imageURL:`https://static-cdn.jtvnw.net/badges/v1/${n}aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/2`}))}});
+ if(p==='/badges') return json({badges:[{tooltip:'Chatterino Developer',image2:'https://fourtf.com/chatterino/badges/dev2x.png',users:['5002']}]});
  if(p==='/3/cached/emotes/global') return json(times(60,n=>bttv(n,'BG')));
  if(p.startsWith('/3/cached/users/')) return json({channelEmotes:times(100,n=>bttv(n+100,'B')),sharedEmotes:times(50,n=>bttv(n+200,'B'))});
  if(p==='/v1/set/global') return json({default_sets:[3],sets:{3:{emoticons:times(20,n=>ffz(n,'FG'))}}});
- if(p.startsWith('/v1/room/id/')) return json({sets:{9:{emoticons:times(80,n=>ffz(n+100,'F'))}}});
+ if(p.startsWith('/v1/room/id/')) return json({room:{mod_urls:{1:`https://cdn.frankerfacez.com/room-badge/mod/id/${p.split('/')[4]}/v/98a226c4/1`},vip_badge:null},sets:{9:{emoticons:times(80,n=>ffz(n+100,'F'))}}});
  if(p.startsWith('/emotes/')&&!p.includes('fullsize')) return json([{id:12,slug:p.slice(8),emotes:times(30,n=>({id:+digits(n+300),name:name(n,'K'),subscribers_only:n>9}))},{id:'Global',name:'Global',emotes:times(64,n=>({id:+digits(n+400),name:name(n,'KG'),subscribers_only:false}))}]);
  const at=/\d+/.exec(p), m=/([smz])(\d{3})(\d{3})(\d{4,5})(\/|$)/.exec(p)||/([12])(\d{3})(\d{3})(\d{4,5})(\/|$)/.exec(p)||(at&&[p,'s','028','028',at[0].slice(-4)]);
  if(!m||none){console.log('?',p); s.writeHead(404); return s.end()}

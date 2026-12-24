@@ -64,11 +64,12 @@ build)
   sed -i.bak "s/back: \"\$url\$TUBE_BACK\" }/back: \"\$url\$TUBE_BACK\", api: \"localhost\", auth: \"localhost\", port: $tube, tls: false }/" server/main.blood
   sed -i.bak "s/Site.new(TUBE_HOST, 443, true)/Site.new(\"localhost\", $tube, false)/" server/youtube_reader.blood
   sed -i.bak "s/kick.chat\", KICK_CHAT) }/kick.chat\", KICK_CHAT), site: \"localhost\", pusher: \"localhost\", port: $kick_chat, tls: false }/" server/main.blood
-  sed -i.bak "s/\"events.7tv.io\"/\"localhost\"/; s/SEVEN_PORT: u64 = 443/SEVEN_PORT: u64 = $seven/; s/SEVEN_TLS: bool = true/SEVEN_TLS: bool = false/" server/seven.blood
+  sed -i.bak "s/\"events.7tv.io\"/\"localhost\"/; s/SEVEN_PORT: u64 = 443/SEVEN_PORT: u64 = $seven/; s/SEVEN_TLS: bool = true/SEVEN_TLS: bool = false/; s/\"sockets.betterttv.net\"/\"localhost\"/; s/BTTV_PORT: u64 = 443/BTTV_PORT: u64 = $seven/; s/BTTV_TLS: bool = true/BTTV_TLS: bool = false/" server/seven.blood
+  sed -i.bak "s/Site.new(KICK_WEB, 443, true)/Site.new(\"localhost\", $kick_chat, false)/" server/profiles.blood
   sed -i.bak "s/WEB_PORT: u64 = 443/WEB_PORT: u64 = $web/; s/WEB_TLS: bool = true/WEB_TLS: bool = false/; s/WEB_AT: str = \"\"/WEB_AT: str = \"127.0.0.1\"/" server/plugin_web.blood
   # Films have pictures of their own, on the same port.
   if [ -z "${FILM:-}" ]; then
-    sed -i.bak "s/Site.new(q.host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/lists.blood
+    sed -i.bak "s/Site.new(q.host, 443, true)/Site.new(\"localhost\", $emotes, false)/; s/Site.new(\"7tv.io\", 443, true)/Site.new(\"localhost\", $emotes, false)/" server/lists.blood
     sed -i.bak "s/Site.new(host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/pictures.blood
   fi
   sed -i.bak "s/Site.new(EARLIER_HOST, 443, true)/Site.new(\"localhost\", $earlier, false)/" server/earlier.blood

@@ -1,0 +1,103 @@
+namespace coven
+
+fn jotting(user_id: str, text: str) -> protocol.Note { protocol.Note { platform: "twitch", user_id: user_id.clone(), login: "kaia", text: text.clone() } }
+
+/// Kaia's card in channel 1, whose newest message has these badges.
+fn with_card(badges: Vec<str>) -> App needs { std.sys.Clock } {
+    let a = talking()
+    a.m.look(1, "7")
+    a.follow_card()
+    a.m.out = []
+    let x = protocol.Message { seq: 3, kind: .Chat, user_id: "7", login: "kaia", name: "Kaia", text: "hi", sent_ms: 1000, facts: .Some(protocol.Facts { badges: badges.clone(), months: 14 }), badges: [protocol.Badge { image: "twitch-badge/x", title: "Moderator" }] }
+    a.m.hear(.Card { card: protocol.Card { channel: 1, user_id: "7", login: "kaia", name: "Kaia", color: "", said: 1, messages: [x] } })
+    let _ = a.tell_person()
+    a
+}
+
+test "a note is kept on Enter, when the card closes, and when another opens" {
+    provide { std.sys.Clock.Live } {
+        let a = with_card([])
+        a.on_card(.Note { text: "met in\nOslo" })
+        assert a.note_new() && a.carding.note == "met in Oslo"
+        a.on_card(.Keep)
+        assert a.m.out == [.SetNotes { notes: [jotting("7", "met in Oslo")] }] && !a.note_new()
+        a.on_card(.Keep)
+        assert a.m.out.len() == 1
+        a.on_card(.Note { text: "" })
+        a.m.person = .None
+        a.follow_card()
+        assert a.m.out.len() == 2 && a.m.out[1] == .SetNotes { notes: [jotting("7", "")] } && a.m.jotted.len() == 0
+        a.m.take_notes(false, [jotting("8", "owes me a coffee")])
+        a.m.look(1, "7")
+        a.follow_card()
+        a.on_card(.Note { text: "tall" })
+        a.m.look(1, "8")
+        a.follow_card()
+        assert a.carding.note == "owes me a coffee" && a.m.note_about("twitch", "7") == "tall"
+    }
+}
+
+test "without the server a note isn't lost silently" {
+    provide { std.sys.Clock.Live } {
+        let a = with_card([])
+        a.on_card(.Note { text: "x" })
+        a.m.online = false
+        a.on_card(.Keep)
+        assert a.note_new() && !a.m.failed.is_empty() && a.m.out.is_empty()
+    }
+}
+
+test "notes stand after messages of the same person on the same platform, cut short" {
+    let a = talking()
+    let x = protocol.Message { seq: 3, kind: .Chat, user_id: "7", login: "kaia", text: "hi", sent_ms: 0 }
+    assert a.m.note_after(0, x).is_empty()
+    a.m.hear(.Notes { fresh: true, notes: [jotting("7", "a".repeat(50))] })
+    assert protocol.plain_text(a.m.note_after(0, x)) == "  · ${"a".repeat(30)}…"
+    a.m.rooms[0].info.platform = "kick"
+    assert a.m.note_after(0, x).is_empty()
+    a.m.rooms[0].info.platform = "twitch"
+    a.m.hide_notes = true
+    assert a.m.note_after(0, x).is_empty()
+    // What isn't among all the notes is gone.
+    a.m.hear(.Notes { fresh: true, notes: [] })
+    assert a.m.jotted.len() == 0
+}
+
+test "the card has what the newest message says, and what the platform says" {
+    provide { std.sys.Clock.Live } {
+        let a = with_card(["moderator/1"])
+        a.m.hear(.Profile { user_id: "7", made_ms: 1500000000000, follow: .Never, face: "face/kaia", followers: .Some(1234567) })
+        let _ = a.tell_person()
+        assert a.told.mod && !a.told.vip && a.told.badges.len() == 1
+        assert a.told.facts.contains("Subscribed for 14 months")
+        assert a.told.known.len() == 3 && a.told.known[1] == "1,234,567 followers" && a.told.known[2] == "Doesn't follow"
+        let keys: Vec<str> = []
+        a.card_pictures(mut keys)
+        assert keys == ["face/kaia", "twitch-badge/x"]
+        assert counted_out(7) == "7" && counted_out(1000) == "1,000" && counted_out(123456) == "123,456"
+    }
+}
+
+test "only the streamer's account makes moderators, and it asks first" {
+    provide { std.sys.Clock.Live } {
+        let a = with_card([])
+        a.on_card(.Role { mod: true, on: true })
+        a.on_card(.Role { mod: true, on: true })
+        assert a.m.out.is_empty()
+        a.m.hear(.Accounts { accounts: [account(3, false, [1]), protocol.Account { id: 4, platform: "twitch", login: a.m.rooms[0].info.name.clone(), name: "Me", mods: [1] }] })
+        a.m.out = []
+        a.on_card(.Role { mod: false, on: true })
+        a.on_card(.Role { mod: true, on: true })
+        assert a.m.out.is_empty()
+        a.on_card(.Role { mod: true, on: true })
+        assert a.m.out == [.Use { channel: 1, account: 4, tool: .Mod { who: "kaia", on: true } }]
+    }
+}
+
+test "copying from the card" {
+    provide { std.sys.Clock.Live } {
+        let a = with_card([])
+        a.on_card(.Copy { what: "ID", text: "7" })
+        assert a.copy == "7" && a.m.done == "Copied the ID."
+    }
+}

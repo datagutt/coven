@@ -110,7 +110,7 @@ pub enum Answer {
     TooLate
     /// Twitch said no, in its words.
     Refused { why: str }
-    Profile { made_ms: i64, follow: protocol.Follow }
+    Profile { made_ms: i64, follow: protocol.Follow, face: str = "", followers: Option<i64> = .None }
     /// What an account can write in the errand's channel and, when it was asked for, everywhere.
     Emotes { here: str, all: Option<str> }
     Found { found: protocol.Found }
@@ -133,7 +133,7 @@ pub struct Ran { errand: Errand, answer: Answer }
 @derive(std.Json) struct TokenBody { access_token: str, refresh_token: str, expires_in: i64, scope: Option<Vec<str>> = .None }
 @derive(std.Json) struct Validated { scopes: Option<Vec<str>> = .None }
 @derive(std.Json) struct Trouble { message: str = "" }
-@derive(std.Json) struct Person { id: str, login: str, display_name: str, created_at: str = "" }
+@derive(std.Json) struct Person { id: str, login: str, display_name: str, created_at: str = "", profile_image_url: str = "" }
 @derive(std.Json) struct People { data: Vec<Person> }
 @derive(std.Json) struct Moderated { broadcaster_id: str }
 @derive(std.Json) struct Page { cursor: str = "" }
@@ -142,7 +142,7 @@ pub struct Ran { errand: Errand, answer: Answer }
 @derive(std.Json) struct Outcome { is_sent: bool, drop_reason: Option<Dropped> = .None }
 @derive(std.Json) struct Outcomes { data: Vec<Outcome> }
 @derive(std.Json) struct Followed { followed_at: str }
-@derive(std.Json) struct Followers { data: Vec<Followed> }
+@derive(std.Json) struct Followers { data: Vec<Followed> = [], total: Option<i64> = .None }
 @derive(std.Json) struct BanData { user_id: str, duration: u64, reason: str }
 @derive(std.Json) struct BanBody { data: BanData }
 @derive(std.Json) struct ReviewBody { user_id: str, msg_id: str, action: str }
@@ -316,7 +316,10 @@ fn Desk.run(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.C
                     follow = if all.data.is_empty() { .Never } else { .Since { ms: millis_of(all.data[0].followed_at) } }
                 }
             }
-            .Profile { made_ms: millis_of(people.data[0].created_at), follow }
+            // How many follow them is for everybody.
+            let g = d.helix(e.token, "channels/followers?broadcaster_id=${escaped(whom.id)}&first=1", "")?
+            let followers = if g.status == 200 { std.json.decode<Followers>(body_of(g))?.total } else { Option<i64>.None }
+            .Profile { made_ms: millis_of(people.data[0].created_at), follow, face: face_of(people.data[0].profile_image_url), followers }
         }
         // Only Kick's, and only the second login's.
         .Trade { .. } | .Extra { .. } => .Unreached

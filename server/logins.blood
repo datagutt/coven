@@ -283,8 +283,7 @@ fn Hub.card(mut h: Hub, at: u64, user: i64, channel: i64, user_id: str, now_ms: 
     let c = card(channel, user_id)? ?? return
     let whom = Whom { id: c.user_id.clone(), login: c.login.clone() }
     h.seats[at].out.push(.Card { card: c })
-    // Kick tells nothing about its users, and YouTube only for a price.
-    if h.place(channel).0 != "twitch" { return }
+    if h.place(channel).0 != "twitch" { h.look_elsewhere(at, user, channel, whom, now_ms)?; return }
     let room = h.room(channel)
     // An account that can moderate here is told more.
     let best: Option<u64> = .None
@@ -354,6 +353,8 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
     match e.task {
         .Begin | .Poll { .. } | .Trade { .. } => { h.login_answered(r, now_ms)?; return }
         .Revoke => return
+        // Kick is asked without an account.
+        .Look { whom, .. } => if r.answer is .Profile { made_ms, follow, face, followers } { h.tell_seat(e.seat, .Profile { user_id: whom.id.clone(), made_ms, follow, face: face.clone(), followers: followers.clone() }); return }
         _ => {}
     }
     // The user may have logged out meanwhile.
@@ -400,7 +401,6 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
             .Chore { chore, .. } => h.tell_seat(e.seat, .Done { what: chore_done(chore) })
             _ => {}
         }
-        .Profile { made_ms, follow } => if e.task is .Look { whom, .. } { h.tell_seat(e.seat, .Profile { user_id: whom.id.clone(), made_ms, follow }) }
         .Emotes { here, all } => h.own_emotes_came(e, here, all)
         .Found { found } => h.found(e, found)
         .Extra { extra } => h.tell_seat(e.seat, .Extra { channel: e.channel, extra: extra.clone() })

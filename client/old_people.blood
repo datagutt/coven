@@ -1,0 +1,69 @@
+/// Chatterino's notes about people and its choices about badges, for the import.
+namespace coven
+
+/// What Chatterino calls the kinds of badges that Coven can turn off too.
+const OLD_PLATES: [(str, str); 7] = [("ChannelAuthority", "roles"), ("subscription", "subs"), ("vanity", "rest"), ("seventv", "7tv"), ("bttv", "bttv"), ("ffz", "ffz"), ("chatterino", "chatterino")]
+
+/// Takes user-data.json; false when it can't be read.
+pub fn Brought.take_people(mut b: Brought, file: [u8]) -> bool {
+    let c = old_file(file) ?? return false
+    let users = old_in(c, "users") ?? return true
+    while (try users.next_field()) is .Ok(.Some(f)) {
+        let who = std.text.from_utf8_lossy(f.key_raw)
+        if !old_text(f.value, "color").is_empty() { b.leave(.Notes, "colour", "that you gave to somebody, which Coven can't do", "") }
+        let text = old_text(f.value, "notes").trim().replace("\n", " ")
+        if text.is_empty() { continue }
+        let (platform, id) = if who.starts_with("kick:") { ("kick", who["kick:".len()..who.len()].clone()) } else { ("twitch", who.clone()) }
+        let number: Option<u64> = try std.num.parse_u64(id)
+        if number.is_none() { continue }
+        if text.char_count() > protocol.MOST_NOTE { b.leave(.Notes, "note", "with more than ${protocol.MOST_NOTE} characters", old_name(text)); continue }
+        if b.notes.len() >= protocol.MAX_NOTES { b.leave(.Notes, "note", "over the ${protocol.MAX_NOTES} Coven has room for", old_name(text)); continue }
+        b.notes.push(protocol.Note { platform, user_id: id, text })
+    }
+    true
+}
+
+/// Takes which badges Chatterino shows.
+fn Brought.take_plates(mut b: Brought, look: std.json.Cursor) {
+    let c = old_in(look, "badges") ?? return
+    let p = Plates { still: !old_flag(c, "animateSeventv", true), plain: !old_flag(c, "useCustomFfzModeratorBadges", true) && !old_flag(c, "useCustomFfzVipBadges", true) }
+    for (old, key) in OLD_PLATES { if !old_flag(c, old, true) { p.off.push(key.clone()) } }
+    if p != (Plates {}) { b.plates = .Some(p) }
+}
+
+fn Plates.words(p: Plates) -> str {
+    let out: Vec<str> = []
+    for (key, label) in PLATES { if p.off.contains(key) { out.push(label.clone()) } }
+    if p.plain { out.push("moderators' own from FrankerFaceZ") }
+    if p.still { out.push("moving ones") }
+    if out.is_empty() { "" } else { listed(out) }
+}
+
+/// Adds the notes about people who have none here, as many at a time as fit.
+fn ImportRun.send_notes(mut r: ImportRun, mut m: Model) {
+    let some: Vec<protocol.Note> = []
+    let bytes: u64 = 0
+    let room = protocol.MAX_NOTES - std.num.min<u64>(m.jotted.len(), protocol.MAX_NOTES)
+    for n in r.want.notes {
+        let old = m.note_about(n.platform, n.user_id)
+        if !old.is_empty() { if old != n.text { r.late.leave(.Notes, "note", "about somebody you have another note about in Coven", old_name(n.text)) }; continue }
+        if r.notes.len() >= room { r.late.leave(.Notes, "note", "that there was no more room for", old_name(n.text)); continue }
+        let size = std.json.encode(n).len() + 1
+        if bytes + size > MOST_BYTES { let _ = m.put_notes(some); some = []; bytes = 0 }
+        bytes += size
+        some.push(n.clone())
+        r.notes.push(n.clone())
+    }
+    if !some.is_empty() { let _ = m.put_notes(some) }
+}
+
+/// Shows the badges that Chatterino showed, unless the user chose some here. True when that changed something.
+fn App.take_plates(mut a: App, want: Option<Plates>) -> bool {
+    let p = want ?? return false
+    if a.prefs.plates() != (Plates {}) || p == (Plates {}) { return false }
+    a.prefs.badges_off = p.off.clone()
+    a.prefs.room_badges = !p.plain
+    a.prefs.badges_move = !p.still
+    a.save_prefs = true
+    true
+}

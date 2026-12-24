@@ -140,6 +140,7 @@ pub struct App {
     done_until: u64 = 0
     done_said: str = ""
     told: Told = Told {}
+    carding: Carding = Carding {}
     /// What a search found, in words.
     lines: Vec<Line> = []
     menu: Option<Menu> = .None
@@ -176,7 +177,7 @@ pub struct App {
 /// What this device remembers about how it looks.
 /// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, badges_off: Vec<str> = [], room_badges: bool = true, badges_move: bool = true, emote_lines: bool = true, notes: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
 
 /// `also` has the other channels of a merged split, and `inline` says that whispers are among the messages.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, rows: Rows = Rows {} }
@@ -252,6 +253,8 @@ pub enum Msg {
     Slide { channel: i64, seq: i64, user_id: str, e: ui.DragEvent }
     SlideSwitch
     PaintSwitch
+    Card { what: Carded }
+    Plates { what: Plating }
     /// Allows or denies a message AutoMod holds.
     Review { channel: i64, id: str, allow: bool }
     /// The pointer is on a channel's strip of held messages, or left it.
@@ -483,6 +486,8 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .OnStrip { channel } => { a.on_strip = channel; let _ = a.unslide(channel) }
         .Look { channel, user_id } => a.m.look(channel, user_id)
         .CloseCard => a.m.person = .None
+        .Card { what } => a.on_card(what)
+        .Plates { what } => a.on_plates(what)
         .Point { channel } => { a.pointed = channel; a.over = channel }
         .Over { channel } => a.over = channel
         .Leave { channel } => if a.over == channel { a.over = 0 }
@@ -560,7 +565,9 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     a.grips = grips
     let changed = a.wait() || tried
     a.dress_whispers(a.now)
+    a.follow_plates()
     if a.tell_person() { changed = true }
+    a.follow_card()
     if a.tell_more() { changed = true }
     if a.tell_found() { changed = true }
     if a.bars() { changed = true }
@@ -617,6 +624,7 @@ pub fn App.pictures(a: App) -> Vec<str> {
     let keys: Vec<str> = []
     if !(a.screen is .Chat) { return keys }
     a.grid_pictures(mut keys)
+    a.card_pictures(mut keys)
     for p in a.panes { p.rows.pictures(mut keys) }
     for s in a.suggested() { let key = s.picture(); if !key.is_empty() { keys.push(key) } }
     for w in a.writings { if a.pane(w.channel).is_some() { for e in w.page.emotes { keys.push(e.key.clone()) } } }

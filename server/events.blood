@@ -35,6 +35,8 @@ linear struct Ear {
     /// Takes over from the connection before it.
     next: bool
     over: bool
+    /// It answered, so things may be sent.
+    opened: bool
 }
 
 @derive(std.Json) struct EventMeta { message_type: str, subscription_type: str = "" }
@@ -67,7 +69,7 @@ fn Ear.dial(account: i64, app: TwitchApp, host: str, path: str, next: bool) -> E
     let plain: u64 = if app.tls { 443 } else { 80 }
     let ws = http.WsClient.connect(if app.port == plain { host.clone() } else { "$host:${app.port}" }, path, nonce, [], .None, http.WsClientConfig { max_frame_bytes: MAX_ANSWER, max_message_bytes: MAX_ANSWER })?
     let w = wire.Wire.open(host, app.port, app.tls, 5000)?
-    Ear { account, w: move w, ws: move ws, heard: std.sys.Clock.now(), patience: WELCOME_NS, next, over: false }
+    Ear { account, w: move w, ws: move ws, heard: std.sys.Clock.now(), patience: WELCOME_NS, next, over: false, opened: false }
 }
 
 fn Ear.close(move e: Ear) needs { wire.NativeWire } {
@@ -88,6 +90,7 @@ fn Ear.listen(mut e: Ear, ms: u64, mut said: Vec<str>) needs { wire.NativeWire, 
     for x in events {
         match x {
             .Message(.Text(text)) => { e.heard = now; said.push(text.clone()) }
+            .Opened { .. } => e.opened = true
             .Closed(_) => fail wire.Fault.Closed
             _ => {}
         }

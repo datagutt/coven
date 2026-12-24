@@ -1,0 +1,41 @@
+namespace coven
+
+fn plate(image: str, title: str) -> protocol.Badge { protocol.Badge { image: image.clone(), title: title.clone() } }
+
+test "each badge is of one kind" {
+    for (image, title, kind) in [
+        ("twitch-badge/a", "Moderator", "roles"), ("twitch-badge/a", "Lead Moderator", "roles"), ("twitch-badge/a", "VIP", "roles"), ("kick/broadcaster", "Broadcaster", "roles"), ("ffz-mod/1-a", "Moderator", "roles")
+        ("twitch-badge/a", "3-Month Subscriber", "subs"), ("kick-sub/5", "Subscriber, 5 months", "subs"), ("youtube/x", "Member (1 year)", "subs"), ("youtube/x", "New member", "subs")
+        ("twitch-badge/a", "Prime Gaming", "rest"), ("twitch-badge/a", "cheer 100", "rest"), ("kick/sub_gifter", "Gave 5 subs", "rest")
+        ("7tv-moving/A", "7TV Subscriber - 1 Year", "7tv"), ("bttv-badge/dev", "BetterTTV Developer", "bttv"), ("bttv-pro/x", "BetterTTV Pro", "bttv"), ("ffz-badge/3", "Supporter", "ffz"), ("chatterino/x", "Chatterino Top donator", "chatterino")
+    ] { assert plate_kind(plate(image, title)) == kind }
+}
+
+test "kinds are turned off, a channel's own pictures give way, and moving ones stand still" {
+    let p = Plates { off: ["ffz"], plain: true, still: true }
+    assert p.picture(plate("ffz-badge/3", "Supporter")).is_empty()
+    assert p.picture(protocol.Badge { image: "ffz-mod/1-a", title: "Moderator", was: "twitch-badge/m" }) == "twitch-badge/m"
+    assert p.picture(plate("7tv-moving/A", "x")) == "7tv-badge/A"
+    assert Plates {}.picture(plate("7tv-moving/A", "x")) == "7tv-moving/A"
+}
+
+test "changing these settings makes the rows anew and keeps them" {
+    let a = talking()
+    a.follow_plates()
+    let rev = a.ink.rev
+    a.follow_plates()
+    assert a.ink.rev == rev
+    a.on_plates(.Kind { key: "7tv" })
+    a.follow_plates()
+    assert a.ink.rev == rev + 1 && a.ink.plates.off == ["7tv"] && a.save_prefs
+    a.on_plates(.Kind { key: "7tv" })
+    assert a.prefs.badges_off.is_empty()
+    let line = protocol.Message { seq: 9, kind: .System, notice: "Bertil added the emote Clap on 7TV.", sent_ms: 0, facts: .Some(protocol.Facts { what: "emotes" }) }
+    assert !a.m.weigh(0, line).hidden
+    a.on_plates(.Lines)
+    a.follow_plates()
+    assert a.m.weigh(0, line).hidden && !a.m.weigh(0, protocol.Message { seq: 9, kind: .System, notice: "Slow mode is on.", sent_ms: 0 }).hidden
+    // What an older Coven stored is still read.
+    let old: Option<Prefs> = try std.json.decode<Prefs>("{\"size\":15.0,\"paints\":false}")
+    assert old is .Some(p) && p.notes && p.emote_lines && p.badges_off.is_empty()
+}

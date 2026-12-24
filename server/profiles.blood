@@ -1,0 +1,79 @@
+/// What a user card says of someone besides their messages: their picture, when they came, their
+/// followers and since when they follow. Twitch and YouTube are asked with the user's login, Kick's
+/// website without one. Nobody else is ever asked about people.
+namespace coven_server
+
+@derive(std.Json) struct KickFan { id: u64 = 0, profile_pic: Option<str> = .None, following_since: Option<str> = .None, created_at: Option<str> = .None }
+/// The website gives this as a number or as words.
+@derive(std.Json) struct KickCrowd { followers_count: std.json.Value = .Null }
+
+/// Our name for the picture of a person at `url`, or "" when it is somewhere we never ask.
+fn face_of(url: str) -> str {
+    let twitch = "https://static-cdn.jtvnw.net/"
+    if url.starts_with(twitch) {
+        for (folder, source) in [("jtv_user_pictures/", "face"), ("user-default-pictures-uv/", "no-face")] {
+            if !url.starts_with("$twitch$folder") { continue }
+            let id = url[twitch.len() + folder.len()..url.len()].clone().replace("-300x300.", "-70x70.")
+            return if picture_url(source, id).is_some() { "$source/$id" } else { "" }
+        }
+        return ""
+    }
+    let kick = "https://files.kick.com/images/user/"
+    if url.starts_with(kick) {
+        let parts = url[kick.len()..url.len()].clone().split("/")
+        if parts.len() != 4 || parts[3].len() < 36 { return "" }
+        let id = "${parts[0]}-${parts[3][0..parts[3].floor_char_boundary(36)]}"
+        return if picture_url("kick-face", id).is_some() { "kick-face/$id" } else { "" }
+    }
+    let (_, tail) = cut(url, "https://yt3.ggpht.com/")
+    let id = cut(tail, "=").0.replace("ytc/", "ytc.")
+    if picture_url("youtube-face", id).is_some() { "youtube-face/$id" } else { "" }
+}
+
+fn number_in(v: std.json.Value) -> Option<i64> {
+    let n: Option<i64> = try std.num.parse_i64("$v".replace("\"", ""))
+    n
+}
+
+/// Asks Kick's website about someone in a channel.
+fn kick_look(room: str, whom: Whom) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let site = fetch.Site.new(KICK_WEB, 443, true)
+    defer fetch.Site.close(move site)
+    let who = escaped(whom.login)
+    for spelt in [room.clone(), room.replace("_", "-")] {
+        let a = site.ask("/api/v2/channels/${escaped(spelt)}/users/$who", "", "", MAX_ANSWER)?
+        if a.status == 404 { continue }
+        if a.status != 200 { return .Unreached }
+        let f = std.json.decode<KickFan>(body_of(a))?
+        if "${f.id}" != whom.id { return .Unreached }
+        // Everybody on Kick has a channel of their own.
+        let b = site.ask("/api/v2/channels/$who", "", "", MAX_ANSWER)?
+        let followers = if b.status == 200 { number_in(std.json.decode<KickCrowd>(body_of(b))?.followers_count) } else { Option<i64>.None }
+        return .Profile { made_ms: millis_of(f.created_at ?? ""), follow: if f.following_since is .Some(at) { .Since { ms: millis_of(at) } } else { .Never }, face: face_of(f.profile_pic ?? ""), followers }
+    }
+    .Unreached
+}
+
+/// Asks YouTube about a channel, which is what everybody there is.
+fn GoogleDesk.look(mut d: GoogleDesk, e: Errand, whom: Whom) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let r = d.youtube(e.token, "channels?part=snippet,statistics&id=${escaped(whom.id)}", "")?
+    if r.status != 200 { return google_no(r) }
+    let v = std.json.Value.parse(body_of(r))?
+    // Some hide it.
+    let followers: Option<i64> = try std.num.parse_i64(dig_str(v, "items.0.statistics.subscriberCount"))
+    .Profile { made_ms: millis_of(dig_str(v, "items.0.snippet.publishedAt")), follow: .Unknown, face: face_of(dig_str(v, "items.0.snippet.thumbnails.default.url")), followers }
+}
+
+/// Has Kick or YouTube asked about someone, when that can be.
+fn Hub.look_elsewhere(mut h: Hub, at: u64, user: i64, channel: i64, whom: Whom, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let (platform, name) = h.place(channel)
+    let e = Errand { task: .Look { room: name, whom: whom.clone(), mod: false }, platform: platform.clone(), user, seat: h.seats[at].id, born: now_ms, channel }
+    if platform == "kick" { h.errands.push(move e); return }
+    for k in 0..h.keys.len() {
+        if h.keys[k].user != user || h.keys[k].platform != "youtube" || h.keys[k].refresh.is_empty() { continue }
+        let app = h.google_of(h.keys[k])
+        if !app.is_set() || !spend(app, app.id != h.google.id, 1, now_ms)?.is_empty() { continue }
+        h.run(k, move e)
+        return
+    }
+}

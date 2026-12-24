@@ -15,7 +15,11 @@ const DONE_NS: u64 = 4000000000
 pub struct Quote { seq: i64, name: str, text: str, sent_ms: i64 = 0, shown: str = "" }
 
 /// A user card in words.
-pub struct Told { name: str = "", color: ui.Color = ui.Color.clear(), login: str = "", facts: Vec<str> = [], lines: Vec<(str, str, bool)> = [] }
+pub struct Told { name: str = "", color: ui.Color = ui.Color.clear(), login: str = "", facts: Vec<str> = [], lines: Vec<(str, str, bool)> = []
+    /// What the platform says when it is asked, one line each.
+    known: Vec<str> = []
+    /// What the newest message says of them.
+    badges: Vec<protocol.Badge> = [], mod: bool = false, vip: bool = false, owner: bool = false }
 
 /// The account the user last chose on a channel's platform; 0, the default, is the current channel.
 fn App.liked(a: App, channel: i64 = 0) -> i64 {
@@ -164,10 +168,12 @@ fn App.tell_person(mut a: App) -> bool needs { std.sys.Clock } {
         if told.name != name { told.facts.push("Their name is $name") }
         told.login = c.login.clone()
         told.color = name_color(protocol.Message { seq: 0, kind: .Chat, login: c.login.clone(), color: c.color.clone(), sent_ms: 0 }, [a.look.side])
-        if p.made_ms > 0 { told.facts.push("Account made ${a.ink.day(p.made_ms)}") }
+        if c.messages.len() > 0 { told.learn(c.messages[c.messages.len() - 1], a.ink.plates) }
+        if p.made_ms > 0 { told.known.push("Account made ${a.ink.day(p.made_ms)}") }
+        if p.followers is .Some(n) { told.known.push(if n == 1 { "1 follower" } else { "${counted_out(n)} followers" }) }
         match p.follow {
-            .Since { ms } => told.facts.push("Follows since ${a.ink.day(ms)}")
-            .Never => told.facts.push("Doesn't follow")
+            .Since { ms } => told.known.push("Follows since ${a.ink.day(ms)}")
+            .Never => told.known.push("Doesn't follow")
             .Unknown => {}
         }
         told.facts.push(if c.said == 1 { "1 message kept from this channel" } else { "${c.said} messages kept from this channel" })
@@ -264,7 +270,7 @@ fn draw_person(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     // Without room for the messages below them, the facts and buttons scroll with the messages.
     let pages = a.m.keeper(p.channel).is_some()
-    let room = a.tall - 270.0 - (if pages { PAGES_H } else { 0.0 })
+    let room = a.tall - 400.0 - (if pages { PAGES_H } else { 0.0 })
     let tight = room < 80.0
     let wide = std.f32.min(CARD, a.window_w - 24.0)
     // Over the chats, and over tabs at the right only without room beside them.
@@ -272,11 +278,7 @@ fn draw_person(a: App, mut v: ui.View<Msg>) {
     v.row("card_place", ui.Box { h: .Hug, justify: .End, pad: ui.Insets { left: 12.0, top: a.bars + HEAD + 6.0, right: beside, bottom: 0.0, specified: true } }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.side), radius: 8.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
         v.col("card", ui.Box { w: .Fixed(wide), gap: 8.0, pad: ui.Insets.all(12.0), style: st }) { mut v =>
-            v.row("top", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                if a.brush(p.channel, p.user_id) is .Some(b) && !a.told.name.is_empty() { draw_painted(a, mut v, "name", a.told.name, [readable(c, [l.side]) for c in b], l.text, ui.Font.sized(17.0, ui.FACE_BOLD), 21.0, .None, l.shape) }
-                else { say(mut v, "name", if a.told.name.is_empty() { "…" } else { a.told.name.clone() }, 17.0, ui.FACE_BOLD, a.told.color) }
-                small(a, mut v, "close", "×", false, 16.0, .CloseCard)
-            }
+            draw_card_top(a, mut v, p)
             if !tight { draw_about(a, mut v, p) }
             if pages { draw_pages(a, mut v) }
             v.scroll("said", ui.Box { h: .Fixed(if tight { std.f32.max(40.0, room + 150.0) } else { std.f32.min(240.0, room) }), gap: 4.0 }) { mut v =>
@@ -301,6 +303,7 @@ fn draw_person(a: App, mut v: ui.View<Msg>) {
 /// What is known of the card's person, and what can be done about them.
 fn draw_about(a: App, mut v: ui.View<Msg>, p: Person) {
     let l = a.look
+    draw_card_badges(a, mut v)
     v.col("facts", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
         for i in 0..a.told.facts.len() { say(mut v, "fact$i", a.told.facts[i], 12.0, ui.FACE_REGULAR, l.muted) }
     }
@@ -324,9 +327,10 @@ fn draw_about(a: App, mut v: ui.View<Msg>, p: Person) {
         let platform = a.m.platform(p.channel)
         if !a.told.login.is_empty() { draw_whisper_chip(a, mut v, p.channel, a.told.login) }
         if !a.told.login.is_empty() { chip(a, mut v, "page", "Open on ${protocol.platform_name(platform)}", l.text, .Browse { url: protocol.page_of(platform, a.told.login) }) }
-        draw_card_choices(a, mut v, p)
         v.space()
     }
+    draw_card_ways(a, mut v, p)
+    draw_card_note(a, mut v)
 }
 
 fn chip(a: App, mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, move msg: Msg) {

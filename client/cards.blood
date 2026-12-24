@@ -1,0 +1,218 @@
+/// What a user card shows and does besides the messages: the picture, badges, a note of one's own,
+/// copying, and making moderators and VIPs. Also the notes after messages.
+namespace coven
+
+const FACE: f32 = 62.0
+/// The most characters of a note after a message.
+const NOTE_SHOWN: u64 = 30
+/// Up to so many people whose notes changed, only their rows are made anew.
+const NOTES_ONE_BY_ONE: u64 = 20
+
+/// What is being done on the card of `who`: the note as typed, and the button that asks again.
+pub struct Carding { who: str = "", note: str = "", sure: str = "" }
+
+pub enum Carded {
+    Note { text: str }
+    Keep
+    Copy { what: str, text: str }
+    Role { mod: bool, on: bool }
+    /// Shows notes after messages, or stops it.
+    Notes
+}
+
+fn carding(move what: Carded) -> Msg { .Card { what: move what } }
+
+/// Takes notes from the server; `fresh` ones are all there are.
+fn Model.take_notes(mut m: Model, fresh: bool, notes: Vec<protocol.Note>) {
+    let changed: Set<str> = Set.new()
+    if fresh {
+        let next: Map<str, protocol.Note> = Map.new()
+        for n in notes { next.insert("${n.platform} ${n.user_id}", n.clone()) }
+        for n in notes { let who = "${n.platform} ${n.user_id}"; if m.jotted.lookup(who) != .Some(n.clone()) { let _ = changed.insert(who) } }
+        for who in m.jotted.keys() { if !next.contains(who) { let _ = changed.insert(who.clone()) } }
+        m.jotted = move next
+    } else {
+        for n in notes {
+            let who = "${n.platform} ${n.user_id}"
+            if n.text.trim().is_empty() { let _ = m.jotted.remove(who) } else { m.jotted.insert(who.clone(), n.clone()) }
+            let _ = changed.insert(who)
+        }
+    }
+    if changed.len() == 0 { return }
+    for i in 0..m.rooms.len() {
+        if !m.shows(m.rooms[i].info.id) { continue }
+        if changed.len() > NOTES_ONE_BY_ONE { m.rooms[i].change.sifted = true; continue }
+        let platform = m.rooms[i].info.platform.clone()
+        let seqs = [x.seq for x in m.rooms[i].messages if !x.user_id.is_empty() && changed.contains("$platform ${x.user_id}")]
+        for seq in seqs { m.edited(i, seq) }
+    }
+}
+
+fn Model.note_about(m: Model, platform: str, user_id: str) -> str { if m.jotted.lookup("$platform $user_id") is .Some(n) { n.text.clone() } else { "" } }
+
+/// The user's note about who wrote a message, to stand after it, in few words.
+fn Model.note_after(m: Model, i: u64, x: protocol.Message) -> Vec<protocol.Bit> {
+    if m.hide_notes || m.jotted.is_empty() || x.user_id.is_empty() || x.kind is .System { return [] }
+    let text = m.note_about(m.rooms[i].info.platform, x.user_id)
+    if text.is_empty() { [] } else { [protocol.Bit { text: "  · ${short(text.replace("\n", " "), NOTE_SHOWN)}" }] }
+}
+
+/// Asks the server to keep notes, and shows them at once.
+fn Model.put_notes(mut m: Model, notes: Vec<protocol.Note>) -> bool {
+    if !m.online { m.failed = "Notes can't be changed while the server is out of reach."; return false }
+    m.take_notes(false, notes)
+    m.ask(.SetNotes { notes: notes.clone() })
+    true
+}
+
+/// Whom the open card is about, in the words of `Model.jotted`.
+fn App.card_who(a: App) -> str { if a.m.person is .Some(p) { "${a.m.platform(p.channel)} ${p.user_id}" } else { "" } }
+
+/// Whether the note on the card differs from the one that is kept.
+fn App.note_new(a: App) -> bool { !a.carding.who.is_empty() && a.carding.note.trim() != a.carded_note().trim() }
+
+fn App.carded_note(a: App) -> str { if a.m.jotted.lookup(a.carding.who) is .Some(n) { n.text.clone() } else { "" } }
+
+/// Keeps the note as it stands on the card.
+fn App.keep_note(mut a: App) {
+    if !a.note_new() { return }
+    let at = a.carding.who.find(" ") ?? return
+    let (platform, user_id) = (a.carding.who[0..at].clone(), a.carding.who[at + 1..a.carding.who.len()].clone())
+    let _ = a.m.put_notes([protocol.Note { platform, user_id, login: a.told.login.clone(), text: a.carding.note.trim().clone() }])
+}
+
+/// Follows the card: a note that was typed is kept when another card opens or it closes.
+fn App.follow_card(mut a: App) {
+    let who = a.card_who()
+    if who == a.carding.who { return }
+    a.keep_note()
+    a.carding = Carding { who: who.clone() }
+    a.carding.note = a.carded_note()
+}
+
+fn App.on_card(mut a: App, what: Carded) {
+    match what {
+        .Note { text } => {
+            a.carding.note = short_to(text.replace("\n", " "), protocol.MOST_NOTE)
+            return
+        }
+        .Keep => a.keep_note()
+        .Copy { what, text } => { a.copy = text.clone(); a.m.done = "Copied the $what." }
+        .Role { mod, on } => {
+            let p = match a.m.person { .Some(p) => p, .None => return }
+            let key = "$mod $on"
+            if a.carding.sure != key { a.carding.sure = key; return }
+            a.carding.sure = ""
+            if !a.m.online { a.m.failed = "Nothing was done: the server is out of reach."; return }
+            let account = a.m.owner(p.channel) ?? return
+            let who = a.told.login.clone()
+            a.m.ask(.Use { channel: p.channel, account, tool: if mod { .Mod { who, on } } else { .Vip { who, on } } })
+        }
+        .Notes => { a.prefs.notes = !a.prefs.notes; a.save_prefs = true }
+    }
+}
+
+/// The first `most` characters.
+fn short_to(text: str, most: u64) -> str {
+    if text.char_count() <= most { return text.clone() }
+    let out = ""
+    let n: u64 = 0
+    for c in text.chars() { if n == most { break }; std.text.push_char(mut out, c); n += 1 }
+    out
+}
+
+/// A number with commas, such as `1,234`.
+fn counted_out(n: i64) -> str {
+    let s = "$n"
+    let out = ""
+    for i in 0..s.len() { if i > 0 && (s.len() - i) % 3 == 0 { out.push(",") }; out.push(s[i..i + 1]) }
+    out
+}
+
+/// Adds what the newest message says of the card's person.
+fn Told.learn(mut t: Told, x: protocol.Message, off: Plates) {
+    t.badges = [protocol.Badge { image: off.picture(b), title: b.title.clone() } for b in x.badges if !off.picture(b).is_empty()]
+    let f = x.facts ?? return
+    let names = f.badge_names()
+    t.mod = names.contains("moderator") || names.contains("lead_moderator")
+    t.vip = names.contains("vip")
+    t.owner = names.contains("broadcaster")
+    if f.months > 0 { t.facts.push(if f.months == 1 { "Subscribed for 1 month" } else { "Subscribed for ${f.months} months" }) }
+}
+
+/// Adds the pictures on the open card to `keys`.
+fn App.card_pictures(a: App, mut keys: Vec<str>) {
+    if a.m.person is .Some(p) { if !p.face.is_empty() { keys.push(p.face.clone()) } }
+    for b in a.told.badges { keys.push(b.image.clone()) }
+}
+
+/// The picture, the name, and what the platform says when it is asked, which has its room from the start.
+fn draw_card_top(a: App, mut v: ui.View<Msg>, p: Person) {
+    let l = a.look
+    v.row("top", ui.Box { h: .Fixed(FACE), gap: 10.0 }) { mut v =>
+        let id = if p.face.is_empty() { ui.ImageId.none() } else { a.gallery.image(p.face) }
+        if id.is_none() { v.rect("face", ui.Box { w: .Fixed(FACE), h: .Fixed(FACE), style: v.style(ui.Style { bg: .Some(l.raised), radius: 6.0 }) }) }
+        else { v.image("face", ui.Size { w: FACE, h: FACE }, id) }
+        v.col("who", ui.Box { h: .Fill }) { mut v =>
+            v.row("line", ui.Box { h: .Fixed(22.0), gap: 6.0, align: .Center }) { mut v =>
+                if a.brush(p.channel, p.user_id) is .Some(b) && !a.told.name.is_empty() { draw_painted(a, mut v, "name", a.told.name, [readable(c, [l.side]) for c in b], l.text, ui.Font.sized(17.0, ui.FACE_BOLD), 21.0, .None, l.shape) }
+                else { v.text_box("name", if a.told.name.is_empty() { "…" } else { a.told.name.clone() }, .Fill, .Fixed(21.0), v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_BOLD), color: .Some(a.told.color), clip_children: true })) }
+                small(a, mut v, "close", "×", false, 16.0, .CloseCard)
+            }
+            for i in 0..a.told.known.len() { v.text_box("known$i", a.told.known[i], .Fill, .Fixed(13.5), v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(l.muted) })) }
+        }
+    }
+}
+
+fn draw_card_badges(a: App, mut v: ui.View<Msg>) {
+    if a.told.badges.is_empty() { return }
+    v.row("badges", ui.Box { h: .Fixed(18.0), gap: 4.0 }) { mut v =>
+        for i in 0..a.told.badges.len() {
+            let id = a.gallery.image(a.told.badges[i].image)
+            if id.is_none() { v.spacer("badge$i", .Fixed(18.0), .Fixed(18.0)) } else { v.image("badge$i", ui.Size { w: 18.0, h: 18.0 }, id) }
+        }
+        v.space()
+    }
+}
+
+fn draw_card_note(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let text = a.carding.note
+    v.row("note", ui.Box { h: .Fixed(28.0), gap: 4.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style {
+            pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(12.5, ui.FACE_REGULAR), focus_for: v.scope_id().child("text")
+            bg: .Some(l.bg), color: .Some(if text.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+        })
+        v.field("text", "Your note. Only you see it.", text, ui.FieldSpec { h: .Fixed(27.0), style: st }) { move text => carding(.Note { text }) }
+        v.on_key(.Enter, .{}, carding(.Keep))
+        if a.note_new() { chip(a, mut v, "keep", "Save", l.text, carding(.Keep)) }
+    }
+}
+
+/// Copying, and what the streamer can make of someone.
+fn draw_card_ways(a: App, mut v: ui.View<Msg>, p: Person) {
+    let l = a.look
+    if a.m.owner(p.channel).is_some() && !a.told.login.is_empty() && !a.told.owner {
+        v.row("roles", ui.Box { gap: 4.0 }) { mut v =>
+            for (mod, has, what) in [(true, a.told.mod, "mod"), (false, a.told.vip, "VIP")] {
+                let say_it = "${if has { "Remove" } else { "Make" }} $what"
+                chip(a, mut v, what, if a.carding.sure == "$mod ${!has}" { "Yes, ${std.text.lower(say_it[0..1])}${say_it[1..say_it.len()]}" } else { say_it.clone() }, l.text, carding(.Role { mod, on: !has }))
+            }
+            v.space()
+        }
+    }
+    v.row("more", ui.Box { gap: 4.0 }) { mut v =>
+        if !a.told.login.is_empty() { chip(a, mut v, "copy_name", "Copy name", l.text, carding(.Copy { what: "name", text: a.told.login.clone() })) }
+        chip(a, mut v, "copy_id", "Copy ID", l.text, carding(.Copy { what: "ID", text: p.user_id.clone() }))
+        draw_card_choices(a, mut v, p)
+        v.space()
+    }
+}
+
+/// The part of the settings about notes.
+fn draw_note_switch(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "title", "Notes about people", 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "how", "Click a name in a chat to write a note about them. Only you see your notes, on all your devices.", 13.0, ui.FACE_REGULAR, l.muted)
+    switch(a, mut v, "notes", "Show notes after messages", a.prefs.notes, carding(.Notes))
+}

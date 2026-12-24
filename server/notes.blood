@@ -1,0 +1,35 @@
+/// The notes that users keep about people.
+namespace coven_server
+
+const NOTES: str = "CREATE TABLE notes(user_id INTEGER NOT NULL, platform TEXT NOT NULL, person TEXT NOT NULL, login TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY(user_id, platform, person));"
+
+@derive(sql.Row) struct NoteRow { platform: str, person: str, login: str, note: str }
+
+pub fn notes_of(user: i64) -> Vec<protocol.Note> needs { sql.Db } fails { sql.Error } {
+    [protocol.Note { platform: r.platform.clone(), user_id: r.person.clone(), login: r.login.clone(), text: r.note.clone() } for r in sql"SELECT platform, person, login, note FROM notes WHERE user_id = $user ORDER BY platform, person".query_as<NoteRow>()?]
+}
+
+/// Keeps notes from the device in seat `at`, each instead of the one about the same person, and tells the
+/// user's others. One without text goes.
+fn Hub.set_notes(mut h: Hub, at: u64, user: i64, notes: Vec<protocol.Note>) needs { sql.Db } fails { sql.Error } {
+    let why = ""
+    let new: i64 = 0
+    for n in notes {
+        if n.user_id.is_empty() || n.user_id.len() > 64 || n.login.len() > 200 || !READS.contains(n.platform) { why = "It isn't about anyone." }
+        if n.text.char_count() > protocol.MOST_NOTE { why = "A note can have ${protocol.MOST_NOTE} characters." }
+        if (sql"SELECT count(*) FROM notes WHERE user_id = $user AND platform = ${n.platform} AND person = ${n.user_id}".scalar<i64>()?) == 0 { new += 1 }
+    }
+    if (sql"SELECT count(*) FROM notes WHERE user_id = $user".scalar<i64>()?) + new > protocol.MAX_NOTES.to_i64() { why = "You can have ${protocol.MAX_NOTES} notes." }
+    if !why.is_empty() {
+        h.seats[at].out.push(.Failed { what: "The server didn't take your note. $why" })
+        h.seats[at].out.push(.Notes { fresh: true, notes: notes_of(user)? })
+        return
+    }
+    sql.tx_write() { mut tx: sql.Tx =>
+        for n in notes {
+            if n.text.trim().is_empty() { let _ = tx.exec(sql"DELETE FROM notes WHERE user_id = $user AND platform = ${n.platform} AND person = ${n.user_id}")?; continue }
+            let _ = tx.exec(sql"INSERT INTO notes(user_id, platform, person, login, note) VALUES($user, ${n.platform}, ${n.user_id}, ${n.login}, ${n.text}) ON CONFLICT(user_id, platform, person) DO UPDATE SET login = excluded.login, note = excluded.note")?
+        }
+    }?
+    h.tell_others(at, user, .Notes { fresh: false, notes: notes.clone() })
+}

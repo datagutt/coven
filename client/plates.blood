@@ -1,0 +1,98 @@
+/// Which badges are shown, and whether chats say when emotes change.
+namespace coven
+
+/// The kinds of badges that can be turned off, and what they are called.
+const PLATES: [(str, str); 7] = [
+    ("roles", "Streamers, moderators, VIPs")
+    ("subs", "Subscribers")
+    ("rest", "Others of the platform")
+    ("7tv", "7TV")
+    ("bttv", "BetterTTV")
+    ("ffz", "FrankerFaceZ")
+    ("chatterino", "Chatterino")
+]
+
+/// How badges are to look: the kinds that are `off`, without a channel's own pictures from FrankerFaceZ
+/// for moderators and VIPs when `plain`, and with those that move standing `still`.
+@derive(std.Eq, std.Show)
+pub struct Plates { off: Vec<str> = [], plain: bool = false, still: bool = false }
+
+pub enum Plating {
+    Kind { key: str }
+    Rooms
+    Moving
+    /// Lines that say how a channel's emotes changed.
+    Lines
+}
+
+fn plating(move what: Plating) -> Msg { .Plates { what: move what } }
+
+/// The kind of a badge. A platform's own are told apart by their names, which are English everywhere.
+fn plate_kind(b: protocol.Badge) -> str {
+    match b.image[0..b.image.find("/") ?? 0] {
+        "7tv-badge" | "7tv-moving" => return "7tv"
+        "bttv-badge" | "bttv-pro" => return "bttv"
+        "ffz-badge" => return "ffz"
+        "chatterino" => return "chatterino"
+        "ffz-mod" | "ffz-vip" => return "roles"
+        _ => {}
+    }
+    let title = std.text.lower(b.title)
+    if title.contains("subscriber") || title.contains("founder") || title.starts_with("member") || title.starts_with("new member") { return "subs" }
+    for word in ["moderator", "vip", "broadcaster", "owner", "staff", "admin"] { if title == word || title.contains("moderator") || title.ends_with(" $word") { return "roles" } }
+    "rest"
+}
+
+/// The picture to show for a badge, or "" for none.
+fn Plates.picture(p: Plates, b: protocol.Badge) -> str {
+    if !p.off.is_empty() && p.off.contains(plate_kind(b)) { return "" }
+    if p.plain && !b.was.is_empty() { return b.was.clone() }
+    if p.still && b.image.starts_with("7tv-moving/") { return "7tv-badge/${b.image["7tv-moving/".len()..b.image.len()]}" }
+    b.image.clone()
+}
+
+fn Prefs.plates(p: Prefs) -> Plates { Plates { off: p.badges_off.clone(), plain: !p.room_badges, still: !p.badges_move } }
+
+/// A line about emotes, for those who don't want them.
+fn Model.quiet(m: Model, x: protocol.Message) -> bool { m.hide_changes && x.kind is .System && (if x.facts is .Some(f) { f.what == "emotes" } else { false }) }
+
+/// Has the chats follow these settings.
+fn App.follow_plates(mut a: App) {
+    let now = a.prefs.plates()
+    if a.ink.plates == now && a.m.hide_changes != a.prefs.emote_lines && a.m.hide_notes != a.prefs.notes { return }
+    a.ink.plates = move now
+    a.m.hide_changes = !a.prefs.emote_lines
+    a.m.hide_notes = !a.prefs.notes
+    a.m.person_new = true
+    // All rows are made anew.
+    a.ink.rev += 1
+}
+
+fn App.on_plates(mut a: App, what: Plating) {
+    match what {
+        .Kind { key } => if a.prefs.badges_off.contains(key) { a.prefs.badges_off = [k.clone() for k in a.prefs.badges_off if k != key] } else { a.prefs.badges_off.push(key.clone()) }
+        .Rooms => a.prefs.room_badges = !a.prefs.room_badges
+        .Moving => a.prefs.badges_move = !a.prefs.badges_move
+        .Lines => a.prefs.emote_lines = !a.prefs.emote_lines
+    }
+    a.save_prefs = true
+}
+
+/// The part of the settings about badges.
+fn draw_badge_switches(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "title", "Badges", 15.0, ui.FACE_SEMIBOLD, l.text)
+    if !a.look.shape.badges { say(mut v, "off", "Your theme shows no badges.", 13.0, ui.FACE_REGULAR, l.muted) }
+    say(mut v, "how", "Click a kind to show or hide it.", 13.0, ui.FACE_REGULAR, l.muted)
+    draw_one_of(a, mut v, "kinds", a.room(), [(label.clone(), !a.prefs.badges_off.contains(key), plating(.Kind { key: key.clone() })) for (key, label) in PLATES])
+    switch(a, mut v, "rooms", "A channel's own moderator and VIP badges, from FrankerFaceZ", a.prefs.room_badges, plating(.Rooms))
+    switch(a, mut v, "moving", "Let 7TV's badges move", a.prefs.badges_move, plating(.Moving))
+}
+
+/// The part of the settings about changes to emotes.
+fn draw_change_switch(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "title", "Emote changes", 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "how", "A line in the chat when emotes are added or removed on 7TV or BetterTTV.", 13.0, ui.FACE_REGULAR, l.muted)
+    switch(a, mut v, "changes", "Show these lines", a.prefs.emote_lines, plating(.Lines))
+}

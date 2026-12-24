@@ -57,6 +57,7 @@ export function google(q, body, s, world) {
   const what = p.split('/').pop(), cost = COST[`${q.method} ${what}`] ?? 1;
   if ((spent[g.app] ?? 0) + cost > quota) return no(403, 'quotaExceeded');
   spent[g.app] = (spent[g.app] ?? 0) + cost; console.log('spent', g.app.split('-')[0], spent[g.app]);
+  if (what === 'channels' && P.has('id')) return out(200, { items: [{ id: P.get('id'), snippet: { title: 'x', publishedAt: '2012-05-06T10:00:00Z', thumbnails: { default: { url: 'https://yt3.ggpht.com/ytc/AAAAAAAAAAAAAAAAAAAAAAAA88=s88-c-k-c0x00ffffff-no-rj' } } }, statistics: { subscriberCount: '2710' } }] });
   if (what === 'channels') return P.get('mine') === 'true' ? out(200, { items: [{ id: g.who.id, snippet: { title: g.who.title, customUrl: g.who.at } }] }) : no(400, 'missingRequiredParameter');
   const here = chat(world.owner, world.video), m = body ? JSON.parse(body).snippet : {};
   if (q.method === 'POST' && m.liveChatId !== b64(here)) return no(404, 'liveChatNotFound');
