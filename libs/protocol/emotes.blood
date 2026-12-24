@@ -1,0 +1,97 @@
+/// The emotes a user can write, as the server sends them. A channel can have thousands and a user
+/// dozens of channels, so a list is one string with a line for each emote.
+namespace protocol
+
+/// What some place offers. The app shows a channel's own lists together with those for everywhere.
+@derive(std.Json, std.Eq, std.Show)
+pub struct EmoteList {
+    /// 0 for everywhere.
+    channel: i64
+    /// The account that can use them, or 0 for any.
+    account: i64 = 0
+    /// `7tv`, `bttv`, `ffz`, `kick` or `twitch`.
+    from: str
+    emotes: str
+    /// Tells it from other lists, so the server needn't send one the app has.
+    mark: u64 = 0
+}
+
+/// An emote by the word that shows it. `owner` is the login of the channel it belongs to and `group`
+/// what to call that, or "" when the list says enough.
+@derive(std.Eq, std.Show)
+pub struct Word { name: str, image: str, w: u64 = 28, h: u64 = 28, over: bool = false, owner: str = "", group: str = "" }
+
+/// The emotes and emoji a user likes, and those they used last, the newest first. Each is an
+/// emote's `image` or the emoji itself, because one emote has different names in different channels.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Picks { liked: Vec<str> = [], used: Vec<str> = [] }
+
+/// A line is `NAME IMAGE SIZE`, with a + after the size of one that goes on top. The image's source
+/// and the size are left out while they stay the same. A line that starts with a space begins a
+/// group: its owner, a space and its name.
+pub fn pack_emotes(all: Vec<Word>) -> str {
+    let out = ""
+    let source = ""
+    let size = "28x28"
+    let (owner, group) = ("", "")
+    for e in all {
+        // It couldn't be a word of a message.
+        if e.name.is_empty() || !plain(e.name) { continue }
+        if e.owner != owner || e.group != group {
+            owner = e.owner.clone()
+            group = e.group.clone()
+            out.push(" $owner $group\n")
+        }
+        let cut = (e.image.find("/") ?? continue) + 1
+        let now = "${e.w}x${e.h}${if e.over { "+" } else { "" }}"
+        out.push(e.name)
+        out.push(" ")
+        out.push(if e.image[0..cut] == source { e.image[cut..e.image.len()] } else { e.image[0..e.image.len()] })
+        if now != size { out.push(" "); out.push(now) }
+        out.push("\n")
+        source = e.image[0..cut].clone()
+        size = move now
+    }
+    out
+}
+
+fn plain(name: str) -> bool { for i in 0..name.len() { if name.byte(i) <= ' ' { return false } }; true }
+
+pub fn unpack_emotes(text: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let source = ""
+    let (w, h, over) = (28u64, 28u64, false)
+    let (owner, group) = ("", "")
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        if line.starts_with(" ") {
+            let rest = line[1..line.len()]
+            let at = rest.find(" ") ?? continue
+            owner = rest[0..at].clone()
+            group = rest[at + 1..rest.len()].clone()
+            continue
+        }
+        let at = line.find(" ") ?? continue
+        let rest = line[at + 1..line.len()]
+        let end = rest.find(" ") ?? rest.len()
+        let image = rest[0..end].clone()
+        let slash: Option<u64> = try image.find("/")
+        if slash is .Some(cut) { source = image[0..cut + 1].clone() } else { image = "$source$image" }
+        if end < rest.len() {
+            let size = rest[end + 1..rest.len()]
+            over = size.ends_with("+")
+            let x = size.find("x") ?? continue
+            w = std.num.parse_u64(size[0..x]) ?? 28
+            h = std.num.parse_u64(size[x + 1..size.len() - (if over { 1 } else { 0 })]) ?? 28
+        }
+        out.push(Word { name: line[0..at].clone(), image, w, h, over, owner: owner.clone(), group: group.clone() })
+    }
+    out
+}
+
+/// A number for a list's text (FNV-1a).
+pub fn mark_of(text: str) -> u64 {
+    let n: u64 = 14695981039346656037
+    for i in 0..text.len() { n = (n ^ text.byte(i).to_u64()).wrapping_mul(1099511628211) }
+    n
+}

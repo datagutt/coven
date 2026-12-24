@@ -100,6 +100,7 @@ pub struct Model {
     more: More = More {}
     find: Find = Find {}
     wardrobe: Wardrobe = Wardrobe {}
+    lists: Lists = Lists {}
     /// Messages to give back to the user.
     unsent: Vec<Unsent> = []
     /// What AutoMod holds back in the channels the user moderates, the oldest first, and a number that changes with it.
@@ -334,6 +335,7 @@ pub fn Model.lost(mut m: Model) {
     m.logging_in = false
     m.coming = .None
     m.out = []
+    m.lists.asked = Set.new()
     m.code = .None
     m.more.lost()
     if m.find.looking { m.find.looking = false; m.find.note = "The server was lost before it answered. Search again." }
@@ -430,7 +432,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
             m.set_channels(move channels, true)
         }
         .Arranged { tabs } => m.arrange(tabs)
-        .Channels { channels } => m.set_channels(move channels, false)
+        .Channels { channels } => { m.set_channels(move channels, false); m.lists.keep([r.info.id for r in m.rooms]) }
         .Messages { channel, rev, fresh, messages } => {
             let i = m.at(channel) ?? return
             m.messages(i, rev, fresh, move messages)
@@ -466,11 +468,13 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Devices { devices } => m.devices = devices
         .Paints { paints, wearers } => m.wardrobe.take(paints, wearers)
         .Failed { what } => { if !m.used(what) { m.failed = what }; m.adding = ""; m.adding_plugin = false }
-        .Accounts { accounts } => { m.accounts = accounts; m.sift(); m.recheck_held() }
+        .Accounts { accounts } => { m.lists.log_in(m.accounts, accounts); m.accounts = accounts; m.sift(); m.recheck_held() }
         .Google { host, own, back } => m.google = Googles { host, own, back }
         .Rules { rules } => { m.rules = rules; m.sift() }
         .Themes { themes } => { m.themes = themes; m.themes_rev += 1 }
         .Offered { themes } => m.offered = themes
+        .Picks { picks } => { m.lists.picks = picks; m.lists.rev += 1 }
+        .Emotes { list } => m.lists.take(list)
         .Plugins { plugins } => m.take_plugins(plugins)
         .Remarks { channel, fresh, remarks } => m.remark(channel, fresh, remarks)
         .Alerted { channel, seq, by, text } => { if m.at(channel) is .Some(i) { m.alerts.push(Alert { channel, seq, title: "$by in ${m.rooms[i].info.name}", text }) } }

@@ -1,0 +1,101 @@
+namespace coven_server
+
+fn offer(channel: i64, source: Source, known: Vec<Known>) -> Offer { Offer { channel, source, known: known.clone() } }
+
+/// The lists a device got, as `CHANNEL SOURCE NAMES`.
+fn lists_heard(mut h: Hub, at: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in h.seats[at].out { if e is .Emotes { list } { out.push("${list.channel} ${list.from} ${std.text.join([w.name.clone() for w in protocol.unpack_emotes(list.emotes)], ",")}") } }
+    h.seats[at].out = []
+    out
+}
+
+test "a device gets the lists it asks for once, and then what changes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        h.offered(offer(0, .SevenTv, [emote("All", "7tv/a", false)]))?
+        h.offered(offer(1, .SevenTv, [emote("Own", "7tv/b", true)]))?
+        h.offered(offer(1, .Badges, [emote("vip/1", "badge/v", false)]))?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(0, .Emotes { channel: 1, have: [] }, 20000)?
+        let marks: Vec<u64> = []
+        for e in h.seats[0].out { if e is .Emotes { list } { marks.push(list.mark) } }
+        assert lists_heard(mut h, 0) == ["1 7tv Own", "0 7tv All"]
+        // Back after a break, it says what it has.
+        h.ask(0, .Emotes { channel: 1, have: marks.clone() }, 21000)?
+        assert heard(mut h, 0).is_empty()
+        h.offered(offer(1, .SevenTv, [emote("Own", "7tv/b", true)]))?
+        assert heard(mut h, 0).is_empty()
+        h.offered(offer(1, .SevenTv, []))?
+        h.offered(offer(0, .Bttv, [emote("New", "bttv/n", false)]))?
+        assert lists_heard(mut h, 0) == ["1 7tv ", "0 bttv New"]
+        // Zork never asked, and nobody gets the lists of a channel they don't have.
+        assert lists_heard(mut h, 1).is_empty()
+        h.ask(1, .Emotes { channel: 9, have: [] }, 22000)?
+        assert lists_heard(mut h, 1).is_empty()
+    }
+}
+
+test "only the owner of a login asks what it can write, and only that device hears it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(1, .OwnEmotes { channel: 1, account: 1, all: true }, 20000)?
+        assert h.errands.is_empty()
+        h.ask(0, .OwnEmotes { channel: 1, account: 1, all: true }, 20000)?
+        assert h.errands[0].task is .Emotes { room, all } && room == "22484632" && all
+        done(mut h, .Emotes { here: "F twitch/1\n", all: .Some("K twitch/2\n") }, 20000)?
+        assert lists_heard(mut h, 0) == ["0 twitch K", "1 twitch F"] && lists_heard(mut h, 1).is_empty()
+        // Nobody asked for these by hand, so nobody is told when they don't come.
+        h.ask(0, .OwnEmotes { channel: 1, account: 1, all: false }, 30000)?
+        done(mut h, .Unreached, 30000)?
+        assert heard(mut h, 0).is_empty()
+    }
+}
+
+test "what an account can write is put together by whose it is" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let here = "200 {\"data\":[{\"id\":\"emotesv2_f\",\"name\":\"fol\",\"emote_type\":\"follower\",\"owner_id\":\"22\"},{\"id\":\"25\",\"name\":\"Kappa\",\"emote_type\":\"globals\",\"owner_id\":\"0\"}],\"pagination\":{\"cursor\":\"x\"}}"
+        let one = "200 {\"data\":[{\"id\":\"25\",\"name\":\"Kappa\",\"emote_type\":\"globals\",\"owner_id\":\"0\"},{\"id\":\"emotesv2_z\",\"name\":\"zed\",\"emote_type\":\"subscriptions\",\"owner_id\":\"9\"}],\"pagination\":{\"cursor\":\"a=b\"}}"
+        let two = "200 {\"data\":[{\"id\":\"emotesv2_a\",\"name\":\"ann\",\"emote_type\":\"bitstier\",\"owner_id\":\"8\"},{\"id\":\"../x\",\"name\":\"bad\",\"emote_type\":\"globals\"}],\"pagination\":{}}"
+        let people = "200 {\"data\":[{\"id\":\"9\",\"login\":\"zork\",\"display_name\":\"Zork\"},{\"id\":\"8\",\"login\":\"anna\",\"display_name\":\"Anna\"}]}"
+        let (asked, a) = try_task(.Emotes { room: "22", all: true }, [here.clone(), one, two, people])?
+        assert asked[0].starts_with("GET /helix/chat/emotes/user?user_id=7&broadcaster_id=22 ") && asked[1].starts_with("GET /helix/chat/emotes/user?user_id=7 ")
+        assert asked[2].starts_with("GET /helix/chat/emotes/user?user_id=7&after=a%3Db ") && asked[3].contains("id=9") && asked[3].contains("id=8")
+        assert a is .Emotes { here, all } && here == "fol twitch/emotesv2_f\n" && all == .Some(" anna Anna\nann twitch/emotesv2_a\n zork Zork\nzed emotesv2_z\n  Twitch\nKappa 25\n")
+        // Without the permission there are still everybody's.
+        let no = "401 {\"error\":\"Unauthorized\",\"status\":401,\"message\":\"Missing scope: user:read:emotes\"}"
+        let (again, b) = try_task(.Emotes { room: "22", all: true }, [no.clone(), no, "200 {\"data\":[{\"id\":\"25\",\"name\":\"Kappa\"}]}"])?
+        assert again[2].starts_with("GET /helix/chat/emotes/global ") && b is .Emotes { here, all } && here.is_empty() && all == .Some("  Twitch\nKappa twitch/25\n")
+        assert try_task(.Emotes { room: "22", all: true }, ["401 {\"message\":\"Invalid OAuth token\"}"])?.1 is .Denied
+    }
+}
+
+test "Kick gets its emotes the way it writes them" {
+    let h = Hub {}
+    h.offers.put(offer(1, .Kick, [emote("KEKW", "kick-emote/37226", false)]))
+    h.offers.put(offer(0, .Kick, [emote("HYPERCLAP", "kick-emote/9", false)]))
+    h.offers.put(offer(1, .SevenTv, [emote("peepo", "7tv/01A", false)]))
+    assert h.with_kick_emotes(1, .Send { room: "x", text: "KEKW  KEKWs peepo HYPERCLAP", reply: "m" }) is .Send { text, reply, .. } && text == "[emote:37226:KEKW]  KEKWs peepo [emote:9:HYPERCLAP]" && reply == "m"
+    assert h.with_kick_emotes(2, .Send { room: "x", text: "KEKW", reply: "" }) is .Send { text, .. } && text == "KEKW"
+}
+
+test "favourites and the last used are the user's, on every device" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        for (pick, on) in [("7tv/a", true), ("7tv/b", true), ("7tv/b", true), ("😀", true), ("7tv/a", false)] { h.ask(0, .Like { pick: pick.clone(), on }, 20000)? }
+        for pick in ["7tv/a", "7tv/b", "7tv/b", "7tv/a", ""] { h.ask(0, .Picked { pick: pick.clone() }, 20000)? }
+        assert picks_of(1)? == protocol.Picks { liked: ["7tv/b", "😀"], used: ["7tv/a", "7tv/b"] }
+        // Each change once: four likes and three uses.
+        assert heard(mut h, 0).len() == 7 && heard(mut h, 1).is_empty()
+        assert picks_of(2)? == protocol.Picks {}
+        for i in 0..100u64 { h.ask(0, .Picked { pick: "7tv/$i" }, 20000)? }
+        assert picks_of(1)?.used.len() == MAX_USED && picks_of(1)?.used[0] == "7tv/99"
+        for i in 0..300u64 { h.ask(0, .Like { pick: "7tv/$i", on: true }, 20000)? }
+        assert picks_of(1)?.liked.len() == MAX_LIKED && picks_of(1)?.liked[0] == "7tv/b"
+    }
+}

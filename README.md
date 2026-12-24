@@ -30,6 +30,7 @@ The server keeps everything in `coven.db` in the folder you start it from, and u
 | ⌘W, ⇧⌘W | Close the split, or the window |
 | ⌘1 to ⌘9, ⌃Tab | Go to a tab |
 | ⌘F, ⇧⌘F | Search this channel, or all your channels |
+| ⌘E | Find an emote or emoji to write |
 | ⌘B | Show or hide the channel list |
 | ⌘+, ⌘−, ⌘0 | Text size |
 | Enter, Esc | Send; stop answering, close the search, the user card or the mod tools, or go to the newest message |
@@ -82,6 +83,10 @@ Then each person logs in under Settings in the app. The server keeps the login. 
 
 Point at a message for its buttons, right-click it for a menu, or click a name for the user card. The message box also takes `/me`, `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]`, `/unban NAME` and `/untimeout NAME`. Any other command is refused, never said in chat.
 
+The face beside the message box, or ⌘E, shows every emote you can write there: the channel's, those of 7TV, BetterTTV and FrankerFaceZ, your own from subscriptions, and emoji. Type to search, choose with a click or with the arrows and Enter, and hold Shift to choose several. Right-click one to make it a favourite; favourites and the last used are on all your devices. Someone who logged in to Twitch before Coven had this has to log in again in Settings to see their own emotes.
+
+On Kick, the emotes for subscribers are shown to everybody, because Kick doesn't say whether you are one. On YouTube there are only emoji: it tells nobody outside which emoji a channel has.
+
 On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and commands only find people who have written in that chat while Coven kept it. Kick doesn't say where an account is a moderator, so every Kick chat has the buttons, and Kick refuses where it isn't.
 
 On YouTube, a message is at most 200 characters, and there are no answers, no `/me` and no reasons. A timeout lasts up to a day and can't be ended early, and Coven can only lift bans that it made. If your Google account has several channels, Google asks which one to log in as. Add each one you want, and the message box says which it writes as. YouTube doesn't say where you are a moderator, so a chat has the buttons until something you wrote there shows that you aren't one.
@@ -112,4 +117,4 @@ Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app 
 - [Decisions, and why](docs/decisions.md)
 - [What the first tests showed](docs/tests.md)
 
-Coven is under the [MIT licence](LICENSE). Twitch, Kick and YouTube belong to their owners, who have nothing to do with it.
+Coven is under the [MIT licence](LICENSE). Twitch, Kick and YouTube belong to their owners, who have nothing to do with it. The names of emoji are from [gemoji](https://github.com/github/gemoji), also under the MIT licence.

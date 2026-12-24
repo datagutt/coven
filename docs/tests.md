@@ -494,3 +494,39 @@ Run on 24 December 2026 with `tools/try`, against the made-up Twitch, at 1000x72
 - A test draws every setting and finds each by what is written there.
 
 Not covered: a real keyboard, and the look with Kick accounts or many rules.
+
+## Emote lists and the picker: passed in the scripted app, with made-up emotes
+
+Run on 24 December 2026 with `tools/try`, against a made-up Twitch, Kick, YouTube, 7TV, BetterTTV and FrankerFaceZ. A channel had 1,500 emotes on 7TV, 150 on BetterTTV and 80 on FrankerFaceZ, and the account 1,433 on Twitch from 40 streamers. No window was opened.
+
+- The picker was looked at in Dark and Light, at 1000x720 and 340x400. Moving, wide, small and see-through emotes looked right, and one 256 wide took seven places.
+- Search, the arrows, Enter, Escape, Shift and a right-click worked. What was chosen came where the cursor had been.
+- When the first favourite added a tab and a line of tabs, what was under the pointer stayed there.
+- Kick got `[emote:ID:NAME]` for its own emotes. In a merged split the picker followed the channel the box wrote to. YouTube had only emoji.
+- With a login from before this, everybody's Twitch emotes were there, the picker said to log in again, and Settings said why. Emotes without a picture showed their name.
+- A favourite from a second device, a script, came to the app at once.
+- Scrolling through all 1,870 emoji drew each. 🫡 is cut in half, in the message box too: our UI library cuts pictures wider than their letter.
+- Scrolling fast through thousands of emotes asked only for pictures where the grid stood still, six at a time.
+
+What the lists cost, against the version before:
+
+| | |
+|---|---|
+| Sign-in, median of 30, three times | 1.2 to 1.5 ms before, 0.6 to 1.5 ms after, and 42 bytes more. Lists aren't sent then |
+| First channel written in | 72 kB in 2 ms, 5.6 kB of it for all channels |
+| The next such channel | 66 kB |
+| The account's own emotes | 48 kB. Real ones have longer numbers, so about half as much again |
+| Putting 4,808 emotes together, with a release build | 0.7 ms, 0.3 ms to lay them out, 0.5 ms for a search |
+| Memory, idle | app 40.2 MB after 39.8, server 17.2 MB after 15.4 |
+
+| Millions of instructions a second | Before | After |
+|---|---|---|
+| App, idle | 2.8 | 3.0 |
+| Server, idle | 0.8 | 0.8 |
+| App, 40 messages a second with moving emotes | 290 to 292 | 298 to 300 |
+| Server, the same | 43 to 59 | 45 to 59 |
+| App, the same with the picker open | 294 | 380 |
+
+macOS's memory number for the app rose from 152 MB to 274 MB while scrolling through all emoji, and was 198 MB after closing the picker.
+
+Not covered: a real account, so also how many emotes Twitch says one has, and what Kick does when someone who isn't a subscriber sends a subscriber's emote. A real pointer, trackpad and keyboard. Pictures that come slowly. Kick's website, whose list of emotes isn't official and may change; its real answer was read once.
