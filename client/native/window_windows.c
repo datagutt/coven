@@ -60,7 +60,11 @@ void coven_window_start(void) {
     learn();
     if (window != NULL) return;
     EnumThreadWindows(GetCurrentThreadId(), is_it, (LPARAM)&window);
-    if (window != NULL) theirs = (WNDPROC)SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)ours);
+    if (window == NULL) return;
+    theirs = (WNDPROC)SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)ours);
+    // The library's window has Windows' own icon. A program that isn't packed has no other.
+    HICON icon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
+    if (icon != NULL) { (void)SendMessageW(window, WM_SETICON, ICON_BIG, (LPARAM)icon); (void)SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)icon); }
 }
 
 // Done by `ours`.
