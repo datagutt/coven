@@ -68,7 +68,7 @@ A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merge
 
 ## Coming from Chatterino
 
-In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their splits, highlights, ignored phrases, nicknames and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their splits, the one with whispers too, highlights, ignored phrases, nicknames and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
 
 What Coven can't do the same way stays behind, and the page says what and why. That goes for names of tabs and for filters. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
 
@@ -155,7 +155,15 @@ On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and com
 
 On YouTube, a message is at most 200 characters, and there are no answers, no `/me` and no reasons. A timeout lasts up to a day and can't be ended early, and Coven can only lift bans that it made. If your Google account has several channels, Google asks which one to log in as. Add each one you want, and the message box says which it writes as. YouTube doesn't say where you are a moderator, so a chat has the buttons until something you wrote there shows that you aren't one.
 
-Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, Shield Mode, announcements, shoutouts, clearing the chat, unban requests and blocked terms. In your own channel it also has polls, predictions, raids, ad breaks, moderators and VIPs. Twitch's commands for these work too, such as `/slow 30`, `/followers 10m`, `/shield`, `/announce TEXT`, `/warn NAME REASON` and `/raid NAME`. Polls and predictions are written `/poll 2m | Question | yes | no`. Someone who logged in before Coven had these tools, or `/block`, `/color` and `/marker`, has to log in again in Settings.
+Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, Shield Mode, announcements, shoutouts, clearing the chat, unban requests and blocked terms. In your own channel it also has polls, predictions, raids, ad breaks, moderators and VIPs. Twitch's commands for these work too, such as `/slow 30`, `/followers 10m`, `/shield`, `/announce TEXT`, `/warn NAME REASON` and `/raid NAME`. Polls and predictions are written `/poll 2m | Question | yes | no`. Someone who logged in before Coven had these tools, whispers, or `/block`, `/color` and `/marker`, has to log in again in Settings.
+
+### Whispers
+
+Whispers are Twitch's private messages. `/w NAME TEXT` in any Twitch chat sends one, `/r TEXT` answers the last one you got, and the user card has a button for it. The envelope beside the tabs opens all of them, and has a dot when there are new ones. Click a name there to answer. To have them beside a chat, add the channel `/whispers`. Under Settings you can have them shown in every Twitch chat too, and turn off their notifications.
+
+Only you see them: no other user of the server, no search but the one in their own split, and no plugin. Those from people you ignore or have blocked on Twitch are hidden. The server gets them while the app is closed, keeps them as long as messages, and erases them when you log out of that account. Like all it keeps, its host could read them in the database.
+
+Twitch lets only accounts with a verified phone number send whispers, to at most 40 different people a day. It doesn't say when it drops one without sending it. What you whisper on Twitch's own site doesn't show in Coven, because Twitch tells apps only of whispers you get. Kick and YouTube have none that apps can use.
 
 ### More mod tools
 

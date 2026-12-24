@@ -24,11 +24,14 @@ fn Hub.list_of(h: Hub, channel: i64, s: Source) -> Option<protocol.EmoteList> {
     .Some(protocol.EmoteList { channel, from: s.key(), mark: protocol.mark_of("${offer_key(channel, s)}\n$emotes"), emotes })
 }
 
+/// Whether a channel is the user's, or their whispers.
+fn can_write(user: i64, channel: i64) -> bool needs { sql.Db } fails { sql.Error } { channel == protocol.WHISPERS || has_channel(user, channel)? }
+
 /// Sends a device what one can write in a channel, and from now on every change to it.
 fn Hub.show_emotes(mut h: Hub, at: u64, user: i64, channel: i64, have: Vec<u64>) needs { sql.Db } fails { sql.Error } {
-    if !has_channel(user, channel)? { return }
+    if !can_write(user, channel)? { return }
     let _ = h.seats[at].lists.insert(channel)
-    let sources: Vec<Source> = match h.place(channel).0 { "twitch" => [.SevenTv, .Bttv, .Ffz], "kick" => [.Kick, .SevenTv], _ => [] }
+    let sources: Vec<Source> = match if channel == protocol.WHISPERS { "twitch" } else { h.place(channel).0 } { "twitch" => [.SevenTv, .Bttv, .Ffz], "kick" => [.Kick, .SevenTv], _ => [] }
     for place in [channel, 0] { for s in sources {
         let list = h.list_of(place, s) ?? continue
         if !have.contains(list.mark) { h.seats[at].out.push(.Emotes { list }) }
@@ -44,7 +47,7 @@ fn Hub.pass_on(mut h: Hub, o: Offer) {
 
 fn Hub.own_emotes(mut h: Hub, at: u64, user: i64, channel: i64, account: i64, all: bool, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     let k = h.key(account) ?? return
-    if h.keys[k].user != user || h.keys[k].platform != "twitch" || h.keys[k].refresh.is_empty() || !has_channel(user, channel)? { return }
+    if h.keys[k].user != user || h.keys[k].platform != "twitch" || h.keys[k].refresh.is_empty() || !can_write(user, channel)? { return }
     h.run(k, Errand { task: .Emotes { room: h.room(channel), all }, user, seat: h.seats[at].id, born: now_ms, channel })
 }
 

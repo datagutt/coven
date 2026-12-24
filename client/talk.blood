@@ -18,7 +18,10 @@ pub struct Quote { seq: i64, name: str, text: str, sent_ms: i64 = 0, shown: str 
 pub struct Told { name: str = "", color: ui.Color = ui.Color.clear(), login: str = "", facts: Vec<str> = [], lines: Vec<(str, str, bool)> = [] }
 
 /// The account the user last chose on a channel's platform; 0, the default, is the current channel.
-fn App.liked(a: App, channel: i64 = 0) -> i64 { match a.m.platform(if channel == 0 { a.m.current } else { channel }) { "kick" => a.prefs.kick_account, "youtube" => a.prefs.tube_account, _ => a.prefs.account } }
+fn App.liked(a: App, channel: i64 = 0) -> i64 {
+    if a.whisper_as != 0 && (if channel == 0 { a.m.current } else { channel }) == protocol.WHISPERS { return a.whisper_as }
+    match a.m.platform(if channel == 0 { a.m.current } else { channel }) { "kick" => a.prefs.kick_account, "youtube" => a.prefs.tube_account, _ => a.prefs.account }
+}
 
 fn App.speaker(a: App, channel: i64) -> Option<u64> { a.m.speaker(a.liked(channel), channel) }
 
@@ -56,18 +59,23 @@ fn App.say(mut a: App, channel: i64, keep: bool = false) {
     let typed = a.typed.lookup(channel) ?? ""
     if typed.trim().is_empty() { return }
     let text = match a.filled(channel, typed) { .Ok(t) => t, .Err(why) => { a.m.failed = why; return } }
+    match a.whispered(channel, text) { .Ok(t) => text = t, .Err(why) => { let n = a.hand(channel); a.writings[n].why = why; return } }
+    let whispers = protocol.whispers(text)
     if a.opens_panel(channel, text) { a.done(channel, typed, keep); return }
     if a.does(channel, text) is .Some(why) { if why.is_empty() { a.done(channel, typed, keep) }; a.m.failed = why; return }
     let who = a.speaker(channel) ?? return
     if !a.m.online { let n = a.hand(channel); a.writings[n].why = "The server is out of reach."; return }
     let most = protocol.max_text(a.m.platform(channel))
-    if text.trim().char_count() > most { let n = a.hand(channel); a.writings[n].why = "${protocol.platform_name(a.m.platform(channel))} allows $most characters."; return }
+    if protocol.counted(text.trim()).char_count() > most { let n = a.hand(channel); a.writings[n].why = "${protocol.platform_name(a.m.platform(channel))} allows $most characters."; return }
     let reply = if a.quotes.lookup(channel) is .Some(q) { q.seq } else { 0 }
     a.m.failed = ""
     let sent = a.varied(channel, text)
     a.m.ask(.Send { channel, account: a.m.accounts[who].id, text: sent.clone(), reply })
     let n = a.hand(channel)
-    a.writings[n].prior = std.mem.replace(mut a.writings[n].last, Said { text: sent.trim().clone(), account: a.m.accounts[who].id, at: a.now })
+    let before = a.writings[n].last
+    a.writings[n].prior = Said { text: before.text.clone(), account: before.account, at: before.at }
+    // Slow mode doesn't count whispers.
+    if !whispers { a.writings[n].last = Said { text: sent.trim().clone(), account: a.m.accounts[who].id, at: a.now } }
     a.done(channel, typed, keep)
     let _ = a.quotes.remove(channel)
     a.newest(channel)
@@ -104,7 +112,7 @@ fn App.next_account(mut a: App, channel: i64 = 0) {
         let i = (now + step) % n
         if a.m.accounts[i].broken || a.m.accounts[i].platform != platform { continue }
         let id = a.m.accounts[i].id
-        match platform { "kick" => a.prefs.kick_account = id, "youtube" => a.prefs.tube_account = id, _ => a.prefs.account = id }
+        match platform { "kick" => a.prefs.kick_account = id, "youtube" => a.prefs.tube_account = id, _ => if here == protocol.WHISPERS { a.whisper_as = id } else { a.prefs.account = id } }
         a.save_prefs = true
         return
     }
@@ -192,7 +200,7 @@ fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64) {
         if several > 1 { small(a, mut v, "as", a.m.accounts[who].name, true, 12.0, .NextAccount { channel }) }
         let text = a.typed.lookup(channel) ?? ""
         draw_writing(a, mut v, channel)
-        let n = text.char_count()
+        let n = protocol.counted(text).char_count()
         let most = protocol.max_text(a.m.platform(channel))
         let wait = if a.writing_of(channel) is .Some(i) { a.writings[i].wait } else { 0 }
         if wait > 0 { v.text("wait", countdown(wait), v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(l.muted) })) }
@@ -315,6 +323,7 @@ fn draw_about(a: App, mut v: ui.View<Msg>, p: Person) {
     }
     v.row("links", ui.Box { gap: 4.0 }) { mut v =>
         let platform = a.m.platform(p.channel)
+        if !a.told.login.is_empty() { draw_whisper_chip(a, mut v, p.channel, a.told.login) }
         if !a.told.login.is_empty() { chip(a, mut v, "page", "Open on ${protocol.platform_name(platform)}", l.text, .Browse { url: protocol.page_of(platform, a.told.login) }) }
         draw_card_choices(a, mut v, p)
         v.space()

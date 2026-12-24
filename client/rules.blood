@@ -102,7 +102,7 @@ fn has_badge(badges: Vec<protocol.Badge>, rule: str) -> bool {
 }
 
 /// What Coven highlights by itself. `talks` says that it is from a thread the user takes part in.
-fn Sieve.is_special(s: Sieve, what: protocol.Special, platform: str, x: protocol.Message, mine: bool, talks: bool, whisper: bool) -> bool {
+fn Sieve.is_special(s: Sieve, what: protocol.Special, platform: str, x: protocol.Message, mine: bool, talks: bool) -> bool {
     match what {
         .First => x.marks.contains(.First) && !x.text.is_empty()
         .Streak => x.marks.contains(.Streak)
@@ -110,7 +110,7 @@ fn Sieve.is_special(s: Sieve, what: protocol.Special, platform: str, x: protocol
         .Reward => x.marks.contains(.Reward)
         .Announcement => announced(x).is_some()
         .Notice => x.kind is .Notice && announced(x).is_none() && !x.marks.contains(.Sub) && !x.marks.contains(.Streak)
-        .Whisper => whisper && !mine
+        .Whisper => x.to.is_some() && !mine
         .Name => !mine && s.says_me(platform, if x.notice.is_empty() { said_in(x) } else { "${x.notice}\n${x.text}" })
         .Thread => !mine && (talks || s.answers_me(platform, x))
         .Own => mine
@@ -119,7 +119,7 @@ fn Sieve.is_special(s: Sieve, what: protocol.Special, platform: str, x: protocol
 }
 
 /// What Coven itself says is left alone, and the user isn't told about what they said. A colour or sound comes from the first rule that has one.
-pub fn Sieve.judge(s: Sieve, c: protocol.Channel, x: protocol.Message, talks: bool = false, whisper: bool = false) -> Verdict {
+pub fn Sieve.judge(s: Sieve, c: protocol.Channel, x: protocol.Message, talks: bool = false) -> Verdict {
     let v = Verdict {}
     if x.kind is .System || (s.rules.is_empty() && s.me.is_empty()) { return v }
     let login = std.text.lower(x.login)
@@ -131,7 +131,7 @@ pub fn Sieve.judge(s: Sieve, c: protocol.Channel, x: protocol.Message, talks: bo
     for i in 0..s.rules.len() {
         let r = s.rules[i].rule
         if (r.channel != 0 && r.channel != c.id) || (mine && r.never) { continue }
-        let fits = if r.special is .Some(what) { s.is_special(what, c.platform, x, mine, talks, whisper) }
+        let fits = if r.special is .Some(what) { s.is_special(what, c.platform, x, mine, talks) }
             else if r.badge { has_badge(x.badges, r.text) }
             else if r.chatter { if r.how == .Word { r.text == login || r.text == name } else { s.rules[i].finds(x.login) || s.rules[i].finds(x.name) } }
             // Patterns only get what the chatter wrote, as `^` is to be the start of that.
@@ -155,8 +155,8 @@ fn Sifter.apply(f: Sifter, i: u64, x: protocol.Message, mut v: Verdict, mut colo
     let theirs = if r.over { 0u32 } else { announced(x) ?? 0 }
     let own = r.special is .Some(.Announcement) && theirs != 0
     v.tint = if own { theirs } else { f.tint }
-    // Notices already look different, so those of Coven's own rules only change when they get a colour.
-    v.marked = v.tint != 0 || !(x.kind is .Notice && r.special is .Some(what) && !(what is .Name))
+    // Notices and whispers already look different, so those of Coven's own rules only change when they get a colour.
+    v.marked = v.tint != 0 || !(r.special is .Some(what) && (what is .Whisper || (x.kind is .Notice && !(what is .Name))))
 }
 
 /// Whether a rule makes a sound.
@@ -179,12 +179,13 @@ fn Sieve.sound(s: Sieve, v: Verdict) -> protocol.Sound {
 /// How much a channel or tab the user isn't looking at asks for attention.
 @derive(std.Eq, std.Show, Copy) pub enum Lit { Quiet, Unread, Highlighted }
 
-pub fn Room.lit(r: Room) -> Lit { if r.marked > r.info.read { .Highlighted } else if r.unread() { .Unread } else { .Quiet } }
+pub fn Room.lit(r: Room) -> Lit { if r.marked > r.info.read || (r.info.id == protocol.WHISPERS && r.unread()) { .Highlighted } else if r.unread() { .Unread } else { .Quiet } }
 
 /// Takes note of a new message, for the tabs and for telling the user.
 fn Model.note(mut m: Model, i: u64, x: protocol.Message, live: bool) {
     let v = m.judge(i, x)
     if v.hidden { return }
+    if x.to.is_some() { m.note_whisper(i, x, live, v); return }
     m.rooms[i].shown = x.seq
     if v.mention { m.rooms[i].marked = x.seq }
     if live && (v.notify || v.sound != 0) && !x.deleted {
