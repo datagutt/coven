@@ -7,13 +7,13 @@
 // {"quota": 50} is all a Google app may spend; {"video": "streaming22"} starts another stream.
 import http from 'http'; import { google, webId, setQuota } from './google.mjs';
 const id = 'UCstreamingstreamingaaaa'; let video = 'streaming11';
-let trouble = '', live = true, base = 0, n = 0; const said = [];
+let trouble = '', live = true, base = 0, n = 0; export const said = [], tube = { handle: 'streaming' };
 const names = ['ada', 'bertil', 'cleo', 'dorthe'], words = 'this stream is moving along quite nicely today and nobody asked for the song name yet'.split(' ');
 const by = i => ({ authorName: { simpleText: '@' + names[i % 4] }, authorExternalChannelId: 'UC' + names[i % 4].padEnd(22, 'x'), timestampUsec: String(Date.now() * 1000), id: webId(i),
   authorBadges: i % 4 ? [] : [{ liveChatAuthorBadgeRenderer: { icon: { iconType: 'MODERATOR' }, tooltip: 'Moderator' } }] });
-setInterval(() => { const i = n++, text = { runs: [{ text: words.slice(i % 5, i % 5 + 2 + i % 9).join(' ') + ' ' + i }] };
+const rate = +(process.env.RATE ?? 1000); if (rate) setInterval(() => { const i = n++, text = { runs: [{ text: words.slice(i % 5, i % 5 + 2 + i % 9).join(' ') + ' ' + i }] };
   said.push({ addChatItemAction: { item: i % 11 === 10 ? { liveChatPaidMessageRenderer: { ...by(i), message: text, purchaseAmountText: { simpleText: '$5.00' } } } : { liveChatTextMessageRenderer: { ...by(i), message: text } } } });
-  if (i % 13 === 12) said.push({ removeChatItemAction: { targetItemId: webId(i - 2) } }); }, 1000);
+  if (i % 13 === 12) said.push({ removeChatItemAction: { targetItemId: webId(i - 2) } }); }, rate);
 const drop = i => said.push({ markChatItemAsDeletedAction: { targetItemId: webId(i) } });
 const world = { get live() { return live }, owner: id, get video() { return video }, drop,
   find: ok => Array.from({ length: n }, (_, i) => i).find(ok),
@@ -27,9 +27,9 @@ http.createServer((q, s) => { let b = ''; q.on('data', d => b += d); q.on('end',
   if (p === '/pretend') { if ('trouble' in a) trouble = a.trouble; if ('live' in a) live = a.live; if (a.skip) base = said.length; if (a.quota) setQuota(a.quota); if (a.video) video = a.video; return out(200, {}); }
   if (trouble === 'html') return out(200, '<!DOCTYPE html><title>Before you continue to YouTube</title>');
   if (trouble) return out(trouble, {});
-  if (p === 'navigation/resolve_url') { const m = /@(streaming|resting)(\/live)?$/.exec(a.url); if (!m) return out(404, { error: { code: 404 } });
+  if (p === 'navigation/resolve_url') { const m = /@(streaming|resting)(\/live)?$/.exec(a.url.replace('@' + tube.handle, '@streaming')); if (!m) return out(404, { error: { code: 404 } });
     return out(200, { endpoint: m[1] === 'streaming' && m[2] && live ? { watchEndpoint: { videoId: video } } : { browseEndpoint: { browseId: m[1] === 'streaming' ? id : 'UCrestingrestingrestingaa' } } }); }
-  if (p === 'browse') return out(200, { metadata: { channelMetadataRenderer: { vanityChannelUrl: 'http://www.youtube.com/@' + (a.browseId === id ? 'streaming' : 'resting') } } });
+  if (p === 'browse') return out(200, { metadata: { channelMetadataRenderer: { vanityChannelUrl: 'http://www.youtube.com/@' + (a.browseId === id ? tube.handle : 'resting') } } });
   const owner = { videoSecondaryInfoRenderer: { owner: { videoOwnerRenderer: { navigationEndpoint: { browseEndpoint: { browseId: id } } } } } };
   if (p === 'next' && a.videoId !== video) return out(200, {});
   if (p === 'next') return out(200, { contents: { twoColumnWatchNextResults: { results: { results: { contents: [owner] } }, conversationBar: { liveChatRenderer: { continuations: [{ reloadContinuationData: { continuation: 'top' } }], ...(live ? {} : { isReplay: true }) } } } } });
