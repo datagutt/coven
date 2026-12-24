@@ -26,6 +26,7 @@
 # add; youtube.mjs says how to give it trouble, and google.mjs has its login and official API.
 # tools.mjs has the mod tools, and private.mjs what needs the second login: `twitch '/tv/predict?room=other'`
 # starts a prediction, and `twitch '/tv/say?how=integrity'` makes it refuse.
+# FILM=1 build makes the app stand still between frames; film/film.mjs films it.
 # GOOGLE= up starts a server without a Google app; google.mjs also knows one a user could add.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
@@ -45,7 +46,8 @@ build)
   sed -i.bak "s/Site.new(TUBE_HOST, 443, true)/Site.new(\"localhost\", $tube, false)/" server/youtube_reader.blood
   sed -i.bak "s/COVEN_KICK_CHAT\", KICK_CHAT) }/COVEN_KICK_CHAT\", KICK_CHAT), site: \"localhost\", pusher: \"localhost\", port: $kick_chat, tls: false }/" server/main.blood
   sed -i.bak "s/\"events.7tv.io\"/\"localhost\"/; s/SEVEN_PORT: u64 = 443/SEVEN_PORT: u64 = $seven/; s/SEVEN_TLS: bool = true/SEVEN_TLS: bool = false/" server/seven.blood
-  rm -f server/*.bak; blood pkg lock > /dev/null 2>&1
+  rm -f server/*.bak; [ -z "${FILM:-}" ] || python3 tools/try/film/film.py $((base + 7)) || exit 1
+  blood pkg lock > /dev/null 2>&1
   blood build coven_server.main --release -o "$dir/server" 2>&1 | grep -v '^  '
   blood build coven.main --release -o "$dir/app" 2>&1 | grep -v '^  ' ;;
 up)
@@ -72,6 +74,6 @@ twitch) ports; curl -s "http://localhost:$api$3" ;;
 seven) ports; curl -s "http://localhost:$seven$3" ;;
 down)
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,28p' "$0" ;;
+*) sed -n '2,29p' "$0" ;;
 esac
 exit 0

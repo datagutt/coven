@@ -4,14 +4,14 @@
 // `paint` and `badge` they take everything off. /drop cuts the connections.
 import http from 'http'; import crypto from 'crypto';
 const stops = (...s) => s.map(([at, color]) => ({ at, color: color | 0 }));
-const paints = {
+export const paints = {
   star: { id: '01HGHA0FA0000A0RAV1AFV8A9Q', function: 'LINEAR_GRADIENT', repeat: true, angle: 135, stops: stops([0, 0xfec939ff], [0.15, 0xfec939ff], [0.15, 0xffed94ff], [0.3, 0xffed94ff]) },
   tape: { id: '01M3QBE8ZZAC1WF3CR4RNGGQVX', function: 'LINEAR_GRADIENT', repeat: false, angle: 90, stops: stops([0, 0xf5e9d0ff], [0.28, 0xf34b1fff], [0.56, 0xa010b0ff], [0.8, 0x2030f0ff], [1, 0x10f0e0ff]) },
   snow: { id: '01KDP2BCYQH80NJRS84B0CV4DF', function: 'RADIAL_GRADIENT', repeat: false, angle: 0, stops: stops([0.3, 0xffffffff], [0.4, 0xb8ffffff], [0.65, 0x6577ffff], [1, 0x4686a7ff]) },
   picture: { id: '01MA0HMV8FBGH87CBCG4EHGNJF', function: 'URL', repeat: false, angle: 0, stops: [], image_url: 'https://cdn.7tv.app/paint/01MA0HMV8FBGH87CBCG4EHGNJF/layer/01MA0HMV8FCM3BK0DM92HEBAZY/1x.webp' },
 };
-const badges = { sub: { id: '01H85D5AM800020G66EN3RFP9A', name: '7TV Subscriber - 2 Years, 3 Months', tooltip: '7TV Subscriber - 2 Years, 3 Months' } };
-const worn = new Map([['5000', ['star', 'sub']], ['5001', ['tape', '']], ['5002', ['snow', 'sub']], ['5003', ['picture', '']]]);
+export const badges = { sub: { id: '01H85D5AM800020G66EN3RFP9A', name: '7TV Subscriber - 2 Years, 3 Months', tooltip: '7TV Subscriber - 2 Years, 3 Months' } };
+export const worn = new Map([['5000', ['star', 'sub']], ['5001', ['tape', '']], ['5002', ['snow', 'sub']], ['5003', ['picture', '']]]);
 const socks = new Set();
 const frame = (op, s) => { const b = Buffer.from(s); return Buffer.concat([b.length < 126 ? Buffer.from([0x80 | op, b.length]) : Buffer.from([0x80 | op, 126, b.length >> 8, b.length & 255]), b]); };
 const send = (sock, op, d) => sock.write(frame(1, JSON.stringify({ op, d, t: Date.now() })));
@@ -21,7 +21,7 @@ function dress(sock, who) {
   if (paint) tell(sock, 'cosmetic.create', { id: paints[paint].id, kind: 'PAINT', data: { name: paint, color: null, shadows: [], image_url: '', ...paints[paint] } });
   if (badge) tell(sock, 'cosmetic.create', { id: badges[badge].id, kind: 'BADGE', data: badges[badge] });
   const style = { color: 0, paint_id: paint ? paints[paint].id : null, badge_id: badge ? badges[badge].id : null };
-  tell(sock, 'entitlement.create', { id: '0', kind: 'PAINT', ref_id: style.paint_id || '', user: { id: 'x', username: who, style, connections: [{ id: who, platform: 'TWITCH', username: who }] } });
+  tell(sock, 'entitlement.create', { id: '0', kind: 'PAINT', ref_id: style.paint_id || '', user: { id: 'x', username: who, style, connections: [{ id: who, platform: 'TWITCH', username: who }, { id: who, platform: 'KICK', username: who }] } });
 }
 http.createServer((q, s) => {
   const u = new URL(q.url, 'http://x'), P = u.searchParams;

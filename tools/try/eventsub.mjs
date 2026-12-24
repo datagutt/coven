@@ -6,7 +6,7 @@
 // /try/expire (forgets all without a word, as Twitch does), /try/move (asks clients to reconnect),
 // /try/drop, /try/revoke, and /try/old (the login lacks AutoMod's scope from the next check on).
 import crypto from 'crypto';
-export function eventsub({ port, find, users, say, allowed }) {
+export function eventsub({ port, home, find, users, say, allowed }) {
   const socks = new Map(), held = new Map(), ends = new Map(); let n = 0;
   const frame = (op, data) => { const b = Buffer.from(data); const h = b.length < 126 ? Buffer.from([0x80 | op, b.length]) : Buffer.from([0x80 | op, 126, b.length >> 8, b.length & 255]); return Buffer.concat([h, b]); };
   const send = (c, type, payload, extra = {}) => { c.quiet = Date.now(); c.sock.write(frame(1, JSON.stringify({ metadata: { message_id: crypto.randomUUID(), message_type: type, message_timestamp: new Date().toISOString(), ...extra }, payload }))); };
@@ -15,11 +15,12 @@ export function eventsub({ port, find, users, say, allowed }) {
   const tell = (type, event) => { for (const c of socks.values()) for (const s of c.subs) if (s.type === type && s.condition.broadcaster_user_id === event.broadcaster_user_id) for (let i = 0; i < 2; i++) send(c, 'notification', { subscription: about(s), event }, { subscription_type: type, subscription_version: s.version }); };
   const hold = (login, text, why) => {
     const u = users[login] ??= { id: String(9000 + ++n), login, display_name: login }, term = why.startsWith('blocked');
-    const e = { broadcaster_user_id: '2000', broadcaster_user_login: 'modded', broadcaster_user_name: 'Modded', user_id: u.id, user_login: u.login, user_name: u.display_name, message_id: crypto.randomUUID(), message: { text, fragments: [{ type: 'text', text, cheermote: null, emote: null }] }, held_at: new Date().toISOString(), reason: term ? why : 'automod', automod: term ? null : { category: why, level: 1 + ++n % 4, boundaries: [{ start_pos: 0, end_pos: 3 }] }, blocked_term: term ? { terms_found: [] } : null };
+    const e = { broadcaster_user_id: '2000', broadcaster_user_login: home(), broadcaster_user_name: home(), user_id: u.id, user_login: u.login, user_name: u.display_name, message_id: crypto.randomUUID(), message: { text, fragments: [{ type: 'text', text, cheermote: null, emote: null }] }, held_at: new Date().toISOString(), reason: term ? why : 'automod', automod: term ? null : { category: why, level: 1 + ++n % 4, boundaries: [{ start_pos: 0, end_pos: 3 }] }, blocked_term: term ? { terms_found: [] } : null };
     held.set(e.message_id, e); tell('automod.message.hold', e);
   };
-  const decide = (e, status, by) => { held.delete(e.message_id); tell('automod.message.update', { ...e, status, moderator_user_id: by.id, moderator_user_login: by.login, moderator_user_name: by.display_name }); if (status === 'approved') say('modded', find(e.user_id), e.message.text); };
+  const decide = (e, status, by) => { held.delete(e.message_id); tell('automod.message.update', { ...e, status, moderator_user_id: by.id, moderator_user_login: by.login, moderator_user_name: by.display_name }); if (status === 'approved') say(home(), find(e.user_id), e.message.text); };
   return {
+    hold,
     upgrade(q, sock) {
       const u = new URL(q.url, 'http://x'); const old = socks.get(u.searchParams.get('from'));
       const c = { id: old ? old.id : crypto.randomUUID(), sock, subs: old ? old.subs : [], every: +u.searchParams.get('keepalive_timeout_seconds') || 10, quiet: Date.now(), asked: 0 };
