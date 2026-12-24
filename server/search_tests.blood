@@ -1,0 +1,120 @@
+namespace coven_server
+
+/// Runs a search to its end and gives the texts it found, oldest page last.
+fn find_all(mut h: Hub, at: u64, text: str, channel: i64) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let out: Vec<str> = []
+    let before: i64 = 0
+    loop {
+        h.seats[at].out = []
+        h.ask(at, .Search { id: 7, text: text.clone(), channel, before }, 1000)?
+        while !h.searches.is_empty() { let _ = h.tend_searches(1000)? }
+        assert h.seats[at].out.len() == 1
+        let .Found { id, hits, before: next, note } = h.seats[at].out[0] else { return "?" }
+        assert id == 7
+        for x in hits { out.push("${x.channel}:${if x.message.deleted { "(${x.message.text})" } else { x.message.text.clone() }}") }
+        if !note.is_empty() { out.push("note") }
+        if next == 0 { return std.text.join(out, " | ") }
+        before = next
+    }
+}
+
+fn hub_with(users: Vec<(i64, i64)>) -> Hub needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate(migrations())?
+    for (user, channel) in users { let _ = sql"INSERT INTO user_channels(user_id, channel_id, place) VALUES($user, $channel, $channel)".exec()? }
+    let h = Hub.new()?
+    let last: i64 = 0
+    for (user, _) in users {
+        if user == last { continue }
+        last = user
+        let at = sit(mut h, user.to_u64())
+        h.seats[at].session = .Some(Session { user_id: user, device_id: user, user: "u$user", host: false })
+    }
+    h
+}
+
+fn wrote(channel: i64, user: str, id: str, text: str) -> Incoming { Incoming { channel, what: said_by(user, id, text, DAY) } }
+
+test "text is cut into words, and scripts without spaces into letters" {
+    assert words_of("Hey, don't @Some_One!") == ["Hey", "don", "t", "Some", "One"]
+    assert words_of("¿Qué… “naïve”") == ["Qué", "naïve"]
+    assert words_of("今日はgg") == ["今", "日", "は", "gg"]
+    assert words_of("lol😂") == ["lol", "e128514"]
+    assert sought("one \"two three\" FROM:@Ada") == Sought { phrases: [["one"], ["two", "three"]], from: "ada" }
+    assert sought("from:\"Some Name\" x \"open") == Sought { phrases: [["x"], ["open"]], from: "some name" }
+    assert sought(" \"\" !? ") == Sought {}
+}
+
+test "words, phrases and names are found, in the channels a user has" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = hub_with([(1, 1), (1, 2), (2, 1)])?
+        let _ = record([wrote(1, "ada", "a", "the quick brown fox"), wrote(2, "ada", "b", "brown quick Café"), wrote(1, "ada_b", "c", "今日のゲームは楽しい"), wrote(1, "bo", "d", "quick brown 😂"), wrote(12, "ada", "e", "quick brown")], DAY)?
+        assert find_all(mut h, 0, "QUICK", 0)? == "2:brown quick Café | 1:quick brown 😂 | 1:the quick brown fox"
+        assert find_all(mut h, 0, "quick", 2)? == "2:brown quick Café"
+        assert find_all(mut h, 0, "\"quick brown\"", 0)? == "1:quick brown 😂 | 1:the quick brown fox"
+        assert find_all(mut h, 0, "quick from:Ada", 0)? == "2:brown quick Café | 1:the quick brown fox"
+        assert find_all(mut h, 0, "from:ada_b", 0)? == "1:今日のゲームは楽しい"
+        assert find_all(mut h, 0, "ゲーム", 0)? == "1:今日のゲームは楽しい"
+        assert find_all(mut h, 0, "ムゲ", 0)? == ""
+        assert find_all(mut h, 0, "cafe", 0)? == "2:brown quick Café" && find_all(mut h, 0, "😂", 0)? == "1:quick brown 😂"
+        // The second user has only the first channel.
+        assert find_all(mut h, 1, "quick from:ada", 0)? == "1:the quick brown fox" && find_all(mut h, 1, "quick", 2)? == ""
+        assert find_all(mut h, 0, "?!", 0)? == "note" && find_all(mut h, 0, "a b c d e f g h i j k l m", 0)? == "note"
+        // A moderator's delete doesn't hide it, and an expired one is gone.
+        let _ = record([Incoming { channel: 1, what: .Deleted { platform_id: "d" } }], DAY)?
+        let _ = sql"DELETE FROM messages WHERE seq = 1".exec()?
+        assert find_all(mut h, 0, "quick", 1)? == "1:(quick brown 😂)"
+    }
+}
+
+test "history from before the index is added newest first, and pages go on across its parts" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = hub_with([(1, 1), (1, 2)])?
+        // Two parts, as if the messages were there before the index.
+        let _ = sql"UPDATE counter SET rev = ${PART - 400}".exec()?
+        let batch: Vec<Incoming> = [wrote(1 + i.to_i64() % 2, "a", "m$i", if i % 3 == 0 { "x yes" } else { "x" }) for i in 0..1100u64]
+        let _ = record(batch, DAY)?
+        let _ = sql"UPDATE indexed SET low = ${PART + 701}, high = ${PART + 701}".exec()?
+        assert find_all(mut h, 0, "yes", 0)? == "note"
+        assert add_old()?
+        assert find_all(mut h, 0, "yes", 0)?.ends_with(" | note")
+        while add_old()? {}
+        assert !add_new(1)?
+        assert std.text.split(find_all(mut h, 0, "yes", 0)?, " | ").len() == 367 && std.text.split(find_all(mut h, 0, "yes", 2)?, " | ").len() == 183
+        // The first part goes once its messages have.
+        for seq in PART - 399..PART { let _ = sql"DELETE FROM messages WHERE seq = $seq".exec()? }
+        drop_parts()?
+        assert sql.column<i64>(sql"SELECT part FROM parts")? == [1]
+        assert std.text.split(find_all(mut h, 0, "x", 0)?, " | ").len() == 701
+    }
+}
+
+test "a new search ends the seat's last one, and closing or leaving ends it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = hub_with([(1, 1), (2, 1)])?
+        let _ = record([wrote(1, "a", "a", "one"), wrote(1, "a", "b", "two")], DAY)?
+        h.ask(0, .Search { id: 1, text: "one", channel: 0, before: 0 }, 1)?
+        h.ask(1, .Search { id: 1, text: "two", channel: 0, before: 0 }, 1)?
+        h.ask(0, .Search { id: 2, text: "two", channel: 0, before: 0 }, 1)?
+        while !h.searches.is_empty() { let _ = h.tend_searches(1)? }
+        for at in 0..2u64 { assert h.seats[at].out.len() == 1 && h.seats[at].out[0] is .Found { id, hits, .. } && id == 2 - at && hits[0].message.text == "two" }
+        h.ask(0, .Search { id: 3, text: "one", channel: 0, before: 0 }, 1)?
+        h.ask(0, .Search { id: 0, text: "", channel: 0, before: 0 }, 1)?
+        h.ask(1, .Search { id: 3, text: "one", channel: 0, before: 0 }, 1)?
+        let _ = try h.seats.remove(1)
+        while !h.searches.is_empty() { let _ = h.tend_searches(1)? }
+        assert h.seats[0].out.len() == 1
+    }
+}
+
+test "a message comes with those around it, and the rest follows in pages" {
+    provide { std.sys.Clock.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let _ = record([wrote(1, "a", "m$i", "$i") for i in 0..1000u64], DAY)?
+        assert around(1, 500)? is .Around { messages, more, newer, .. } && messages.len() == 400 && messages[199].seq == 500 && more && newer
+        assert around(1, 1000)? is .Around { messages, newer, .. } && messages.len() == 200 && !newer
+        assert around(2, 500)? is .Around { messages, .. } && messages.is_empty()
+        let (next, more) = page_after(1, 700)?
+        assert next.len() == 200 && next[0].seq == 701 && more
+        let (last, no_more) = page_after(1, 900)?
+        assert last.len() == 100 && !no_more
+    }
+}

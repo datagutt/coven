@@ -7,13 +7,15 @@
 /// `Open` after a reconnect, so it gets what it missed, later deletions included.
 namespace protocol
 
-pub const VERSION: u64 = 3
+pub const VERSION: u64 = 4
 /// Where the server accepts WebSockets.
 pub const PATH: str = "/v1/socket"
 /// Messages the server sends for a channel opened fresh, and at most in one `Older`.
 pub const PAGE: u64 = 200
 /// A client further behind than this starts afresh instead of catching up.
 pub const CATCH_UP: u64 = 1000
+/// The most messages in one `Found`.
+pub const HITS: u64 = 50
 /// The most characters a message may have.
 pub const MAX_TEXT: u64 = 500
 
@@ -61,6 +63,10 @@ pub struct Message {
     emotes: Vec<Emote> = []
     reply: Option<Reply> = .None
 }
+
+/// A message a search found.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Hit { channel: i64, message: Message }
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct Channel {
@@ -157,6 +163,14 @@ pub enum Request {
     Moderate { channel: i64, account: i64, act: Act }
     /// Asks about a chatter.
     Card { channel: i64, user_id: str }
+    /// Looks through a channel's history, or with 0 through all the user's channels. `text` has
+    /// words, "phrases" and `from:name`; "" stops the search. `before` is 0, or where the last
+    /// `Found` stopped. `id` is the client's own number for it. A new search ends the one before.
+    Search { id: u64, text: str, channel: i64, before: i64 }
+    /// Asks for the messages around one. `Around` answers.
+    Around { channel: i64, seq: i64 }
+    /// Asks for what follows `after`, a `seq`. `Newer` answers.
+    Newer { channel: i64, after: i64 }
 }
 
 @derive(std.Json, std.Eq, std.Show, Copy)
@@ -180,6 +194,14 @@ pub enum Event {
     /// drop what you had.
     Messages { channel: i64, rev: i64, fresh: bool, messages: Vec<Message> }
     Older { channel: i64, messages: Vec<Message>, more: bool }
+    /// What a search found, newest first. `before` is where to go on, or 0 when that was all.
+    /// `note` says in words for the user why there may be more, or is "".
+    Found { id: u64, hits: Vec<Hit>, before: i64, note: str }
+    /// The messages around `seq`, or none when it is gone. `more` and `newer` say whether there are
+    /// others before and after them.
+    Around { channel: i64, seq: i64, messages: Vec<Message>, more: bool, newer: bool }
+    /// The messages that follow the last ones; with `more` false they reach the newest.
+    Newer { channel: i64, messages: Vec<Message>, more: bool }
     /// A moderator removed what `user_id` said from `since_ms` on; "" means everybody.
     Cleared { channel: i64, rev: i64, user_id: str, since_ms: i64 }
     Live { channel: i64, live: bool }
