@@ -19,4 +19,5 @@ uint32_t coven_window_open(void) { return 1; }
 uint32_t coven_window_full(void) { return 0; }
 
 uint32_t coven_look_dark(void) { return 1; }
+uint32_t coven_look_solid(void) { return 0; }
 uint64_t coven_look_fonts(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }

@@ -1,0 +1,181 @@
+/// Keeps the server on this computer running: finds the one that is there, starts one, replaces one
+/// that has other settings or is from another Coven, and stops it. The server came with the app, as
+/// `coven-server` beside it, and has the folder `server` in the app's own.
+namespace coven
+
+/// A server that keeps stopping is started this often at most, within so long.
+const STARTS_MOST: u64 = 5
+const STARTS_NS: u64 = 120000000000
+/// How long a server may take to get its database ready, and to stop.
+const START_NS: u64 = 120000000000
+const STOP_NS: u64 = 20000000000
+
+/// How the server is to run from now on, or that it isn't to.
+pub struct Order {
+    choice: protocol.LocalChoice
+    /// The user asked for it, so earlier trouble doesn't count.
+    asked: bool
+}
+
+/// What the keeper has to know from the environment, which only the main task may read.
+pub struct Around { vars: Vec<str>, at_login: bool, name: str }
+
+pub fn look_around() -> Around needs { std.sys.Env } {
+    // A server of one's own may have its settings there, and they are not for this one.
+    let vars = ["$name=$value" for (name, value) in std.sys.Env.vars() if !name.starts_with("COVEN_") && name != "BLOOD_THREADS"]
+    vars.push("BLOOD_THREADS=${protocol.LOCAL_THREADS}")
+    // An app with a folder of its own is a second one, or a test. The system starts only the first's.
+    Around { vars, at_login: std.sys.Env.var("COVEN_HOME").is_none(), name: std.sys.Env.hostname() ?? "" }
+}
+
+linear struct Keeper {
+    around: Around
+    folder: str
+    program: str
+    /// It has seen that the server that runs is the one that came with this app. Later another copy of
+    /// Coven may put its own there, and the two shouldn't go on replacing each other's.
+    checked: bool
+    starts: Vec<u64>
+    /// The last one that this app started.
+    child: Vec<std.sys.IoChild>
+}
+
+fn server_program() -> str needs { std.sys.Process } {
+    let me: Option<str> = try std.sys.Process.self_path()
+    "${std.path.parent(me ?? "") ?? "."}/coven-server${if std.os.target() is .Windows { ".exe" } else { "" }}"
+}
+
+/// Whether this app came with a server.
+pub fn has_server() -> bool needs { std.sys.Process, std.sys.Fs } { (try std.sys.Fs.exists(server_program())) is .Ok(yes) && yes }
+
+/// What the user chose for the server in `folder`, if they ever did.
+fn load_choice(folder: str) -> Option<protocol.LocalChoice> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("$folder/settings.json")
+    let kept: Option<protocol.LocalChoice> = try std.json.decode<protocol.LocalChoice>(text ?? return .None)
+    kept
+}
+
+fn Keeper.store(k: Keeper, choice: protocol.LocalChoice) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // The server's logins will be in it, so nobody else may look in.
+    if !std.sys.Fs.exists(k.folder)? { std.sys.Fs.make_dir_all(std.path.parent(k.folder) ?? ".")?; std.sys.Fs.create_dir_mode(k.folder, 448)? }
+    std.sys.Fs.write("${k.folder}/settings.json", std.bytes.of_str(std.json.encode(choice)))?
+}
+
+fn Keeper.state(k: Keeper) -> Option<protocol.LocalState> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("${k.folder}/state.json")
+    let kept: Option<protocol.LocalState> = try std.json.decode<protocol.LocalState>(text ?? return .None)
+    kept
+}
+
+/// Asks the server that wrote `state.json` how it is, or tells it to stop. None when it isn't there.
+fn Keeper.ask(k: Keeper, stop: bool) -> Option<protocol.LocalState> needs { std.sys.Fs, std.sys.Clock, wire.NativeWire } {
+    let known = k.state() ?? return .None
+    if known.port == 0 { return .None }
+    let site = fetch.Site.new("127.0.0.1", known.port, false)
+    let r: Option<fetch.Reply> = try site.ask("${protocol.LOCAL_PATH}/${known.key}", "", "", 65536, if stop { "POST" } else { "GET" })
+    site.close()
+    let said = r ?? return .None
+    if said.status != 200 { return .None }
+    let state: Option<protocol.LocalState> = try std.json.decode<protocol.LocalState>(said.body.to_str() ?? "")
+    state
+}
+
+/// Which build of the server came with this app.
+fn Keeper.build(k: Keeper) -> str needs { std.sys.Fs } { match (try std.sys.Fs.stat(k.program)) { .Ok(s) => protocol.build_of(s.len, s.modified.ns), .Err(_) => "" } }
+
+fn Keeper.drop_child(mut k: Keeper) needs { std.sys.Process } {
+    while (try k.child.pop_linear()) is .Ok(c) { std.sys.IoChild.abort(move c) }
+}
+
+/// Starts a server and waits for its word.
+fn Keeper.start(mut k: Keeper, orders: std.sync.Channel<Order>) -> protocol.LocalReport needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let args: Vec<str> = ["local", k.folder.clone()]
+    if k.around.at_login { args.push("login") }
+    let log = std.sys.Stream.File { path: "${k.folder}/server.log", append: false }
+    // It holds on to one end of a pipe that closes when the app ends, in whatever way.
+    let c = std.sys.spawn_io(std.sys.Command { program: k.program.clone(), args, cwd: k.folder.clone(), env: .Some(k.around.vars.clone()), stdout: .Capture, stderr: log.clone(), timeout_ns: 0 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: log, own_group: true, reset_sigpipe: true, detached: true })?
+    let said = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + START_NS
+    while std.sys.Clock.now() < until && !orders.is_closed() {
+        match (try c.read_stdout_within(mut said, 200000000)) {
+            .Ok(0) => break
+            .Ok(_) => if (said.to_str() ?? "").contains("\n") { break }
+            .Err(e) => if !(e.kind is .TimedOut) { break }
+        }
+    }
+    let report: Option<protocol.LocalReport> = try std.json.decode<protocol.LocalReport>((said.to_str() ?? "").trim())
+    match report {
+        .Some(.Ready) => { k.drop_child(); k.child.push_linear(move c); .Ready }
+        .Some(r) => { std.sys.IoChild.abort(move c); r }
+        .None => { std.sys.IoChild.abort(move c); .Failed { why: "the part that reads them stopped at once. The file ${k.folder}/server.log may say why" } }
+    }
+}
+
+/// Gets a server to run as `o` says, or none, and says how that went: the server that runs, and what
+/// went wrong.
+fn Keeper.follow(mut k: Keeper, o: Order, orders: std.sync.Channel<Order>) -> (Option<protocol.LocalState>, str)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, wire.NativeWire } fails { std.sys.IoError } {
+    if load_choice(k.folder) != .Some(o.choice.clone()) { k.store(o.choice)? }
+    if o.asked { k.starts = [] }
+    let stopping: u64 = 0
+    while !orders.is_closed() {
+        let now = std.sys.Clock.now()
+        // Only a server that has the folder is asked: on its old port there may be anything by now.
+        let taken = k.is_taken()?
+        if !taken && !o.choice.on { return (.None, "") }
+        match if taken { k.ask(false) } else { Option<protocol.LocalState>.None } {
+            .Some(s) => {
+                let ours = k.checked || s.build == k.build()
+                if o.choice.on && ours && s.choice == o.choice && s.version == protocol.VERSION { k.checked = true; return (.Some(s), "") }
+                if stopping == 0 { stopping = now }
+                let _ = k.ask(true)
+            }
+            .None => if taken && stopping == 0 { stopping = now }
+        }
+        if o.choice.on {
+            k.starts = [t for t in k.starts if now - t < STARTS_NS]
+            if k.starts.len() >= STARTS_MOST { return (.None, "the part that reads them keeps stopping. The file ${k.folder}/server.log may say why") }
+            if !std.sys.Fs.exists(k.program)? { return (.None, "a part of Coven, coven-server, is missing. Install Coven again") }
+            match k.start(orders)? {
+                .Ready => { k.checked = true; k.starts.push(now); return (k.state(), "") }
+                .Failed { why } => return (.None, why)
+                .Busy => {}
+            }
+        }
+        // It neither answers nor stops.
+        if stopping != 0 && now - stopping > STOP_NS && k.state() is .Some(s) && s.pid > 1 { let _ = try std.sys.Process.kill(s.pid.to_u64(), 9); stopping = now }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    (.None, "")
+}
+
+/// Whether a server has the folder, also one that doesn't answer.
+fn Keeper.is_taken(k: Keeper) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("${k.folder}/lock")? { return false }
+    let fd = std.sys.Fs.open("${k.folder}/lock", .ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_err()
+}
+
+/// Where other devices on the network find this computer, or "" when it is on none. A name goes on
+/// working when the number changes.
+fn address_of(name: str) -> str needs { std.sys.Net } {
+    let all: Vec<std.sys.Ipv4Addr> = (try std.sys.Net.local_addrs()).ok() ?? []
+    for a in all { let text = "$a"; if protocol.is_private(text) && !text.starts_with("169.254.") { return if name.ends_with(".local") { name.clone() } else { text } } }
+    ""
+}
+
+/// Follows orders until `orders` closes. A server that is to stay goes on then; the other ends when
+/// its pipe closes, which happens here or when the system cleans up after the app.
+pub fn run_keeper(dir: str, around: Around, orders: std.sync.Channel<Order>, news: std.sync.Channel<FromNet>, wake: std.os.Fd) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, wire.NativeWire } {
+    let k = Keeper { around: around.clone(), folder: "$dir/server", program: server_program(), checked: false, starts: [], child: Vec.new_linear<std.sys.IoChild>() }
+    while (try orders.recv()) is .Ok(first) {
+        let o = first
+        // Only the last one counts.
+        while orders.try_recv() is .Ok(next) { o = Order { choice: next.choice.clone(), asked: next.asked || o.asked } }
+        let (state, problem) = try { k.follow(o, orders)? } catch { std.sys.IoError { kind, path } => (Option<protocol.LocalState>.None, "$path: ${kind.message()}") }
+        tell(news, wake, .Local { state, problem, address: address_of(around.name) })
+    }
+    let Keeper { child, .. } = move k
+    for c in move child { if std.sys.IoChild.detach(move c) is .Err(e) { let std.sys.IoDetachError { child: c, .. } = move e; std.sys.IoChild.abort(move c) } }
+}

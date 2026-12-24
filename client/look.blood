@@ -12,6 +12,8 @@ pub struct Look {
     /// What a dragged message uncovers.
     delete: ui.Color, timeout: ui.Color, ban: ui.Color
     twitch: ui.Color, kick: ui.Color, youtube: ui.Color
+    /// How solid the surfaces are drawn, 1 unless the window is see-through (glass.blood).
+    solid: f32
     shape: Shape
 }
 
@@ -53,7 +55,8 @@ fn field(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, which: F
 }
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
-    let root = v.style(ui.Style { bg: .Some(a.look.bg) })
+    // In a see-through window each part of the other screens has a surface of its own.
+    let root = v.style(ui.Style { bg: if a.look.solid < 1.0 && !(a.screen is .SignIn) { .None } else { .Some(a.look.sheet(a.look.bg)) } })
     v.stack("window", ui.Box { h: .Fill }) { mut v =>
       v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         draw_title_bar(a, mut v)
@@ -114,7 +117,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
 
 fn draw_strip(a: App, mut v: ui.View<Msg>) {
     let l = a.look
-    let bar = v.style(ui.Style { bg: .Some(l.bar) })
+    let bar = v.style(ui.Style { bg: .Some(l.sheet(l.bar)) })
     for n in 0..a.strip.len() {
         if !a.strip_shows(n) { continue }
         v.row_at("strip", n, ui.Box { h: .Fixed(STRIP), align: .Center, style: bar }) { mut v =>
@@ -125,7 +128,7 @@ fn draw_strip(a: App, mut v: ui.View<Msg>) {
                 let here = id == a.m.tab
                 let lit: Lit = if here { .Quiet } else { a.lit(a.m.tabs[t]) }
                 let unread = lit != .Quiet
-                let back = if here { l.accent } else if lit == .Highlighted { ui.Color.mix_srgb(l.bar, l.highlight, 0.35) } else { l.bar }
+                let back = if here { l.accent } else { l.tile(if lit == .Highlighted { ui.Color.mix_srgb(l.bar, l.highlight, 0.35) } else { l.bar }, l, l.bar) }
                 let st = v.style(ui.Style { pad: ui.Insets.xy(TAB_PAD, 0.0), bg: .Some(back), hover_bg: .Some(if here { l.accent } else { l.raised }) })
                 v.row_ix(id.to_u64(), ui.Box { w: .Hug, h: .Fill, align: .Center, style: st }) { mut v =>
                     v.on_click(.ChooseTab { id })
@@ -140,6 +143,7 @@ fn draw_strip(a: App, mut v: ui.View<Msg>) {
             v.spacer("fill", .Fill, .Fixed(1.0))
             if n == 0 {
                 if a.m.accounts.is_empty() && a.m.online { small(a, mut v, "login", "Log in", false, 12.0, paging(.Open { page: ACCOUNTS })) }
+                if a.m.online && a.must_log_in() { small(a, mut v, "again", "Log in again", true, 12.0, paging(.Open { page: ACCOUNTS })) }
                 small(a, mut v, "plus", "+", a.adding.is_some(), 17.0, if a.adding.is_some() { .StopAdding } else { .StartAdding { place: .Tab } })
                 small(a, mut v, "channels", "Channels", a.prefs.channels, 12.0, .Channels)
                 small(a, mut v, "settings", "Settings", false, 12.0, .Settings)
@@ -169,7 +173,7 @@ fn draw_adding(a: App, mut v: ui.View<Msg>, place: Place) {
 /// Every channel the user has, for opening one next to what is on screen.
 fn draw_channels(a: App, mut v: ui.View<Msg>) {
     let l = a.look
-    let side = v.style(ui.Style { bg: .Some(l.side) })
+    let side = v.style(ui.Style { bg: .Some(l.sheet(l.side)) })
     v.col("channels", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, style: side }) { mut v =>
         v.scroll("list", ui.Box { h: .Fill }) { mut v =>
             for i in 0..a.m.rooms.len() {
@@ -177,7 +181,7 @@ fn draw_channels(a: App, mut v: ui.View<Msg>) {
                 let here = a.pane(r.id).is_some()
                 let unread = a.m.rooms[i].unread() && !here
                 let marked = !here && a.m.rooms[i].lit() == .Highlighted
-                let row = v.style(ui.Style { pad: ui.Insets.xy(PAD_X, 0.0), bg: .Some(if marked { ui.Color.mix_srgb(l.side, l.highlight, 0.35) } else if a.m.home(r.id) == a.m.current { l.raised } else { l.side }), hover_bg: .Some(l.raised) })
+                let row = v.style(ui.Style { pad: ui.Insets.xy(PAD_X, 0.0), bg: .Some(if a.m.home(r.id) == a.m.current && !marked { l.raised } else { l.tile(if marked { ui.Color.mix_srgb(l.side, l.highlight, 0.35) } else { l.side }, l, l.side) }), hover_bg: .Some(l.raised) })
                 v.row_ix(i, ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, style: row }) { mut v =>
                     v.on_click(.Choose { id: r.id })
                     draw_icon(a, mut v, r.platform)
@@ -195,14 +199,15 @@ fn draw_channels(a: App, mut v: ui.View<Msg>) {
 fn draw_sign_in(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     v.col("sign_in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.col("form", ui.Box { w: .Fixed(400.0), gap: 12.0 }) { mut v =>
+        v.col("form", ui.Box { w: .Fixed(std.f32.min(400.0, a.window_w - 32.0)), gap: 12.0 }) { mut v =>
             say(mut v, "title", "Coven", 30.0, ui.FACE_BOLD, l.text)
-            say(mut v, "how", "Paste the link you were given. A link from the host makes an account; a link from another of your devices signs this one in.", 13.0, ui.FACE_REGULAR, l.muted)
+            if a.local.offered { draw_use_local(a, mut v) }
+            say(mut v, "how", "${if a.local.offered { "Or connect to a server." } else { "" }} Paste the link you were given. A link from the host makes an account; a link from another of your devices signs this one in.", 13.0, ui.FACE_REGULAR, l.muted)
             field(a, mut v, "link", "https://chat.example.com/i/…", a.link, .Link, .SignIn)
             // Only an invite can make an account.
             if a.link.contains("/i/") { field(a, mut v, "name", "Your name, if this is a new account", a.name, .Name, .SignIn) }
             v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                button(a, mut v, "go", if a.busy { "Connecting…" } else { "Connect" }, true, .SignIn)
+                button(a, mut v, "go", if a.busy && !(a.local.offered && a.link.is_empty()) { "Connecting…" } else { "Connect" }, !a.local.offered || !a.link.is_empty(), .SignIn)
                 if a.account.is_some() && !a.busy { button(a, mut v, "retry", "Try again without a link", false, .Retry) }
             }
             if !a.problem.is_empty() { say(mut v, "problem", a.problem, 13.0, ui.FACE_REGULAR, l.warn) }
@@ -213,8 +218,14 @@ fn draw_sign_in(a: App, mut v: ui.View<Msg>) {
 fn draw_banner(a: App, mut v: ui.View<Msg>) {
     if a.m.online { return }
     let l = a.look
-    let st = v.style(ui.Style { bg: .Some(l.banner), pad: ui.Insets.xy(PAD_X, 7.0) })
+    let st = v.style(ui.Style { bg: .Some(l.banner), pad: ui.Insets.xy(PAD_X, 0.0) })
     v.row("banner", ui.Box { h: .Fixed(BANNER), align: .Center, style: st }) { mut v =>
+        if a.is_local() {
+            let (why, does) = a.missing_local()
+            say(mut v, "why", why, 12.0, ui.FACE_MEDIUM, l.warn)
+            if !does.is_empty() { chip(a, mut v, "start", does, l.text, locally(.Start)) }
+            return
+        }
         say(mut v, "why", if a.offline.is_empty() { "Connecting…" } else { "Lost the server: ${a.offline}. Trying again…" }, 12.0, ui.FACE_MEDIUM, l.warn)
     }
 }
@@ -222,7 +233,7 @@ fn draw_banner(a: App, mut v: ui.View<Msg>) {
 fn draw_splits(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     if a.panes.is_empty() {
-        v.col("empty", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+        v.col("empty", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.sheet(l.bg)) }) }) { mut v =>
             if !a.m.online { return }
             let st = v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(l.muted) })
             v.text("hint", if a.m.adding.is_empty() { "No channels yet." } else { "Joining ${a.m.adding}…" }, st)
@@ -295,7 +306,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
         if a.finds_in(f.channel) { draw_find(a, mut v); return }
         if a.panes[i].rows.rows.is_empty() {
             let own = a.look_at(f.channel)
-            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(PAD_X), style: v.style(ui.Style { bg: .Some(own.bg) }) }) { mut v =>
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(PAD_X), style: v.style(ui.Style { bg: .Some(own.sheet(own.bg)) }) }) { mut v =>
                 let st = v.style(ui.Style { font: ui.Font.sized(13.0, 0), color: .Some(own.muted) })
                 v.text("hint", if a.m.rooms[r].info.offline { "Not streaming now. Its chat appears here when it does." } else if a.m.rooms[r].messages.is_empty() && a.m.rooms[r].wiped != 0 { "You emptied this chat. New messages appear here." } else if a.m.rooms[r].messages.is_empty() { "Nothing said here since Coven joined." } else { "Your rules hide everything said here lately." }, st)
             }
@@ -304,7 +315,8 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
             draw_box(a, mut v, to)
             return
         }
-        v.stack("messages", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(a.look_at(f.channel).bg) }) }) { mut v =>
+        let own = a.look_at(f.channel)
+        v.stack("messages", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(own.sheet(own.bg)) }) }) { mut v =>
             draw_messages(a, mut v, i)
             if !a.panes[i].rows.follow {
                 v.col("float", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(10.0) }) { mut v =>
@@ -368,7 +380,8 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
             let speaks = a.speaks(channel)
             let replies = has_replies(a.m.platform(channel))
             let found = row.seq == a.panes[i].rows.mark
-            let st = v.style(ui.Style { opacity: if row.deleted { if s.gone is .Struck { 0.75 } else { s.fade } } else { 1.0 }, bg: if found { .Some(l.found) } else if row.marked { .Some(l.marked) } else if row.notice { .Some(l.event) } else if s.stripes && row.odd { .Some(l.stripe) } else if row.from != 0 { .Some(l.bg) } else { .None } })
+            let back: Option<ui.Color> = if found { .Some(l.found) } else if row.marked { .Some(l.marked) } else if row.notice { .Some(l.event) } else if s.stripes && row.odd { .Some(l.stripe) } else if row.from != 0 { .Some(l.bg) } else { .None }
+            let st = v.style(ui.Style { opacity: if row.deleted { if s.gone is .Struck { 0.75 } else { s.fade } } else { 1.0 }, bg: if back is .Some(c) { .Some(l.tile(c, split, split.bg)) } else { .None } })
             let mine = v.scope_id().index(row.seq.to_u64())
             let slides = a.prefs.slide && !row.notice && !row.user_id.is_empty() && a.m.moderator(a.liked(channel), channel).is_some()
             let off = a.slide.offset(channel, row.seq)
@@ -394,12 +407,12 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                                 x if x >= NAMED => (size, ui.FACE_REGULAR, row.tints[(x - NAMED).to_u64()])
                                 _ => (size, ui.FACE_REGULAR, l.text)
                             }
-                            if found { color = readable(color, [l.found]) }
+                            if found { color = readable(color, shown_as(l.found, l.solid)) }
                             // Its width is known. Measured again it can come out a hair wider, and wrap.
                             let look = v.style(ui.Style { font: chat_font(s, pt, face), color: .Some(color), skip_text_measure: true })
                             let h: ui.Sizing = .Fixed(std.f32.ceil(pt * s.tall))
                             if run.style_ix == NAME && s.name_colors && a.brush(channel, row.user_id) is .Some(b) {
-                                if found { b = [readable(c, [l.found]) for c in b] }
+                                if found { b = [readable(c, shown_as(l.found, l.solid)) for c in b] }
                                 draw_painted(a, mut v, "$k", part, b, l.text, chat_font(s, pt, face), std.f32.ceil(pt * s.tall), .Some(w), s)
                             }
                             else if row.mixed { v.text_box("$k", "\u{200e}$part", .Fixed(w), h, look) } else { v.text_box("$k", part, .Fixed(w), h, look) }

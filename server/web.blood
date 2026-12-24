@@ -11,11 +11,13 @@ const KICK: u32 = 6
 const KICK_YES: u32 = 7
 const GOOGLE: u32 = 8
 const GOOGLE_YES: u32 = 9
+const LOCAL_ASK: u32 = 10
+const LOCAL_STOP: u32 = 11
 
 /// Pictures are served by the workers in `pictures.blood`.
 pub const IMAGES: str = "/v1/image"
 
-pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker): http.Exchange needs { std.sys.Net } {
+pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, local: Option<Local>, stops: std.sync.Channel<()>): http.Exchange needs { std.sys.Net } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", HOME)?
         b.add(.Get, "/i/{code}", INVITE_LINK)?
@@ -24,6 +26,7 @@ pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker): http.Exchange 
         b.add(.Post, KICK_BACK, KICK_YES)?
         b.add(.Get, TUBE_BACK, GOOGLE)?
         b.add(.Post, TUBE_BACK, GOOGLE_YES)?
+        if local.is_some() { b.add(.Get, "${protocol.LOCAL_PATH}/{key}", LOCAL_ASK)?; b.add(.Post, "${protocol.LOCAL_PATH}/{key}", LOCAL_STOP)? }
         b.add_with_plan(.Get, "$IMAGES/{secret}/{source}/{id}", PICTURE, http.BodyPlan.Worker {})?
         b.add(.Get, protocol.PATH, SOCKET, http.RoutePolicy { route_kind: .Upgrade })?
     }
@@ -36,6 +39,7 @@ pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker): http.Exchange 
             DEVICE_LINK => .Reply(plain_page(200, device_poster(), DEVICE_WORDS))
             KICK | KICK_YES => .Reply(login_page(req, "kick", KICK_BACK, hub, wake))
             GOOGLE | GOOGLE_YES => .Reply(login_page(req, "youtube", TUBE_BACK, hub, wake))
+            LOCAL_ASK | LOCAL_STOP => .Reply(if local is .Some(l) { l.answer(stops, req) } else { http.Response.status(404) })
             _ => upgrade(req) ?? .Reply(plain_page(426, bones_poster(), APP_WORDS))
         }
     }

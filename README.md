@@ -8,7 +8,29 @@ It has tabs, splits and merged channels, emotes and badges, search, themes and t
 
 **There is no stable release yet.** You build it yourself, things change without warning, and the app is only for Mac so far. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you need to build them.
 
-## Try it on one Mac
+## Use it on your own computer
+
+You need no server, no link and no account for this.
+
+1. Open Coven and press **Use this computer**.
+2. Add a channel by its name or link. That's all: you can read.
+3. To write, press **Log in** and follow what Twitch shows. On Kick and YouTube you can only read this way.
+
+Coven goes on reading in the background when you close it, so nothing is missing when you come back. It can't while the computer is off or asleep. Under Settings, **This computer**, you can turn that off, stop it altogether, choose how long messages are kept, and let other devices in your home use it too. macOS lists it under Login Items, because it also starts when you log in to the Mac.
+
+There is no download yet. Until there is, somebody has to build the app for you with `tools/bundle.sh`, see below.
+
+### Moving to a server that is always on
+
+Everything Coven keeps for you moves along: channels, messages, themes and logins.
+
+1. In Coven, open Settings, **This computer**, and press **Stop**. Don't start it there again afterwards, or Twitch ends your login.
+2. Copy `coven.db`, and `coven.db-wal` if it is there, from `~/Library/Application Support/Coven/server` to where the new server keeps its database. The file has your logins in it, so don't send it to anybody.
+3. Put `id = "g701dutqpfzcz6zgwutqsdlvzxs36h"` under `[twitch]` in the new server's `coven.toml`, without a secret. That is Coven's own Twitch app, which your login was made with. With another app you only have to log in again.
+4. Start the new server, and run `coven-server invite NAME` there with the name that Settings, *Devices and invites* shows. It prints a link.
+5. In Coven, sign out under *Devices and invites* and paste the link.
+
+## Run a server and the app yourself, on one Mac
 
 ```sh
 git clone https://github.com/datagutt/coven && cd coven
@@ -18,7 +40,7 @@ COVEN_URL=http://localhost:8080 ./coven-server   # prints an invite link
 ./coven                                          # paste the link, pick a name
 ```
 
-`tools/bundle.sh` builds the app as `Coven.app`, with an icon. Notifications work only from there. It is for this Mac: giving it to others needs a paid Apple developer account, as the script explains.
+`tools/bundle.sh` builds the app as `Coven.app`, with an icon and the server for *Use this computer* in it. Notifications work only from there. It is for this Mac: giving it to others needs a paid Apple developer account, as the script explains.
 
 The app can translate messages: right-click one, or turn on Translate at the top of a split. macOS does it on the Mac, which needs macOS 26 and Apple Silicon. After changing `client/native/translate_mac.swift`, run `tools/translate.sh`; Blood doesn't build Swift, so what it makes is kept in the repository.
 
@@ -46,6 +68,8 @@ A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merge
 
 Settings, *Colours and fonts* changes how Coven looks: colours, fonts, spacing and what a message shows, for everything or for one channel. Your themes are on all your devices. You can send one as text, or share it with the others on your server.
 
+A theme can also let what is behind the window shine through, blurred like frosted glass: *See-through*, under the theme's colours. It is off in the themes that come with Coven. Menus, cards and the message box stay solid, and so does everything while the Mac is set to reduce transparency. If you capture the window in OBS, use a solid theme: a capture of one window leaves out what is behind it, so your scene would show through the chat instead.
+
 ## Settings of the server
 
 They are in a file called `coven.toml`. Copy [the example](config/coven.example.toml), which explains them all:
@@ -68,7 +92,7 @@ Kick has no official way to read chat without one, so the server listens to the 
 Reading needs no Twitch account. To let people log in, the host registers an app with Twitch once:
 
 1. Open [Twitch's developer console](https://dev.twitch.tv/console/apps/create). The account needs two-factor authentication.
-2. Pick any name, `http://localhost` as the OAuth redirect URL (Coven doesn't use it), the category *Chat Bot* and the client type *Confidential*.
+2. Pick any name, `http://localhost` as the OAuth redirect URL (Coven doesn't use it), the category *Chat Bot* and the client type *Confidential*. A *Public* one works too, without a secret: then there are no [more mod tools](#more-mod-tools), and a login ends when the server is off for 30 days.
 3. Make a client secret, then put the client ID and the secret under `[twitch]` in `coven.toml`, see [Settings of the server](#settings-of-the-server), and restart the server.
 
 For Kick the host registers an app too:

@@ -1,0 +1,54 @@
+/// Starting the server on this computer when its user logs in to it.
+///
+/// Only macOS so far. The others have a plain way too, with the same program and arguments: a
+/// `.desktop` file in `~/.config/autostart` on Linux, and a value under
+/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows. Once Coven is signed by an Apple
+/// developer account, `SMAppService` can take the place of the file here.
+namespace coven_server
+
+const AGENT: str = "im.coven.server"
+
+/// A launch agent, which macOS reads when somebody logs in. It isn't kept alive, so that stopping the
+/// server in Coven stops it. macOS shows the user that it is there, by the name of the app it is for.
+fn agent(program: str, folder: str) -> str {
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+        <key>Label</key><string>$AGENT</string>
+        <key>AssociatedBundleIdentifiers</key><string>im.coven.desktop</string>
+        <key>ProgramArguments</key>
+        <array><string>${xml(program)}</string><string>local</string><string>${xml(folder)}</string><string>login</string></array>
+        <key>EnvironmentVariables</key>
+        <dict><key>BLOOD_THREADS</key><string>${protocol.LOCAL_THREADS}</string></dict>
+        <key>RunAtLoad</key><true/>
+        <key>StandardErrorPath</key><string>${xml(folder)}/server.log</string>
+    </dict>
+    </plist>
+    """
+}
+
+fn xml(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// Has the system start the server at login, or not, and returns whether it will. Only macOS has it
+/// for now.
+fn start_at_login(yes: bool, program: str, folder: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if !(std.os.target() is .MacOs) { return false }
+    let home = std.sys.Env.var("HOME") ?? return false
+    let path = "$home/Library/LaunchAgents/$AGENT.plist"
+    // macOS runs an app that was opened where it was downloaded from a place that won't be there
+    // again.
+    let wanted = yes && !program.contains("/AppTranslocation/")
+    let old: Option<str> = try std.sys.Fs.read_text(path)
+    let r = try {
+        if wanted {
+            // Written only when it differs, since macOS tells the user each time.
+            if old != .Some(agent(program, folder)) {
+                std.sys.Fs.make_dir_all("$home/Library/LaunchAgents")?
+                std.sys.Fs.write(path, std.bytes.of_str(agent(program, folder)))?
+            }
+        } else if old is .Some(text) && text.contains(xml(program)) { std.sys.Fs.remove(path)? }
+    }
+    wanted && r.is_ok()
+}

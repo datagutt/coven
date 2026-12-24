@@ -217,6 +217,17 @@ fn Desk.number(mut d: Desk, token: str, w: Whom) -> Result<str, Answer> needs { 
     .Ok(people.data[0].id.clone())
 }
 
+/// A form that says which app asks. A public app, such as Coven's own, has no secret.
+fn TwitchApp.signed(app: TwitchApp, fields: Vec<(str, str)>) -> str {
+    let all: Vec<(str, str)> = [("client_id", app.id.clone())]
+    if !app.secret.is_empty() { all.push(("client_secret", app.secret.clone())) }
+    for f in fields { all.push(f.clone()) }
+    form(all)
+}
+
+/// The app isn't a public one and the host gave no secret, or a wrong one. That is no user's fault.
+fn lacks_secret(r: fetch.Reply) -> bool { body_of(r).contains("client secret") }
+
 fn Desk.run(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
     match e.task {
         .Begin => {
@@ -227,20 +238,21 @@ fn Desk.run(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.C
             .Code { device: c.device_code.clone(), code: c.user_code.clone(), url: c.verification_uri.clone(), seconds: c.expires_in, every: c.interval }
         }
         .Poll { device } => {
-            let r = d.sign_in("/oauth2/token", form([("client_id", d.app.id.clone()), ("client_secret", d.app.secret.clone()), ("scopes", SCOPES.clone()), ("device_code", device.clone()), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")]))?
+            let r = d.sign_in("/oauth2/token", d.app.signed([("scopes", SCOPES.clone()), ("device_code", device.clone()), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")]))?
             if r.status == 200 { return d.grant(r)? }
             if r.status >= 500 || r.status == 429 { return .Unreached }
+            if lacks_secret(r) { return .Refused { why: "Twitch wants this server's Twitch app to have a secret. Ask the host to add it." } }
             if body_of(r).contains("authorization_pending") || body_of(r).contains("slow_down") { .Pending } else { .Denied }
         }
         .Refresh { refresh } => {
-            let r = d.sign_in("/oauth2/token", form([("client_id", d.app.id.clone()), ("client_secret", d.app.secret.clone()), ("refresh_token", refresh.clone()), ("grant_type", "refresh_token")]))?
+            let r = d.sign_in("/oauth2/token", d.app.signed([("refresh_token", refresh.clone()), ("grant_type", "refresh_token")]))?
             if r.status == 200 {
                 let t = std.json.decode<TokenBody>(body_of(r))?
                 if !safe(t.access_token) || !safe(t.refresh_token) { fail wire.Fault.Failed }
                 return .Fresh { access: t.access_token.clone(), refresh: t.refresh_token.clone(), seconds: t.expires_in }
             }
             // Only these two are about this user's login. A wrong secret says 403.
-            if r.status == 400 || r.status == 401 { .Denied } else { .Unreached }
+            if (r.status == 400 || r.status == 401) && !lacks_secret(r) { .Denied } else { .Unreached }
         }
         .Check => {
             let r = d.auth.ask("/oauth2/validate", "Authorization: OAuth ${e.token}\r\n", "", MAX_ANSWER)?

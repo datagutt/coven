@@ -16,6 +16,8 @@ app=$work/Coven.app; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$
 
 "$root/tools/translate.sh" check
 (cd "$root" && PATH=/usr/bin:$PATH blood build coven.main --release -o "$app/Contents/MacOS/Coven")
+# The app runs this one for people who have no server.
+(cd "$root" && PATH=/usr/bin:$PATH blood build coven_server.main --release -o "$app/Contents/MacOS/coven-server")
 least=$(vtool -show-build "$app/Contents/MacOS/Coven" | awk '$1 == "minos" { print $2 }')
 for size in 16 32 128 256 512; do
   sips -s format png -z $size $size "$icon" --out "$work/icon.iconset/icon_${size}x$size.png" > /dev/null
@@ -50,7 +52,9 @@ cat > "$app/Contents/Info.plist" <<END
 END
 plutil -lint -s "$app/Contents/Info.plist"
 # "-" is no identity: nothing from the keychain is used, and Apple gives no time stamp.
-if [ -n "${SIGN:-}" ]; then codesign --force --options runtime --timestamp --sign "$SIGN" "$app"; else codesign --force --sign - "$app"; fi
+sign() { if [ -n "${SIGN:-}" ]; then codesign --force --options runtime --timestamp --sign "$SIGN" "$@"; else codesign --force --sign - "$@"; fi; }
+sign --identifier im.coven.server "$app/Contents/MacOS/coven-server"
+sign "$app"
 codesign --verify --strict "$app"
 rm -rf "$out/Coven.app"; mv "$app" "$out/Coven.app"
 echo "Coven $version ($build) is in $out/Coven.app"

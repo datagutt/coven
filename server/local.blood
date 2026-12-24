@@ -1,0 +1,176 @@
+/// The server that the app runs on the computer it is on itself: `coven-server local FOLDER [login]`.
+/// Everything it has is in FOLDER, and no other settings are read. It answers only on this computer
+/// unless the user chose otherwise. With `login` it may ask the system to start it when the user
+/// logs in to the computer.
+namespace coven_server
+
+/// Coven's own Twitch app, for people who have none. Its ID isn't secret, and it has no secret.
+const COVEN_TWITCH: str = "g701dutqpfzcz6zgwutqsdlvzxs36h"
+/// How often it looks whether Coven is still installed.
+const GUARD_NS: u64 = 60000000000
+/// How long it may take to stop.
+const FINISH_NS: u64 = 15000000000
+
+pub struct Local {
+    folder: str
+    program: str
+    state: protocol.LocalState
+}
+
+fn read_choice(folder: str) -> protocol.LocalChoice needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("$folder/settings.json")
+    let kept: Option<protocol.LocalChoice> = try std.json.decode<protocol.LocalChoice>(text ?? return protocol.LocalChoice {})
+    kept ?? protocol.LocalChoice {}
+}
+
+fn report(r: protocol.LocalReport) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${std.json.encode(r)}\n")) }
+
+/// The key in it opens everything, so only this user may read the file.
+fn Local.store(l: Local) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write("${l.folder}/state.json", std.bytes.of_str(std.json.encode(l.state)))? }
+
+/// It listens now, and the app may come.
+fn Local.ready(l: Local, port: u16, stops: std.sync.Channel<()>) -> Local needs { std.sys.Fs, std.sys.Stdio } {
+    let now = l.clone()
+    now.state.port = port.to_u64()
+    if now.state.wanted == 0 { now.state.wanted = now.state.port }
+    match (try now.store()) {
+        .Ok(()) => report(.Ready)
+        .Err(e) => { report(.Failed { why: "${e.path}: ${e.kind.message()}" }); let _ = stops.send(()) }
+    }
+    now
+}
+
+/// Stops the server when something comes in `stops`, or when Coven was deleted. Ends when `stops`
+/// closes, which is when the server has stopped.
+fn Local.guard(l: Local, stops: std.sync.Channel<()>, handle: http.ServerHandle) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let missed: u64 = 0
+    // Twice, because an update takes the old one away before it puts the new one there.
+    while missed < 2 {
+        match stops.recv_timeout(GUARD_NS) {
+            .Ok(_) => break
+            .Err(.Closed) => return
+            .Err(_) => {
+                let here = there(l.program) && there("${l.folder}/state.json")
+                missed = if here { 0 } else { missed + 1 }
+            }
+        }
+    }
+    if missed > 0 { log("Coven or its folder is gone") }
+    handle.shutdown()
+    loop {
+        match stops.recv_timeout(FINISH_NS) {
+            .Ok(_) => {}
+            .Err(.Closed) => return
+            .Err(_) => { log("stopping took too long"); std.sys.Process.exit(1); return }
+        }
+    }
+}
+
+fn there(path: str) -> bool needs { std.sys.Fs } { match (try std.sys.Fs.exists(path)) { .Ok(yes) => yes, .Err(_) => true } }
+
+/// Answers whoever knows the key.
+fn Local.answer(l: Local, stops: std.sync.Channel<()>, req: http.Request) -> http.Response {
+    if (req.param(0) ?? "") != l.state.key { return http.Response.status(404) }
+    if req.route_id == LOCAL_STOP { let _ = stops.send(()) }
+    http.Response.json(200, l.state.clone())
+}
+
+/// Whether nothing else has `port`. A server that is there may only have half of it, so we also knock.
+fn is_free(port: u16) -> bool needs { std.sys.Net } {
+    match (try std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port }, .Some(std.os.Timespec { sec: 1, nsec: 0 }))) {
+        .Ok(fd) => { std.sys.Net.close_quiet(move fd); false }
+        .Err(_) => true
+    }
+}
+
+/// Makes the one account and this computer's device, whose token is the key, where they are missing.
+fn move_in(key: str, name: str, device: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    if is_new()? { let _ = sql"INSERT INTO users(name, host, made_ms) VALUES($name, 1, $now)".exec()? }
+    if sql"SELECT count(*) FROM devices WHERE token_hash = ${hash(key)}".scalar<i64>()? == 0 {
+        let _ = sql"INSERT INTO devices(user_id, name, token_hash, seen_ms) SELECT id, $device, ${hash(key)}, $now FROM users WHERE host = 1 ORDER BY id LIMIT 1".exec()?
+    }
+}
+
+/// Whether a newer Coven has used this database. Migrating would let that pass.
+fn is_newer() -> bool needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT count(*) FROM sqlite_master WHERE name = 'schema_migrations'".scalar<i64>()? == 0 { return false }
+    let ours = migrations()
+    sql"SELECT coalesce(max(version), 0) FROM schema_migrations".scalar<i64>()? > ours[ours.len() - 1].version
+}
+
+/// Ends the server with the app: what the app holds the other end of closes, however the app ends.
+fn wait_for_app(stops: std.sync.Channel<()>) needs { std.sys.Stdio } {
+    let heard = std.bytes.Bytes.new()
+    while (try std.sys.Stdio.read_in(mut heard)) is .Ok(n) && n > 0 { heard.clear() }
+    let _ = stops.send(())
+}
+
+fn run_local(folder: str, may_start_at_login: bool) -> u8
+    needs { wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Env } {
+    let choice = read_choice(folder)
+    let stops = std.sync.Channel.unbounded<()>()
+    let code: u8 = scope {
+        let waiter = fork { if !choice.stay { wait_for_app(stops) } }
+        let code = match settle_in(folder, may_start_at_login, choice, stops) { .Ok(code) => code, .Err(why) => { log("stopped: $why"); report(.Failed { why }); 1 } }
+        // Whoever waits for the app to close may wait for ever.
+        if !choice.stay { std.sys.Process.exit(code) }
+        waiter.join_ok()
+        code
+    }
+    stops.release()
+    code
+}
+
+fn settle_in(folder: str, may_start_at_login: bool, choice: protocol.LocalChoice, stops: std.sync.Channel<()>) -> Result<u8, str>
+    needs { wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Env } {
+    try { .Ok(settle(folder, may_start_at_login, choice, stops)?) } catch {
+        std.sys.IoError { kind, path } => .Err("$path: ${kind.message()}")
+        std.os.Errno { .. } => .Err("no random numbers from the system")
+        sql.Error.Busy => .Err("another program is using the database")
+        _ => .Err("the database can't be read")
+    }
+}
+
+fn settle(folder: str, may_start_at_login: bool, choice: protocol.LocalChoice, stops: std.sync.Channel<()>) -> u8
+    needs { wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Env }
+    fails { sql.Error, std.sys.IoError, std.os.Errno, http.RouteConflict } {
+    // It has the user's logins, so nobody else may look in.
+    if !std.sys.Fs.exists(folder)? { std.sys.Fs.make_dir_all(std.path.parent(folder) ?? ".")?; std.sys.Fs.create_dir_mode(folder, 448)? }
+    // Never two on one database: whoever has this lock has the folder, and the system lets go of it
+    // however a server ends.
+    let lock = std.sys.Fs.open("$folder/lock", .ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move lock)
+    if (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)) is .Err(e) {
+        if !(e.kind is .WouldBlock) { fail e }
+        report(.Busy)
+        return 3
+    }
+    let program = std.sys.Process.self_path()?
+    let at_login = start_at_login(may_start_at_login && choice.on && choice.stay, program, folder)
+    if !choice.on { return 0 }
+    let text: Option<str> = try std.sys.Fs.read_text("$folder/state.json")
+    let old: Option<protocol.LocalState> = if text is .Some(t) { try std.json.decode<protocol.LocalState>(t) } else { .None }
+    let (key, wanted): (str, u64) = match old { .Some(o) if o.key.len() >= 32 => (o.key.clone(), o.wanted), _ => (secret(32)?, 0) }
+    let file = std.sys.Fs.stat(program)?
+    let l = Local { folder: folder.clone(), program: program.clone(), state: protocol.LocalState { port: 0, wanted, key: move key, pid: std.sys.Process.pid().to_i64(), build: protocol.build_of(file.len, file.modified.ns), choice: choice.clone(), at_login } }
+    l.store()?
+    let first = if wanted == 0 { protocol.LOCAL_PORT } else { wanted.to_u16() }
+    // The first time it settles for another one for good. Later it takes one only until the next
+    // start, because other devices know the old one.
+    let port: u16 = if is_free(first) { first } else { 0 }
+    let name = std.sys.Env.var("USER") ?? std.sys.Env.var("USERNAME") ?? ""
+    let device = std.sys.Env.hostname() ?? "This computer"
+    if device.ends_with(".local") { device = device[0..device.len() - 6].clone() }
+    let keep: Option<i64> = if choice.days == 0 || choice.days > MOST_DAYS { .None } else { .Some(choice.days.to_i64()) }
+    let code = provide { sql.sqlite.Open("$folder/coven.db", .{ trusted: true }) } {
+        if is_newer()? { report(.Failed { why: "a newer Coven was used here, and this one can't read what it saved. Update Coven" }); 1u8 } else {
+            let _ = sql.migrate(migrations())?
+            move_in(l.state.key, if valid_user_name(name) { name.clone() } else { "me" }, if valid_user_name(device) { device.clone() } else { "This computer" }, now_ms())?
+            serve(port, choice.network, "http://localhost:$port", "$folder/pictures", TwitchApp { id: COVEN_TWITCH, secret: "" }, KickApp { id: "", secret: "", back: "" }, Google { id: "", secret: "" }, GoogleSite { back: "" }, KickSite { chat: KICK_CHAT }, false, keep, .Some(l.clone()), stops)?
+        }
+    }
+    // The user may have stopped it for good or for as long as the app is closed, or deleted Coven.
+    let last = read_choice(folder)
+    if !(last.on && last.stay && there(program) && there("$folder/state.json")) { let _ = start_at_login(false, program, folder) }
+    code
+}

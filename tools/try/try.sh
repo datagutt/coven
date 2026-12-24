@@ -3,6 +3,9 @@
 #
 #   try.sh DIR build              builds both, changed for testing, into DIR
 #   try.sh DIR up                 starts Twitch, a fresh server and the app on ports chosen by `build`
+#   try.sh DIR alone              starts them and the app as somebody has it who just downloaded it: the
+#                                 server is beside it, for "Use this computer". `alone again` leaves
+#                                 what the app and its server had. DIR/home/server is the server's folder
 #   try.sh DIR do 'COMMANDS' [S]  gives the app commands, \n between them, then waits S seconds
 #   try.sh DIR browse [no]        does what the user does in the browser when logging in to Kick
 #                                 or YouTube, once "Open ..." was clicked; `no` refuses
@@ -18,7 +21,7 @@
 # picker only), size W H, shot FILE.png (twice the size in points), and press X Y and release X Y
 # for a drag in parts, with move between. alert CHANNEL_ID TEXT acts as if a message deserved a
 # notification; app.log says what is shown. set hidden, set gone and set full act as if the window
-# was covered, minimised or in full screen, set light as if the Mac was light, and `unset` undoes it.
+# was covered, minimised or in full screen, set light as if the Mac was light, set solid as if it reduced transparency, and `unset` undoes it.
 # key left|right|up|down|home|end|backspace|delete|enter|LETTER with any of cmd, shift, opt, ctrl after
 # it; compose TEXT and composed TEXT are an input method at work; say writes to app.log what is in the
 # message box; typing N types N letters, one a frame, and app.log says how long each took to show.
@@ -61,25 +64,30 @@ build)
     sed -i.bak "s/Site.new(q.host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/lists.blood
     sed -i.bak "s/Site.new(host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/pictures.blood
   fi
-  rm -f server/*.bak; [ -z "${FILM:-}" ] || python3 tools/try/film/film.py $((base + 8)) || exit 1
+  sed -i.bak "s/id: COVEN_TWITCH, secret: \"\" }/id: \"fakeid\", secret: \"\", api: \"localhost\", auth: \"localhost\", events: \"localhost\", gql: \"localhost\", port: $api, tls: false }/; s/chat: KICK_CHAT }/chat: KICK_CHAT, site: \"localhost\", pusher: \"localhost\", port: $kick_chat, tls: false }/" server/local.blood
+  sed -i.bak "s/LOCAL_PORT: u16 = [0-9]*/LOCAL_PORT: u16 = $((base + 9))/" libs/protocol/local.blood
+  rm -f server/*.bak libs/protocol/*.bak; [ -z "${FILM:-}" ] || python3 tools/try/film/film.py $((base + 8)) || exit 1
   blood pkg lock > /dev/null 2>&1
   blood build coven_server.main --release -o "$dir/server" 2>&1 | grep -v '^  '
+  rm -f "$dir/coven-server"; cp "$dir/server" "$dir/coven-server"
   blood build coven.main --release -o "$dir/app" 2>&1 | grep -v '^  ' ;;
-up)
+up|alone)
   "$here/try.sh" "$dir" down; ports; cd "$dir" || exit 1
-  rm -rf chat.db* token home *.log; mkdir home
+  [ "${3:-}" = again ] || rm -rf chat.db* token home *.log; mkdir -p home
   IRC_PORT=$irc API_PORT=$api node "$here/twitch.mjs" > twitch.log 2>&1 & echo $! >> pids
   KICK_PORT=$kick node "$here/kick.mjs" > kick.log 2>&1 & echo $! >> pids
   KICK_PORT=$kick_chat node "$here/kick_chat.mjs" > kick_chat.log 2>&1 & echo $! >> pids
   SEVEN_PORT=$seven node "$here/seven.mjs" > seven.log 2>&1 & echo $! >> pids
   EMOTES_PORT=$emotes node "$here/emotes.mjs" > emotes.log 2>&1 & echo $! >> pids
   for _ in $(seq 40); do grep -q ready emotes.log && break; sleep 0.1; done
-  COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret COVEN_KICK_ID=kickid COVEN_KICK_SECRET=kicksecret COVEN_GOOGLE_ID=${GOOGLE-111-host.apps.googleusercontent.com} COVEN_GOOGLE_SECRET=${GOOGLE-GOCSPX-host} ./server > server.log 2>&1 & echo $! >> pids
+  if [ "$2" = up ]; then COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret COVEN_KICK_ID=kickid COVEN_KICK_SECRET=kicksecret COVEN_GOOGLE_ID=${GOOGLE-111-host.apps.googleusercontent.com} COVEN_GOOGLE_SECRET=${GOOGLE-GOCSPX-host} ./server > server.log 2>&1 & echo $! >> pids; fi
   WEB_PORT=$web node "$here/web.mjs" > web.log 2>&1 & echo $! >> pids
   TUBE_PORT=$tube node "$here/youtube.mjs" > youtube.log 2>&1 & echo $! >> pids
+  if [ "$2" = up ]; then
   for _ in $(seq 40); do grep -q listening server.log && break; sleep 0.25; done
   node "$here/join.mjs" "$port" "$(sed -n 's#.*/i/\([^ ]*\).*#\1#p' server.log | head -1)" ${CHANNELS:-modded other https://kick.com/kicker} || exit 1
   (umask 077; python3 -c "import json; json.dump({'host':'localhost','port':$port,'tls':False,'token':open('token').read()},open('home/account.json','w'))")
+  fi
   COVEN_HOME=$dir/home ./app > app.log 2>&1 & echo $! >> pids
   sleep 2; "$here/try.sh" "$dir" do 'size 1000 720' 1 ;;
 do)
@@ -92,7 +100,12 @@ twitch) ports; curl -s "http://localhost:$api$3" ;;
 seven) ports; curl -s "http://localhost:$seven$3" ;;
 emotes) ports; curl -s "http://localhost:$emotes$3" ;;
 down)
+  # The one the app started outlives it.
+  python3 - "$dir/home/server/state.json" 2> /dev/null <<'PY'
+import json,sys,urllib.request
+s=json.load(open(sys.argv[1])); urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{s['port']}/v1/local/{s['key']}",data=b''),timeout=2)
+PY
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,35p' "$0" ;;
+*) sed -n '2,38p' "$0" ;;
 esac
 exit 0

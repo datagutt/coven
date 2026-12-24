@@ -400,6 +400,8 @@ int64_t coven_alerts_clicked(void) {
 }
 
 uint32_t coven_look_dark(void) { return atomic_load(&dark) != 0; }
+// The library has no glass here, so the window is solid anyway.
+uint32_t coven_look_solid(void) { return 0; }
 // 0 when the desktop doesn't say how it is set to look.
 uint32_t coven_look_tells(void) { return atomic_load(&dark) != 2; }
 

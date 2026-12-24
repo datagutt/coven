@@ -1,0 +1,97 @@
+/// See-through windows. The library puts frosted glass behind the window (`ui.Window.set_glass`), and
+/// the app draws its surfaces a little clear. Each is drawn once: one clear layer on another is less clear.
+namespace coven
+
+/// How solid a surface is at least. Below 0.74 the text of the built-in dark theme can't be read over a white
+/// page, and well before that names lose their colours to stay readable.
+const CLEAREST: f32 = 0.8
+
+/// The part of a colour that is written in `#rrggbb`, from 0 to 1, for its linear part.
+fn encoded(x: f32) -> f32 { if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 } }
+
+fn byte(x: f32) -> u8 { std.f32.round(std.num.clamp<f32>(x, 0.0, 1.0) * 255.0).to_u8() }
+
+/// What `c`, drawn this solid, looks like with black and with white behind the window. The app mixes
+/// colours in linear light and macOS then puts them on what is behind in sRGB, so this does both.
+fn shown_as(c: ui.Color, solid: f32) -> [ui.Color; 2] {
+    if solid >= 1.0 { return [c, c] }
+    let (r, g, b) = (encoded(c.r * solid), encoded(c.g * solid), encoded(c.b * solid))
+    let more = 1.0 - solid
+    [ui.Color.srgb(byte(r), byte(g), byte(b), 1.0), ui.Color.srgb(byte(r + more), byte(g + more), byte(b + more), 1.0)]
+}
+
+/// What to draw on `under`, itself drawn `base` solid, so that the two look like `c` drawn once. It is
+/// as clear as that allows; colours far from each other come out more solid.
+fn wash(c: ui.Color, solid: f32, under: ui.Color, base: f32) -> ui.Color {
+    if base >= 1.0 { return c }
+    let strength = std.f32.max(0.0, (solid - base) / (1.0 - base))
+    let tops: [f32; 3] = [c.r, c.g, c.b]
+    let backs: [f32; 3] = [under.r, under.g, under.b]
+    for i in 0..3u64 {
+        let mid = (1.0 - base) * tops[i] + base * backs[i]
+        if tops[i] > backs[i] { strength = std.f32.max(strength, base * (tops[i] - backs[i]) / (1.0 - mid)) }
+        if tops[i] < backs[i] { strength = std.f32.max(strength, base * (backs[i] - tops[i]) / mid) }
+    }
+    if strength <= 0.0 { return ui.Color.clear() }
+    let out: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 { out[i] = std.num.clamp<f32>(base * (tops[i] - backs[i]) / strength + (1.0 - base) * tops[i] + base * backs[i], 0.0, 1.0) }
+    ui.Color { r: out[0], g: out[1], b: out[2], a: std.f32.min(strength, 1.0) }
+}
+
+/// A surface with nothing but the window behind it.
+fn Look.sheet(l: Look, c: ui.Color) -> ui.Color { c.with_alpha(l.solid) }
+
+/// A part in the colour `c` of a surface that `on` draws in the colour `under`.
+fn Look.tile(l: Look, c: ui.Color, on: Look, under: ui.Color) -> ui.Color { wash(c, l.solid, under, on.solid) }
+
+/// The look with its surfaces clear, from 0 for solid to 1. Its words are made to be read whatever is behind the window.
+fn Look.glazed(move l: Look, clear: f32) -> Look {
+    if !(clear > 0.0) { return l }
+    l.solid = 1.0 - (1.0 - CLEAREST) * std.f32.min(clear, 1.0)
+    // On a middling grey no colour can be read over both white and black, unless it is more solid.
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let black = ui.Color.from_rgb(0x000000, 1.0)
+    while l.solid < 1.0 && std.f32.max(least_contrast(white, shown_as(l.bg, l.solid)), least_contrast(black, shown_as(l.bg, l.solid))) < 4.5 { l.solid += 0.02 }
+    if l.solid >= 1.0 { l.solid = 1.0; return l }
+    let chat = shown_as(l.bg, l.solid)
+    let all: Vec<ui.Color> = []
+    for c in [l.bg, l.side, l.bar, l.marked, l.event, l.stripe] { for x in shown_as(c, l.solid) { all.push(x) } }
+    l.text = legible_on(l.text, chat, all)
+    l.muted = legible_on(l.muted, chat, all)
+    l.warn = legible_on(l.warn, chat, all)
+    l
+}
+
+/// Readable on `all`, or when a theme has both light and dark ones, on `chat`.
+fn legible_on(c: ui.Color, chat: [ui.Color], all: [ui.Color]) -> ui.Color {
+    let out = readable(c, all)
+    if least_contrast(out, all) >= 4.5 { out } else { readable(c, chat) }
+}
+
+/// How clear the window is to be. The page about themes shows its draft on the window itself.
+fn App.clearness(a: App, theme: protocol.Theme) -> f32 {
+    if !a.can_glass || a.mac_solid { 0.0 } else { (a.trying_glass() ?? theme.glass) ?? 0.0 }
+}
+
+/// What the page about themes has chosen, saved or not, or none when it isn't open.
+fn App.trying_glass(a: App) -> Option<Option<f32>> { if a.studio.open && a.screen is .Settings && a.studio.target == 0 { .Some(a.studio.draft.glass) } else { .None } }
+
+/// Puts glass behind the window or takes it away. Frost blurs more than Liquid Glass, and Apple means
+/// that for controls, not for whole windows.
+fn App.glaze(a: App, mut sh: ui.Window) needs { ui.WindowHost } {
+    let light = light_of(a.look.bg) > 0.18
+    let _ = sh.set_glass(if a.look.solid >= 1.0 { ui.GlassKnobs.off() } else { ui.GlassKnobs { frost_opacity: 1.0, appearance: if light { .Light } else { .Dark }, ..ui.GlassKnobs.off() } })
+}
+
+fn clearer(t: protocol.Theme, by: f32) -> protocol.Theme {
+    let x = step(t.glass ?? 0.0, by, 0.0, 1.0) ?? 0.0
+    protocol.Theme { glass: if x > 0.0 { .Some(x) } else { .None }, ..t.clone() }
+}
+
+/// The part of the page about themes for this.
+fn draw_glass_choice(a: App, mut v: ui.View<Msg>, s: Studio) {
+    if !a.can_glass || s.target != 0 { return }
+    let now = s.draft.glass ?? 0.0
+    stepper(a, mut v, "glass", "See-through", if now > 0.0 { "${std.f32.round(now * 100.0).to_i64()}%" } else { "Off" }, clearer(s.draft, -0.2), clearer(s.draft, 0.2))
+    if a.mac_solid { say(mut v, "glass_how", "The Mac is set to reduce transparency, so its windows stay solid.", 12.0, ui.FACE_REGULAR, a.look.muted) }
+}

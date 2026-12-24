@@ -1,0 +1,127 @@
+namespace coven
+
+fn glazed_look(name: str, clear: f32) -> Look { look_of(built_in(name) ?? protocol.Theme {}).glazed(clear) }
+
+test "the built-in themes' words can be read over a white and a black page, however clear the window is" {
+    for name in protocol.BUILT_IN {
+        for clear in [0.2f32, 0.4, 0.6, 0.8, 1.0] {
+            let l = glazed_look(name, clear)
+            assert l.solid >= CLEAREST - 0.001 && l.solid < 1.0
+            // What people write keeps its colour. Only the faint words come out stronger.
+            assert l.text == look_of(built_in(name) ?? protocol.Theme {}).text
+            for back in [l.bg, l.side, l.bar, l.marked, l.event, l.stripe] {
+                for x in shown_as(back, l.solid) { assert contrast(l.text, x) >= 4.5 && contrast(l.muted, x) >= 4.5 && contrast(l.warn, x) >= 4.5 }
+            }
+            for (marked, notice) in [(false, false), (true, false), (false, true)] {
+                for code in ["#0000ff", "#ffff00", "#808080"] { assert least_contrast(readable(rgb(code), l.grounds(marked, notice)), l.grounds(marked, notice)) >= 4.5 }
+            }
+        }
+    }
+    // Black, a fifth clear, over white.
+    assert code_for(shown_as(rgb("#000000"), 0.8)[1]) == "#333333" && code_for(shown_as(rgb("#000000"), 0.8)[0]) == "#000000"
+}
+
+test "a theme that nothing could be read on when clear stays more solid" {
+    for code in ["#808080", "#6a6a6a", "#969696", "#ff0000", "#00a000"] {
+        let l = look_of(colored("background", code)).glazed(1.0)
+        assert l.solid >= CLEAREST - 0.001 && least_contrast(l.text, shown_as(l.bg, l.solid)) >= 4.5
+    }
+    assert look_of(colored("background", "#808080")).glazed(1.0).solid > CLEAREST + 0.01
+    // Light panels beside a dark chat: the chat wins.
+    let mixed = colored("panels", "#ffffff")
+    assert least_contrast(look_of(mixed).glazed(1.0).text, shown_as(dark().bg, CLEAREST)) >= 4.5
+    assert look_of(mixed).glazed(0.0).solid == 1.0 && look_of(mixed).glazed(0.0 / 0.0).solid == 1.0
+}
+
+test "a part of a surface has its own colour and hardly makes it more solid" {
+    let l = glazed_look("Dark", 1.0)
+    for c in [l.marked, l.event, l.stripe, l.side, rgb("#ffffff"), rgb("#000000")] {
+        let w = l.tile(c, l, l.bg)
+        let solid = w.a + l.solid * (1.0 - w.a)
+        // Both layers together, against the colour drawn once.
+        for (x, under, want) in [(w.r, l.bg.r, c.r), (w.g, l.bg.g, c.g), (w.b, l.bg.b, c.b)] { assert std.f32.abs(x * w.a + under * l.solid * (1.0 - w.a) - want * solid) < 0.002 }
+    }
+    assert l.tile(l.bg, l, l.bg).a == 0.0
+    for c in [l.marked, l.event, l.stripe] { let w = l.tile(c, l, l.bg); assert w.a + l.solid * (1.0 - w.a) < 0.86 }
+    let solid = dark()
+    assert solid.tile(solid.bar, solid, solid.bar) == solid.bar && solid.sheet(solid.bg) == solid.bg
+}
+
+/// How solid the window is at points all over it: the least, and how many of 100 are about `like`.
+fn solidness(sh: ui.Window, w: f32, h: f32, like: f32) -> (f32, u64) {
+    let least: f32 = 1.0
+    let near: u64 = 0
+    let n: u64 = 0
+    for i in 0..40u64 {
+        for k in 0..40u64 {
+            let x = (i.to_f32() + 0.5) * w / 40.0
+            let y = (k.to_f32() + 0.5) * h / 40.0
+            let a: f32 = 0.0
+            for q in sh.core.fb.quads {
+                let r = std.simd.f32x4.to_array(q.rect)
+                let c = std.simd.f32x4.to_array(q.clip)
+                if x < r[0] || x >= r[0] + r[2] || y < r[1] || y >= r[1] + r[3] { continue }
+                if (c[2] != 0.0 || c[3] != 0.0) && (x < c[0] || x >= c[0] + c[2] || y < c[1] || y >= c[1] + c[3]) { continue }
+                let f = std.simd.f16x4.to_array(q.fill)[3u64].to_f32()
+                a = f + a * (1.0 - f)
+            }
+            least = std.f32.min(least, a)
+            if std.f32.abs(a - like) < 0.02 { near += 1 }
+            n += 1
+        }
+    }
+    (least, near * 100 / n)
+}
+
+test "every part of a see-through window has one clear surface, and only one" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(700.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        for clear in [0.0f32, 1.0] {
+            let a = merged()
+            a.can_glass = true
+            a.look = look_of(protocol.Theme { stripes: .Some(true) }).glazed(clear)
+            a.ink.dress_in(a.look, Map.new())
+            a.prefs.channels = true
+            let w = ui.Scene.open<Msg>(4096, 700.0, 400.0)
+            for screen in [Screen.Chat, .Settings, .SignIn] {
+                a.screen = screen
+                let _ = a.arrange(sh, 700.0, 400.0)
+                let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+                let (least, near) = solidness(sh, 700.0, 400.0, a.look.solid)
+                assert std.f32.abs(least - a.look.solid) < 0.004 && near > 60
+            }
+        }
+    }
+}
+
+test "the page about themes tries a clearness on the window before it is saved" {
+    let a = deciding()
+    let now = in_use(a)
+    assert a.clearness(now) == 0.0
+    a.can_glass = true
+    a.theming(.Set { theme: clearer(a.studio.draft, 0.2) })
+    a.theming(.Set { theme: clearer(a.studio.draft, 0.2) })
+    assert a.clearness(now) == 0.4 && a.studio.changed()
+    a.mac_solid = true
+    assert a.clearness(now) == 0.0
+    a.mac_solid = false
+    a.theming(.Undo)
+    assert a.clearness(now) == 0.2
+    // Back to nothing is no change at all.
+    a.theming(.Set { theme: clearer(a.studio.draft, -0.2) })
+    assert a.clearness(now) == 0.0 && !a.studio.changed()
+    a.theming(.Set { theme: clearer(a.studio.draft, 1.0) })
+    a.screen = .Chat
+    assert a.clearness(now) == 0.0
+    a.screen = .Settings
+    a.theming(.Name { text: "Mist" })
+    a.theming(.Save)
+    a.screen = .Chat
+    assert a.clearness(in_use(a)) == 1.0 && a.copy.is_empty()
+    // Where a window can't be see-through the theme keeps its value.
+    a.can_glass = false
+    assert a.clearness(in_use(a)) == 0.0 && a.m.themes.own[0].theme.glass == .Some(1.0)
+}
+
+fn in_use(a: App) -> protocol.Theme { a.m.theme(a.theme_name()) }

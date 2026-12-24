@@ -22,7 +22,9 @@ To try the build without a release, start *Release* by hand under Actions. The s
 
 ## Signing the Mac app
 
-Without an Apple developer account the app works, but macOS says it can't check it, and the user has to allow it: System Settings, Privacy & Security, *Open Anyway*. With one, which costs 99 dollars a year, it opens like any other. Then these secrets go in an environment called `release`, under the repository's Settings, Environments:
+Coven has no Apple developer account, which costs 99 dollars a year. The app works without one, but macOS says it can't check it, and the user has to allow it: System Settings, Privacy & Security, *Open Anyway*. The steps are in `tools/release/notes.md`, which every release starts with.
+
+With an account it would open like any other app. Then these secrets go in an environment called `release`, under the repository's Settings, Environments:
 
 - `MAC_CERTIFICATE`: a *Developer ID Application* certificate with its key, exported as `.p12`, in base64 (`base64 -i certificate.p12 | pbcopy`), and `MAC_CERTIFICATE_PASSWORD`.
 - `NOTARY_KEY`: the text of an App Store Connect API key (`.p8`, role Developer), with its `NOTARY_KEY_ID` and `NOTARY_ISSUER`.

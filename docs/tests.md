@@ -592,3 +592,50 @@ From key to picture beside 50 messages a second in two splits, 100 letters three
 | Now, with pictures and spelling, in a longer text | 4.7 to 5.3 | 5.8 to 7.6 | 6.7 to 8.1 |
 
 Not covered: a real keyboard, dead keys, a real input method, VoiceOver, the shape of the pointer, and a real Twitch account, so whether Twitch still accepts the invisible character. Chat modes and timeouts are only known on Twitch. 
+
+## See-through windows: drawing passed in the scripted app, the glass itself not seen
+
+Run on 24 December 2026 with `tools/try`, against the made-up Twitch, at 1000x720 and 340x400, in the dark theme and in a copy of the light one. No window was opened, so macOS's glass was never seen. The pictures have the app's own transparency, and a small program put them on white, black and a colourful pattern the way macOS should.
+
+- *See-through* on the page about themes changed the whole window and the made-up chat at once. Undo went back a step and Forget to solid. A pasted theme brought its value with it.
+- At 100% the tab bar, channel list, chat, search, Settings and the page about themes were each 80% solid. Striped and subscribed rows were at most a few percent more. Menus and the message box were solid. No lines showed between rows.
+- With the Mac acting as if it reduced transparency everything was solid, and the page said why. A theme that follows the Mac's light and dark changed between solid and see-through with it.
+- Tests check that text in the three built-in themes has a contrast of 4.5 over pure white and pure black at every step, and that every part of the chat, Settings and sign-in has one clear surface.
+
+What the app itself used, solid and see-through in turns, three times 12 seconds each:
+
+| | Solid | See-through |
+|---|---|---|
+| Nothing said, instructions a second | 2.8 million | 2.8 million |
+| 50 messages a second in two splits, instructions a second | 145 million | 144 million |
+| The same, processor | 4.1 to 5.8% of a core | 4.4 to 4.6% |
+
+Memory was the same within what it grows by itself with more chat.
+
+Not covered: the frosted glass in a real window, and what macOS spends on blurring it, which is not the app's own; the real *Reduce transparency* switch (macOS's answer and a made-up change notice were tried); full screen; OBS, where the README goes by Apple's documentation and OBS's source; macOS before 26; Linux and Windows.
+
+## A server on the user's own computer: passed in the scripted app, with a made-up Twitch
+
+Run on 24 December 2026 on an M3 Pro with `tools/try` (`alone`), with folders of its own, in Dark and Light and at 340x400. No window was opened and nothing was put among the Mac's real login items.
+
+- One press on "Use this computer" signed in, with a user named after the Mac's. A second device joined over the network by the link from Settings, with the Mac's `.local` name, on the same Mac.
+- The app was quit and killed: the server went on, and the app joined the same one afterwards. With "Keep reading" off, the server was gone at once in both cases.
+- The server was killed: a new one had the chats back in 1 second. After five starts within two minutes the app stopped trying and offered "Try again". A server that was frozen, not dead, was replaced after 65 seconds.
+- Two copies of the app with one folder shared one server. A second server on the same folder refused to start.
+- With its port taken, the server took another for that run and went back to its own at the next start.
+- A database from a newer Coven, a broken one and a missing `coven-server` were each named in the line above the chats. The databases weren't changed.
+- A new build of the server took the place of the running one. With the server's file deleted, the running one ended within 2 minutes.
+- With a made-up home folder, the file that starts the server at login passed `plutil -lint`, came and went with the switch, Stop, Start and deleting Coven, and its command started a server that the app joined.
+- The made-up Twitch took each refresh token once and no secret. The login outlived three restarts of the server. When Twitch had forgotten it, "Log in again" showed beside the tabs and in Settings.
+- `tools/bundle.sh` put both programs in `Coven.app`, and `codesign` accepted it. The scripted app and its server ran from inside such a bundle.
+- The real Twitch gave the server a login code for Coven's own app, without a secret. The login wasn't finished.
+- Moving as the README says: the copied database, in an ordinary server, had the 20 channels, and `invite NAME` let its user back in.
+
+The bundled server with 20 real public channels, in a quiet hour (two messages a second at most):
+
+| | |
+|---|---|
+| Memory | 26 MB resident when idle, 50 MB with the channels; macOS counts 28 MB as its own |
+| Processor | 0.4% of a core over 90 seconds |
+
+Not covered: a real login, and so a real refresh token; macOS starting the server at login, and the notice it shows; the question of macOS's firewall, which was off; another computer on the network; the computer going to sleep; Linux and Windows.
