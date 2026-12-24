@@ -202,7 +202,7 @@ fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, te
     if room.is_empty() { return h.unjoined(channel) }
     let order = match read_command(text, platform) { .Ok(o) => o, .Err(why) => return why }
     let mod = h.keys[k].can_moderate(room)
-    let owns = h.keys[k].id == room
+    let owns = h.keys[k].id == room || (platform == "kick" && slugs_of(std.text.lower(h.keys[k].login)).contains(room))
     let task: Task = match order {
         .Say { text: said } => {
             let parent = if reply == 0 { "" } else { platform_id_of(channel, reply)? }
@@ -222,7 +222,7 @@ fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, te
     }
     let who = if protocol.command_of(text) is .Some(c) { c.who } else { protocol.Who.Anyone }
     if who != .Anyone && !mod { return "This account isn't a moderator here." }
-    if who == .Owner && !owns { return "Twitch lets only the broadcaster do that." }
+    if who == .Owner && !owns { return "${protocol.platform_name(platform)} lets only the broadcaster do that." }
     if platform == "kick" { task = match kick_task(channel, h.with_kick_emotes(channel, move task))? { .Ok(t) => t, .Err(why) => return why } }
     if platform == "youtube" { task = match h.youtube_task(k, channel, move task, now_ms)? { .Ok(t) => t, .Err(why) => return why } }
     h.run(k, Errand { task, user, seat, born: now_ms, typed: text.clone(), channel, reply, plugin: plugin.clone() })
@@ -404,7 +404,7 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
         .Emotes { here, all } => h.own_emotes_came(e, here, all)
         .Found { found } => h.found(e, found)
         .Extra { extra } => h.tell_seat(e.seat, .Extra { channel: e.channel, extra: extra.clone() })
-        .Described { about } => if e.plugin is .Some(p) { h.describe_channel(e.user, e.channel, p, about)? }
+        .Described { modes } => if e.plugin is .Some(p) { h.describe_channel(e.user, e.channel, p, modes)? }
         .Streams { all } => h.tell_seat(e.seat, .Streams { platform: e.platform.clone(), all })
         .Blocks { people } => h.keep_blocks(e.account, e.user, people)?
         .Shunned { who, on } => { h.tell_seat(e.seat, .Done { what: if e.task is .Chore { chore, .. } { chore_done(chore) } else { "" } }); h.shunned(e.account, e.user, who, on)? }

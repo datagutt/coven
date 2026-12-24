@@ -1,0 +1,60 @@
+/// What a broadcaster says of their own stream: `/settitle`, and `/setgame`, which finds the game by name.
+namespace coven_server
+
+@derive(std.Json) struct GameRow { id: str, name: str }
+@derive(std.Json) struct GamePage { data: Vec<GameRow> }
+@derive(std.Json) struct KickGame { id: i64, name: str }
+@derive(std.Json) struct KickGames { data: Vec<KickGame> }
+@derive(std.Json) struct KickTitle { stream_title: str }
+@derive(std.Json) struct KickPlay { category_id: i64 }
+
+/// The place in `names` of the game that was meant: the one with just that name, or else the first,
+/// because platforms put the likeliest first.
+fn meant(names: Vec<str>, typed: str) -> Option<u64> {
+    for i in 0..names.len() { if std.text.lower(names[i]) == std.text.lower(typed) { return .Some(i) } }
+    if names.is_empty() { .None } else { .Some(0) }
+}
+
+fn now_called(what: str, name: str) -> Answer { .Told { text: "The $what is now $name${if name.ends_with(".") || name.ends_with("!") || name.ends_with("?") { "" } else { "." }}" } }
+
+fn Desk.retitle(mut d: Desk, e: Errand, room: str, title: str) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let body: Map<str, str> = Map.new()
+    body.insert("title", title.clone())
+    let a = d.just(e.token, "channels?broadcaster_id=$room", std.json.encode(body), "PATCH")?
+    if a is .Fine { now_called("title", title) } else { a }
+}
+
+fn Desk.play(mut d: Desk, e: Errand, room: str, game: str) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let r = d.helix(e.token, "search/categories?query=${escaped(game)}", "")?
+    if r.status != 200 { return no(r) }
+    let all = std.json.decode<GamePage>(body_of(r))?.data
+    let g = all[meant([x.name.clone() for x in all], game) ?? return .Refused { why: "Twitch has no game called $game." }].clone()
+    let body: Map<str, str> = Map.new()
+    body.insert("game_id", g.id.clone())
+    let a = d.just(e.token, "channels?broadcaster_id=$room", std.json.encode(body), "PATCH")?
+    if a is .Fine { now_called("game", g.name) } else { a }
+}
+
+fn KickDesk.change(mut d: KickDesk, e: Errand, body: str, done: Answer) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let r = d.public(e.token, "channels", body, "PATCH")?
+    if r.status == 204 || r.status == 200 { return done.clone() }
+    // Kick doesn't say what a login may do.
+    if r.status == 403 || (r.status == 401 && e.again) { return .Refused { why: "Kick doesn't let this login change the stream. Coven's README says what the host has to allow for that, and then you must log in to Kick again." } }
+    kick_no(r)
+}
+
+/// Kick changes the channel of whoever's login it is, so there is none to name.
+fn KickDesk.do_chore(mut d: KickDesk, e: Errand, chore: Chore) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    match chore {
+        .Title { title } => d.change(e, std.json.encode(KickTitle { stream_title: title.clone() }), now_called("title", title))?
+        .Game { game } => {
+            if game.char_count() < 3 { return .Refused { why: "Kick looks for a game by at least 3 characters." } }
+            let r = d.public(e.token, "categories?name=${escaped(game)}", "", "", 2)?
+            if r.status != 200 { return kick_no(r) }
+            let all = std.json.decode<KickGames>(body_of(r))?.data
+            let g = all[meant([x.name.clone() for x in all], game) ?? return .Refused { why: "Kick has no game called $game." }].clone()
+            d.change(e, std.json.encode(KickPlay { category_id: g.id }), now_called("game", g.name))?
+        }
+        _ => .Unreached
+    }
+}

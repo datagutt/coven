@@ -28,18 +28,22 @@ test "who is live is asked for once a minute, and only while a tab wants it" {
     assert a.m.out.is_empty()
 }
 
-test "the list has the newest stream first, and lights its tab for a new one" {
+test "the list has the user's channels on every platform, with whom they follow, the newest stream first" {
     let a = listing()
     a.m.rooms[1].info.platform = "youtube"
+    a.m.hear(.OnAir { all: [on_air(1, 600000), protocol.OnAir { channel: 2, live: .Some(false) }] })
     a.m.hear(.Streams { platform: "twitch", all: [live("one", 0), live("stranger", 3600000)] })
     assert a.m.special_lit(protocol.STREAMS) == .Quiet
     let rows = a.m.stream_rows(4000000)
-    assert [r.stream.login.clone() for r in rows] == ["stranger", "one", "two"] && [r.channel for r in rows] == [0, 1, 2]
-    assert rows[0].about == "1,234 watching · 6 min" && rows[1].about == "1,234 watching"
-    a.m.hear(.Streams { platform: "kick", all: [] })
-    a.m.hear(.Streams { platform: "twitch", all: [live("one", 0)] })
-    assert a.m.special_lit(protocol.STREAMS) == .Quiet && a.m.streams.all.len() == 1
-    a.m.hear(.Streams { platform: "twitch", all: [live("one", 0), live("other", 0)] })
+    assert [r.stream.login.clone() for r in rows] == ["stranger", "one"] && [r.channel for r in rows] == [0, 1]
+    assert rows[0].about == "1,234 watching · 6 min" && rows[1].about == "50 watching · 56 min" && rows[1].stream.game == "Chess"
+    assert a.m.stream_rows(4000000, false)[0].about == "6 min"
+    a.m.hear(.OnAir { all: [on_air(2, 3900000)] })
+    assert a.m.special_lit(protocol.STREAMS) == .Unread && [r.channel for r in a.m.stream_rows(4000000)] == [2, 0, 1]
+    a.m.streams.news = false
+    a.m.hear(.Streams { platform: "twitch", all: [live("stranger", 0)] })
+    assert a.m.special_lit(protocol.STREAMS) == .Quiet
+    a.m.hear(.Streams { platform: "twitch", all: [live("stranger", 0), live("other", 0)] })
     assert a.m.special_lit(protocol.STREAMS) == .Unread
     assert channel_page("youtube", "@a") == "https://www.youtube.com/@a" && channel_page("kick", "x") == "https://kick.com/x"
 }

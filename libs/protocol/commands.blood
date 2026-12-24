@@ -16,9 +16,13 @@ pub struct Command {
     who: Who = .Anyone
     /// On every platform, or only on Twitch.
     all: bool = false
+    /// On Kick too.
+    kick: bool = false
     /// The app does it, and the server hears nothing of it.
     app: bool = false
 }
+
+pub fn Command.works_on(c: Command, platform: str) -> bool { platform == "twitch" || c.all || (c.kick && platform == "kick") }
 
 /// The colours everybody can have for their name on Twitch.
 pub const NAME_COLORS: Vec<str> = ["blue", "blue_violet", "cadet_blue", "chocolate", "coral", "dodger_blue", "firebrick", "golden_rod", "green", "hot_pink", "orange_red", "red", "sea_green", "spring_green", "yellow_green"]
@@ -28,6 +32,7 @@ pub const COMMANDS: Vec<Command> = [
     Command { name: "user", how: "<name>", about: "Shows who someone is and what they wrote here", all: true, app: true }
     Command { name: "usercard", how: "<name>", about: "The same as /user", all: true, app: true }
     Command { name: "clearmessages", about: "Empties this chat here, for you alone", all: true, app: true }
+    Command { name: "uptime", about: "Says for how long the channel has been live", all: true, app: true }
     Command { name: "popout", about: "Opens this chat in your browser", all: true, app: true }
     Command { name: "w", how: "<name> <text>", about: "Whispers to someone on Twitch. Nobody else sees it" }
     Command { name: "whisper", how: "<name> <text>", about: "The same as /w" }
@@ -69,6 +74,8 @@ pub const COMMANDS: Vec<Command> = [
     Command { name: "vip", how: "<name>", about: "Makes someone a VIP", who: .Owner }
     Command { name: "unvip", how: "<name>", about: "Ends that", who: .Owner }
     Command { name: "marker", how: "[text]", about: "Marks this moment of the stream, to find it later", who: .Owner }
+    Command { name: "settitle", how: "<text>", about: "Changes the title of your stream", who: .Owner, kick: true }
+    Command { name: "setgame", how: "<game>", about: "Changes the game or category of your stream. Coven finds it by name", who: .Owner, kick: true }
     Command { name: "raid", how: "<name>", about: "Sends your viewers to another channel", who: .Owner }
     Command { name: "unraid", about: "Cancels the raid", who: .Owner }
     Command { name: "commercial", how: "[time]", about: "Starts an ad break, 30 seconds if you don't say how long", who: .Owner }
@@ -95,7 +102,7 @@ pub const MAX_OWN_TEXT: u64 = 500
 pub struct OwnCommand { name: str, text: str }
 
 /// What an own command can be filled in with, besides the words after it.
-pub struct Setting { channel: str, me: str, user: str = "", message: str = "" }
+pub struct Setting { channel: str, me: str, user: str = "", message: str = "", title: str = "", game: str = "" }
 
 /// Why this can't be an own command, or "".
 pub fn OwnCommand.wrong(c: OwnCommand) -> str {
@@ -146,6 +153,7 @@ fn piece_of(inside: str) -> Option<Piece> {
         "me" | "my.name" => return .Some(.Name { name: "me" })
         "user" | "user.name" => return .Some(.Name { name: "user" })
         "message" | "msg.text" => return .Some(.Name { name: "message" })
+        "stream.title" | "stream.game" => return .Some(.Name { name: if inside == "stream.title" { "stream.title" } else { "stream.game" } })
         _ => {}
     }
     let (word, other): (str, Option<str>) = if (try inside.find(";")) is .Ok(at) { (inside[0..at].clone(), .Some(inside[at + 1..inside.len()].clone())) } else { (inside.clone(), .None) }
@@ -170,6 +178,11 @@ pub fn OwnCommand.fill(c: OwnCommand, rest: str, with: Setting) -> Result<str, s
             .Name { name } => match name {
                 "channel" => out.push(with.channel)
                 "me" => out.push(with.me)
+                "stream.title" | "stream.game" => {
+                    let what = if name == "stream.title" { with.title } else { with.game }
+                    if what.is_empty() { return .Err("Coven doesn't know the stream's ${if name == "stream.title" { "title" } else { "game" }} now, which /${c.name} is to say.") }
+                    out.push(what)
+                }
                 _ => {
                     if with.user.is_empty() { return .Err("/${c.name} is for answering a message. Press Reply on one first.") }
                     out.push(if name == "user" { with.user.clone() } else { with.message.clone() })

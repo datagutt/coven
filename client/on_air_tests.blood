@@ -1,0 +1,104 @@
+namespace coven
+
+fn on_air(channel: i64, since_ms: i64) -> protocol.OnAir { protocol.OnAir { channel, live: .Some(true), title: "Hello", game: "Chess", viewers: 50, since_ms } }
+
+fn off(channel: i64) -> protocol.OnAir { protocol.OnAir { channel, live: .Some(false) } }
+
+/// Hears that a channel is live since minute 10, and returns the alerts there are at minute `now`.
+fn rung(mut a: App, all: Vec<protocol.OnAir>, now: i64 = 11) -> Vec<str> {
+    let _ = a.hear(.Heard { event: .OnAir { all: all.clone() } })
+    a.rise(now * 60000)
+    let out = ["${x.channel} ${x.title}: ${x.text}" for x in a.alerts]
+    a.alerts = []
+    out
+}
+
+test "a notification comes when a chosen channel goes live, once, and not for old news" {
+    let a = talking()
+    a.prefs.air.chosen = [1]
+    // Live already when the app started.
+    assert rung(mut a, [on_air(1, 600000), off(2)]).is_empty()
+    assert rung(mut a, [off(1), on_air(2, 600000)]).is_empty()
+    assert rung(mut a, [on_air(1, 600000)]) == ["1 one is live: Hello · Chess"]
+    // More viewers, or the same stream again after a stutter.
+    assert rung(mut a, [protocol.OnAir { viewers: 90, ..on_air(1, 600000) }]).is_empty()
+    let _ = rung(mut a, [off(1)])
+    assert rung(mut a, [protocol.OnAir { again: true, ..on_air(1, 600000) }]).is_empty()
+    // It began while this device was asleep.
+    let _ = rung(mut a, [off(1)])
+    assert rung(mut a, [on_air(1, 600000)], 200).is_empty()
+    // Nobody knew for a while.
+    let _ = rung(mut a, [off(1)])
+    assert rung(mut a, [protocol.OnAir { channel: 1 }, on_air(1, 600000)]).is_empty()
+    a.prefs.air.all = true
+    let _ = rung(mut a, [off(2)])
+    assert rung(mut a, [on_air(2, 600000)]).len() == 1
+}
+
+test "with only live tabs, the one on screen and those that aren't a channel's stay" {
+    let a = talking()
+    a.m.open(protocol.MENTIONS, .Tab)
+    a.m.choose(1)
+    let here = a.m.tab
+    a.prefs.air.only_live = true
+    assert a.tabs_there().len() == a.m.tabs.len()
+    let _ = a.hear(.Heard { event: .OnAir { all: [off(1), off(2)] } })
+    assert a.tabs_there().len() == a.m.tabs.len() - 1 && a.tabs_there().contains(here)
+    // The keys pass over what isn't there.
+    a.turn_tab(1)
+    assert a.m.current == protocol.MENTIONS
+    assert a.tabs_there().len() == 1
+    let _ = a.hear(.Heard { event: .OnAir { all: [on_air(2, 0)] } })
+    a.turn_tab(-1)
+    assert a.m.current == 2
+    a.nth_tab(1)
+    assert a.m.current == protocol.MENTIONS
+}
+
+test "what a title says, without what is turned off or hidden" {
+    let a = talking()
+    a.air.now_ms = 8100000
+    let s = on_air(1, 600000)
+    assert a.air_words(s) == "2 h 5 min · 50 watching · Chess · Hello"
+    a.prefs.air.game = false
+    a.prefs.streamer = StreamerPrefs { when: .On, viewers: true }
+    assert a.air_words(s) == "2 h 5 min · Hello"
+    a.m.hear(.OnAir { all: [s.clone(), off(2)] })
+    assert a.uptime(0) == "one has been live for 2 h 5 min." && a.uptime(1) == "two isn't live."
+}
+
+test "a filter knows whether the channel is live on every platform, and asks again when that changes" {
+    let a = talking()
+    a.m.take_filters(protocol.Filters { list: [protocol.Filter { id: 1, name: "live", text: "channel.live" }] })
+    a.m.choose(1)
+    a.m.put_strain(1, [1])
+    let m = a.m.rooms[0].messages[0].clone()
+    assert !a.m.passes([1], 0, m, false)
+    a.m.rooms[0].change = Change {}
+    a.m.hear(.OnAir { all: [on_air(1, 0)] })
+    assert a.m.passes([1], 0, m, false) && a.m.rooms[0].change.sifted
+}
+
+test "titles, tabs and the card under the pointer are drawn with it" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = talking()
+        a.screen = .Chat
+        a.m.hear(.OnAir { all: [on_air(1, 1)] })
+        let s = ui.Scene.open<Msg>(256, 900.0, 400.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = a.arrange(sh, 900.0, 400.0)
+        act(mut a, mut s, mut sh, .Tick { now_ns: 1 })
+        let words = split_id(1).child("head").child("air")
+        let at = s.rect_of(words) ?? ui.Rect.zero()
+        assert at.w > 100.0
+        act(mut a, mut s, mut sh, .Move { x: at.x + 9.0, y: at.y + 5.0 })
+        assert a.air.tip is .Some(t) && t.channel == 1
+        assert s.rect_of(ui.Id.root().child("window").child("tip").child("card")).is_some()
+        act(mut a, mut s, mut sh, .Move { x: at.x + 9.0, y: at.y + 200.0 })
+        assert a.air.tip.is_none()
+        // This window measures no words, so the name counts as nothing wide. In a narrow split only the dot stays, and the name keeps its room.
+        let _ = a.arrange(sh, 110.0, 400.0)
+        act(mut a, mut s, mut sh, .Tick { now_ns: 2 })
+        assert s.rect_of(words).is_none() && s.rect_of(split_id(1).child("head").child("live")).is_some()
+    }
+}

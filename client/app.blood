@@ -171,12 +171,14 @@ pub struct App {
     save: bool = false
     save_prefs: bool = false
     local: Local = Local {}
+    air: AirView = AirView {}
+    streamer: Streamer = Streamer {}
 }
 
 /// What this device remembers about how it looks.
 /// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {}, air: AirPrefs = AirPrefs {}, streamer: StreamerPrefs = StreamerPrefs {} }
 
 /// `also` has the other channels of a merged split, and `inline` says that whispers are among the messages.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, rows: Rows = Rows {} }
@@ -288,6 +290,8 @@ pub enum Msg {
     Local { what: Locally }
     Lay { what: Laying }
     Whisper { what: Whispering }
+    Air { what: Airing }
+    Cover { what: Covering }
 }
 
 @derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Find }
@@ -308,6 +312,7 @@ pub fn refusal(why: protocol.Refusal) -> str {
 pub fn App.hear(mut a: App, n: FromNet) -> bool {
     // `arrange` finds out what changed in the chats on screen; here only a tab may light up.
     if n is .Heard { event } && event is .Paints { .. } { a.m.hear(event.clone()); return false }
+    if n is .Heard { event } && event is .OnAir { all } { return a.hear_airs(all) }
     if n is .Heard { event } && a.m.unseen(event) { a.m.hear(event.clone()); return false }
     if n is .Heard { event } && a.m.lit_by(event) is .Some(was) {
         let waited = a.m.mentions_wait()
@@ -389,7 +394,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if msg is .Box { channel, stroke: .Key { key: .Escape, .. }, .. } { if a.suggesting(channel, .Escape) { return move cmds }; msg = .Latest { channel: 0 } }
     // Whatever the user does next closes the menu.
     let had_menu = a.menu.is_some()
-    let still = msg is .Point { .. } | .Over { .. } | .Leave { .. } | .OnStrip { .. }
+    let still = msg is .Point { .. } | .Over { .. } | .Leave { .. } | .OnStrip { .. } | .Air { what: .Tip { .. } }
     if !still { a.menu = .None }
     // It also ends a drag, but the wheel does nothing then, so the chat stays still.
     let had_slide = !(a.slide.stage is .Idle)
@@ -420,8 +425,8 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         }
         .Choose { id } => { a.m.choose(id); a.screen = .Chat; if a.speaks() { cmds.focus(a.box_id(a.m.current)) } }
         .ChooseTab { id } => { a.m.choose_tab(id); a.screen = .Chat }
-        .ChooseNth { n } => { a.m.choose_nth(n); a.screen = .Chat }
-        .Turn { by } => { a.m.turn(by); a.screen = .Chat }
+        .ChooseNth { n } => { a.nth_tab(n); a.screen = .Chat }
+        .Turn { by } => { a.turn_tab(by); a.screen = .Chat }
         .Size { path, n, at } => a.m.size(path, n, at)
         .Sized => a.m.sized()
         .Close { channel } => a.m.close(if channel == 0 { a.m.current } else { channel })
@@ -513,6 +518,8 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Local { what } => a.on_local(what)
         .Lay { what } => a.lay(what, mut cmds)
         .Whisper { what } => a.on_whisper(what)
+        .Air { what } => a.on_air(what)
+        .Cover { what } => a.on_cover(what)
     }
     move cmds
 }
@@ -585,6 +592,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         if if all.len() > 1 || inline { a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, h, inline) } else { a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, h) } { changed = true }
         if a.settle_past(n, !known) { changed = true }
     }
+    if a.say_air(sh) { changed = true }
     if a.tend_panel() { changed = true }
     if a.tend_picker(sh) { changed = true }
     if a.paint_names() { changed = true }

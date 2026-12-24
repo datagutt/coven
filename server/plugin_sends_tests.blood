@@ -178,8 +178,9 @@ test "what a plugin can ask about a channel" {
         log_in_kaia(mut h, ["22484632"])?
         assert asked(mut h, "about", here)?.is_empty() && h.errands[0].task is .Describe { room, mod } && room == "22484632" && mod
         let e = h.errands[0].clone()
-        h.ran(Ran { errand: e.clone(), answer: .Described { about: Described { live: .Some(true), viewers: .Some(5) } } }, 2000)?
-        assert h.plugs.answers[0].ask == 7 && h.plugs.answers[0].text.contains(r#""login":"kaia""#) && h.plugs.answers[0].text.contains(r#""broadcaster":false,"moderator":true,"vip":null,"live":true"#)
+        h.aired([protocol.OnAir { channel: 1, live: .Some(true), viewers: 5 }], 2000)?
+        h.ran(Ran { errand: e.clone(), answer: .Described { modes: .None } }, 2000)?
+        assert h.plugs.answers[0].ask == 7 && h.plugs.answers[0].text.contains(r#""login":"kaia""#) && h.plugs.answers[0].text.contains(r#""broadcaster":false,"moderator":true,"vip":null,"live":true,"title":null,"game":null,"viewers":5"#)
         h.plugs.answers = []
         h.undone(e, "Twitch didn't answer.")
         assert h.plugs.answers[0].text.contains("Twitch didn't answer.")
@@ -222,13 +223,10 @@ test "what plugins may send along with a request" {
     for link in ["ws://a.example/", "https://a.example/", "wss://127.0.0.1/", "wss://a.example:81/"] { assert (try read_web_link(link, "wss://")).is_err() }
 }
 
-test "what Twitch and Kick say about a channel" {
+test "a channel's modes, which only Twitch says" {
     provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
-        let (asked, a) = try_task(.Describe { room: "2000", mod: false }, ["200 {\"data\":[{\"title\":\"Hi\",\"game_name\":\"\"}]}", "200 {\"data\":[{\"viewer_count\":5,\"started_at\":\"1970-01-01T00:00:02Z\"}]}", "200 {\"data\":[{\"slow_mode\":true,\"slow_mode_wait_time\":10,\"follower_mode\":false,\"follower_mode_duration\":null,\"subscriber_mode\":false,\"emote_mode\":true,\"unique_chat_mode\":false}]}"])?
-        assert a is .Described { about } && about == Described { live: .Some(true), title: .Some("Hi"), viewers: .Some(5), since: .Some(2000), modes: .Some(protocol.Modes { slow: 10, followers: .None, subscribers: false, emotes: true, unique: false }) }
-        assert asked[1].starts_with("GET /helix/streams?user_id=2000 ") && asked[2].starts_with("GET /helix/chat/settings?broadcaster_id=2000 ")
-        let (_, k) = try_kick([.Describe { room: "xqc", mod: false }], ["200 {\"data\":[{\"slug\":\"xqc\",\"stream_title\":\"Yo\",\"category\":{\"id\":1,\"name\":\"Slots\"},\"stream\":{\"is_live\":false,\"viewer_count\":0,\"start_time\":\"0001-01-01T00:00:00Z\"}}]}"])?
-        assert k is .Described { about } && about == Described { live: .Some(false), title: .Some("Yo"), game: .Some("Slots") }
-        assert try_kick([.Describe { room: "xqc", mod: false }], ["401 "])?.1 is .Denied
+        let (asked, a) = try_task(.Describe { room: "2000", mod: false }, ["200 {\"data\":[{\"slow_mode\":true,\"slow_mode_wait_time\":10,\"follower_mode\":false,\"follower_mode_duration\":null,\"subscriber_mode\":false,\"emote_mode\":true,\"unique_chat_mode\":false}]}"])?
+        assert a is .Described { modes } && modes == .Some(protocol.Modes { slow: 10, followers: .None, subscribers: false, emotes: true, unique: false }) && asked[0].starts_with("GET /helix/chat/settings?broadcaster_id=2000 ")
+        assert try_task(.Describe { room: "2000", mod: false }, ["401 "])?.1 is .Denied
     }
 }

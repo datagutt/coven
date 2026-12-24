@@ -1,0 +1,150 @@
+/// Streamer mode: while the user's own screen is seen by others, it keeps from them what isn't theirs
+/// to see. `App.hidden` alone decides that, for every part of the app.
+namespace coven
+
+/// Whether a program for streaming runs, 0 for no (native/streaming.c).
+extern service NativePrograms { fn streaming() -> u32 = "coven_programs_streaming" }
+
+const PROGRAMS_NS: u64 = 20000000000
+const STREAMER: str = "Streamer mode"
+/// The sign that it is on.
+const SIGN: f32 = 26.0
+
+/// `Auto` is on while a program for streaming runs.
+@derive(std.Json, std.Eq, std.Show, Copy) pub enum Hiding { Off, On, Auto }
+
+@derive(std.Eq, std.Show, Copy) pub enum Hide {
+    /// Notifications and their sounds.
+    Alerts
+    /// Whispers, and what names the user's own things: accounts, devices, links, addresses, whom they ignore.
+    Private
+    /// What moderators see: held messages, blocked terms, suspicious users.
+    Held
+    Viewers
+    /// Pictures from outside a chat: previews of links, and those on user cards.
+    Pictures
+}
+
+const HIDES: Vec<Hide> = [.Alerts, .Private, .Held, .Viewers, .Pictures]
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct StreamerPrefs { when: Hiding = .Auto, alerts: bool = true, private: bool = true, held: bool = true, viewers: bool = false, pictures: bool = true }
+
+/// Whether a program runs, when that was looked up, and what the user uncovered since the mode came on.
+pub struct Streamer { runs: bool = false, asked_ns: u64 = 0, open: Vec<str> = [], was: bool = false }
+
+pub enum Covering {
+    When { when: Hiding }
+    Switch { what: Hide }
+    /// Shows what a cover is on, until the mode is next turned on.
+    Uncover { key: str }
+}
+
+fn covering(move what: Covering) -> Msg { .Cover { what: move what } }
+
+fn StreamerPrefs.hides(p: StreamerPrefs, what: Hide) -> bool { match what { .Alerts => p.alerts, .Private => p.private, .Held => p.held, .Viewers => p.viewers, .Pictures => p.pictures } }
+
+/// Streamer mode is on.
+pub fn App.on_stream(a: App) -> bool { match a.prefs.streamer.when { .Off => false, .On => true, .Auto => a.streamer.runs } }
+
+/// Whether this is to be kept from sight now. Whatever shows such a thing asks here.
+pub fn App.hidden(a: App, what: Hide) -> bool { a.on_stream() && a.prefs.streamer.hides(what) }
+
+/// The same for something with a cover (`draw_cover`) that the user can take off.
+fn App.covered(a: App, what: Hide, key: str) -> bool { a.hidden(what) && !a.streamer.open.contains(key) }
+
+fn private_topic(t: Topic) -> bool { t is .Twitch | .Kick | .YouTube | .Devices | .Invite | .Network | .Ignores | .Blocked }
+
+/// Looks now and then whether a program for streaming runs. True when streamer mode came on or went off.
+fn App.tend_streamer(mut a: App, now: u64) -> bool needs { NativePrograms } {
+    if !(a.prefs.streamer.when is .Auto) { a.streamer.asked_ns = 0 }
+    else if a.streamer.asked_ns == 0 || now - a.streamer.asked_ns >= PROGRAMS_NS {
+        a.streamer.asked_ns = std.num.max<u64>(now, 1)
+        a.streamer.runs = NativePrograms.streaming() != 0
+    }
+    if a.on_stream() == a.streamer.was { return false }
+    a.streamer.was = !a.streamer.was
+    a.streamer.open = []
+    a.uncovered()
+    true
+}
+
+/// Has everything that asks `hidden` while it is made, not while it is drawn, made again.
+fn App.uncovered(mut a: App) { a.m.find.changed = true; a.m.person_new = true; a.m.streams.rev += 1 }
+
+fn App.on_cover(mut a: App, what: Covering) {
+    match what {
+        .Uncover { key } => a.streamer.open.push(key.clone())
+        .When { when } => { a.prefs.streamer.when = when; a.streamer.asked_ns = 0; a.save_prefs = true }
+        .Switch { what: w } => {
+            match w { .Alerts => a.prefs.streamer.alerts = !a.prefs.streamer.alerts, .Private => a.prefs.streamer.private = !a.prefs.streamer.private, .Held => a.prefs.streamer.held = !a.prefs.streamer.held, .Viewers => a.prefs.streamer.viewers = !a.prefs.streamer.viewers, .Pictures => a.prefs.streamer.pictures = !a.prefs.streamer.pictures }
+            a.save_prefs = true
+        }
+    }
+    a.uncovered()
+}
+
+/// What stands in the place of something that is covered.
+fn draw_cover(a: App, mut v: ui.View<Msg>, key: str, words: str) {
+    v.row("cover", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        say(mut v, "why", "$words hidden while you stream.", 13.0, ui.FACE_REGULAR, a.look.muted)
+        chip(a, mut v, "show", "Show", a.look.text, covering(.Uncover { key: key.clone() }))
+    }
+}
+
+/// The same for a whole split.
+fn draw_covered(a: App, mut v: ui.View<Msg>, i: u64, key: str, words: str) {
+    let own = a.look_at(a.panes[i].frame.channel)
+    v.col("covered", ui.Box { h: .Fill, gap: 10.0, align: .Center, justify: .Center, pad: ui.Insets.all(PAD_X), style: v.style(ui.Style { bg: .Some(own.sheet(own.bg)) }) }) { mut v =>
+        v.text("why", "$words hidden while you stream.", v.style(ui.Style { font: ui.Font.sized(13.0, 0), color: .Some(own.muted) }))
+        v.row("show_row", ui.Box { w: .Hug }) { mut v => button(a, mut v, "show", "Show", false, covering(.Uncover { key: key.clone() })) }
+    }
+}
+
+/// How much room the sign takes beside the gear.
+fn App.sign_room(a: App) -> f32 { if a.on_stream() { SIGN } else { 0.0 } }
+
+/// The sign that streamer mode is on, beside every gear: an eye that is crossed out. It opens the page about it.
+fn draw_sign(a: App, mut v: ui.View<Msg>) {
+    if !a.on_stream() { return }
+    let l = a.look
+    v.stack("streamer", ui.Box { w: .Fixed(SIGN), h: .Fill }) { mut v =>
+        let id = v.scope_id().child("open")
+        let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), focus_for: id, bg: .Some(ui.Color.clear()), hover_bg: .Some(l.line), color: .Some(ui.Color.clear()) })
+        // The words are for screen readers, as in `draw_gear`.
+        v.button_box("open", "Streamer mode is on", .Fill, .Fill, st, paging(.Open { page: STREAMER }))
+        v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.canvas_static("sign", ui.Size { w: 18.0, h: 16.0 }) { mut c =>
+                let ink = l.warn
+                line(mut c, 1.5, 8.0, 5.5, 4.2, 1.4, ink)
+                line(mut c, 5.5, 4.2, 12.5, 4.2, 1.4, ink)
+                line(mut c, 12.5, 4.2, 16.5, 8.0, 1.4, ink)
+                line(mut c, 16.5, 8.0, 12.5, 11.8, 1.4, ink)
+                line(mut c, 12.5, 11.8, 5.5, 11.8, 1.4, ink)
+                line(mut c, 5.5, 11.8, 1.5, 8.0, 1.4, ink)
+                c.arc(ui.canvas.Pt.new(9.0, 8.0), 1.6, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 1.4, ink })
+                line(mut c, 3.5, 14.0, 14.5, 2.0, 1.6, ink)
+            }
+        }
+    }
+}
+
+/// The page about streamer mode.
+fn draw_streamer(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let p = a.prefs.streamer
+    say(mut v, "title", STREAMER, 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "how", "Hides things on this ${computer()} that your viewers shouldn't see. While it is on, a crossed-out eye stands beside the gear.", 13.0, ui.FACE_REGULAR, l.muted)
+    draw_options(a, mut v, "when", ["Off", "On", "While I stream"], match p.when { .Off => 0, .On => 1, .Auto => 2 }) { n => covering(.When { when: match n { 0 => .Off, 1 => .On, _ => .Auto } }) }
+    if p.when is .Auto { say(mut v, "auto", "On while OBS, Streamlabs, Twitch Studio, XSplit, PRISM or vMix is open. ${if a.streamer.runs { "One of them is open now." } else { "None of them is open now." }}", 13.0, ui.FACE_REGULAR, l.muted) }
+    for what in HIDES {
+        let label = match what {
+            .Alerts => "No notifications or sounds"
+            .Private => "Hide whispers, accounts, devices, links and whom you ignore"
+            .Held => "Cover what AutoMod holds, blocked terms and suspicious users"
+            .Viewers => "Hide how many watch"
+            .Pictures => "Hide pictures of links and on user cards"
+        }
+        switch(a, mut v, "$what", label, p.hides(what), covering(.Switch { what }))
+    }
+}

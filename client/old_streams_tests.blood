@@ -1,0 +1,24 @@
+namespace coven
+
+const OLD_STREAMS: str = r#"{"notifications":{"twitch":["One","one","gone","a b"],"enablePlaySound":true,"customPlaySound":true,"highlightSoundPath":"/s/live.wav"},"appearance":{"splitheader":{"showTitle":true,"showGame":false}},"streamerMode":{"enabled":1,"hideModActions":false,"hideRestrictedUsers":false,"hideBlockedTermText":false,"muteMentions":false,"hideViewerCountAndDuration":true}}"#
+
+test "what Chatterino has for streams is read and set, without what isn't here" {
+    let b = set(OLD_STREAMS)
+    assert [x.name.clone() for x in b.streams.tells] == ["one", "gone"] && b.behind.len() == 1
+    assert b.streams.less == [.Game] && b.streams.sound == .Some("/s/live.wav")
+    assert b.streams.mode == .Some(StreamerPrefs { when: .On, alerts: false, held: false, viewers: true })
+    assert b.streams.words() == (3, "2 channels to tell you of when they go live, what a split's title says and streamer mode", "one and gone")
+    let a = talking()
+    assert a.take_old_streams(b.streams) == ["gone"]
+    assert a.prefs.air.chosen == [1] && a.prefs.air.sound == .File { name: "live.wav" } && !a.prefs.air.game && a.prefs.air.title
+    assert a.on_stream() && !a.hidden(.Alerts) && a.hidden(.Viewers)
+    // What the user set in Coven stays.
+    a.prefs.air.sound = .None
+    a.prefs.streamer = StreamerPrefs { when: .Off }
+    let _ = a.take_old_streams(b.streams)
+    assert a.prefs.air.sound is .None && !a.on_stream() && a.prefs.air.chosen == [1]
+}
+
+test "nothing comes over from settings that say nothing of streams, or only the usual" {
+    assert set("{}").streams.is_empty() && set(r#"{"streamerMode":{"enabled":2},"notifications":{"twitch":[]},"appearance":{"splitheader":{"showTitle":true}}}"#).streams.is_empty()
+}

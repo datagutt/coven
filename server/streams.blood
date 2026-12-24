@@ -1,78 +1,26 @@
-/// Who streams now, for the split that lists it: the user's channels on Twitch and Kick, and whom they
-/// follow on Twitch. The app asks about once a minute while it has that split, and each platform
-/// answers by itself. What streams on YouTube the app knows from its channels.
+/// Who streams now of those the user follows, which only Twitch says, for the split that lists it. The app
+/// asks about once a minute while it has that split. What the user's own channels do is in `on_air.blood`.
 namespace coven_server
 
 const FOLLOWS: str = "user:read:follows"
-/// How many names fit in one request.
-const STREAMS_TWITCH: u64 = 100
-const STREAMS_KICK: u64 = 50
 
 @derive(std.Json) struct LiveRow { user_login: str, user_name: str = "", game_name: str = "", title: str = "", viewer_count: i64 = 0, started_at: str = "" }
 @derive(std.Json) struct LivePage { data: Vec<LiveRow> }
 
-fn pushed(mut out: Vec<protocol.Stream>, page: LivePage) {
-    for s in page.data {
-        let known = false
-        for o in out { if o.login == s.user_login { known = true } }
-        if !known { out.push(protocol.Stream { platform: "twitch", login: s.user_login.clone(), name: if s.user_name.is_empty() { s.user_login.clone() } else { s.user_name.clone() }, title: s.title.clone(), game: s.game_name.clone(), viewers: s.viewer_count, since_ms: millis_of(s.started_at) }) }
-    }
+/// The 100 with the most viewers, which is one request.
+fn Desk.streams(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let r = d.helix(e.token, "streams/followed?user_id=${e.me}&first=100", "")?
+    if r.status != 200 { return no(r) }
+    .Streams { all: [protocol.Stream { platform: "twitch", login: s.user_login.clone(), name: if s.user_name.is_empty() { s.user_login.clone() } else { s.user_name.clone() }, title: s.title.clone(), game: s.game_name.clone(), viewers: s.viewer_count, since_ms: millis_of(s.started_at) } for s in std.json.decode<LivePage>(body_of(r))?.data] }
 }
 
-/// With `follows` also whom the account follows: the 100 with the most viewers, which is one request.
-fn Desk.streams(mut d: Desk, e: Errand, names: Vec<str>, follows: bool) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
-    let all: Vec<protocol.Stream> = []
-    if follows {
-        let r = d.helix(e.token, "streams/followed?user_id=${e.me}&first=100", "")?
-        if r.status != 200 { return no(r) }
-        pushed(mut all, std.json.decode<LivePage>(body_of(r))?)
-    }
-    let at: u64 = 0
-    while at < names.len() {
-        let end = std.num.min<u64>(at + STREAMS_TWITCH, names.len())
-        let r = d.helix(e.token, "streams?first=100${std.text.join(["&user_login=${escaped(names[i])}" for i in at..end], "")}", "")?
-        if r.status != 200 { return no(r) }
-        pushed(mut all, std.json.decode<LivePage>(body_of(r))?)
-        at = end
-    }
-    .Streams { all }
-}
-
-fn KickDesk.streams(mut d: KickDesk, e: Errand, all_names: Vec<str>) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
-    // One longer than Kick's longest would spoil the whole request.
-    let names = [n.clone() for n in all_names if n.len() <= 25]
-    let all: Vec<protocol.Stream> = []
-    let at: u64 = 0
-    while at < names.len() {
-        let end = std.num.min<u64>(at + STREAMS_KICK, names.len())
-        let r = d.public(e.token, "channels?${std.text.join(["slug=${escaped(names[i])}" for i in at..end], "&")}", "")?
-        if r.status != 200 { return kick_no(r) }
-        for c in std.json.decode<KickAbouts>(body_of(r))?.data {
-            if c.stream is .Some(s) && s.is_live && names.contains(c.slug) {
-                all.push(protocol.Stream { platform: "kick", login: c.slug.clone(), name: c.slug.clone(), title: c.stream_title.clone(), game: if c.category is .Some(g) { g.name.clone() } else { "" }, viewers: s.viewer_count, since_ms: millis_of(s.start_time) })
-            }
-        }
-        at = end
-    }
-    .Streams { all }
-}
-
-@derive(sql.Row) struct NameRow { name: str }
-
-/// Asks each platform the user has a login on. Nobody else's login is used for them.
-fn Hub.streams(mut h: Hub, at: u64, user: i64, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+/// Asks with the user's first login that may say whom it follows. Nobody else's is used for them.
+fn Hub.streams(mut h: Hub, at: u64, user: i64, now_ms: i64) {
     let seat = h.seats[at].id
-    for platform in ["twitch", "kick"] {
-        // One that may say whom it follows, or else the first.
-        let best: Option<u64> = .None
-        for i in 0..h.keys.len() {
-            let k = h.keys[i]
-            if k.user == user && k.platform == platform && !k.refresh.is_empty() && h.has_app(k) && (best.is_none() || (k.allows(FOLLOWS) && !h.keys[best ?? 0].allows(FOLLOWS))) { best = .Some(i) }
-        }
-        let k = best ?? continue
-        let names = [r.name.clone() for r in sql"SELECT c.name FROM channels c JOIN user_channels u ON u.channel_id = c.id WHERE u.user_id = $user AND c.platform = $platform ORDER BY c.id".query_as<NameRow>()?]
-        let follows = h.keys[k].allows(FOLLOWS)
-        if names.is_empty() && !follows { continue }
-        h.run(k, Errand { task: .Streams { names, follows }, user, seat, born: now_ms })
+    for i in 0..h.keys.len() {
+        let k = h.keys[i]
+        if k.user != user || k.platform != "twitch" || k.refresh.is_empty() || !h.has_app(k) || !k.allows(FOLLOWS) { continue }
+        h.run(i, Errand { task: .Streams, user, seat, born: now_ms })
+        return
     }
 }

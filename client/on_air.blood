@@ -1,0 +1,298 @@
+/// What is on in a channel, wherever the app says so: in the titles of splits, on tabs, in a
+/// notification when it goes live, and for filters, commands and the split "Live" (streams.blood).
+/// The server finds it out for every platform, and `Model.airs` is all that is known of it here.
+namespace coven
+
+/// A notification says that a stream begins, so none comes for one that did longer ago than this.
+const BEGINS_MS: i64 = 900000
+/// The dot of a live channel, and the room it has in a title.
+const AIR_DOT: f32 = 6.0
+/// What else is in a split's title, about.
+const TITLE_REST: f32 = 120.0
+const AIR_CARD: f32 = 300.0
+
+@derive(std.Eq, std.Show, Copy) pub enum AirPart { Uptime, Viewers, Game, Title }
+
+/// What this device does with it. `chosen` are the channels to tell of when they go live, unless `all`.
+@derive(std.Json, std.Eq)
+pub struct AirPrefs { uptime: bool = true, viewers: bool = true, game: bool = true, title: bool = true, marks: bool = true, only_live: bool = false, all: bool = false, chosen: Vec<i64> = [], sound: protocol.Sound = .Usual }
+
+/// The channel under the pointer whose stream is described, and where that goes in the window.
+@derive(std.Eq, Copy) pub struct Tip { channel: i64, x: f32, y: f32 }
+
+/// What the titles on screen say, with how wide the name before it is.
+pub struct AirView {
+    says: Map<i64, (str, f32)> = Map.new()
+    wide: Map<str, f32> = Map.new()
+    now_ms: i64 = 0
+    tip: Option<Tip> = .None
+    /// In Settings, a channel is being chosen, or a file for the sound.
+    adding: bool = false
+    picking: bool = false
+}
+
+pub enum Airing {
+    Part { part: AirPart }
+    Marks
+    OnlyLive
+    All
+    /// Tells when a channel goes live, or no longer.
+    Tell { channel: i64 }
+    Adding
+    Sound { sound: protocol.Sound }
+    Choose
+    Tip { tip: Option<Tip> }
+}
+
+fn airing(move what: Airing) -> Msg { .Air { what: move what } }
+
+// ---- What is known
+
+/// Whether a channel is live, or none when nobody knows.
+pub fn Model.live(m: Model, id: i64) -> Option<bool> {
+    if m.airs.lookup(id) is .Some(a) && a.live.is_some() { return a.live }
+    // YouTube has a chat only while the channel streams.
+    if m.at(id) is .Some(i) && m.rooms[i].info.platform == "youtube" && m.rooms[i].info.live { .Some(true) } else { .None }
+}
+
+/// Takes what the server found; true when a channel went live or stopped.
+fn Model.take_airs(mut m: Model, all: Vec<protocol.OnAir>) -> bool {
+    let turned = false
+    for a in all {
+        let before = m.live(a.channel)
+        m.airs.insert(a.channel, a.clone())
+        let now = m.live(a.channel)
+        if before == now { continue }
+        turned = true
+        if before == .Some(false) && now == .Some(true) { m.streams.news = true; if !a.again { m.risen.push(a.channel) } }
+        // A filter can ask for it.
+        if m.shows(a.channel) && !m.strain(a.channel).is_empty() { m.look_anew(a.channel) }
+    }
+    m.streams.rev += 1
+    turned
+}
+
+/// "2 h 5 min".
+fn lasted(ms: i64) -> str { let long = std.num.max<i64>(ms, 0) / 60000; if long < 60 { "$long min" } else { "${long / 60} h ${long % 60} min" } }
+
+/// Takes the server's news and says whether something on screen changes besides titles, which `say_air` sees to.
+fn App.hear_airs(mut a: App, all: Vec<protocol.OnAir>) -> bool {
+    let turned = a.m.take_airs(all)
+    turned || a.air.tip.is_some() || a.pane(protocol.STREAMS).is_some()
+}
+
+// ---- Notifications
+
+fn AirPrefs.tells(p: AirPrefs, channel: i64) -> bool { p.all || p.chosen.contains(channel) }
+
+/// Makes notifications of the streams that just began.
+fn App.rise(mut a: App, now_ms: i64) {
+    for id in std.mem.replace(mut a.m.risen, []) {
+        let i = a.m.at(id) ?? continue
+        let s = a.m.airs.lookup(id) ?? continue
+        if !a.prefs.air.tells(id) || (s.since_ms != 0 && now_ms - s.since_ms > BEGINS_MS) { continue }
+        let name = a.m.rooms[i].info.name.clone()
+        a.alerts.push(Alert { channel: id, seq: a.m.rooms[i].info.newest, title: "$name is live", text: about_stream(s, ["${protocol.platform_name(a.m.rooms[i].info.platform)}"]), sound: a.prefs.air.sound.clone() })
+    }
+}
+
+/// The title and game, or `other` without them.
+fn about_stream(s: protocol.OnAir, other: Vec<str>) -> str {
+    let out = [x.clone() for x in [s.title.clone(), s.game.clone()] if !x.is_empty()]
+    std.text.join(if out.is_empty() { other } else { out }, " · ")
+}
+
+// ---- Tabs
+
+fn Model.any_live(m: Model, t: protocol.Tab) -> bool { channels_in(t).any({ id => m.live(id) == .Some(true) }) }
+
+/// Whether a tab is there: with "only live" on, those stay that are on screen, have a split that isn't
+/// a channel's, or a channel of which nobody knows.
+fn App.shows_tab(a: App, t: protocol.Tab) -> bool {
+    !a.prefs.air.only_live || t.id == a.m.tab || channels_in(t).any({ id => id < 0 || a.m.live(id) != .Some(false) })
+}
+
+fn App.tabs_there(a: App) -> Vec<i64> { [t.id for t in a.m.tabs if a.shows_tab(t)] }
+
+/// Goes `by` tabs on, or to the `n`th, among those that are there.
+fn App.turn_tab(mut a: App, by: i64) {
+    let all = a.tabs_there()
+    if all.is_empty() { return }
+    let at = all.find_index({ id => id == a.m.tab }) ?? 0
+    let n = all.len().to_i64()
+    a.m.choose_tab(all[(((at.to_i64() + by) % n + n) % n).to_u64()])
+}
+
+fn App.nth_tab(mut a: App, n: u64) { let all = a.tabs_there(); if n < all.len() { a.m.choose_tab(all[n]) } }
+
+fn live_dot(a: App, mut v: ui.View<Msg>, key: str, on: bool) {
+    v.rect(key, ui.Box { w: .Fixed(AIR_DOT), h: .Fixed(AIR_DOT), style: v.style(ui.Style { bg: .Some(if on { a.look.danger } else { ui.Color.clear() }), corners: .Circle }) })
+}
+
+/// The start of a tab, with the dot of a live channel in it.
+fn draw_tab_edge(a: App, mut v: ui.View<Msg>, t: protocol.Tab) {
+    v.row("edge", ui.Box { w: .Fixed(TAB_PAD), align: .Center, pad: ui.Insets { left: 3.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v => live_dot(a, mut v, "live", a.prefs.air.marks && a.m.any_live(t)) }
+}
+
+// ---- Titles
+
+/// What a title says of a live channel, the shortest first, as the end is cut off when it doesn't fit.
+fn App.air_words(a: App, s: protocol.OnAir) -> str {
+    let p = a.prefs.air
+    let out: Vec<str> = []
+    if p.uptime && s.since_ms != 0 { out.push(lasted(a.air.now_ms - s.since_ms)) }
+    if p.viewers && !a.hidden(.Viewers) { out.push(watched(s.viewers)) }
+    if p.game && !s.game.is_empty() { out.push(s.game.clone()) }
+    if p.title && !s.title.is_empty() { out.push(s.title.clone()) }
+    std.text.join(out, " · ")
+}
+
+fn watched(n: i64) -> str { "${grouped(std.num.max<i64>(n, 0).to_u64())} watching" }
+
+/// Brings what the titles say up to date; false when it is as it was.
+fn App.say_air(mut a: App, sh: ui.Window) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    a.air.now_ms = std.sys.Clock.wall().ns / 1000000
+    let says: Map<i64, (str, f32)> = Map.new()
+    let changed = false
+    for p in a.panes {
+        let id = p.frame.channel
+        if !p.also.is_empty() || a.m.live(id) != .Some(true) { continue }
+        let name = if a.m.at(id) is .Some(i) { a.m.rooms[i].info.name.clone() } else { continue }
+        let wide = a.air.wide.lookup(name) ?? { let w = std.f32.ceil(sh.measure_text(name, 13.0, a.look.shape.app + ui.FACE_SEMIBOLD, "")) + 1.0; a.air.wide.insert(name.clone(), w); w }
+        let words = if a.m.airs.lookup(id) is .Some(s) && s.live == .Some(true) { a.air_words(s) } else { "" }
+        if a.air.says.lookup(id) != .Some((words.clone(), wide)) { changed = true }
+        says.insert(id, (words, wide))
+    }
+    if says.len() != a.air.says.len() { changed = true }
+    a.air.says = move says
+    changed
+}
+
+/// The name in a split's title, and what is on after it where there is room.
+fn draw_name(a: App, mut v: ui.View<Msg>, channel: i64, name: str, room: f32, ink: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(ink) })
+    let (words, wide) = a.air.says.lookup(channel) ?? ("", 0.0)
+    if wide > 0.0 && room >= 70.0 { live_dot(a, mut v, "live", true) }
+    let fits = !words.is_empty() && room >= wide + TITLE_REST * a.widen
+    v.text_box("name", name, if fits { .Fixed(wide) } else { .Fill }, .Fixed(18.0), st)
+    head_does(a, mut v, channel)
+    if !fits { return }
+    // What doesn't fit wraps out of sight.
+    v.text_box("air", words, .Fill, .Fixed(16.0), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.muted) }))
+    v.on_drag() { e => dragged_title(a, channel, e, .Choose { id: channel }) }
+    tipped(a, mut v, channel)
+}
+
+/// Describes the stream while the pointer is on what was just drawn, which is part of a split's title.
+fn tipped(a: App, mut v: ui.View<Msg>, channel: i64) {
+    let on = a.air.tip is .Some(t) && t.channel == channel
+    let live = a.m.live(channel) == .Some(true)
+    v.on_input() { move e =>
+        match e.kind {
+            .Move if live && !on => .Send(airing(.Tip { tip: .Some(Tip { channel, x: e.rect.x, y: e.rect.y + e.rect.h }) }))
+            .Leave if on => .Send(airing(.Tip { tip: .None }))
+            _ => on_title(channel, e)
+        }
+    }
+}
+
+/// All that is known of the stream under the pointer.
+fn draw_tip(a: App, mut v: ui.View<Msg>) {
+    let t = a.air.tip ?? return
+    let i = a.m.at(t.channel) ?? return
+    let s = a.m.airs.lookup(t.channel) ?? return
+    if s.live != .Some(true) { return }
+    let l = a.look
+    let wide = std.f32.min(AIR_CARD * a.widen, a.window_w - 8.0)
+    let f = Frame { channel: 0, x: std.f32.max(4.0, std.f32.min(t.x, a.window_w - wide - 4.0)), y: t.y + 6.0, w: wide, h: 0.0 }
+    v.row("tip", placed(f)) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.raised), radius: 6.0, border_w: 1.0, border: .Some(l.line), overlay: true, blocks_input: false, shadow_blur: 14.0, shadow_dy: 3.0, shadow_alpha: 0.35 })
+        v.col("card", ui.Box { w: .Fixed(wide), h: .Hug, gap: 4.0, pad: ui.Insets.xy(12.0, 9.0), style: st }) { mut v =>
+            v.row("who", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                live_dot(a, mut v, "live", true)
+                say(mut v, "name", "${a.m.rooms[i].info.name} is live on ${protocol.platform_name(a.m.rooms[i].info.platform)}", 12.5, ui.FACE_SEMIBOLD, l.text)
+            }
+            if !s.title.is_empty() { say(mut v, "title", s.title, 13.0, ui.FACE_REGULAR, l.text) }
+            if !s.game.is_empty() { say(mut v, "game", s.game, 12.0, ui.FACE_REGULAR, l.muted) }
+            let more: Vec<str> = []
+            if s.since_ms != 0 { more.push("For ${lasted(a.air.now_ms - s.since_ms)}") }
+            if !a.hidden(.Viewers) { more.push(watched(s.viewers)) }
+            if !more.is_empty() { say(mut v, "more", std.text.join(more, " · "), 12.0, ui.FACE_REGULAR, l.muted) }
+        }
+    }
+}
+
+/// What `/uptime` answers.
+fn App.uptime(a: App, i: u64) -> str {
+    let name = a.m.rooms[i].info.name
+    match a.m.live(a.m.rooms[i].info.id) {
+        .None => "Coven doesn't know whether $name is live."
+        .Some(false) => "$name isn't live."
+        .Some(true) => if a.m.airs.lookup(a.m.rooms[i].info.id) is .Some(s) && s.since_ms != 0 { "$name has been live for ${lasted(a.air.now_ms - s.since_ms)}." } else { "$name is live." }
+    }
+}
+
+// ---- Settings
+
+fn App.on_air(mut a: App, what: Airing) {
+    match what {
+        .Tip { tip } => { a.air.tip = tip; return }
+        .Adding => { a.air.adding = !a.air.adding; return }
+        .Choose => { a.on_sounds(.Choose { rule: true }); a.air.picking = true; return }
+        .Part { part } => match part { .Uptime => a.prefs.air.uptime = !a.prefs.air.uptime, .Viewers => a.prefs.air.viewers = !a.prefs.air.viewers, .Game => a.prefs.air.game = !a.prefs.air.game, .Title => a.prefs.air.title = !a.prefs.air.title }
+        .Marks => a.prefs.air.marks = !a.prefs.air.marks
+        .OnlyLive => { a.prefs.air.only_live = !a.prefs.air.only_live; a.strip_tab = 0 }
+        .All => a.prefs.air.all = !a.prefs.air.all
+        .Tell { channel } => {
+            a.air.adding = false
+            if a.prefs.air.chosen.contains(channel) { a.prefs.air.chosen = [c for c in a.prefs.air.chosen if c != channel] } else { a.prefs.air.chosen.push(channel) }
+        }
+        .Sound { sound } => a.prefs.air.sound = sound.clone()
+    }
+    a.save_prefs = true
+}
+
+/// The part of the settings about what titles say of a stream.
+fn draw_air_choices(a: App, mut v: ui.View<Msg>) {
+    let p = a.prefs.air
+    say(mut v, "title", "Streams", 15.0, ui.FACE_SEMIBOLD, a.look.text)
+    say(mut v, "how", "A red dot is on every channel that is live. After its name stands what fits of these, and the rest when you point there.", 13.0, ui.FACE_REGULAR, a.look.muted)
+    for (label, part, on) in [("For how long it has been live", AirPart.Uptime, p.uptime), ("How many watch", AirPart.Viewers, p.viewers), ("The game or category", AirPart.Game, p.game), ("The stream's title", AirPart.Title, p.title)] { switch(a, mut v, "$part", label, on, airing(.Part { part })) }
+    switch(a, mut v, "marks", "The dot on tabs too", p.marks, airing(.Marks))
+    switch(a, mut v, "only", "Show only tabs with a live channel", p.only_live, airing(.OnlyLive))
+}
+
+/// The part of the notifications page about streams that begin.
+fn draw_live_alerts(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let p = a.prefs.air
+    say(mut v, "title", "When a channel goes live", 15.0, ui.FACE_SEMIBOLD, l.text)
+    if !a.prefs.alerts { say(mut v, "off", "Turn on notifications to be told of this.", 13.0, ui.FACE_REGULAR, l.muted); return }
+    switch(a, mut v, "all", "Tell me about every channel", p.all, airing(.All))
+    if !p.all {
+        for channel in p.chosen {
+            let i = a.m.at(channel) ?? continue
+            v.row("tell$channel", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                say(mut v, "what", titled(a.m.rooms[i].info), 13.0, ui.FACE_REGULAR, l.text)
+                chip(a, mut v, "stop", "Remove", l.text, airing(.Tell { channel }))
+            }
+        }
+        let rest = [r.info.clone() for r in a.m.rooms if r.info.id > 0 && !p.chosen.contains(r.info.id)]
+        if !rest.is_empty() {
+            v.row("add", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                if a.air.adding { say(mut v, "which", "Which channel?", 13.0, ui.FACE_REGULAR, l.text) }
+                chip(a, mut v, "go", if a.air.adding { "Cancel" } else { "Add a channel" }, l.text, airing(.Adding))
+            }
+            if a.air.adding { draw_options(a, mut v, "which", [titled(c) for c in rest], rest.len()) { n => airing(.Tell { channel: rest[n].id }) } }
+        }
+        if !p.all && p.chosen.is_empty() { return }
+    }
+    if !a.prefs.alert_sound { return }
+    v.row("sound", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        say(mut v, "which", "Sound: ${a.sound_name(p.sound)}", 13.0, ui.FACE_REGULAR, l.text)
+        if !(p.sound is .None) { chip(a, mut v, "play", "Play", l.text, sounding(.Play { sound: p.sound.clone() })) }
+        chip(a, mut v, "choose", "Choose a file", l.text, airing(.Choose))
+        if !(p.sound is .Usual) { chip(a, mut v, "usual", "Usual", l.text, airing(.Sound { sound: .Usual })) }
+        if !(p.sound is .None) { chip(a, mut v, "none", "None", l.text, airing(.Sound { sound: .None })) }
+    }
+}

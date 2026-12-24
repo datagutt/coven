@@ -4,7 +4,7 @@ test "commands about one's own account, and questions" {
     assert read_command("/block @Zork") == .Ok(.Do { chore: .Shun { who: "zork", on: true, id: "" } })
     assert read_command("/color HotPink") == .Ok(.Do { chore: .Color { color: "hot_pink" } }) && read_command("/color #FF69b4") == .Ok(.Do { chore: .Color { color: "#ff69b4" } })
     assert read_command("/marker") == .Ok(.Do { chore: .Marker { text: "" } })
-    for bad in ["/block", "/color", "/color pinkish", "/color #ff69b", "/marker ${"x".repeat(141)}"] { assert read_command(bad).is_err() }
+    for bad in ["/block", "/color", "/color pinkish", "/color #ff69b", "/marker ${"x".repeat(141)}", "/settitle", "/setgame "] { assert read_command(bad).is_err() }
 }
 
 test "how Twitch is asked for them" {
@@ -44,4 +44,28 @@ test "anybody may block and change their colour, but only the broadcaster asks w
         done(mut h, .Told { text: "1 moderator: Ada" }, 20000)?
         assert heard(mut h, 0) == [std.json.encode(protocol.Event.Answered { channel: 1, by: "Twitch", text: [protocol.Bit { text: "1 moderator: Ada" }], asked: true })]
     }
+}
+
+test "the title and the game of one's own stream" {
+    assert read_command("/settitle Hi  there") == .Ok(.Do { chore: .Title { title: "Hi  there" } }) && read_command("/setgame Chess", "kick") == .Ok(.Do { chore: .Game { game: "Chess" } })
+    assert read_command("/settitle x", "youtube") == .Err("/settitle only works on Twitch and Kick.") && read_command("/marker", "kick") == .Err("/marker only works on Twitch.")
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let (title, a) = try_task(.Chore { room: "7", chore: .Title { title: "Hi \"all\"" } }, ["204 "])?
+        assert a is .Told { text } && text == "The title is now Hi \"all\"." && title[0].starts_with("PATCH /helix/channels?broadcaster_id=7 ") && title[0].ends_with(r#"{"title":"Hi \"all\""}"#)
+        // The one with just that name, wherever it stands.
+        let games = r#"200 {"data":[{"id":"1","name":"Chess 2","box_art_url":"x"},{"id":"2","name":"Chess","box_art_url":"x"}]}"#
+        let (game, b) = try_task(.Chore { room: "7", chore: .Game { game: "chess" } }, [games.clone(), "204 "])?
+        assert b is .Told { text } && text == "The game is now Chess." && game[0].starts_with("GET /helix/search/categories?query=chess ") && game[1].ends_with(r#"{"game_id":"2"}"#)
+        assert try_task(.Chore { room: "7", chore: .Game { game: "che" } }, [games.clone(), "204 "])?.0[1].ends_with(r#"{"game_id":"1"}"#)
+        assert try_task(.Chore { room: "7", chore: .Game { game: "x" } }, [r#"200 {"data":[]}"#])?.1 is .Refused { why } && why == "Twitch has no game called x."
+        assert try_task(.Chore { room: "7", chore: .Title { title: "x" } }, [r#"400 {"message":"The title is too long."}"#])?.1 is .Refused { why } && why == "Twitch says: The title is too long."
+        let (kick, c) = try_kick([.Chore { room: "ada", chore: .Game { game: "Chess" } }], [r#"200 {"data":[{"id":5,"name":"Chess","tags":[]}],"message":"","pagination":{"next_cursor":""}}"#, "204 "])?
+        assert c is .Told { .. } && kick[0].starts_with("GET /public/v2/categories?name=Chess ") && kick[1].starts_with("PATCH /public/v1/channels ") && kick[1].ends_with(r#"{"category_id":5}"#)
+        assert try_kick([.Chore { room: "ada", chore: .Title { title: "x" } }], ["403 {}"])?.1 is .Refused { why } && why.contains("log in to Kick again")
+        assert try_kick([.Chore { room: "ada", chore: .Title { title: "x" } }], ["401 {}"])?.1 is .Denied
+    }
+    let app = kick_app(1)
+    assert !app.page().contains("channel%3Awrite")
+    app.stream = true
+    assert app.page().contains("channel%3Awrite")
 }

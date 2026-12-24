@@ -1,0 +1,141 @@
+namespace coven_server
+
+fn aired_room(channel: i64, login: str, platform: str = "twitch", id: str = "") -> Listed { Listed { channel, id: id.clone(), login: login.clone(), platform: platform.clone() } }
+
+// The answers are recorded ones of 24 December 2026, with other names, titles and numbers.
+
+test "what Twitch says of many channels, with those that don't exist" {
+    let rooms: Vec<Listed> = [aired_room(1, "ada"), aired_room(2, "bertil"), aired_room(3, "nobody")]
+    assert twitch_air_question(rooms).contains(r#"users(logins: [\"ada\",\"bertil\",\"nobody\"])"#)
+    let all = read_twitch_air(rooms, r#"{"data":{"users":[{"login":"ada","broadcastSettings":{"title":"Hé 🌫️","game":{"displayName":"IRL"}},"stream":{"createdAt":"1970-01-01T00:01:00Z","viewersCount":30766}},{"login":"bertil","broadcastSettings":{"title":"Later","game":null},"stream":null},null]},"extensions":{"durationMilliseconds":46,"requestID":"x"}}"#)?
+    assert all == [
+        protocol.OnAir { channel: 1, live: .Some(true), title: "Hé 🌫️", game: "IRL", viewers: 30766, since_ms: 60000 }
+        protocol.OnAir { channel: 2, live: .Some(false), title: "Later" }
+        protocol.OnAir { channel: 3, live: .Some(false) }
+    ]
+    assert (try read_twitch_air(rooms, r#"{"errors":[{"message":"service error"}],"data":{}}"#)).is_err()
+}
+
+test "what Kick says, its website of one channel and its API of many" {
+    let page = r#"{"data":{"id":1,"slug":"1638-news","session_title":"【News】","created_at":"1970-01-01T00:01:00.000000Z","language":"Japanese","is_mature":false,"viewers":76741,"category":{"id":15,"name":"Just Chatting","slug":"just-chatting","tags":["IRL"],"parent_category":{"id":2,"slug":"irl"}},"playback_url":"x"}}"#
+    assert read_kick_page(4, page)? == protocol.OnAir { channel: 4, live: .Some(true), title: "【News】", game: "Just Chatting", viewers: 76741, since_ms: 60000 }
+    assert read_kick_page(4, r#"{"data":null}"#)? == protocol.OnAir { channel: 4, live: .Some(false) }
+    let many = r#"{"data":[{"broadcaster_user_id":1,"slug":"a-b","stream_title":"t","category":{"id":1,"name":"Slots"},"stream":{"is_live":true,"viewer_count":5,"start_time":"1970-01-01T00:01:00Z"}},{"slug":"cleo","stream_title":"soon","category":{"id":0,"name":""},"stream":{"is_live":false,"viewer_count":0,"start_time":"0001-01-01T00:00:00Z"}}],"message":"OK"}"#
+    let all = read_kick_air([aired_room(1, "a_b", "kick"), aired_room(2, "cleo", "kick"), aired_room(3, "gone", "kick")], many)?
+    assert all[0] == protocol.OnAir { channel: 1, live: .Some(true), title: "t", game: "Slots", viewers: 5, since_ms: 60000 } && all[1] == protocol.OnAir { channel: 2, live: .Some(false), title: "soon" } && all[2].live == .Some(false)
+}
+
+test "what YouTube says of a stream, and that one which is only announced isn't live" {
+    let now = std.json.Value.parse(r#"{"actions":[{"updateViewershipAction":{"viewCount":{"videoViewCountRenderer":{"isLive":true,"originalViewCount":"3932"}}}},{},{"updateTitleAction":{"title":{"runs":[{"text":"Space walk 102"}]}}},{}]}"#)?
+    let on = std.json.Value.parse(r#"{"videoDetails":{"title":"Space walk","isLive":true},"microformat":{"playerMicroformatRenderer":{"category":"Science & Technology","liveBroadcastDetails":{"isLiveNow":true,"startTimestamp":"1970-01-01T01:01:00+01:00"}}}}"#)?
+    assert read_tube_air(5, on, now) == protocol.OnAir { channel: 5, live: .Some(true), title: "Space walk 102", game: "Science & Technology", viewers: 3932, since_ms: 60000 }
+    let soon = std.json.Value.parse(r#"{"videoDetails":{"title":"【3D LIVE】","isUpcoming":true},"microformat":{"playerMicroformatRenderer":{"category":"Music","liveBroadcastDetails":{"isLiveNow":false,"startTimestamp":"2026-12-25T11:00:00+00:00"}}}}"#)?
+    assert read_tube_air(5, soon, .Null) == protocol.OnAir { channel: 5, live: .Some(false), title: "【3D LIVE】", game: "Music" }
+}
+
+test "as many channels in a question as fit" {
+    let rooms: Vec<Listed> = [aired_room(i.to_i64(), "n$i") for i in 0..101u64]
+    for i in 0..30u64 { rooms.push(aired_room(200 + i.to_i64(), "a_$i", "kick")) }
+    rooms.push(aired_room(300, "x".repeat(26), "kick"))
+    rooms.push(aired_room(301, "@tube", "youtube", "UC/video"))
+    assert [b.len() for b in air_batches(rooms, "twitch", true)] == [100, 1]
+    // Names with _ take the room of two.
+    assert [b.len() for b in air_batches(rooms, "kick", true)] == [25, 5] && air_batches(rooms, "kick", false).len() == 30 && air_batches(rooms, "youtube", true).len() == 1
+}
+
+test "Kick's API is asked in the app's own name, and once for all" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let app = kick_app(std.sys.Net.local_port(listener)?.to_u64())
+        let (asked, found) = scope {
+            let kick = fork { let all = play_twitch(listener, [r#"200 {"access_token":"own","token_type":"Bearer","expires_in":7200}"#])?; for a in play_twitch(listener, [r#"200 {"data":[]}"#, r#"200 {"data":[]}"#])? { all.push(a.clone()) }; all }
+            let d = AirDesk.new(AirSites { kick: KickSite { chat: "" }, app })
+            let found: Vec<protocol.OnAir> = try { let _ = d.ask([aired_room(1, "a_b", "kick")], true)?; d.ask([aired_room(1, "a_b", "kick")], true)? } catch { _ => [] }
+            AirDesk.close(move d)
+            let asked: Vec<str> = match kick.join() { .Ok(a) => a, .Err(_) => [] }
+            (asked, found)
+        }
+        assert asked[0].ends_with("grant_type=client_credentials&client_id=app&client_secret=s%26cret") && asked.len() == 3
+        assert asked[2].starts_with("GET /public/v1/channels?slug=a_b&slug=a-b ") && asked[2].contains("Bearer own") && found == [protocol.OnAir { channel: 1, live: .Some(false) }]
+    }
+}
+
+fn on(channel: i64, title: str = "Hi") -> protocol.OnAir { protocol.OnAir { channel, live: .Some(true), title: title.clone(), viewers: 5, since_ms: 1000 } }
+fn off(channel: i64) -> protocol.OnAir { protocol.OnAir { channel, live: .Some(false) } }
+
+/// What the first device was told: `+` and `-` for a stream that is on or off, `=` with `again`, and lines in the chat.
+fn air_told(mut h: Hub) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in h.seats[0].out {
+        match e {
+            .OnAir { all } => for a in all { out.push(if a.live == .Some(true) { if a.again { "=" } else { "+" } } else if a.live.is_none() { "?" } else { "-" }) }
+            .Messages { messages, .. } => for m in messages { out.push(m.notice.clone()) }
+            _ => {}
+        }
+    }
+    h.seats[0].out = []
+    out
+}
+
+test "a stream that starts and ends is told once, and one that stutters isn't over" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        h.ask(0, .Add { platform: "twitch", name: "forsen" }, 1000)?
+        h.ask(0, .Open { channel: 1, after: 0 }, 1000)?
+        let _ = air_told(mut h)
+        assert h.air.moved && h.air_rooms() == [aired_room(1, "forsen")]
+        // It may have been live for hours when we first look.
+        h.aired([on(1)], 1000)?
+        assert air_told(mut h) == ["+"]
+        h.aired([on(1), on(9)], 61000)?
+        h.aired([off(1)], 121000)?
+        h.aired([on(1)], 181000)?
+        assert air_told(mut h).is_empty()
+        h.aired([off(1)], 241000)?
+        h.aired([off(1)], 301000)?
+        assert air_told(mut h) == ["forsen is no longer live.", "-"]
+        h.aired([on(1, "Hi")], 361000)?
+        assert air_told(mut h) == ["forsen is live: Hi", "="]
+        h.aired([on(1, "Other")], 421000)?
+        assert air_told(mut h) == ["="]
+        h.aired([off(1)], 481000)?
+        h.aired([off(1)], 541000)?
+        let _ = air_told(mut h)
+        h.aired([on(1, "")], 541000 + AIR_SOON_MS)?
+        assert air_told(mut h) == ["forsen is live.", "+"]
+        // When Twitch can't be asked for long nobody knows, and that is no end.
+        h.aired([protocol.OnAir { channel: 1 }], 9000000)?
+        h.aired([on(1)], 9060000)?
+        assert air_told(mut h) == ["?", "+"]
+        // A new device hears it at once, and only of the user's own channels.
+        joined(mut h, "zork", 9060000)?
+        assert !std.json.encode(h.seats[1].out).contains("OnAir")
+        h.ask(1, .Add { platform: "twitch", name: "forsen" }, 9060000)?
+        assert std.json.encode(h.seats[1].out).contains("{\"OnAir\":{\"all\":[{\"channel\":1,\"live\":true")
+        for at in 0..2u64 { h.ask(at, .Remove { channel: 1 }, 9060000)? }
+        assert h.air.all.is_empty()
+    }
+}
+
+test "YouTube's reader says itself when a channel stops, and which stream to ask about" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        h.join(1, "youtube", "@ada", 1000)?
+        h.ask(0, .Open { channel: 1, after: 0 }, 1000)?
+        assert h.air_rooms().is_empty()
+        h.hear(.Off { platform: "youtube", name: "@ada" }, 1000)?
+        h.hear(.In { platform: "youtube", name: "@ada", id: "UCx/video" }, 2000)?
+        assert h.air_rooms() == [aired_room(1, "@ada", "youtube", "UCx/video")]
+        let _ = air_told(mut h)
+        h.aired([on(1)], 3000)?
+        h.hear(.Off { platform: "youtube", name: "@ada" }, 4000)?
+        // An answer from before.
+        h.aired([on(1)], 5000)?
+        assert air_told(mut h) == ["@ada is live: Hi", "+", "@ada is no longer live.", "-"]
+    }
+}
