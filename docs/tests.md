@@ -183,6 +183,21 @@ Run on 24 December 2026 with the app driven by a script, and a small program tha
 
 Not covered: the real Kick at all, including its login pages, its limits and what its refusals say; several Kick accounts in the real app; and sent messages coming back through chat, which needs the Kick reader.
 
+## Mod tools: passed against a made-up Twitch
+
+Run on 24 December 2026 with the app driven by a script and the pretend Twitch in `tools/try`, which checks permissions as the real one does. Not yet tried with a real Twitch account.
+
+- In a channel the user moderates: slow and followers-only mode, Shield Mode, an announcement, a shoutout, a warning by command, clearing the chat, blocking and allowing a term, the second page of terms, and approving and denying an unban request. A name in a request opened the user card, also for someone Coven had never seen write.
+- In the user's own channel: a poll started, counted and ended; one prediction closed and paid out, another cancelled; a raid started and cancelled; a moderator added; an ad break started.
+- Clearing the chat asked first, from the button and from `/clear`, and Twitch heard nothing until the answer. Paying out, cancelling a prediction and ad breaks ask too.
+- Refusals from Twitch showed up in the panel, and what was typed stayed. `/raid` in somebody else's channel was refused and put back in the box.
+- A login without the new permissions was told to log in again. After that the open panel filled itself in.
+- The panel asked Twitch only for the page that was open. It asked again, every 5 seconds, only while a vote ran on the Votes page, and stopped when the vote ended or its split was closed.
+- With the server gone a button said that nothing was done. After the server started again the panel worked.
+- The pages for chat, votes and the channel fitted a window of 340 by 400.
+
+Not covered: a real account; whether Twitch words a missing permission as its documentation does; subscribers-only, emotes-only and no-repeats in the real app; adding a VIP and removing a moderator, which take the same path as what was tried; votes that end by themselves; and changes another moderator makes while the panel is open, which show only when the page is opened again.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.

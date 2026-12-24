@@ -1,0 +1,108 @@
+namespace coven_server
+
+fn use_of(typed: str) -> Option<protocol.Tool> { if read_command(typed) is .Ok(.Use { tool }) { .Some(tool) } else { .None } }
+
+test "commands for tools, written as on Twitch" {
+    let good: Vec<(str, protocol.Tool)> = [
+        ("/slow", .Slow { seconds: 30 }), ("/slow 2m", .Slow { seconds: 120 }), ("/slowoff", .Slow { seconds: 0 })
+        ("/followers", .Followers { minutes: .Some(0) }), ("/followers 10", .Followers { minutes: .Some(10) }), ("/followers 90d", .Followers { minutes: .Some(129600) }), ("/followersoff", .Followers { minutes: .None })
+        ("/clear", .Clear), ("/announce hello  there", .Announce { text: "hello  there", color: "" }), ("/announceblue hi", .Announce { text: "hi", color: "blue" })
+        ("/shoutout @Zork", .Shoutout { who: "zork" }), ("/warn zork be  nice", .Warn { who: "zork", reason: "be  nice" })
+        ("/raid https://twitch.tv/zork", .Raid { who: "zork" }), ("/unraid", .StopRaid), ("/unmod zork", .Mod { who: "zork", on: false }), ("/vip zork", .Vip { who: "zork", on: true })
+        ("/poll 5m | 100 days? | yes | no ", .Poll { title: "100 days?", choices: ["yes", "no"], seconds: 300 }), ("/poll 100 days? | yes | no", .Poll { title: "100 days?", choices: ["yes", "no"], seconds: 60 })
+        ("/prediction Win? | a | b | c", .Predict { title: "Win?", choices: ["a", "b", "c"], seconds: 60 })
+    ]
+    for (typed, tool) in good { assert use_of(typed) == .Some(tool.clone()) }
+    for bad in ["/slow soon", "/followers 91d", "/announce", "/announcered hi", "/announcements hi", "/shoutout", "/raid a&b", "/mod", "/poll", "/poll a | b", "/predictions a | b | c", "/slowest", "/cleared"] { assert read_command(bad).is_err() }
+}
+
+test "what Twitch would refuse is not asked" {
+    let long_name = std.text.repeat("x", 26)
+    let bad: Vec<protocol.Tool> = [
+        .Slow { seconds: 2 }, .Slow { seconds: 121 }, .Followers { minutes: .Some(129601) }, .Announce { text: " ", color: "" }, .Announce { text: "x", color: "red" }, .Warn { who: "zork", reason: "" }
+        .Block { text: "a" }, .Shoutout { who: "a&b" }, .Raid { who: "" }, .Poll { title: "", choices: ["a", "b"], seconds: 60 }, .Poll { title: "x", choices: ["a"], seconds: 60 }
+        .Poll { title: "x", choices: ["a", long_name.clone()], seconds: 60 }, .Poll { title: "x", choices: ["a", "b"], seconds: 14 }, .Poll { title: "x", choices: ["a", "b", "c", "d", "e", "f"], seconds: 60 }
+        .Predict { title: "x", choices: ["a", ""], seconds: 60 }, .Predict { title: std.text.repeat("x", 46), choices: ["a", "b"], seconds: 60 }
+    ]
+    for t in bad { assert !check_tool(t).is_empty() }
+    assert check_tool(.Predict { title: "x", choices: ["a", "b", "c", "d", "e", "f"], seconds: 60 }).is_empty()
+}
+
+test "how Twitch is asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let settings = "200 {\"data\":[{\"broadcaster_id\":\"22\",\"moderator_id\":\"7\",\"slow_mode\":true,\"slow_mode_wait_time\":45,\"follower_mode\":false,\"follower_mode_duration\":null,\"subscriber_mode\":false,\"emote_mode\":false,\"unique_chat_mode\":true,\"non_moderator_chat_delay\":false,\"non_moderator_chat_delay_duration\":null}]}"
+        let (slow, a) = try_task(.Tool { room: "22", tool: .Slow { seconds: 45 } }, [settings.clone()])?
+        assert slow[0].starts_with("PATCH /helix/chat/settings?broadcaster_id=22&moderator_id=7 ") && slow[0].ends_with("{\"slow_mode\":true,\"slow_mode_wait_time\":45}")
+        assert a is .Found { found } && found == .Modes { modes: protocol.Modes { slow: 45, followers: .None, subscribers: false, emotes: false, unique: true } }
+        let (cleared, b) = try_task(.Tool { room: "22", tool: .Clear }, ["204 "])?
+        assert b is .Fine && cleared[0].starts_with("DELETE /helix/moderation/chat?broadcaster_id=22&moderator_id=7 ")
+        let (out, c) = try_task(.Tool { room: "7", tool: .Raid { who: "zork" } }, ["200 {\"data\":[{\"id\":\"9\",\"login\":\"zork\",\"display_name\":\"Zork\"}]}", "200 {\"data\":[]}"])?
+        assert c is .Fine && out[1].starts_with("POST /helix/raids?from_broadcaster_id=7&to_broadcaster_id=9 ") && out[1].contains("Content-Length: 0\r\n")
+        let plea = "\"id\":\"92af127c\",\"broadcaster_id\":\"22\",\"moderator_id\":null,\"user_id\":\"9\",\"user_login\":\"spam\",\"user_name\":\"Spam\",\"text\":\"Please?\",\"created_at\":\"2022-08-07T02:07:55Z\",\"resolved_at\":null,\"resolution_text\":null"
+        let decide = Task.Tool { room: "22", tool: .Decide { request: "92af127c", approve: true } }
+        let (asked, d) = try_task(decide, ["200 {\"data\":[{$plea,\"status\":\"approved\"}]}"])?
+        assert d is .Found { found } && found == .Gone { id: "92af127c" } && asked[0].starts_with("PATCH /helix/moderation/unban_requests?broadcaster_id=22&moderator_id=7&unban_request_id=92af127c&status=approved ")
+        assert try_task(decide, ["200 {\"data\":[{$plea,\"status\":\"pending\"}]}"])?.1 is .Refused { .. }
+        let (read, e) = try_task(.Inspect { room: "22", part: .Requests, after: "a=" }, ["200 {\"data\":[{$plea,\"status\":\"pending\"}],\"pagination\":{\"cursor\":\"b\"}}"])?
+        assert read[0].contains("&status=pending&first=50&after=a%3D ")
+        assert e is .Found { found } && found is .Requests { requests, next } && next == "b" && requests == [protocol.Plea { id: "92af127c", user_id: "9", login: "spam", name: "Spam", text: "Please?", sent_ms: 1659838075000 }]
+    }
+}
+
+test "votes, and ending the poll that runs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let poll = "\"id\":\"ed961efd\",\"broadcaster_id\":\"7\",\"title\":\"Heads?\",\"choices\":[{\"id\":\"4c12\",\"title\":\"Heads\",\"votes\":3,\"channel_points_votes\":0},{\"id\":\"5e33\",\"title\":\"Tails\",\"votes\":0,\"channel_points_votes\":0}],\"duration\":60,\"started_at\":\"2021-03-19T06:08:33.871278372Z\""
+        let (asked, a) = try_task(.Tool { room: "7", tool: .EndPoll }, ["200 {\"data\":[{$poll,\"status\":\"ACTIVE\"}],\"pagination\":{}}", "200 {\"data\":[{$poll,\"status\":\"TERMINATED\"}]}"])?
+        assert asked[1].starts_with("PATCH /helix/polls ") && asked[1].contains("\"id\":\"ed961efd\"") && asked[1].contains("\"status\":\"TERMINATED\"")
+        assert a is .Found { found } && found is .Poll { votes } && votes[0].stage is .Over && votes[0].choices[0].votes == 3
+        assert try_task(.Tool { room: "7", tool: .EndPoll }, ["200 {\"data\":[{$poll,\"status\":\"COMPLETED\"}],\"pagination\":{}}"])?.1 is .Refused { why } && why == "No poll is running."
+        let won = "200 {\"data\":[{\"id\":\"bc63\",\"title\":\"Win?\",\"winning_outcome_id\":\"73b1\",\"outcomes\":[{\"id\":\"73b1\",\"title\":\"Yes\",\"users\":2,\"channel_points\":300,\"top_predictors\":null,\"color\":\"BLUE\"}],\"prediction_window\":120,\"status\":\"RESOLVED\"}]}"
+        let (paid, b) = try_task(.Tool { room: "7", tool: .Settle { prediction: "bc63", winner: "73b1" } }, [won.clone()])?
+        assert paid[0].contains("\"status\":\"RESOLVED\"") && paid[0].contains("\"winning_outcome_id\":\"73b1\"")
+        assert b is .Found { found } && found is .Prediction { votes } && votes[0].winner == "73b1" && votes[0].choices[0].points == 300
+        let (back, _) = try_task(.Tool { room: "7", tool: .Settle { prediction: "bc63", winner: "" } }, [won])?
+        assert back[0].contains("\"status\":\"CANCELED\"") && !back[0].contains("winning")
+    }
+}
+
+test "a login without the permission is told to log in again, not tried again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let no = "401 {\"error\":\"Unauthorized\",\"status\":401,\"message\":\"Missing scope: moderator:manage:announcements\"}"
+        for task in [Task.Tool { room: "22", tool: .Announce { text: "hi", color: "" } }, Task.Inspect { room: "22", part: .Terms, after: "" }] {
+            assert try_task(task, [no.clone()])?.1 is .Refused { why } && why.contains("Log in again in Settings")
+        }
+    }
+}
+
+test "tools are for moderators, some only for the broadcaster, and answers go to who asked" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(0, .Use { channel: 1, account: 1, tool: .Clear }, 20000)?
+        h.ask(0, .Send { channel: 1, account: 1, text: "/clear", reply: 0 }, 20000)?
+        h.ask(0, .Inspect { channel: 1, account: 1, part: .Terms, after: "" }, 20000)?
+        assert h.errands.is_empty()
+        let _ = h.keys[0].mods.insert("22484632")
+        // Zork can't use Kaia's login.
+        h.ask(1, .Use { channel: 1, account: 1, tool: .Clear }, 20000)?
+        h.ask(1, .Inspect { channel: 1, account: 1, part: .Terms, after: "" }, 20000)?
+        h.ask(0, .Inspect { channel: 1, account: 1, part: .Poll, after: "" }, 20000)?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(0, .Send { channel: 1, account: 1, text: "/raid zork", reply: 0 }, 20000)?
+        assert h.errands.is_empty() && heard(mut h, 0)[0].contains("only the broadcaster")
+        h.ask(0, .Use { channel: 1, account: 1, tool: .Slow { seconds: 30 } }, 20000)?
+        let modes = protocol.Modes { slow: 30, followers: .None, subscribers: false, emotes: false, unique: false }
+        done(mut h, .Found { found: .Modes { modes } }, 20000)?
+        let told = heard(mut h, 0)
+        assert told.len() == 2 && told[0].starts_with("{\"Found\":{\"channel\":1,") && told[1].contains("once every 30 seconds")
+        assert heard(mut h, 1).is_empty()
+        h.ask(0, .Inspect { channel: 1, account: 1, part: .Terms, after: "" }, 20000)?
+        done(mut h, .Refused { why: "no" }, 20000)?
+        assert heard(mut h, 0) == ["{\"Found\":{\"channel\":1,\"found\":{\"Nothing\":{\"part\":\"Terms\",\"why\":\"no\"}}}}"]
+        h.keys[0].id = "22484632"
+        h.ask(0, .Send { channel: 1, account: 1, text: "/unraid", reply: 0 }, 20000)?
+        done(mut h, .Fine, 20000)?
+        assert heard(mut h, 0) == ["{\"Done\":{\"what\":\"The raid is cancelled.\"}}"]
+    }
+}

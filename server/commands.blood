@@ -10,15 +10,16 @@ pub enum Command {
     Timeout { login: str, seconds: u64, reason: str }
     Ban { login: str, reason: str }
     Unban { login: str }
+    Use { tool: protocol.Tool }
 }
 
-/// `90`, `10m`, `1h`, `2d` or `1w` as seconds.
-fn seconds_of(s: str) -> Option<u64> {
+/// `90`, `10m`, `1h`, `2d` or `1w` as seconds, at most `most`.
+fn seconds_of(s: str, most: u64 = LONGEST_TIMEOUT) -> Option<u64> {
     if s.is_empty() || s.len() > 9 { return .None }
     let unit: u64 = match s.byte(s.len() - 1) { 's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400, 'w' => 604800, _ => 0 }
     let n = std.num.parse_u64(if unit == 0 { s.clone() } else { s[0..s.len() - 1].clone() }) ?? return .None
     let all = n * (if unit == 0 { 1 } else { unit })
-    if all == 0 || all > LONGEST_TIMEOUT { .None } else { .Some(all) }
+    if all == 0 || all > most { .None } else { .Some(all) }
 }
 
 /// What to do about `typed`, or why it can't be done. A command we don't know is never said aloud.
@@ -43,7 +44,12 @@ pub fn read_command(typed: str, platform: str = "twitch") -> Result<Command, str
                 .None => if first.is_empty() { .Ok(.Timeout { login: whom, seconds: 600, reason: "" }) } else { .Err("\"$first\" isn't a time up to two weeks, such as 90, 10m or 1d.") }
             }
         }
-        _ => .Err("Coven doesn't know $name. Nothing was sent.")
+        _ => match read_tool(name, rest.trim().clone()) {
+            .Some(_) if platform != "twitch" => .Err("$name only works on Twitch. Nothing was sent.")
+            .Some(.Ok(tool)) => .Ok(.Use { tool })
+            .Some(.Err(why)) => .Err(why)
+            .None => .Err("Coven doesn't know $name. Nothing was sent.")
+        }
     }
 }
 

@@ -1,0 +1,99 @@
+/// A platform's tools for running a whole chat: what a moderator can change about it, and what only
+/// its broadcaster can start.
+namespace protocol
+
+/// The longest title and choice, and the most choices.
+pub const POLL_TITLE: u64 = 60
+pub const PREDICTION_TITLE: u64 = 45
+pub const MAX_CHOICE: u64 = 25
+pub const POLL_CHOICES: u64 = 5
+pub const PREDICTION_CHOICES: u64 = 10
+
+/// Something done with a tool. People are named by login.
+@derive(std.Json, std.Eq, std.Show)
+pub enum Tool {
+    /// 0 turns it off.
+    Slow { seconds: u64 }
+    /// How long someone must have followed; none turns it off.
+    Followers { minutes: Option<u64> }
+    Subscribers { on: bool }
+    Emotes { on: bool }
+    Unique { on: bool }
+    Shield { on: bool }
+    /// Removes every message, which can't be undone.
+    Clear
+    /// `color` is one of the platform's names, or "" for the channel's own.
+    Announce { text: str, color: str }
+    Shoutout { who: str }
+    Warn { who: str, reason: str }
+    /// Decides an unban request.
+    Decide { request: str, approve: bool }
+    Block { text: str }
+    Unblock { term: str }
+    // The rest is the broadcaster's.
+    Raid { who: str }
+    StopRaid
+    Commercial { seconds: u64 }
+    Mod { who: str, on: bool }
+    Vip { who: str, on: bool }
+    Poll { title: str, choices: Vec<str>, seconds: u64 }
+    /// Ends the poll that is running.
+    EndPoll
+    Predict { title: str, choices: Vec<str>, seconds: u64 }
+    /// Takes no more bets.
+    Lock { prediction: str }
+    /// Ends a prediction and pays those who chose `winner`, or with "" gives everybody their points back.
+    Settle { prediction: str, winner: str }
+}
+
+/// Whether the platform lets only the broadcaster do it.
+pub fn Tool.is_broadcasters(t: Tool) -> bool {
+    match t {
+        .Raid { .. } | .StopRaid | .Commercial { .. } | .Mod { .. } | .Vip { .. } | .Poll { .. } | .EndPoll | .Predict { .. } | .Lock { .. } | .Settle { .. } => true
+        _ => false
+    }
+}
+
+/// What a client can ask to see of a channel's tools. Only the broadcaster can see the last two.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Part { Modes, Shield, Requests, Terms, Poll, Prediction }
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct Modes { slow: u64, followers: Option<u64>, subscribers: bool, emotes: bool, unique: bool }
+
+/// Someone who is banned and asks to come back.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Plea { id: str, user_id: str, login: str, name: str, text: str, sent_ms: i64 }
+
+/// A word or phrase nobody can say.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Term { id: str, text: str }
+
+/// `points` were bet on it, in a prediction.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Choice { id: str, title: str, votes: u64, points: u64 }
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Stage { Open, Locked, Over }
+
+/// A poll or a prediction. `winner` is a choice's id, or "".
+@derive(std.Json, std.Eq, std.Show)
+pub struct Vote { id: str, title: str, choices: Vec<Choice>, stage: Stage, winner: str }
+
+/// What the platform says about a channel's tools. `next` asks for the page after this one; "" means
+/// there is none.
+@derive(std.Json, std.Eq, std.Show)
+pub enum Found {
+    Modes { modes: Modes }
+    Shield { on: bool }
+    Requests { requests: Vec<Plea>, next: str }
+    Terms { terms: Vec<Term>, next: str }
+    /// The newest one, or none.
+    Poll { votes: Vec<Vote> }
+    Prediction { votes: Vec<Vote> }
+    /// An unban request was decided, or a term may be said again.
+    Gone { id: str }
+    Blocked { term: Term }
+    /// It can't be seen, and why.
+    Nothing { part: Part, why: str }
+}

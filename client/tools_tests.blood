@@ -1,0 +1,98 @@
+namespace coven
+
+fn press(mut a: App, msg: PanelMsg) { let cmds = ui.Cmds.new<Msg>(); a.on_panel(msg, mut cmds) }
+
+fn vote(stage: protocol.Stage) -> protocol.Vote { protocol.Vote { id: "v", title: "Win?", choices: [], stage, winner: "" } }
+
+test "the panel asks only for the page that is open, and as an account that may see it" {
+    let a = talking()
+    press(mut a, .Open { channel: 1 })
+    assert a.m.out == [.Inspect { channel: 1, account: 3, part: .Modes, after: "" }, .Inspect { channel: 1, account: 3, part: .Shield, after: "" }]
+    a.m.out = []
+    press(mut a, .Turn { sheet: .Terms })
+    assert a.m.out == [.Inspect { channel: 1, account: 3, part: .Terms, after: "" }]
+    a.m.hear(.Found { channel: 1, found: .Terms { terms: [protocol.Term { id: "t", text: "bad" }], next: "c" } })
+    a.m.out = []
+    press(mut a, .More)
+    assert a.m.out == [.Inspect { channel: 1, account: 3, part: .Terms, after: "c" }]
+    a.m.out = []
+    // Only the broadcaster sees votes, and account 3 isn't.
+    press(mut a, .Turn { sheet: .Votes })
+    assert a.m.out.is_empty() && a.m.owner(1).is_none()
+    press(mut a, .Close)
+    a.inspect()
+    a.m.hear(.Found { channel: 1, found: .Shield { on: true } })
+    assert a.m.out.is_empty() && a.m.panel.is_none()
+}
+
+test "clearing by command asks first, and elsewhere nothing is held back" {
+    let a = talking()
+    a.typed.insert(1, "/clear")
+    a.say(1)
+    assert !a.typed.contains(1)
+    for r in a.m.out { assert r is .Inspect { .. } }
+    assert a.m.panel is .Some(p) && p.asking == .Some(.Clear)
+    a.m.out = []
+    press(mut a, .Use { tool: .Clear })
+    assert a.m.out == [.Use { channel: 1, account: 3, tool: .Clear }] && a.m.panel is .Some(p) && p.asking.is_none()
+    // Nobody here moderates channel 2, which the server says better.
+    a.typed.insert(2, "/clear")
+    a.say(2)
+    assert a.m.out.len() == 2 && a.m.out[1] == .Send { channel: 2, account: 2, text: "/clear", reply: 0 }
+}
+
+test "what was typed goes away only when it worked" {
+    let a = talking()
+    press(mut a, .Open { channel: 1 })
+    press(mut a, .Write { key: "announce", text: "hello" })
+    a.m.out = []
+    press(mut a, .Submit { form: .Announce })
+    assert a.m.out == [.Use { channel: 1, account: 3, tool: .Announce { text: "hello", color: "" } }]
+    a.m.hear(.Failed { what: "no" })
+    assert a.m.panel is .Some(p) && p.text("announce") == "hello" && p.trouble == "no" && a.m.failed.is_empty()
+    // What fails elsewhere isn't the panel's to tell.
+    a.m.hear(.Failed { what: "else" })
+    assert a.m.failed == "else"
+    press(mut a, .Submit { form: .Announce })
+    a.m.hear(.Done { what: "Announced." })
+    assert a.m.panel is .Some(p) && p.text("announce") == "" && p.trouble.is_empty()
+    press(mut a, .Submit { form: .Announce })
+    assert a.m.out.len() == 2
+    a.m.online = false
+    press(mut a, .Use { tool: .Slow { seconds: 5 } })
+    assert a.m.out.len() == 2 && a.m.panel is .Some(p) && !p.trouble.is_empty()
+}
+
+test "a decided request keeps its place, and a term blocked again isn't there twice" {
+    let a = talking()
+    press(mut a, .Open { channel: 1 })
+    let plea = protocol.Plea { id: "r", user_id: "9", login: "zork", name: "Zork", text: "sorry", sent_ms: 5 }
+    a.m.hear(.Found { channel: 1, found: .Requests { requests: [plea.clone()], next: "" } })
+    a.m.hear(.Found { channel: 2, found: .Gone { id: "x" } })
+    a.m.hear(.Found { channel: 1, found: .Gone { id: "r" } })
+    assert a.m.panel is .Some(p) && p.gone == ["r"] && p.requests == .Some([plea.clone()])
+    // Someone who never wrote here has a card all the same.
+    press(mut a, .About { plea })
+    assert a.m.person is .Some(x) && x.card is .Some(c) && c.login == "zork" && c.said == 0
+    let term = protocol.Term { id: "t", text: "bad" }
+    a.m.hear(.Found { channel: 1, found: .Terms { terms: [term.clone()], next: "" } })
+    a.m.hear(.Found { channel: 1, found: .Blocked { term: term.clone() } })
+    assert a.m.panel is .Some(p) && p.terms == .Some([term])
+}
+
+test "only votes that run are counted again" {
+    assert running(.Some([vote(.Open)])) && running(.Some([vote(.Locked)]))
+    assert !running(.Some([vote(.Over)])) && !running(.Some([])) && !running(.None)
+}
+
+fn offers_tools(a: App, channel: i64) -> bool { [c.label.clone() for c in a.source_choices(channel)].contains("Mod tools") }
+
+test "only Twitch chats have the tools, also when merged with others" {
+    let a = merged()
+    a.m.rooms[1].info.platform = "kick"
+    a.m.hear(.Accounts { accounts: [account(1, false, [1]), on_kick(7)] })
+    assert a.tooled(1) == .Some(1) && a.tooled(2).is_none() && a.m.moderator(0, 2) == .Some(7)
+    assert offers_tools(a, 1) && !offers_tools(a, 2)
+    // A command for a Kick chat goes to the server, which refuses it.
+    assert !a.opens_panel(2, "/clear") && a.opens_panel(1, "/clear")
+}

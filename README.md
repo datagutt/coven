@@ -23,7 +23,7 @@ The server keeps everything in `coven.db` in the folder you start it from, and u
 | ⌘1 to ⌘9, ⌃Tab | Go to a tab |
 | ⌘B | Show or hide the channel list |
 | ⌘+, ⌘−, ⌘0 | Text size |
-| Enter, Esc | Send; stop answering, close the user card or go to the newest message |
+| Enter, Esc | Send; stop answering, close the user card or the mod tools, or go to the newest message |
 
 ## Sending and moderating
 
@@ -45,6 +45,8 @@ Then each person logs in under Settings in the app. The server keeps the login. 
 Point at a message for its buttons, right-click it for a menu, or click a name for the user card. The message box also takes `/me`, `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]`, `/unban NAME` and `/untimeout NAME`. Any other command is refused, never said in chat.
 
 On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and commands only find people who have written in that chat while Coven kept it. Kick doesn't say where an account is a moderator, so every Kick chat has the buttons, and Kick refuses where it isn't.
+
+Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, Shield Mode, announcements, shoutouts, clearing the chat, unban requests and blocked terms. In your own channel it also has polls, predictions, raids, ad breaks, moderators and VIPs. Twitch's commands for these work too, such as `/slow 30`, `/followers 10m`, `/shield`, `/announce TEXT`, `/warn NAME REASON` and `/raid NAME`. Polls and predictions are written `/poll 2m | Question | yes | no`. Someone who logged in before Coven had these tools has to log in again in Settings.
 
 ## Hosting
 
