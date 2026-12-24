@@ -1,0 +1,155 @@
+/// The message pinned above a chat, in a bar between the head of its split and the messages. It is one
+/// line until it is opened, and each user can close it for themselves. Like the strip of held messages
+/// it keeps its size and what it says while the pointer is on the chat.
+namespace coven
+
+const PIN_H: f32 = 24.0
+const PIN_FOOT: f32 = 22.0
+const PIN_LINK: f32 = 18.0
+const PIN_LINKS: u64 = 3
+/// The bars take no more of a split than this; then an open one scrolls.
+const PIN_PART: f32 = 0.4
+/// How many closed ones a device remembers.
+const PINS_KEPT: u64 = 50
+
+/// One pinned message, cut into lines while it is open.
+struct PinBar { channel: i64, pin: protocol.Pinned, open: bool, lines: Vec<str> = [], links: Vec<str> = [], about: str = "", h: f32 = 25.0 }
+
+/// Those of a split, by the channel it goes by.
+struct PinBars { channel: i64, bars: Vec<PinBar> = [], width: f32 = 0.0, room: f32 = 0.0, size: f32 = 0.0 }
+
+/// The channels whose pin is open, and the one where the user just pressed something in the bar, so that it
+/// changes at once.
+pub struct Pinboard { splits: Vec<PinBars> = [], open: Vec<i64> = [], pressed: i64 = 0 }
+
+fn PinBars.height(p: PinBars) -> f32 { let h: f32 = 0.0; for b in p.bars { h += b.h }; h }
+
+fn pin_key(channel: i64, p: protocol.Pinned) -> str { "$channel ${p.id}" }
+
+fn App.pins_at(a: App, channel: i64) -> Option<u64> {
+    for i in 0..a.board.splits.len() { if a.board.splits[i].channel == channel { return .Some(i) } }
+    .None
+}
+
+/// How much of a split its pinned messages take.
+fn App.pins_h(a: App, channel: i64) -> f32 { if a.pins_at(channel) is .Some(i) { a.board.splits[i].height() } else { 0.0 } }
+
+/// Brings a split's bars up to date; false when they look as they did.
+fn App.lay_pins(mut a: App, sh: ui.Window, f: Frame) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    if a.m.pins.is_empty() && a.pins_h(f.channel) == 0.0 { return false }
+    let i = a.pins_at(f.channel) ?? { a.board.splits.push(PinBars { channel: f.channel }); a.board.splits.len() - 1 }
+    let all = a.m.mates(f.channel)
+    a.ink.wear(f.channel)
+    let (size, room) = (a.ink.size, std.f32.max(PIN_H + 1.0, std.f32.round(f.h * PIN_PART)))
+    let resized = a.board.splits[i].width != f.w || a.board.splits[i].room != room || a.board.splits[i].size != size
+    let pressed = all.contains(a.board.pressed)
+    if all.contains(a.held) && !pressed && (!resized || a.board.splits[i].bars.is_empty()) { return false }
+    if pressed { a.board.pressed = 0 }
+    let now = std.sys.Clock.wall().ns / 1000000
+    let want: Vec<PinBar> = []
+    for id in all {
+        if a.m.pins.lookup(id) is .Some(p) && (p.ends_ms == 0 || p.ends_ms > now) && !a.prefs.closed_pins.contains(pin_key(id, p)) { want.push(PinBar { channel: id, pin: p.clone(), open: a.board.open.contains(id) }) }
+    }
+    let most = (room / (PIN_H + 1.0)).to_u64()
+    if want.len() > most { want = want.slice(0, most) }
+    let same = !resized && want.len() == a.board.splits[i].bars.len()
+    for n in 0..want.len() { if same && (want[n].channel != a.board.splits[i].bars[n].channel || want[n].open != a.board.splits[i].bars[n].open || want[n].pin != a.board.splits[i].bars[n].pin) { same = false } }
+    if same { return false }
+    // What the closed ones leave is for those that are open.
+    let left = room
+    let opened: u64 = 0
+    for b in want { if b.open { opened += 1 } else { left -= b.h } }
+    for n in 0..want.len() {
+        if !want[n].open { continue }
+        let p = want[n].pin.clone()
+        want[n].lines = a.ink.lines(sh, p.text.replace("\n", " "), f.w - 2.0 * PAD_X)
+        want[n].links = [url.clone() for (_, _, url) in links_in(p.text)]
+        if want[n].links.len() > PIN_LINKS { want[n].links = want[n].links.slice(0, PIN_LINKS) }
+        want[n].about = "Pinned${if p.by.is_empty() { "" } else { " by ${a.m.called("", p.by)}" }}${if p.ends_ms == 0 { "" } else { " until ${a.ink.clock(p.ends_ms)}" }}"
+        let h = PIN_H + want[n].lines.len().to_f32() * line_height(a.look_at(f.channel).shape) + want[n].links.len().to_f32() * PIN_LINK + PIN_FOOT + 1.0
+        want[n].h = std.f32.max(PIN_H + 1.0, std.f32.round(std.f32.min(h, left / opened.to_f32())))
+    }
+    let before = a.board.splits[i].height()
+    a.board.splits[i] = PinBars { channel: f.channel, bars: move want, width: f.w, room, size }
+    // The messages may have moved under the pointer, so their buttons wait until it does.
+    if a.board.splits[i].height() != before && a.pane(f.channel) is .Some(n) { a.panes[n].rows.slid = true }
+    true
+}
+
+/// Opens the pin of a channel, or folds it.
+fn App.fold_pin(mut a: App, channel: i64) {
+    if a.board.open.contains(channel) { a.board.open = [c for c in a.board.open if c != channel] } else { a.board.open.push(channel) }
+    a.board.pressed = channel
+}
+
+/// Closes the pin of a channel on this device, or shows it again. The next one shows in any case.
+fn App.close_pin(mut a: App, channel: i64, shut: bool) {
+    let key = if a.m.pins.lookup(channel) is .Some(p) { pin_key(channel, p) } else { return }
+    a.prefs.closed_pins = [k.clone() for k in a.prefs.closed_pins if k != key]
+    if shut { a.prefs.closed_pins.push(key) }
+    let n = a.prefs.closed_pins.len()
+    if n > PINS_KEPT { a.prefs.closed_pins = a.prefs.closed_pins.slice(n - PINS_KEPT, n) }
+    a.save_prefs = true
+    a.board.pressed = channel
+}
+
+/// Pinning, for the menu of a message.
+fn App.pin_choices(a: App, channel: i64, x: protocol.Message, mut out: Vec<MenuLine>) {
+    if a.tooled(channel).is_none() || x.deleted { return }
+    if a.m.pins.lookup(channel) is .Some(p) && p.seq == x.seq { out.push(choice("Unpin", .Act { channel, act: .Unpin })); return }
+    out.push(choice("Pin for ${span(protocol.USUAL_PIN)}", .Act { channel, act: .Pin { seq: x.seq, seconds: protocol.USUAL_PIN } }))
+    out.push(choice("Pin until the stream ends", .Act { channel, act: .Pin { seq: x.seq, seconds: 0 } }))
+}
+
+/// The way back to a pin that was closed, for the menu of a split's title.
+fn App.closed_pin_choice(a: App, channel: i64, mut out: Vec<MenuLine>) {
+    if a.m.pins.lookup(channel) is .Some(p) && a.prefs.closed_pins.contains(pin_key(channel, p)) { out.push(choice("Show the pinned message", modding(.ShowPin { channel }))) }
+}
+
+fn draw_pins(a: App, mut v: ui.View<Msg>, channel: i64) {
+    let i = a.pins_at(channel) ?? return
+    if a.board.splits[i].bars.is_empty() { return }
+    let all = a.m.mates(channel)
+    let origins = if all.len() > 1 { a.origins(all) } else { [] }
+    for b in a.board.splits[i].bars { draw_pin(a, mut v, channel, b, origins) }
+}
+
+fn draw_pin(a: App, mut v: ui.View<Msg>, split: i64, b: PinBar, origins: Vec<Origin>) {
+    let l = a.look_at(split)
+    let size = l.shape.size
+    let name = a.m.called(b.pin.login, if b.pin.name.is_empty() { b.pin.login } else { b.pin.name })
+    v.col_at("pin", split_key(b.channel), ui.Box { h: .Fixed(b.h), style: v.style(ui.Style { bg: .Some(l.side), clip_children: true }) }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(PIN_H), gap: 6.0, align: .Center, pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true } }) { mut v =>
+            for o in origins { if o.id == b.channel { draw_origin(a, mut v, "mark", o, 13.0) } }
+            draw_sign(mut v, "sign", .Pin, l.muted)
+            let bold = b.open
+            v.row("says", ui.Box { h: .Fixed(PIN_H), align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                v.on_click(modding(.FoldPin { channel: b.channel }))
+                // What doesn't fit wraps out of sight.
+                v.text_box("words", if bold { name } else { "$name: ${b.pin.text.replace("\n", " ")}" }, .Fill, .Fixed(line_height(l.shape)), v.style(ui.Style { font: chat_font(l.shape, size, if bold { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), color: .Some(l.text) }))
+            }
+            small(a, mut v, "fold", if b.open { "Less" } else { "More" }, false, 11.5, modding(.FoldPin { channel: b.channel }))
+            small(a, mut v, "close", "×", false, 15.0, modding(.ClosePin { channel: b.channel }))
+        }
+        if b.open {
+            v.scroll("text", ui.Box { h: .Fill, pad: ui.Insets.xy(PAD_X, 0.0) }) { mut v =>
+                for n in 0..b.lines.len() {
+                    v.text_box("line$n", b.lines[n], .Fill, .Fixed(line_height(l.shape)), v.style(ui.Style { font: chat_font(l.shape, size, ui.FACE_REGULAR), color: .Some(l.text), skip_text_measure: true }))
+                }
+                for n in 0..b.links.len() {
+                    v.row_ix(n, ui.Box { h: .Fixed(PIN_LINK), align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                        v.on_click(.Follow { url: b.links[n].clone() })
+                        v.text_box("link", b.links[n], .Fill, .Fixed(15.0), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(readable(l.accent, [l.side])) }))
+                    }
+                }
+            }
+            v.row("foot", ui.Box { h: .Fixed(PIN_FOOT), gap: 2.0, align: .Center, pad: ui.Insets { left: PAD_X, top: 0.0, right: 4.0, bottom: 0.0, specified: true } }) { mut v =>
+                v.text_box("about", b.about, .Fill, .Fixed(15.0), v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(l.muted) }))
+                if b.pin.seq != 0 { tiny(a, mut v, "show", "Show", l.text, .Find { what: .Show { channel: b.channel, seq: b.pin.seq } }) }
+                if a.tooled(b.channel).is_some() { tiny(a, mut v, "unpin", "Unpin", l.text, .Act { channel: b.channel, act: .Unpin }) }
+            }
+        }
+        v.rect("edge", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.line) }) })
+    }
+    v.on_input() { move e => match e.kind { .Move => .Send(Msg.Point { channel: split }), _ => .Pass } }
+}

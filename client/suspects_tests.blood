@@ -1,0 +1,64 @@
+namespace coven
+
+fn suspect(user: str, how: protocol.Watch) -> protocol.Suspect { protocol.Suspect { channel: 1, user_id: user.clone(), login: user.clone(), name: user.clone(), how, why: "Added by a moderator" } }
+
+test "a suspicious chatter's messages say so, and only those are made anew" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = talking()
+        a.m.hear(.Messages { channel: 1, rev: 6, fresh: false, messages: [said(6, "b", "hi")] })
+        a.m.rooms[0].change = Change {}
+        a.m.hear(.Suspects { suspects: [suspect("b", .Watched)] })
+        assert a.m.rooms[0].change.edited == [6] && a.m.alerts.is_empty()
+        let sh = ui.Window.headless(.Dark)
+        assert row_for(mut a.ink, sh, a.m, 0, 3, 400.0) is .Some(row) && row.doc.text.contains("Watched") && row_for(mut a.ink, sh, a.m, 0, 0, 400.0) is .Some(other) && !other.doc.text.contains("Watched")
+        a.m.hear(.Suspects { suspects: [suspect("b", .Restricted)] })
+        assert a.m.watch_word(1, "b") == "Restricted" && a.m.watch_word(2, "b").is_empty()
+        // What the server told before is forgotten when it starts over.
+        a.m.rooms[0].change = Change {}
+        a.m.forget_suspects()
+        assert a.m.suspects.is_empty() && a.m.rooms[0].change.edited == [6]
+        a.m.hear(.Suspects { suspects: [suspect("b", .Off)] })
+        assert a.m.rooms[0].change.edited == [6]
+    }
+}
+
+test "the highlight for suspicious people also finds the message Twitch told of too late" {
+    let a = talking()
+    a.m.rules = [protocol.Rule { notify: true, ..protocol.special_rule(.Suspicious) }]
+    a.m.sift()
+    a.m.hear(.Messages { channel: 1, rev: 6, fresh: false, messages: [said(6, "b", "hi")] })
+    assert a.m.alerts.is_empty() && !a.m.judge(0, said(6, "b", "hi")).marked
+    a.m.hear(.Suspects { suspects: [suspect("b", .Watched)], wrote: true })
+    assert a.m.alerts.len() == 1 && a.m.alerts[0].seq == 6 && a.m.judge(0, said(6, "b", "hi")).marked
+    // One is told of a message once, and not about somebody one just chose to watch.
+    a.m.hear(.Suspects { suspects: [suspect("b", .Restricted)], wrote: true })
+    a.m.hear(.Suspects { suspects: [suspect("a", .Watched)] })
+    assert a.m.alerts.len() == 1
+    a.m.hear(.Held { held: [protocol.Held { restricted: true, ..holds("r", 1) }] })
+    assert a.m.alerts.len() == 2 && a.m.alerts[1].title == "Restricted in one"
+}
+
+fn watch_lines(a: App) -> str { std.text.join([c.label.clone() for c in a.watch_choices(1, "b")], ", ") }
+
+test "watching and restricting, with a login that may" {
+    let a = talking()
+    assert watch_lines(a) == "Watch, Restrict"
+    mods(mut a, .Watch { channel: 1, user_id: "b", how: .Restricted })
+    assert a.m.out == [.Moderate { channel: 1, account: 3, act: .Suspect { user_id: "b", how: .Restricted } }]
+    a.m.hear(.Suspects { suspects: [suspect("b", .Restricted)] })
+    assert watch_lines(a) == "Only watch, Stop restricting" && a.m.watch_fact(1, "b") == "Restricted: only moderators see what they write. Added by a moderator"
+    // A login from before has all it had, but not this.
+    let old = account(3, false, [1])
+    old.missing = [SUSPICIOUS.clone()]
+    a.m.hear(.Held { held: [holds("a", 1), protocol.Held { restricted: true, ..holds("r", 1) }] })
+    a.m.hear(.Accounts { accounts: [old] })
+    assert watch_lines(a).is_empty() && [x.id.clone() for x in a.m.held] == ["a"] && a.m.moderator(0, 1) == .Some(3)
+}
+
+test "a restricted message can only be put away" {
+    let a = talking()
+    a.m.hear(.Held { held: [protocol.Held { restricted: true, ..holds("r", 1) }] })
+    a.review(1, "r", false)
+    assert a.m.out == [.Moderate { channel: 1, account: 3, act: .Review { id: "r", allow: false } }]
+    assert held_words(1, 0) == "AutoMod holds a message" && held_words(2, 2) == "2 messages from restricted people" && held_words(3, 1) == "3 messages held back, 1 from restricted people"
+}

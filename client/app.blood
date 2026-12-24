@@ -149,6 +149,9 @@ pub struct App {
     slide: Slide = Slide {}
     /// What AutoMod holds back, by split, and the channel whose strip the pointer is on.
     strips: Vec<Strip> = []
+    /// The bars with pinned messages, and the settings about buttons beside messages.
+    board: Pinboard = Pinboard {}
+    modshop: Modshop = Modshop {}
     on_strip: i64 = 0
     device: str = computer()
     /// For the connection.
@@ -176,7 +179,7 @@ pub struct App {
 /// What this device remembers about how it looks.
 /// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, closed_pins: Vec<str> = [], language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
 
 /// `also` has the other channels of a merged split, and `inline` says that whispers are among the messages.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, rows: Rows = Rows {} }
@@ -288,6 +291,7 @@ pub enum Msg {
     Local { what: Locally }
     Lay { what: Laying }
     Whisper { what: Whispering }
+    Mod { what: Modded }
 }
 
 @derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Find }
@@ -513,6 +517,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Local { what } => a.on_local(what)
         .Lay { what } => a.lay(what, mut cmds)
         .Whisper { what } => a.on_whisper(what)
+        .Mod { what } => a.on_mod(what)
     }
     move cmds
 }
@@ -581,10 +586,12 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         if known && a.slide.holds_any(all) { continue }
         if a.update_strip(sh, f) { changed = true }
         if a.lay_box(sh, f) { changed = true }
-        let h = f.h - HEAD - a.foot(f.channel)
+        if a.lay_pins(sh, f) { changed = true }
+        let h = f.h - HEAD - a.foot(f.channel) - a.pins_h(f.channel)
         if if all.len() > 1 || inline { a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, h, inline) } else { a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, h) } { changed = true }
         if a.settle_past(n, !known) { changed = true }
     }
+    if a.tend_buttons(sh) { changed = true }
     if a.tend_panel() { changed = true }
     if a.tend_picker(sh) { changed = true }
     if a.paint_names() { changed = true }

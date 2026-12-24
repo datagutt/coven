@@ -1,0 +1,112 @@
+/// People Twitch calls suspicious, in the channels the user moderates: a word before what they write,
+/// what can be done about them, and the rule that highlights them.
+namespace coven
+
+/// What logging in again adds, as the server calls it.
+const SUSPICIOUS: str = "suspicious users"
+/// How far back the message may be that Twitch just told of.
+const JUST_SAID: u64 = 10
+
+/// What is known of someone in a channel. While nobody is suspicious it costs nothing.
+fn Model.watch_on(m: Model, channel: i64, user_id: str) -> protocol.Watch {
+    if m.suspects.is_empty() || user_id.is_empty() { return .Off }
+    if m.suspects.lookup("$channel $user_id") is .Some(s) { s.how } else { .Off }
+}
+
+/// The word before a message of theirs, or "".
+fn Model.watch_word(m: Model, channel: i64, user_id: str) -> str { match m.watch_on(channel, user_id) { .Off => "", .Watched => "Watched", .Restricted => "Restricted" } }
+
+fn Model.take_suspects(mut m: Model, all: Vec<protocol.Suspect>, wrote: bool) {
+    for s in all {
+        let i = m.at(s.channel) ?? continue
+        let key = "${s.channel} ${s.user_id}"
+        let before = m.watch_on(s.channel, s.user_id)
+        // Twitch tells of the message a moment after the chat has it.
+        let last: Option<u64> = if wrote { m.rooms[i].last_of(s.user_id) } else { .None }
+        let was = if last is .Some(k) { m.judge(i, m.rooms[i].messages[k]) } else { Verdict {} }
+        if s.how is .Off { let _ = m.suspects.remove(key) } else { m.suspects.insert(key, s.clone()) }
+        if m.person is .Some(p) && p.channel == s.channel && p.user_id == s.user_id { m.person_new = true }
+        if before == s.how { continue }
+        m.reword(i, s.user_id)
+        if last is .Some(k) { m.note_again(i, k, was) }
+    }
+}
+
+/// Forgets them all, as the server tells of them anew.
+fn Model.forget_suspects(mut m: Model) {
+    let old = std.mem.replace(mut m.suspects, Map.new())
+    for key in old.keys_view() { if old.lookup(key) is .Some(s) && m.at(s.channel) is .Some(i) { m.reword(i, s.user_id) } }
+}
+
+/// Has the messages of someone made anew, where they are on screen.
+fn Model.reword(mut m: Model, i: u64, user_id: str) {
+    if !m.shows(m.rooms[i].info.id) { return }
+    for k in 0..m.rooms[i].messages.len() { if m.rooms[i].messages[k].user_id == user_id { let seq = m.rooms[i].messages[k].seq; m.edited(i, seq) } }
+}
+
+/// Where the newest message of someone is, if it is among the last few.
+fn Room.last_of(r: Room, user_id: str) -> Option<u64> {
+    let n = r.messages.len()
+    for back in 1..std.num.min<u64>(n, JUST_SAID) + 1 { if r.messages[n - back].user_id == user_id { return .Some(n - back) } }
+    .None
+}
+
+/// Tells the user of a message that only now turned out to be highlighted.
+fn Model.note_again(mut m: Model, i: u64, k: u64, was: Verdict) {
+    let x = m.rooms[i].messages[k].clone()
+    let now = m.judge(i, x)
+    if now == was || now.hidden { return }
+    let (shown, marked) = (m.rooms[i].shown, m.rooms[i].marked)
+    m.note(i, x, (now.notify && !was.notify) || (now.sound != 0 && was.sound == 0))
+    m.rooms[i].shown = std.num.max<i64>(m.rooms[i].shown, shown)
+    m.rooms[i].marked = std.num.max<i64>(m.rooms[i].marked, marked)
+}
+
+/// What an account needs to decide about a held message.
+fn held_needs(x: protocol.Held) -> str { if x.restricted { SUSPICIOUS.clone() } else { "AutoMod" } }
+
+/// The account that can watch and restrict people in a channel.
+fn App.watcher(a: App, channel: i64) -> Option<i64> { if a.m.platform(channel) == "twitch" { a.m.decider(a.liked(channel), channel, SUSPICIOUS) } else { .None } }
+
+fn App.watch(mut a: App, channel: i64, user_id: str, how: protocol.Watch) {
+    if !a.m.online { a.m.failed = "Nothing was done: the server is out of reach."; return }
+    let account = a.watcher(channel) ?? return
+    a.m.failed = ""
+    a.m.ask(.Moderate { channel, account, act: .Suspect { user_id: user_id.clone(), how } })
+}
+
+fn watching(channel: i64, user_id: str, how: protocol.Watch) -> Msg { .Mod { what: .Watch { channel, user_id: user_id.clone(), how } } }
+
+/// What can be done about someone, for the menu of their message and for their card.
+fn App.watch_choices(a: App, channel: i64, user_id: str) -> Vec<MenuLine> {
+    if a.watcher(channel).is_none() { return [] }
+    match a.m.watch_on(channel, user_id) {
+        .Off => [choice("Watch", watching(channel, user_id, .Watched)), choice("Restrict", watching(channel, user_id, .Restricted), true)]
+        .Watched => [choice("Stop watching", watching(channel, user_id, .Off)), choice("Restrict", watching(channel, user_id, .Restricted), true)]
+        .Restricted => [choice("Only watch", watching(channel, user_id, .Watched)), choice("Stop restricting", watching(channel, user_id, .Off))]
+    }
+}
+
+/// A line about it for the card, or "".
+fn Model.watch_fact(m: Model, channel: i64, user_id: str) -> str {
+    if m.suspects.lookup("$channel $user_id") is .Some(s) {
+        let what = if s.how is .Restricted { "Restricted: only moderators see what they write" } else { "Watched as suspicious" }
+        if s.why.is_empty() { what } else { "$what. ${s.why}" }
+    } else { "" }
+}
+
+fn draw_watch(a: App, mut v: ui.View<Msg>, p: Person) {
+    let all = a.watch_choices(p.channel, p.user_id)
+    if all.is_empty() { return }
+    v.row("watch", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        for c in all { if c.msg is .Some(msg) { chip(a, mut v, c.label, c.label, if c.strong { a.look.warn } else { a.look.text }, msg.clone()) } }
+        v.space()
+    }
+}
+
+/// How the strip of held messages names what is in it: some may be from restricted people, not AutoMod's.
+fn held_words(n: u64, restricted: u64) -> str {
+    if restricted == 0 { return match n { 0 => "AutoMod holds nothing", 1 => "AutoMod holds a message", _ => "AutoMod holds $n messages" } }
+    if restricted == n { return if n == 1 { "A message from someone restricted" } else { "$n messages from restricted people" } }
+    "$n messages held back, $restricted from restricted people"
+}

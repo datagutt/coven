@@ -1,0 +1,46 @@
+namespace coven
+
+fn picks(titles: Vec<str>) -> Vec<protocol.Choice> { [protocol.Choice { id: "c$n", title: titles[n].clone(), votes: 0, points: 0 } for n in 0..titles.len()] }
+
+/// The user's own channel, where a command was typed.
+fn ending(typed: str) -> App {
+    let a = talking()
+    a.m.hear(.Accounts { accounts: [protocol.Account { login: "one", ..account(3, false, [1]) }] })
+    tries(mut a, typed)
+    a
+}
+
+test "which choice is meant" {
+    let all = picks(["Yes", "No", "Nobody", "2"])
+    for (typed, want) in [("yes", Option<u64>.Some(0)), ("no", .Some(1)), ("1", .Some(0)), ("2", .Some(3)), ("nob", .Some(2)), ("n", .None), ("5", .None), ("", .None), ("maybe", .None)] { assert choice_of(all, typed) == want }
+}
+
+test "what cost people points is ended by command only after a question" {
+    let bet = protocol.Vote { choices: picks(["Yes", "No"]), ..vote(.Open) }
+    for (typed, want) in [("/endpoll", protocol.Tool.EndPoll), ("/cancelpoll", .CancelPoll), ("/cancelprediction", .Settle { prediction: "v", winner: "" }), ("/completeprediction no", .Settle { prediction: "v", winner: "c1" })] {
+        let a = ending(typed)
+        // Nothing is asked before it is known what runs, and nothing is done.
+        assert a.m.panel is .Some(p) && p.asking.is_none() && p.sheet is .Votes && !a.typed.contains(1)
+        a.m.hear(.Found { channel: 1, found: .Poll { votes: [vote(.Open)] } })
+        a.m.hear(.Found { channel: 1, found: .Prediction { votes: [bet.clone()] } })
+        assert a.m.panel is .Some(q) && q.asking == .Some(want.clone()) && !a.m.out.any({ r => r is .Use { .. } || r is .Send { .. } })
+        press(mut a, .Use { tool: want.clone() })
+        assert a.m.out.any({ r => r is .Use { .. } })
+        // A look at the votes later doesn't ask again.
+        a.m.hear(.Found { channel: 1, found: .Prediction { votes: [bet.clone()] } })
+        assert a.m.panel is .Some(r) && r.asking.is_none()
+    }
+}
+
+test "with nothing to end, or no such choice, the tools say so" {
+    let a = ending("/cancelprediction")
+    a.m.hear(.Found { channel: 1, found: .Prediction { votes: [vote(.Over)] } })
+    assert a.m.panel is .Some(p) && p.asking.is_none() && p.trouble == "No prediction is running."
+    let b = ending("/completeprediction maybe")
+    b.m.hear(.Found { channel: 1, found: .Prediction { votes: [protocol.Vote { choices: picks(["Yes", "No"]), ..vote(.Locked) }] } })
+    assert b.m.panel is .Some(q) && q.asking.is_none() && q.trouble.contains("maybe")
+    // Only the broadcaster can.
+    let c = talking()
+    tries(mut c, "/cancelpoll")
+    assert c.m.panel.is_none() && !c.m.failed.is_empty() && !c.m.out.any({ r => r is .Send { .. } })
+}
