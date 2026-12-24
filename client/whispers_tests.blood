@@ -94,7 +94,7 @@ test "from a user card, and beside a chat's own message box" {
     let _ = on(mut a, .ReplyTo { channel: MINE, seq: 10 }, ui.Cmds.new<Msg>())
     assert written(a) == "/w ada hello" && a.m.current == 1 && a.m.done.contains("me3") && a.m.done.contains("Me2")
     let _ = on(mut a, .OpenMenu { menu: Menu { channel: MINE, seq: 10, x: 0.0, y: 0.0 } }, ui.Cmds.new<Msg>())
-    assert a.m.tab == 1 && a.menu is .Some(o) && [c.label.clone() for c in a.choices(o)] == ["Whisper to ada", "Copy message", "Copy name", "Open on Twitch"]
+    assert a.m.tab == 1 && a.menu is .Some(o) && [c.label.clone() for c in a.choices(o)] == ["Whisper to ada", "Copy message", "Copy name", "Open on Twitch", "Hide messages from ada", "Nickname…"]
 }
 
 test "/r answers the last whisper to the account that writes" {
@@ -213,4 +213,30 @@ test "Twitch's emotes are found among the words, where nothing else is" {
     x.emotes = [protocol.Emote { image: "7tv/a", w: 1, h: 1, len: 2, at: [0] }]
     let found = emotes_among(x, words)
     assert found.len() == 1 && found[0].image == "twitch/25" && found[0].at == [3, 12] && found[0].len == 5
+}
+
+fn gets(mut a: App, x: protocol.Message) { let _ = a.hear(.Heard { event: .Messages { channel: MINE, rev: x.seq, fresh: false, messages: [x.clone()] } }) }
+
+test "whispers from those the user ignores or blocked aren't seen, told of or answered, and nicknames show" {
+    let a = whispers_on()
+    a.m.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "troll", chatter: true }, protocol.Ignore { text: "darn", how: .Within, hide: false, with: "gosh" }] } })
+    a.m.hear(.Blocks { blocked: [protocol.Blocked { account: 1, user_id: "66", login: "pest", name: "Pest" }] })
+    a.m.hear(.Nicknames { nicknames: [protocol.Nickname { name: "zork", shown: "Boss" }] })
+    gets(mut a, whisper(10, "zork", "me2", "darn it"))
+    assert a.alerts.len() == 1 && a.alerts[0].title == "Boss whispers" && a.alerts[0].text == "gosh it"
+    a.m.hear(.Read { channel: MINE, seq: 10 })
+    gets(mut a, whisper(11, "troll", "me2", "look"))
+    gets(mut a, protocol.Message { user_id: "66", ..whisper(12, "pest", "me2", "look") })
+    assert a.alerts.len() == 1 && !a.new_whispers()
+    let i = a.m.at(MINE) ?? 0
+    assert [a.m.see(i, x) is .Hidden for x in a.m.rooms[i].messages] == [false, true, true]
+    assert (a.m.last_whisper("me2") ?? whisper(0, "", "", "")).login == "zork"
+    // What the user wrote to them stays.
+    let mine = whisper(13, "me2", "troll", "stop it")
+    assert a.m.see(i, mine) is .Same
+    // The one it is to has a nickname too, but is written to by their real name.
+    if a.m.veil.renamed(whisper(14, "me2", "zork", "hi")) is .Some((y, _)) { assert y.to == .Some(protocol.Peer { login: "zork", name: "Boss" }) } else { assert false }
+    a.answer_whisper(whisper(14, "me2", "zork", "hi"))
+    let boxes = [w.field.value.clone() for w in a.writings if !w.field.value.is_empty()]
+    assert boxes == ["/w zork "]
 }

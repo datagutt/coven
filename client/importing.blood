@@ -59,6 +59,9 @@ pub struct ImportRun {
     /// Rules and commands are on their way.
     sent: bool = false
     rules: Vec<protocol.Rule> = []
+    ignores: Vec<protocol.Ignore> = []
+    people: bool = false
+    nicknames: Vec<protocol.Nickname> = []
     commands: Vec<protocol.OwnCommand> = []
     late: Brought = Brought {}
     lost: bool = false
@@ -106,7 +109,7 @@ fn Import.read_files(mut m: Import) needs { std.sys.Fs } {
             .Ok(b) => match f { "window-layout.json" => m.brought.take_layout(b.view_of()), "settings.json" => m.brought.take_settings(b.view_of()), _ => m.brought.take_commands(b.view_of()) }
             .Err(_) => false
         }
-        if !good { m.problems.push("$f could not be read, so ${match f { "window-layout.json" => "tabs", "settings.json" => "highlights and ignored phrases", _ => "commands" }} stay behind.") }
+        if !good { m.problems.push("$f could not be read, so ${match f { "window-layout.json" => "tabs", "settings.json" => "highlights, ignored phrases and nicknames", _ => "commands" }} stay behind.") }
     }
 }
 
@@ -174,14 +177,15 @@ fn App.on_import(mut a: App, what: Importing) {
     }
 }
 
-fn Brought.is_empty(b: Brought) -> bool { b.tabs.is_empty() && b.highlights.is_empty() && b.ignores.is_empty() && b.commands.is_empty() }
+fn Brought.is_empty(b: Brought) -> bool { b.tabs.is_empty() && b.highlights.is_empty() && b.ignores.is_empty() && b.people.is_none() && b.nicknames.is_empty() && b.commands.is_empty() }
 
 /// Only what the user wants.
 fn Brought.without(b: Brought, off: Vec<Bring>) -> Brought {
     let out = b.clone()
     if off.contains(.Tabs) { out.tabs = [] }
     if off.contains(.Highlights) { out.highlights = [] }
-    if off.contains(.Ignores) { out.ignores = [] }
+    if off.contains(.Ignores) { out.ignores = []; out.people = .None }
+    if off.contains(.Nicknames) { out.nicknames = [] }
     if off.contains(.Commands) { out.commands = [] }
     out.behind = [x.clone() for x in b.behind if !off.contains(x.from)]
     out
@@ -228,6 +232,8 @@ fn ImportRun.step(mut r: ImportRun, mut m: Model, now: u64) -> bool {
         r.tell(mut m)
         m.failed = ""
         r.send_rules(mut m)
+        r.send_ignores(mut m)
+        r.send_nicknames(mut m)
         r.send_commands(mut m)
         r.sent = true
         r.since = now
@@ -298,20 +304,48 @@ fn ImportRun.brought(r: ImportRun, m: Model, id: i64) -> bool {
 
 fn ImportRun.send_rules(mut r: ImportRun, mut m: Model) {
     let next = m.rules.clone()
-    for (from, list) in [(Bring.Highlights, r.want.highlights.clone()), (Bring.Ignores, r.want.ignores.clone())] {
-        for x in list {
-            let here = false
-            for y in next { if y.channel == 0 && y.chatter == x.chatter && y.hide == x.hide && std.text.lower(y.text) == std.text.lower(x.text) { here = true } }
-            if here { continue }
-            if next.len() >= protocol.MAX_RULES { r.late.leave(from, if from == .Ignores { "ignored phrase" } else { "highlight" }, TOO_MANY, x.text); continue }
-            next.push(x.clone())
-            r.rules.push(x.clone())
-        }
+    for x in r.want.highlights {
+        let here = false
+        for y in next { if y.channel == 0 && y.chatter == x.chatter && std.text.lower(y.text) == std.text.lower(x.text) { here = true } }
+        if here { continue }
+        if next.len() >= protocol.MAX_RULES { r.late.leave(.Highlights, "highlight", TOO_MANY, x.text); continue }
+        next.push(x.clone())
+        r.rules.push(x.clone())
     }
     if next.len() == m.rules.len() { return }
     m.rules = move next
     m.ask(.SetRules { rules: m.rules.clone() })
     m.sift()
+}
+
+fn ImportRun.send_ignores(mut r: ImportRun, mut m: Model) {
+    let next = m.ignores.clone()
+    let bytes = std.json.encode(next).len()
+    for x in r.want.ignores {
+        if next.phrases.contains(x) { continue }
+        bytes += std.json.encode(x).len() + 1
+        if next.phrases.len() >= protocol.MAX_IGNORES || bytes > protocol.MAX_LIST { r.late.leave(.Ignores, "ignored phrase", "that there was no more room for", x.text); continue }
+        next.phrases.push(x.clone())
+        r.ignores.push(x.clone())
+    }
+    // Whoever chose something here keeps it.
+    if r.want.people is .Some((blocked, spare)) && next.blocked && next.spare is .Nowhere { next.blocked = blocked; next.spare = spare; r.people = true }
+    if next != m.ignores { let _ = m.put_ignores(next) }
+}
+
+fn ImportRun.send_nicknames(mut r: ImportRun, mut m: Model) {
+    let next = m.nicknames.clone()
+    let bytes = std.json.encode(next).len()
+    for x in r.want.nicknames {
+        let same: Option<str> = .None
+        for y in next { if y.pattern == x.pattern && std.text.lower(y.name) == std.text.lower(x.name) { same = .Some(y.shown.clone()) } }
+        if same is .Some(shown) { if shown != x.shown { r.late.leave(.Nicknames, "nickname", "for a name that you call something else in Coven", x.name) }; continue }
+        bytes += std.json.encode(x).len() + 1
+        if next.len() >= protocol.MAX_NICKNAMES || bytes > protocol.MAX_LIST { r.late.leave(.Nicknames, "nickname", "that there was no more room for", x.name); continue }
+        next.push(x.clone())
+        r.nicknames.push(x.clone())
+    }
+    if next.len() > m.nicknames.len() { let _ = m.put_nicknames(next) }
 }
 
 fn ImportRun.send_commands(mut r: ImportRun, mut m: Model) {
@@ -342,11 +376,14 @@ fn App.finish_import(mut a: App, r: ImportRun) {
     if tabs > 0 { came.push(many(tabs, "tab")) }
     if channels > 0 { came.push(many(channels, "channel")) }
     // When the server didn't take them, it sent the old ones.
-    let marks = [x.clone() for x in r.rules if !x.hide && a.m.rules.contains(x)].len()
-    let hides = [x.clone() for x in r.rules if x.hide && a.m.rules.contains(x)].len()
+    let marks = [x.clone() for x in r.rules if a.m.rules.contains(x)].len()
+    let hides = [x.clone() for x in r.ignores if a.m.ignores.phrases.contains(x)].len()
+    let nicks = [x.clone() for x in r.nicknames if a.m.nicknames.contains(x)].len()
     let commands = [x.clone() for x in r.commands if a.m.own.contains(x)].len()
     if marks > 0 { came.push(many(marks, "highlight")) }
     if hides > 0 { came.push(many(hides, "ignored phrase")) }
+    if r.people { came.push("what happens to people you blocked") }
+    if nicks > 0 { came.push(many(nicks, "nickname")) }
     if commands > 0 { came.push(many(commands, "command")) }
     if !r.done { stayed.push("You stopped it before the end. Import again to go on.") }
     let quiet: Vec<str> = []
@@ -411,7 +448,7 @@ fn draw_import(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let m = a.import
     say(mut v, "title", IMPORT, 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "why", "Adds your tabs, highlights, ignored phrases and commands to Coven, for all your devices. What you have in Coven stays, and Chatterino is left as it is.", 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "why", "Adds your tabs, highlights, ignored phrases, nicknames and commands to Coven, for all your devices. What you have in Coven stays, and Chatterino is left as it is.", 13.0, ui.FACE_REGULAR, l.muted)
     v.row("logins", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         say(mut v, "say", "Logins don't move. Log in to Twitch again in Coven.", 13.0, ui.FACE_REGULAR, l.text)
         chip(a, mut v, "accounts", ACCOUNTS, l.text, paging(.Open { page: ACCOUNTS }))
@@ -435,7 +472,9 @@ fn draw_import(a: App, mut v: ui.View<Msg>) {
     if b.is_empty() { say(mut v, "empty", "There is nothing in these files that Coven can take over.", 13.0, ui.FACE_REGULAR, l.text) }
     draw_bring(a, mut v, .Tabs, b.tabs.len(), "${many(b.tabs.len(), "tab")} with ${many(channels.len(), "channel")}", some_of(channels))
     draw_bring(a, mut v, .Highlights, b.highlights.len(), many(b.highlights.len(), "highlight"), some_of([x.text.clone() for x in b.highlights]))
-    draw_bring(a, mut v, .Ignores, b.ignores.len(), many(b.ignores.len(), "ignored phrase"), some_of([x.text.clone() for x in b.ignores]))
+    let people = if b.people is .Some((hidden, spare)) { if !hidden { "People you blocked on Twitch are shown" } else if spare is .Owner { "People you blocked on Twitch are shown in your own channel" } else { "People you blocked on Twitch are shown where you are a moderator" } } else { "" }
+    draw_bring(a, mut v, .Ignores, b.ignores.len() + (if people.is_empty() { 0 } else { 1 }), if b.ignores.is_empty() { people } else { many(b.ignores.len(), "ignored phrase") }, if b.ignores.is_empty() { "" } else { "${some_of([x.text.clone() for x in b.ignores])}${if people.is_empty() { "" } else { ". $people" }}" })
+    draw_bring(a, mut v, .Nicknames, b.nicknames.len(), many(b.nicknames.len(), "nickname"), some_of([x.name.clone() for x in b.nicknames]))
     draw_bring(a, mut v, .Commands, b.commands.len(), many(b.commands.len(), "command"), some_of(["/${x.name}" for x in b.commands]))
     v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
         if !b.is_empty() { button(a, mut v, "start", "Import", true, importing(.Start)) }

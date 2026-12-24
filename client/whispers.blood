@@ -60,7 +60,7 @@ fn App.woven_in(a: App) -> Option<u64> {
 fn Model.note_whisper(mut m: Model, i: u64, x: protocol.Message, live: bool) {
     if m.sieve.own("twitch", std.text.lower(x.login)) { return }
     m.rooms[i].shown = x.seq
-    if live { m.alerts.push(Alert { channel: protocol.WHISPERS, seq: x.seq, title: "${if x.name.is_empty() { x.login.clone() } else { x.name.clone() }} whispers", text: x.text.clone() }) }
+    if live { m.alerts.push(Alert { channel: protocol.WHISPERS, seq: x.seq, title: "${m.called(x.login, x.name)} whispers", text: m.wording(i, x).text.clone() }) }
 }
 
 /// Whether there are whispers the user hasn't read, and doesn't see now.
@@ -107,14 +107,14 @@ fn Model.sides(m: Model, x: protocol.Message) -> (str, str) {
     if m.sieve.own("twitch", std.text.lower(x.login)) { (to, x.login.clone()) } else { (x.login.clone(), to) }
 }
 
-/// The place of the last whisper to the user, or with `me` to that login of theirs.
+/// The last whisper to the user that they see, or with `me` the last to that login of theirs.
 fn Model.last_whisper(m: Model, me: str = "") -> Option<protocol.Message> {
     let i = m.at(protocol.WHISPERS) ?? return .None
     let n = m.rooms[i].messages.len()
     while n > 0 {
         n -= 1
         let x = m.rooms[i].messages[n]
-        if m.sieve.own("twitch", std.text.lower(x.login)) { continue }
+        if m.sieve.own("twitch", std.text.lower(x.login)) || m.see(i, x) is .Hidden { continue }
         if me.is_empty() || (x.to is .Some(t) && t.login == me) { return .Some(x.clone()) }
     }
     .None
@@ -187,11 +187,13 @@ fn App.whisper_choices(a: App, o: Menu, x: protocol.Message) -> Vec<MenuLine> {
     let out: Vec<MenuLine> = []
     let (login, _) = a.m.sides(x)
     if !o.link.is_empty() { out.push(choice("Open link", .Follow { url: o.link.clone() })); out.push(choice("Copy link", .Copy { text: o.link.clone() })) }
-    out.push(choice("Whisper to ${short(login, 18)}", .ReplyTo { channel: o.channel, seq: x.seq }))
+    let name = if x.to is .Some(t) && t.login == login { t.name.clone() } else { x.name.clone() }
+    out.push(choice("Whisper to ${short(a.m.called(login, name), 18)}", .ReplyTo { channel: o.channel, seq: x.seq }))
     a.translate_choices(o.channel, x, mut out)
-    out.push(choice("Copy message", .Copy { text: x.text.clone() }))
+    out.push(choice("Copy message", .Copy { text: if a.m.at(o.channel) is .Some(i) { a.m.reworded(i, x).text.clone() } else { x.text.clone() } }))
     out.push(choice("Copy name", .Copy { text: login.clone() }))
     out.push(choice("Open on Twitch", .Browse { url: protocol.page_of("twitch", login) }))
+    a.ignore_choices(o.channel, x, mut out)
     out
 }
 

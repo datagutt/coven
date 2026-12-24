@@ -1,0 +1,103 @@
+/// The settings about nicknames.
+namespace coven
+
+const NICKNAMES: str = "Nicknames"
+
+/// A nickname being written, and the one it replaces. With `more` the rest can be chosen too.
+pub struct NickForm { it: protocol.Nickname = protocol.Nickname { name: "", shown: "" }, old: Option<protocol.Nickname> = .None, more: bool = false }
+
+pub enum Nicking {
+    /// Changes what is being written.
+    Edit { form: NickForm }
+    Name { text: str }
+    Shown { text: str }
+    Save
+    Remove { old: protocol.Nickname }
+    /// Puts one before the one above it.
+    Up { n: u64 }
+    /// Goes to the settings to write one for a chatter.
+    For { name: str }
+}
+
+fn nicking(move what: Nicking) -> Msg { .Nick { what: move what } }
+
+fn App.on_nick(mut a: App, what: Nicking) {
+    a.m.failed = ""
+    match what {
+        .Edit { form } => a.nicking = form.clone()
+        .Name { text } => a.nicking.it.name = text.clone()
+        .Shown { text } => a.nicking.it.shown = text.clone()
+        .Save => {
+            let n = a.nicking.it.clone()
+            let old = a.nicking.old.clone()
+            if !n.pattern { n.name = bare_name(n.name) }
+            n.shown = n.shown.trim().clone()
+            if a.m.put_nickname(old, .Some(move n)) { a.nicking = NickForm {} }
+        }
+        .Remove { old } => { let _ = a.m.put_nickname(.Some(old.clone()), .None) }
+        .Up { n } => {
+            if n == 0 || n >= a.m.nicknames.len() { return }
+            let next = a.m.nicknames.clone()
+            let one = next[n].clone()
+            next[n] = next[n - 1].clone()
+            next[n - 1] = one
+            let _ = a.m.put_nicknames(next)
+        }
+        .For { name } => {
+            a.nicking = NickForm { it: protocol.Nickname { name: name.clone(), shown: "" } }
+            for x in a.m.nicknames { if !x.pattern && std.text.lower(x.name) == name { a.nicking = NickForm { it: x.clone(), old: .Some(x.clone()) }; break } }
+            a.m.person = .None
+            if !(a.screen is .Settings) { a.open_settings() }
+            a.turn_to(NICKNAMES)
+        }
+    }
+}
+
+fn draw_nicknames(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let f = a.nicking
+    say(mut v, "title", NICKNAMES, 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "why", "Another name for a chatter, wherever Coven shows theirs. Only you see it. When you mention them, their real name is written.", 13.0, ui.FACE_REGULAR, l.muted)
+    // The one being edited may have been removed on another device.
+    let inside = if f.old is .Some(n) { a.m.nicknames.contains(n) } else { false }
+    if !inside { draw_nick_form(a, mut v) }
+    let patterns = a.m.nicknames.any({ n => n.pattern })
+    for i in 0..a.m.nicknames.len() {
+        let n = a.m.nicknames[i]
+        if f.old == .Some(n.clone()) { draw_nick_form(a, mut v); continue }
+        v.row_at("nick", i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            let wrong = a.m.veil.wrong(n.name)
+            let what = "${if n.pattern { "Names that fit ${n.name}" } else { n.name.clone() }}${if n.exact { ", with exactly these capitals," } else { "" }} → ${n.shown}"
+            say(mut v, "what", if wrong.is_empty() { what } else { "$what. $wrong" }, 13.0, ui.FACE_REGULAR, if wrong.is_empty() { l.text } else { l.warn })
+            if patterns && i > 0 { chip(a, mut v, "up", "Up", l.text, nicking(.Up { n: i })) }
+            chip(a, mut v, "edit", "Edit", l.text, nicking(.Edit { form: NickForm { it: n.clone(), old: .Some(n.clone()), more: n.pattern || n.exact } }))
+            chip(a, mut v, "remove", "Remove", l.text, nicking(.Remove { old: n.clone() }))
+        }
+    }
+    if patterns && a.m.nicknames.len() > 1 { say(mut v, "order", "The first that fits a name counts.", 12.0, ui.FACE_REGULAR, l.muted) }
+}
+
+/// The form with something else in it.
+fn NickForm.with(f: NickForm, move it: protocol.Nickname) -> Msg { nicking(.Edit { form: NickForm { it, old: f.old.clone(), more: true } }) }
+
+fn draw_nick_form(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let f = a.nicking
+    let n = f.it
+    let room = a.room() - 28.0
+    let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
+    v.col("nick_form", ui.Box { gap: 10.0, style: card }) { mut v =>
+        entry(a, mut v, "name", if n.pattern { "The pattern (regex)" } else { "Their name" }, n.name, nicking(.Save)) { move text => nicking(.Name { text }) }
+        if f.more {
+            draw_check(a, mut v, n.name, n.pattern, n.exact, if n.pattern { "Only the part of a name that it finds is replaced." } else { "Their whole name, as others see it or as in their address." })
+            draw_one_of(a, mut v, "how", room, [("A name", !n.pattern, f.with(protocol.Nickname { pattern: false, ..n.clone() })), ("A pattern", n.pattern, f.with(protocol.Nickname { pattern: true, ..n.clone() }))])
+            draw_one_of(a, mut v, "case", room, [("In any case", !n.exact, f.with(protocol.Nickname { exact: false, ..n.clone() })), ("Exactly these capitals", n.exact, f.with(protocol.Nickname { exact: true, ..n.clone() }))])
+        }
+        entry(a, mut v, "shown", if n.pattern { "What to put there. \\1 is what the first ( ) found" } else { "What you call them" }, n.shown, nicking(.Save)) { move text => nicking(.Shown { text }) }
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            button(a, mut v, "save", if f.old.is_some() { "Save" } else { "Add" }, true, nicking(.Save))
+            if !f.more { button(a, mut v, "more", "More…", false, f.with(n.clone())) }
+            if f.old.is_some() || !n.name.is_empty() || !n.shown.is_empty() { button(a, mut v, "cancel", "Cancel", false, nicking(.Edit { form: NickForm {} })) }
+        }
+    }
+}

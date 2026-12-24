@@ -68,9 +68,15 @@ A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merge
 
 ## Coming from Chatterino
 
-In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their splits, the one with whispers too, highlights, ignored phrases and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their splits, the one with whispers too, highlights, ignored phrases, nicknames and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
 
-What Coven can't do the same way stays behind, and the page says what and why. That goes for names of tabs, patterns (regex) and filters. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
+What Coven can't do the same way stays behind, and the page says what and why. That goes for names of tabs, highlights with patterns (regex) and filters. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
+
+## Hide, replace and rename
+
+Settings, *Ignores* takes a word and Enter, and messages with it are hidden from then on. *More* finds parts of words and patterns (regex) too, or puts other text in place of what it finds: with `(\w+)ing` and `\1in`, "chatting" becomes "chattin". People you blocked on Twitch are hidden while you are logged in there, and you can block somebody from their user card. The server keeps everything as it was, and a search finds it.
+
+Settings, *Nicknames* shows somebody under another name wherever Coven names them. You still mention them by their real one.
 
 ## Themes
 
@@ -151,7 +157,7 @@ Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, 
 
 Whispers are Twitch's private messages. `/w NAME TEXT` in any Twitch chat sends one, `/r TEXT` answers the last one you got, and the user card has a button for it. The envelope beside the tabs opens all of them, and has a dot when there are new ones. Click a name there to answer. To have them beside a chat, add the channel `/whispers`. Under Settings you can have them shown in every Twitch chat too, and turn off their notifications.
 
-Only you see them: no other user of the server, no search but the one in their own split, and no plugin. The server gets them while the app is closed, keeps them as long as messages, and erases them when you log out of that account. Like all it keeps, its host could read them in the database.
+Only you see them: no other user of the server, no search but the one in their own split, and no plugin. Those from people you ignore or have blocked on Twitch are hidden. The server gets them while the app is closed, keeps them as long as messages, and erases them when you log out of that account. Like all it keeps, its host could read them in the database.
 
 Twitch lets only accounts with a verified phone number send whispers, to at most 40 different people a day. It doesn't say when it drops one without sending it. What you whisper on Twitch's own site doesn't show in Coven, because Twitch tells apps only of whispers you get. Kick and YouTube have none that apps can use.
 

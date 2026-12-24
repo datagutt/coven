@@ -112,6 +112,8 @@ pub struct Ink {
     zone: i64 = 0
     /// Chatters' own colours, by login and by name.
     names: Map<str, ui.Color> = Map.new()
+    /// Nicknames of more than one word.
+    long: Vec<str> = []
     tongue: Tongue = Tongue {}
 }
 
@@ -264,10 +266,11 @@ fn own_color(color: str, login: str = "") -> ui.Color {
 
 fn plain(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
 
-fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<protocol.Bit> = []) -> Row needs { ui.WindowHost, std.sys.Clock } {
+fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<protocol.Bit> = [], called: bool = false) -> Row needs { ui.WindowHost, std.sys.Clock } {
     let d = Draft { doc: ui.tokens.RichDoc.new(), marks: [] }
     let own = own_color(m.color, m.login)
     k.meet(m, own)
+    if called && m.name.contains(" ") && !k.long.contains(m.name) { k.long.push(m.name.clone()) }
     let color = k.tone(own)
     let s = k.shape
     let under = k.tongue.under(m.seq)
@@ -279,7 +282,7 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
     else {
         if !m.notice.is_empty() { d.text(mut k, sh, "${m.notice}${if m.text.is_empty() { "" } else { "\n" }}", QUIET) }
         if m.reply is .Some(p) {
-            let line = "Replying to ${p.name}: ${p.text}"
+            let line = if p.name.is_empty() && p.text.is_empty() { "Replying to a hidden message" } else { "Replying to ${p.name}: ${p.text}" }
             k.learn(sh, line, QUIET)
             // A point to spare, because the layout rounds its own way.
             let room = width - 2.0 * s.margin - indent - k.width(sh, clock, TIME) - k.width(sh, "…", QUIET) - 1.0
@@ -289,7 +292,7 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
         if m.notice.is_empty() || !m.text.is_empty() {
             let side = std.f32.round(k.size * 1.15)
             if s.badges { for b in m.badges { d.mark(Mark { layers: [Layer { key: b.image.clone(), w: side, h: side }], w: side, h: side }, 3.0) } }
-            let who = if m.name.is_empty() { m.login.clone() } else if plain(m.name) { m.name.clone() } else { "${m.name} (${m.login})" }
+            let who = if m.name.is_empty() { m.login.clone() } else if called || plain(m.name) { m.name.clone() } else { "${m.name} (${m.login})" }
             let end = if m.kind is .Action || !s.colon { " " } else { ": " }
             d.text(mut k, sh, if m.to.is_some() { "$who " } else { "$who$end" }, NAME)
             if m.to is .Some(to) { d.to(mut k, sh, to, end) }
@@ -310,10 +313,16 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
 /// The row for a message, or none when the user's rules or theme hide it. A whisper among the messages
 /// of channel `among` is as that channel's are, and stands out as the platform's own words do.
 fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32, among: i64 = 0) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
-    let v = m.judge(i, m.rooms[i].messages[n])
-    if v.hidden || (m.rooms[i].messages[n].deleted && k.shape.gone is .Hidden) { return .None }
-    k.color_for(if among != 0 { among } else { m.rooms[i].info.id }, v.marked, among != 0 || m.rooms[i].messages[n].kind is .Notice)
-    let row = build(mut k, sh, m.rooms[i].messages[n], width, m.notes_on(m.rooms[i].info.id, m.rooms[i].messages[n].seq))
+    match m.see(i, m.rooms[i].messages[n]) { .Hidden => .None, .Same => row_seen(mut k, sh, m, i, m.rooms[i].messages[n], width, among), .Changed { message } => row_seen(mut k, sh, m, i, message, width, among) }
+}
+
+/// The row for a message as the user sees it.
+fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, width: f32, among: i64) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+    let v = m.weigh(i, x)
+    if v.hidden || (x.deleted && k.shape.gone is .Hidden) { return .None }
+    k.color_for(if among != 0 { among } else { m.rooms[i].info.id }, v.marked, among != 0 || x.kind is .Notice)
+    let notes = m.notes_on(m.rooms[i].info.id, x.seq)
+    let row = match m.veil.renamed(x) { .Some((y, called)) => build(mut k, sh, y, width, notes, called), .None => build(mut k, sh, x, width, notes) }
     row.marked = v.marked
     if among != 0 { row.notice = true }
     .Some(move row)
