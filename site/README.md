@@ -16,11 +16,6 @@ bun run build    # writes out/
 
 ## Putting it online
 
-It is on Vercel, in LEKANGER SOLUTIONS, as the project `coven`:
+It is on Vercel, in LEKANGER SOLUTIONS, as the project `coven`, which is connected to the repository on GitHub. A push to `main` puts it on coven.im. Other branches get a preview.
 
-```sh
-vercel link --project coven --scope guac      # once
-vercel build --prod && vercel deploy --prebuilt --prod
-```
-
-It is built here rather than at Vercel because the icon comes from `client/`.
+The project's root directory is set to `site`. The build also reads the icon from `client/`.

@@ -31,5 +31,5 @@ export function sharpen(c: HTMLCanvasElement, most = 2): { g: CanvasRenderingCon
 /** Where a pointer is inside an element, whatever the page is doing to it. */
 export function spot(el: HTMLElement, e: { clientX: number; clientY: number }) {
   const r = el.getBoundingClientRect()
-  return { x: ((e.clientX - r.left) * el.clientWidth) / r.width, y: ((e.clientY - r.top) * el.clientHeight) / r.height }
+  return { x: ((e.clientX - r.left) * el.offsetWidth) / r.width - el.clientLeft, y: ((e.clientY - r.top) * el.offsetHeight) / r.height - el.clientTop }
 }
