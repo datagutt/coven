@@ -113,7 +113,7 @@ static bool draw(HDC dc, const wchar_t *text, int len, uint32_t side) {
     D2D1_COLOR_F clear = { 0, 0, 0, 0 }, black = { 0, 0, 0, 1 };
     bool done = false;
     // Its emoji are about 1.33 times as high as the font's size.
-    if (SUCCEEDED(words->CreateTextFormat(FONT, NULL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, room * 0.74f, L"en-us", &format))
+    if (SUCCEEDED(words->CreateTextFormat(FONT, NULL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, room * 0.72f, L"en-us", &format))
         && SUCCEEDED(words->CreateTextLayout(text, static_cast<UINT32>(len), format, room, room, &layout)) && SUCCEEDED(target->BindDC(dc, &whole))) {
         (void)layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         (void)layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
