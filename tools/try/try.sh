@@ -7,7 +7,9 @@
 #   try.sh DIR down               stops what `up` started
 #
 # Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY, text ..., enter, escape, cmd KEY,
-# cmdshift KEY, size W H, shot FILE.png (twice the size in points). A second click soon after the
+# cmdshift KEY, size W H, alert CHANNEL_ID TEXT (as if a message deserved a notification; app.log
+# says what is shown), set hidden, set full (as if the window was covered or in full screen; `unset`
+# undoes it), shot FILE.png (twice the size in points). A second click soon after the
 # first counts as a right-click. The pretend Twitch has the channels `modded`, where its user is a
 # moderator, and `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log`
 # has the requests.
@@ -42,6 +44,6 @@ do)
   for _ in $(seq 60); do [ -e "$dir/home/cmd" ] || break; sleep 0.05; done; sleep "${4:-0.4}" ;;
 down)
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,16p' "$0" ;;
+*) sed -n '2,17p' "$0" ;;
 esac
 exit 0

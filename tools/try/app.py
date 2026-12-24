@@ -1,5 +1,11 @@
 """Changes a copy of the app so that it opens no window and obeys commands from $COVEN_HOME/cmd."""
 p='client/menu.blood'; s=open(p).read(); s=s.replace('.Down { .. } => if e.mods.ctrl','.Down { clicks, .. } => if clicks == 2'); open(p,'w').write(s)
+p='client/alerts.blood'; s=open(p).read()
+for a,b in [('needs { NativeAlerts,','needs { std.sys.Stdio, NativeAlerts,'),
+            ('        NativeAlerts.show(','        std.sys.Stdio.eprintln("notification ${x.channel} \'${x.title}\' \'$also\' \'${x.text}\' sound ${a.prefs.alert_sound}")\n        NativeAlerts.show('),
+            ('        a.bell.number = number\n','        a.bell.number = number\n        std.sys.Stdio.eprintln("dock $number")\n')]:
+    assert a in s,a; s=s.replace(a,b,1)
+open(p,'w').write(s)
 p='client/main.blood'; s=open(p).read()
 def r(a,b):
     global s
@@ -8,6 +14,8 @@ r('ui.SurfaceMode.Standard { tabbed: true }','ui.SurfaceMode.Headless {}')
 r('TICK_MS), 1000)','TICK_MS), 50)')
 r('        let vp = w.vp()\n','        let shot = obey(dir, mut a, mut w)\n        let vp = w.vp()\n')
 r('        if !(kind is ui.engine.FrameKind.Idle) || moved { let _ = sh.present(mut w, if kind is ui.engine.FrameKind.Idle { .Paint } else { kind }, w.wants_frame()) }','        if !(kind is ui.engine.FrameKind.Idle) || moved { let _ = sh.present_offscreen(mut w, if kind is ui.engine.FrameKind.Idle { .Paint } else { kind }, false) }\n        if shot == "quit" { return 0 }\n        if !shot.is_empty() { let _ = sh.screenshot(shot); std.sys.Stdio.eprintln("shot panes ${a.panes.len()} rows ${[p.rows.rows.len() for p in a.panes]} follow ${[p.rows.follow for p in a.panes]} below ${[p.rows.below for p in a.panes]} online ${a.m.online} pictures ${a.gallery.shots.len()} uploaded ${a.gallery.uploaded} failed ${a.gallery.failed.len()} waiting ${a.gallery.asked.len()} MB ${a.gallery.bytes / 1000000}") }')
+r('NativeWindow.visible() != 0','!((try std.sys.Fs.exists("$dir/hidden")) is .Ok(yes) && yes)')
+r('NativeWindow.full() != 0','((try std.sys.Fs.exists("$dir/full")) is .Ok(yes) && yes)')
 r('pub fn main()','''fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let path = "$dir/cmd"
     let all: Option<str> = try std.sys.Fs.read_text(path)
@@ -45,6 +53,9 @@ r('pub fn main()','''fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str 
             "up" => w.input_with(mut a, .Wheel { x: 600.0, y: 300.0, dy: 0.0 - (std.num.parse_u64(p[1]) ?? 0).to_f32() }, draw, on)
             "down" => w.input_with(mut a, .Wheel { x: 600.0, y: 300.0, dy: (std.num.parse_u64(p[1]) ?? 0).to_f32() }, draw, on)
             "size" => w.input_with(mut a, .Resize { width: (std.num.parse_u64(p[1]) ?? 0).to_f32(), height: (std.num.parse_u64(p[2]) ?? 0).to_f32() }, draw, on)
+            "alert" => a.alerts.push(Alert { channel: (std.num.parse_u64(p[1]) ?? 0).to_i64(), seq: 1000000 + a.alerts.len().to_i64(), title: "someone", text: rest })
+            "set" => { let _ = try std.sys.Fs.write("$dir/${p[1]}", std.bytes.of_str("")) }
+            "unset" => { let _ = try std.sys.Fs.remove("$dir/${p[1]}") }
             "blur" => {}
             _ => std.sys.Stdio.eprintln("? $line")
         }

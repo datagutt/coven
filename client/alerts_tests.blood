@@ -1,0 +1,74 @@
+namespace coven
+
+const S: u64 = 1000000000
+
+/// Someone with channel 1 on screen and channel 2 in another tab.
+fn at_one() -> App {
+    let a = App { m: joined(), screen: .Chat }
+    a.panes = [Pane { frame: Frame { channel: 1, column: 0, row: 0, x: 0.0, y: 0.0, w: 100.0, h: 100.0 } }]
+    a
+}
+
+fn alert(channel: i64, seq: i64) -> Alert { Alert { channel, seq, title: "one", text: "$seq" } }
+
+fn next(mut a: App, now: u64) -> str { if a.bell.next(now) is .Some((x, more)) { "${x.channel}:${x.text}+$more" } else { "" } }
+
+fn unread(a: App) -> u64 { let n: u64 = 0; for r in a.bell.rings { n += r.unread }; n }
+
+test "a burst in one channel shows one notification, and later one for the rest" {
+    let a = at_one()
+    a.alerts = [alert(2, 1)]
+    let _ = a.hush(false)
+    assert next(mut a, 100 * S) == "2:1+0"
+    a.alerts = [alert(2, i) for i in 2..50i64]
+    let _ = a.hush(false)
+    assert next(mut a, 109 * S) == ""
+    assert next(mut a, 110 * S) == "2:49+47" && next(mut a, 130 * S) == ""
+    assert unread(a) == 49
+}
+
+test "channels take turns" {
+    let a = at_one()
+    a.alerts = [alert(2, 1), alert(1, 6), alert(2, 2)]
+    let _ = a.hush(false)
+    assert next(mut a, 100 * S) == "2:2+1"
+    assert next(mut a, 101 * S) == "" && next(mut a, 102 * S) == "1:6+0"
+}
+
+test "nothing is shown for a chat the user looks at" {
+    let a = at_one()
+    a.alerts = [alert(1, 6), alert(2, 1)]
+    let _ = a.hush(true)
+    assert next(mut a, 100 * S) == "2:1+0" && unread(a) == 1
+    a.screen = .Settings
+    a.alerts = [alert(1, 7)]
+    let _ = a.hush(true)
+    assert unread(a) == 2
+}
+
+test "looking at a chat, or reading it on another device, takes its alerts away" {
+    let a = at_one()
+    a.alerts = [alert(1, 6), alert(2, 3)]
+    assert a.hush(false).is_empty() && unread(a) == 2
+    assert a.hush(true) == [1] && unread(a) == 1
+    a.m.hear(.Read { channel: 2, seq: 2 })
+    assert a.hush(false).is_empty()
+    a.m.hear(.Read { channel: 2, seq: 3 })
+    assert a.hush(false) == [2] && next(mut a, 100 * S) == ""
+}
+
+test "turned off, alerts are only counted" {
+    let a = at_one()
+    a.alerts = [alert(2, 1)]
+    let _ = a.hush(false)
+    a.set_alerts(false)
+    a.alerts = [alert(2, 2)]
+    let _ = a.hush(false)
+    a.set_alerts(true)
+    assert next(mut a, 100 * S) == "" && unread(a) == 2
+}
+
+test "a look stored before there were notifications has them on" {
+    let p: Prefs = std.json.decode<Prefs>("{\"size\":15.0,\"channels\":true,\"account\":3}")?
+    assert p.alerts && p.alert_sound && p.account == 3
+}

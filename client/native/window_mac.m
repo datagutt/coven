@@ -1,0 +1,51 @@
+// What the UI library doesn't tell us about the window: whether any of it can be seen, and whether
+// it fills the screen.
+#import <Cocoa/Cocoa.h>
+#include <stdatomic.h>
+#include "coven_mac.h"
+
+static NSWindow *window = nil;
+static atomic_bool visible = true;
+static atomic_bool full = false;
+
+// An event that means nothing ends the wait for the next one, so the loop looks around.
+void coven_wake(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSEvent *e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0
+                                       timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0];
+        if (e != nil) [NSApp postEvent:e atStart:NO];
+    });
+}
+
+static void look(void) {
+    atomic_store(&visible, (window.occlusionState & NSWindowOcclusionStateVisible) != 0);
+    coven_wake();
+}
+
+void coven_window_follow(NSWindow *w) {
+    window = w;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserverForName:NSWindowDidChangeOcclusionStateNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; look(); }];
+    // The window's buttons go once it fills the screen, and are back as soon as it starts to leave.
+    [center addObserverForName:NSWindowDidEnterFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; atomic_store(&full, true); coven_wake(); }];
+    [center addObserverForName:NSWindowWillExitFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; atomic_store(&full, false); coven_wake(); }];
+    look();
+}
+
+// Call on the main thread, once the app has its window. Without a window everything counts as seen.
+void coven_window_start(void) {
+    @autoreleasepool {
+        if (window != nil) return;
+        for (NSWindow *w in NSApp.windows) if ((w.styleMask & NSWindowStyleMaskTitled) != 0) { coven_window_follow(w); return; }
+    }
+}
+
+uint32_t coven_window_visible(void) { return atomic_load(&visible); }
+uint32_t coven_window_full(void) { return atomic_load(&full); }
+
+void coven_window_forward(void) {
+    if (window == nil) return;
+    if (window.miniaturized) [window deminiaturize:nil];
+    [window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}

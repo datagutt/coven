@@ -94,6 +94,26 @@ How it behaves:
 
 Not covered: a real account, whether Twitch's API treats `/me` as chat does, several accounts in the real app (only in tests), and AutoMod, which isn't built.
 
+## The Mac app bundle and notifications: passed as far as nothing may be shown
+
+Run on 24 December 2026 without opening a window or showing a notification, because the Mac was in use.
+
+- `tools/bundle.sh` made a `Coven.app` for Apple Silicon that macOS's `codesign` accepts. Started without a window, it signed in and stayed connected. macOS's notification centre accepted it too; the plain program never asks for it.
+- With alerts given by a script, five at once in two channels became two notifications. Uncovering the window set the Dock's number back to 0. The switches in Settings worked and were remembered.
+- `tools/try/native.m` tries the native code with a window that is never on screen and a stand-in for the notification centre: asking for permission once, grouping, sound, taking notifications away, clicking one, and noticing a covered window or full screen.
+- The tabs start at the left edge in full screen, in a picture.
+
+What the app does with 50 messages a second on screen, release build. This one draws into memory, not into a window, and was told that it was covered:
+
+| | Before | After, in view | After, covered |
+|---|---|---|---|
+| Million instructions a second | 80 to 83 | 81 to 83 | 11 to 13 |
+| Part of a core | 1.1 to 1.8% | 1.7 to 1.9% | 0.5% |
+
+What is left when covered is receiving and laying out messages.
+
+Not covered: a real notification, its permission question and a click on one; the number on a real Dock icon; macOS reporting a real window as covered or in full screen; the cost of a real covered window; an Intel Mac.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.
@@ -128,7 +148,6 @@ Steady load costs the same as before, within what varies from run to run:
 
 Still expensive, not fixed:
 
-- **A hidden app probably draws at full cost.** After we asked macOS to hide it, it still used 4.5% of a core with 50 messages a second, but macOS didn't confirm that it was hidden. Neither our code nor the UI library checks whether the window can be seen.
 - **The server writes far more than it stores.** 32 messages a second caused 0.9 to 1.5 MB of disk writes a second with a large database, mostly index pages. Saving less often would help, but delays chat.
 - **Our SQLite library reads the whole table for `UPDATE` and `DELETE`** unless rows are named by `seq`, and for `max(seq)`. Look rows up with `SELECT` first.
 
