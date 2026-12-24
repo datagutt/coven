@@ -1,0 +1,78 @@
+# A tag such as v0.1.0 builds everything and puts it in a draft release, which nobody else sees until
+# somebody publishes it by hand. That starts image.yml. Started by hand, this only builds.
+name: Release
+on:
+  push: { tags: ["v*"] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: tools/release/version.sh "$TAG"
+        env: { TAG: "${{ github.ref_type == 'tag' && github.ref_name || '' }}" }
+  linux:
+    needs: version
+    strategy: { matrix: { runner: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: docker build -f tools/release/linux.Dockerfile --target test .
+      - run: docker build -f tools/release/linux.Dockerfile --output packed .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "${{ matrix.runner }}", path: packed/*, if-no-files-found: error }
+  mac:
+    needs: version
+    runs-on: macos-26
+    timeout-minutes: 90
+    # Its secrets are only for tags, and the repository's settings can ask for somebody's approval.
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # The app's build number is the number of commits.
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: tools/release/get-blood.sh "$RUNNER_TEMP/blood" && echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch && blood test
+      # Without the secrets the app is only signed for itself, and macOS warns whoever opens it.
+      - name: Take in the certificate
+        if: github.ref_type == 'tag'
+        env:
+          CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
+          PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          KEY: ${{ secrets.NOTARY_KEY }}
+          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          [ -n "$CERTIFICATE" ] || { echo "::warning::There is no certificate, so macOS will warn whoever opens this."; exit 0; }
+          chain=$RUNNER_TEMP/release.keychain-db; pass=$(uuidgen); umask 077
+          printf %s "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$pass" "$chain"; security set-keychain-settings -t 7200 "$chain"; security unlock-keychain -p "$pass" "$chain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$chain" -P "$PASSWORD" -T /usr/bin/codesign; rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$chain" > /dev/null
+          security list-keychains -d user -s "$chain" login.keychain-db
+          sign=$(security find-identity -v -p codesigning "$chain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+          [ -n "$sign" ] || { echo "The certificate isn't a Developer ID Application one." >&2; exit 1; }
+          echo "SIGN=$sign" >> "$GITHUB_ENV"
+          [ -n "$KEY" ] || { echo "::warning::There is no notary key, so Apple hasn't checked this."; exit 0; }
+          printf %s "$KEY" > "$RUNNER_TEMP/notary.p8"
+          { echo "NOTARY_KEY=$RUNNER_TEMP/notary.p8"; echo "NOTARY_KEY_ID=$KEY_ID"; echo "NOTARY_ISSUER=$ISSUER"; } >> "$GITHUB_ENV"
+      - run: tools/release/mac.sh packed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: mac, path: packed/*, if-no-files-found: error }
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [linux, mac]
+    runs-on: ubuntu-24.04
+    permissions: { contents: write, id-token: write, attestations: write }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: packed, merge-multiple: true }
+      - run: cd packed && sha256sum -- * > "$RUNNER_TEMP/sums" && mv "$RUNNER_TEMP/sums" SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: packed/* }
+      - run: gh release create "$TAG" packed/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "Coven ${TAG#v}"
+        env: { TAG: "${{ github.ref_name }}", GH_TOKEN: "${{ github.token }}" }

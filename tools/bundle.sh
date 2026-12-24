@@ -2,10 +2,8 @@
 # bundle.sh [DIR]: builds Coven.app into DIR, by default this repository's folder. Its icon is made
 # from client/icon.svg or, without that, client/icon.png, 1024 by 1024.
 #
-# It is signed only so that this Mac runs it. To give it to others it also needs, from a paid Apple
-# developer account: a "Developer ID Application" certificate to sign with, `--options runtime` and
-# `--timestamp` on that signing, and Apple's notarization (`xcrun notarytool submit --wait`, then
-# `xcrun stapler staple`). Without those macOS refuses to open a downloaded copy.
+# It is signed only so that this Mac runs it. SIGN names a "Developer ID Application" certificate in the
+# keychain, from a paid Apple developer account, to sign it for others; tools/release/mac.sh does the rest.
 set -eu
 # macOS remembers permissions by this name, so changing it makes it ask for them again.
 id=im.coven.desktop
@@ -51,8 +49,8 @@ cat > "$app/Contents/Info.plist" <<END
 </plist>
 END
 plutil -lint -s "$app/Contents/Info.plist"
-# "-" is no identity: nothing from the keychain is used.
-codesign --force --sign - "$app"
+# "-" is no identity: nothing from the keychain is used, and Apple gives no time stamp.
+if [ -n "${SIGN:-}" ]; then codesign --force --options runtime --timestamp --sign "$SIGN" "$app"; else codesign --force --sign - "$app"; fi
 codesign --verify --strict "$app"
 rm -rf "$out/Coven.app"; mv "$app" "$out/Coven.app"
 echo "Coven $version ($build) is in $out/Coven.app"
