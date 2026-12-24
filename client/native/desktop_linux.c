@@ -29,6 +29,8 @@
 enum { NO_SERVICE = 0, FINE = 1 };
 static atomic_uint state = NO_SERVICE;
 static atomic_llong clicked = 0;
+// There is no bus, or no longer.
+static atomic_bool over = false;
 // 1 dark, 0 light, and 2 when the desktop doesn't say.
 static atomic_uint dark = 2;
 
@@ -296,11 +298,10 @@ static bool begin(void) {
     return true;
 }
 
-static void *serve(void *bell_too) {
-    (void)bell_too;
-    if (!begin()) return NULL;
+static void serve(void) {
+    if (!begin()) return;
     struct pollfd fds[2] = { { .fd = bell, .events = POLLIN }, { .fd = -1, .events = POLLIN } };
-    if (!dbus_connection_get_unix_fd(bus, &fds[1].fd)) return NULL;
+    if (!dbus_connection_get_unix_fd(bus, &fds[1].fd)) return;
     while (dbus_connection_get_is_connected(bus)) {
         fds[1].events = (short)(POLLIN | (dbus_connection_has_messages_to_send(bus) ? POLLOUT : 0));
         if (poll(fds, 2, -1) < 0 && errno != EINTR) break;
@@ -326,10 +327,15 @@ static void *serve(void *bell_too) {
         }
         if (news) coven_wake();
     }
+}
+
+static void *work(void *nothing) {
+    serve();
     // Logging out ends the bus too.
     atomic_store(&state, NO_SERVICE);
+    atomic_store(&over, true);
     coven_wake();
-    return NULL;
+    return nothing;
 }
 
 // ---- The window's side
@@ -347,12 +353,12 @@ void coven_alerts_start(void) {
     pthread_t t;
     if (bell >= 0) return;
     bell = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (bell >= 0 && pthread_create(&t, NULL, serve, NULL) == 0) pthread_detach(t);
+    if (bell >= 0 && pthread_create(&t, NULL, work, NULL) == 0) pthread_detach(t);
 }
 
 static void leave(struct job job) {
     struct job *j = malloc(sizeof *j);
-    if (j == NULL || bell < 0) { free(j); free(job.title); free(job.text); return; }
+    if (j == NULL || bell < 0 || atomic_load(&over)) { free(j); free(job.title); free(job.text); return; }
     *j = job;
     pthread_mutex_lock(&lock);
     struct job **end = &jobs;
@@ -398,7 +404,9 @@ uint32_t coven_look_dark(void) { return atomic_load(&dark) != 0; }
 uint32_t coven_look_tells(void) { return atomic_load(&dark) != 2; }
 
 // Opens the desktop's dialog for choosing a plugin's file.
-void coven_file_pick(void) { leave((struct job){ .what = PICK }); }
+void coven_file_pick(void) {
+    if (atomic_load(&over)) { take_file(NULL); coven_wake(); } else leave((struct job){ .what = PICK });
+}
 
 // Writes the path of the file chosen since the last call and returns its length, or 0. The path is
 // "?" when the desktop has no such dialog, or the file is somewhere we can't read it.
