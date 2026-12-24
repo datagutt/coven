@@ -171,12 +171,15 @@ pub struct App {
     save: bool = false
     save_prefs: bool = false
     local: Local = Local {}
+    keyring: Keyring = keyring_of([], key_system())
+    keying: Keying = Keying {}
+    switcher: Option<Switcher> = .None
 }
 
 /// What this device remembers about how it looks.
 /// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {}, keys: Vec<OwnKey> = [] }
 
 /// `also` has the other channels of a merged split, and `inline` says that whispers are among the messages.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, rows: Rows = Rows {} }
@@ -288,6 +291,10 @@ pub enum Msg {
     Local { what: Locally }
     Lay { what: Laying }
     Whisper { what: Whispering }
+    /// A key of the table in keys.blood was pressed.
+    Key { does: str }
+    Keys { what: Rekeying }
+    Switch { what: Switching }
 }
 
 @derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Find }
@@ -387,6 +394,7 @@ fn App.pane(a: App, channel: i64) -> Option<u64> {
 pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     // In a message box Escape does what it does elsewhere.
     if msg is .Box { channel, stroke: .Key { key: .Escape, .. }, .. } { if a.suggesting(channel, .Escape) { return move cmds }; msg = .Latest { channel: 0 } }
+    if msg is .Key { does } && a.key_means(does) is .Some(m) { msg = m }
     // Whatever the user does next closes the menu.
     let had_menu = a.menu.is_some()
     let still = msg is .Point { .. } | .Over { .. } | .Leave { .. } | .OnStrip { .. }
@@ -408,6 +416,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if channel == 0 && a.speaks() { a.to_box = a.m.current }
             if channel == 0 && (had_menu || had_slide) { return move cmds }
             if channel == 0 && a.moving.is_some() { a.let_down(); return move cmds }
+            if channel == 0 && a.switcher.is_some() { a.switcher = .None; return move cmds }
             if channel == 0 && a.naming.is_some() { a.naming = .None; return move cmds }
             if channel == 0 && a.picker.channel != 0 { a.close_picker(mut cmds); return move cmds }
             if channel == 0 && a.adding.is_some() { a.adding = .None; return move cmds }
@@ -513,6 +522,9 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Local { what } => a.on_local(what)
         .Lay { what } => a.lay(what, mut cmds)
         .Whisper { what } => a.on_whisper(what)
+        .Key { does } => a.key_does(does)
+        .Keys { what } => a.on_keys(what, mut cmds)
+        .Switch { what } => a.on_switch(what, mut cmds)
     }
     move cmds
 }

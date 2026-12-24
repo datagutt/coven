@@ -1,0 +1,159 @@
+/// The quick switcher: a part of a name and Enter go to a tab, a split, or a channel that isn't here yet.
+namespace coven
+
+const SWITCHER: f32 = 440.0
+const STOP: f32 = 28.0
+const MOST_STOPS: u64 = 60
+
+pub enum Switching {
+    /// Opens it, or closes it when it is open.
+    Open
+    Type { text: str }
+    Step { by: i64 }
+    /// Goes to one, or with none to the chosen one.
+    Go { n: Option<u64> }
+    Wheel { dy: f32 }
+}
+
+/// Somewhere to go: a tab, a `channel` in it, or without a tab a channel to add, by its name on a platform.
+@derive(std.Eq, std.Show) pub struct Stop { label: str, about: str = "", platform: str = "", tab: i64 = 0, channel: i64 = 0 }
+
+pub struct Switcher { typed: str = "", stops: Vec<Stop> = [], at: u64 = 0, top: u64 = 0, turned: f32 = 0.0 }
+
+fn switching(move what: Switching) -> Msg { .Switch { what: move what } }
+
+fn switcher_id() -> ui.Id { ui.Id.root().child("window").child("switcher_place").child("switcher").child("find") }
+
+/// Every tab and split there is, as the tabs have them.
+fn App.all_stops(a: App) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    for t in a.m.tabs {
+        let ids = channels_in(t)
+        let title = a.title(t)
+        let whole = ids.len() > 1 || !t.name.is_empty()
+        let names = [if is_special(id) { special_name(id).clone() } else if a.m.at(id) is .Some(i) { a.m.rooms[i].info.name.clone() } else { "" } for id in ids]
+        if whole { out.push(Stop { label: title.clone(), about: if t.name.is_empty() { "${ids.len()} splits" } else { short(std.text.join(names, ", "), 60) }, tab: t.id }) }
+        for n in 0..ids.len() { if !names[n].is_empty() { out.push(Stop { label: names[n].clone(), about: if whole { "in ${short(title, 40)}" } else { "" }, platform: a.m.platform(ids[n]), tab: t.id, channel: ids[n] }) } }
+    }
+    out
+}
+
+/// Where `typed` can lead: what is here, the best first, then who is live among those the user follows, and
+/// last a channel of just that name.
+fn App.stops(a: App, typed: str) -> Vec<Stop> {
+    let low = std.text.lower(typed.trim())
+    let all = a.all_stops()
+    if low.is_empty() { return all.slice(0, std.num.min<u64>(all.len(), MOST_STOPS)) }
+    let bare = if low.starts_with("@") { low[1..low.len()].clone() } else { low.clone() }
+    let out: Vec<Stop> = []
+    for best in 0..3u64 { for s in all { if fits(std.text.lower(s.label), low) == .Some(best) && out.len() < MOST_STOPS { out.push(s.clone()) } } }
+    let new: Vec<Stop> = []
+    for s in a.m.streams.all { if fits(s.login, bare).is_some() || fits(std.text.lower(s.name), bare).is_some() { new.push(Stop { label: s.login.clone(), about: "live, not in Coven yet", platform: s.platform.clone() }) } }
+    // A bare name can be on any of them, and a link only on one.
+    let link = typed.contains("/") || typed.trim().starts_with("@")
+    for platform in ["twitch", "kick", "youtube"] {
+        if link && protocol.platform_of(typed) != platform { continue }
+        if protocol.channel_name(platform, if platform == "youtube" && !link { "@$bare" } else { typed.trim().clone() }) is .Some(name) { new.push(Stop { label: name, about: "add from ${protocol.platform_name(platform)}", platform: platform.clone() }) }
+    }
+    for s in new {
+        let here = out.any({ o => o.tab == 0 && o.platform == s.platform && o.label == s.label })
+        for r in a.m.rooms { if r.info.platform == s.platform && std.text.lower(r.info.name) == std.text.lower(s.label) { here = true } }
+        if !here { out.push(s.clone()) }
+    }
+    out
+}
+
+fn App.stops_fit(a: App) -> u64 { std.num.clamp<u64>((std.f32.max(a.window_h - 110.0, 0.0) / STOP).to_u64(), 2, 10) }
+
+fn App.on_switch(mut a: App, what: Switching, mut cmds: ui.Cmds<Msg>) {
+    if what is .Open {
+        if a.switcher.is_some() { a.switcher = .None; if a.speaks() { a.to_box = a.m.current }; return }
+        a.shut_picker()
+        a.naming = .None
+        a.adding = .None
+        a.screen = .Chat
+        a.m.code = .None
+        a.switcher = .Some(Switcher { stops: a.stops("") })
+        cmds.focus(switcher_id())
+        return
+    }
+    let s = match a.switcher { .Some(s) => s.clone(), .None => return }
+    let n = s.stops.len()
+    let fit = a.stops_fit()
+    match what {
+        .Open => {}
+        .Type { text } => { s = Switcher { typed: text.clone(), stops: a.stops(text) } }
+        .Step { by } => if n > 0 {
+            s.at = ((s.at.to_i64() + by + n.to_i64()) % n.to_i64()).to_u64()
+            if s.at < s.top { s.top = s.at } else if s.at >= s.top + fit { s.top = s.at + 1 - fit }
+        }
+        .Wheel { dy } => {
+            s.turned += dy
+            let steps = (s.turned / STOP).to_i64()
+            s.turned -= steps.to_f32() * STOP
+            s.top = std.num.clamp<i64>(s.top.to_i64() + steps, 0, (n - std.num.min<u64>(n, fit)).to_i64()).to_u64()
+        }
+        .Go { n: which } => {
+            let k = which ?? s.at
+            if k >= n { return }
+            a.switcher = .None
+            a.go_to_stop(s.stops[k])
+            return
+        }
+    }
+    a.switcher = .Some(move s)
+}
+
+fn App.go_to_stop(mut a: App, s: Stop) {
+    a.m.failed = ""
+    if s.tab == 0 { a.m.join(s.platform, s.label, .Tab); return }
+    // It may have been closed on another device meanwhile.
+    if tab_at(a.m.tabs, s.tab).is_none() { return }
+    if s.channel == 0 { a.m.choose_tab(s.tab) } else if s.tab == a.m.tab { a.m.choose(s.channel) } else { a.m.go(s.tab, s.channel) }
+    if a.speaks() { a.to_box = a.m.current }
+}
+
+fn draw_switcher(a: App, mut v: ui.View<Msg>) {
+    let s = match a.switcher { .Some(s) => s, .None => return }
+    let l = a.look
+    // A click anywhere else only closes it.
+    v.stack("switcher_cover", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v => v.on_click(.Latest { channel: 0 }) }
+    let w = std.f32.min(SWITCHER * a.widen, a.window_w - 16.0)
+    let from = std.num.min<u64>(s.top, s.stops.len())
+    let to = std.num.min<u64>(from + a.stops_fit(), s.stops.len())
+    v.col("switcher_place", placed(Frame { channel: 0, x: std.f32.round((a.window_w - w) / 2.0), y: std.f32.min(48.0, a.window_h * 0.1), w: 0.0, h: 0.0 })) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.raised), radius: 7.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+        v.col("switcher", ui.Box { w: .Fixed(w), h: .Hug, gap: 4.0, pad: ui.Insets.all(6.0), style: st }) { mut v =>
+            let look = v.style(ui.Style {
+                pad: ui.Insets.xy(9.0, 7.0), radius: 4.0, font: ui.Font.sized(14.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("find")
+                bg: .Some(l.bg), color: .Some(if s.typed.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+            })
+            v.field("find", "Go to a tab, split or channel", s.typed, ui.FieldSpec { style: look }) { move text => switching(.Type { text }) }
+            v.on_key(.Enter, .{}, switching(.Go { n: .None }))
+            v.on_key(.Up, .{}, switching(.Step { by: -1 }))
+            v.on_key(.Down, .{}, switching(.Step { by: 1 }))
+            // What lies over the window keeps its own keys away.
+            v.on_key(.Escape, .{}, .Latest { channel: 0 })
+            for b in a.keyring.all { if b.does == "switch" { v.on_key(b.chord.key, b.chord.mods, switching(.Open)) } }
+            if s.stops.is_empty() { v.row("none", ui.Box { h: .Fixed(STOP), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => say(mut v, "why", "Nothing has this name.", 13.0, ui.FACE_REGULAR, readable(l.muted, [l.raised])) } }
+            v.col("stops", ui.Box { h: .Hug }) { mut v => for n in from..to { draw_stop(a, mut v, s.stops[n], n, n == s.at) } }
+            v.on_input() { move e => if e.kind is .Wheel { dy, .. } { .Send(switching(.Wheel { dy })) } else { .Pass } }
+        }
+    }
+}
+
+fn draw_stop(a: App, mut v: ui.View<Msg>, s: Stop, n: u64, here: bool) {
+    let l = a.look
+    let back = if here { l.accent } else { l.raised }
+    let ink = if here { l.on_accent } else { readable(l.text, [back]) }
+    let st = v.style(ui.Style { pad: ui.Insets.xy(9.0, 0.0), radius: 4.0, bg: .Some(back), hover_bg: .Some(if here { l.accent } else { l.line }), clip_children: true })
+    v.row_ix(n, ui.Box { h: .Fixed(STOP), gap: 7.0, align: .Center, style: st }) { mut v =>
+        v.on_click(switching(.Go { n: .Some(n) }))
+        if s.tab == 0 { v.text("add", "+", v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(ink) })) }
+        draw_icon(a, mut v, s.platform)
+        v.text("label", short(s.label, 40), v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(ink) }))
+        let where = if s.tab != 0 && s.platform != "twitch" && !s.platform.is_empty() && !a.has_icon(s.platform) { "${protocol.platform_name(s.platform)}${if s.about.is_empty() { "" } else { " · " }}" } else { "" }
+        // What doesn't fit wraps out of sight.
+        v.text_box("about", "$where${s.about}", .Fill, .Fixed(15.0), v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(if here { l.on_accent } else { readable(l.muted, [back]) }) }))
+    }
+}

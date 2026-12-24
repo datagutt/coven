@@ -1,0 +1,205 @@
+/// The page in Settings with every key, and the card that waits for a new one to be pressed.
+namespace coven
+
+const KEYS: str = "Keys"
+const KEYING: f32 = 330.0
+
+pub enum Rekeying {
+    /// Waits for a key for something, which may be a command.
+    Catch { does: str }
+    Press { key: ui.KeyIn, mods: ui.Mods }
+    /// What was pressed wrote something.
+    Wrote
+    /// Takes the pressed key from what has it.
+    Take
+    Cancel
+    Drop { does: str, key: str }
+    Reset { does: str }
+    ResetAll
+    Type { text: str }
+    /// Waits for a key for the command that was typed.
+    Command
+}
+
+/// What a key is being chosen for, or "". `at` was pressed and is `taker`'s, or can't be had for the reason `why`.
+pub struct Keying { does: str = "", at: Option<Chord> = .None, taker: str = "", why: str = "", typed: str = "" }
+
+fn rekeying(move what: Rekeying) -> Msg { .Keys { what: move what } }
+
+/// What something with a key is called.
+fn doing(does: str) -> str { if action_of(does) is .Some(x) { x.name.clone() } else { does.clone() } }
+
+fn App.on_keys(mut a: App, what: Rekeying, mut cmds: ui.Cmds<Msg>) {
+    let on = key_system()
+    a.m.failed = ""
+    match what {
+        .Catch { does } => { a.keying = Keying { does: does.clone(), typed: a.keying.typed.clone() }; cmds.focus(catch_id()) }
+        .Press { key, mods } => {
+            if a.keying.does.is_empty() { return }
+            let c = Chord { key, mods }
+            if c == (Chord { key: .Escape, mods: .{} }) { a.keying.does = ""; return }
+            if c == (Chord { key: .Enter, mods: .{} }) && !a.keying.taker.is_empty() { a.take_key(); return }
+            a.keying.at = .Some(c)
+            a.keying.taker = ""
+            a.keying.why = refused_key(c, on)
+            if !a.keying.why.is_empty() { return }
+            if a.keyring.at(key, mods) is .Some(b) && b.does != a.keying.does { a.keying.taker = b.does.clone(); return }
+            a.take_key()
+        }
+        .Wrote => { a.keying.at = .None; a.keying.taker = ""; a.keying.why = "That writes something. Hold ${if on is .Mac { "⌘ or ⌃" } else { "Ctrl" }} with it, or use one of F1 to F12." }
+        .Take => a.take_key()
+        .Cancel => a.keying.does = ""
+        .Drop { does, key } => if chord_of(key) is .Some(c) { a.set_keys(drop_key(a.prefs.keys, does, c, on)) }
+        .Reset { does } => a.set_keys(reset_key(a.prefs.keys, does, on))
+        .ResetAll => a.set_keys([o.clone() for o in a.prefs.keys if is_command(o.does)])
+        .Type { text } => a.keying.typed = text.clone()
+        .Command => {
+            let text = a.keying.typed.trim().clone()
+            if text.is_empty() { return }
+            if !text.starts_with("/") || text.len() == 1 { a.m.failed = "A command starts with /, such as /clear."; return }
+            a.on_keys(.Catch { does: text }, mut cmds)
+        }
+    }
+}
+
+fn App.take_key(mut a: App) {
+    let c = a.keying.at ?? return
+    if a.keying.typed.trim() == a.keying.does { a.keying.typed = "" }
+    a.set_keys(give_key(a.prefs.keys, a.keying.does, c, key_system()))
+    a.keying.does = ""
+}
+
+fn App.set_keys(mut a: App, keys: Vec<OwnKey>) {
+    a.prefs.keys = keys.clone()
+    a.save_prefs = true
+    let _ = a.tend_keys()
+}
+
+// ---- The page
+
+/// What goes under each heading, and other words to find it by.
+const KEY_TOPICS: Vec<(Topic, KeyGroup, str, str)> = [
+    (.TabKeys, .Tabs, "Tabs", "hotkeys shortcuts keyboard quick switcher new"), (.SplitKeys, .Splits, "Splits", "hotkeys shortcuts keyboard focus new moderation")
+    (.ReadingKeys, .Reading, "Reading", "hotkeys shortcuts keyboard zoom font size find"), (.WritingKeys, .Writing, "Writing", "hotkeys shortcuts keyboard reply autocomplete")
+    (.AppKeys, .App, "App", "hotkeys shortcuts keyboard window mute"), (.CommandKeys, .Commands, "Commands", "hotkeys shortcuts keyboard run macros")
+]
+
+fn key_parts() -> Vec<Part> {
+    let out = [Part { topic: .Keys, page: KEYS, words: "hotkeys shortcuts keyboard reset defaults standard" }]
+    for (topic, _, _, words) in KEY_TOPICS { out.push(Part { topic, page: KEYS, words: words.clone() }) }
+    out
+}
+
+fn draw_key_page(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "title", KEYS, 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "why", "Click + to give something a key, and a key to take it away. They are for this device. Keys for editing text, such as those for copying, are the system's own.", 13.0, ui.FACE_REGULAR, l.muted)
+    let changed = false
+    for o in a.prefs.keys { if !is_command(o.does) { changed = true } }
+    // Always there, so that nothing moves when a key is changed.
+    v.row("all", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v => if changed { button(a, mut v, "reset", "Set all to standard", false, rekeying(.ResetAll)) } else { say(mut v, "none", "All keys are standard.", 13.0, ui.FACE_REGULAR, l.muted) } }
+}
+
+fn draw_key_group(a: App, mut v: ui.View<Msg>, topic: Topic) {
+    let l = a.look
+    for (t, group, title, _) in KEY_TOPICS {
+        if t != topic { continue }
+        say(mut v, "title", title, 15.0, ui.FACE_SEMIBOLD, l.text)
+        if !(group is .Commands) { v.col("keys", ui.Box { gap: 4.0 }) { mut v => for x in KEY_ACTIONS { if x.group == group { draw_key_row(a, mut v, x.id, x.name, x.always) } } }; return }
+        say(mut v, "why", "A key can run a command in the split you are in, one of yours or any other. What you are writing stays.", 13.0, ui.FACE_REGULAR, l.muted)
+        let all: Vec<str> = ["/${c.name}" for c in a.m.own]
+        for o in a.prefs.keys { if is_command(o.does) && !all.contains(o.does) { all.push(o.does.clone()) } }
+        v.col("keys", ui.Box { gap: 4.0 }) { mut v => for does in all { draw_key_row(a, mut v, does, does, "") } }
+        v.row("new", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let typed = a.keying.typed
+            let st = v.style(ui.Style {
+                pad: ui.Insets.xy(10.0, 6.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("command")
+                bg: .Some(l.bg), color: .Some(if typed.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+            })
+            v.field("command", "A command, such as /slow 30", typed, ui.FieldSpec { style: st }) { move text => rekeying(.Type { text }) }
+            v.on_key(.Enter, .{}, rekeying(.Command))
+            button(a, mut v, "choose", "Choose its key", false, rekeying(.Command))
+        }
+    }
+}
+
+/// Something, its keys, and a + for another one. When they don't fit beside its name they stand under it.
+fn draw_key_row(a: App, mut v: ui.View<Msg>, does: str, name: str, always: str) {
+    let l = a.look
+    let on = key_system()
+    let keys = chords_for(a.prefs.keys, does, on)
+    let fixed = [c.shown(on) for c in chords_of(always)]
+    let changed = !is_command(does) && reset_key(a.prefs.keys, does, on) != a.prefs.keys
+    // About as wide as they are. In a font that is wider the row's end is cut off, never its start.
+    let widths = [(c.shown(on).char_count() + 2).to_f32() * 8.0 * a.widen + 18.0 for c in keys]
+    let ends = 34.0 + (if changed { 70.0 * a.widen } else { 0.0 })
+    let room = a.room() - ends
+    let all: f32 = 0.0
+    for w in widths { all += w }
+    for f in fixed { all += f.char_count().to_f32() * 8.0 * a.widen + 18.0 }
+    let beside = all <= room - 150.0
+    v.col("$does", ui.Box { gap: 3.0 }) { mut v =>
+        v.row("line", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+            say(mut v, "name", name, 13.0, ui.FACE_REGULAR, l.text)
+            let still = v.style(ui.Style { pad: ui.Insets.xy(9.0, 4.0), radius: 4.0, border_w: 1.0, border: .Some(l.line) })
+            for n in 0..fixed.len() { v.row_at("always", n, ui.Box { w: .Hug, h: .Hug, style: still }) { mut v => v.text("key", fixed[n], v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(l.muted) })) } }
+            if beside { for c in keys { draw_key(a, mut v, does, c, on) } }
+            if changed { chip(a, mut v, "reset", "Standard", l.text, rekeying(.Reset { does: does.clone() })) }
+            if always.is_empty() || does == "send" || does == "earlier" || does == "later" || does == "complete" || does == "complete_back" { chip(a, mut v, "add", "+", l.text, rekeying(.Catch { does: does.clone() })) }
+        }
+        if beside { return }
+        let at: u64 = 0
+        let line: u64 = 0
+        while at < keys.len() {
+            let end = at
+            let used: f32 = 0.0
+            while end < keys.len() && (end == at || used + widths[end] <= a.room()) { used += widths[end]; end += 1 }
+            v.row_at("more", line, ui.Box { gap: 5.0, align: .Center }) { mut v => for n in at..end { draw_key(a, mut v, does, keys[n], on) } }
+            at = end
+            line += 1
+        }
+    }
+}
+
+fn draw_key(a: App, mut v: ui.View<Msg>, does: str, c: Chord, on: KeySystem) { chip(a, mut v, c.text(), "${c.shown(on)}  ×", a.look.text, rekeying(.Drop { does: does.clone(), key: c.text() })) }
+
+// ---- Waiting for a key
+
+fn catch_id() -> ui.Id { ui.Id.root().child("window").child("keying_place").child("keying").child("catch") }
+
+fn catches(e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Key { key, .. } => .Send(rekeying(.Press { key, mods: e.mods }))
+        .Text { .. } | .Composing { .. } => .Send(rekeying(.Wrote))
+        .Down { .. } => .Take
+        _ => .Pass
+    }
+}
+
+fn draw_keying(a: App, mut v: ui.View<Msg>) {
+    let k = a.keying
+    if k.does.is_empty() || !(a.screen is .Settings) { return }
+    let l = a.look
+    let on = key_system()
+    v.stack("keying_cover", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v => v.on_click(rekeying(.Cancel)) }
+    let w = std.f32.min(KEYING * a.widen, a.window_w - 16.0)
+    v.col("keying_place", placed(Frame { channel: 0, x: std.f32.round((a.window_w - w) / 2.0), y: std.f32.round(a.window_h * 0.25), w: 0.0, h: 0.0 })) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.raised), radius: 7.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+        v.col("keying", ui.Box { w: .Fixed(w), h: .Hug, gap: 10.0, pad: ui.Insets.all(14.0), style: st }) { mut v =>
+            say(mut v, "what", doing(k.does), 13.0, ui.FACE_SEMIBOLD, readable(l.text, [l.raised]))
+            let box_st = v.style(ui.Style { bg: .Some(l.bg), radius: 4.0, border_w: 1.0, border: .Some(l.accent) })
+            v.row("catch", ui.Box { h: .Fixed(40.0), align: .Center, justify: .Center, style: box_st }) { mut v =>
+                v.text("key", if k.at is .Some(c) { c.shown(on) } else { "Press a key" }, v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_MEDIUM), color: .Some(if k.at.is_some() { l.text } else { l.muted }) }))
+            }
+            v.on_input() { move e => catches(e) }
+            let why = if !k.taker.is_empty() { "Now it does this: ${doing(k.taker)}." } else { k.why.clone() }
+            // Room for two lines is always there, so the buttons stay where they are.
+            v.text_box("why", why, .Fill, .Fixed(48.0), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(readable(if k.taker.is_empty() { l.warn } else { l.text }, [l.raised])) }))
+            v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                if !k.taker.is_empty() { button(a, mut v, "take", "Use it for this instead", true, rekeying(.Take)) }
+                let quiet = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_MEDIUM), focus_for: v.scope_id().child("cancel"), bg: .Some(l.line), color: .Some(readable(l.text, [l.line])) })
+                v.button_styled("cancel", "Cancel", quiet, rekeying(.Cancel))
+            }
+        }
+    }
+}

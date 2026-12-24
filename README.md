@@ -50,23 +50,28 @@ On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Translation
 
 | Keys in the app | |
 |---|---|
+| ⌘K | Go to a tab, a split or a channel by a part of its name |
 | ⌘T, ⌘D, ⇧⌘D | Add a channel in a new tab, beside or below |
 | ⌘W, ⇧⌘W | Close the split, or the window |
 | ⇧⌘T | Open the last tab or split you closed again, where it was |
 | ⌘L | Show another channel in this split |
 | ⇧⌘Enter | Show only this split, and all of them again |
-| ⌥⌘ and an arrow, elsewhere Alt and an arrow | Go to the split on that side |
-| ⌘1 to ⌘9, ⌃Tab | Go to a tab |
+| ⌥⌘←, ⌥⌘→, ⌥⌘↑, ⌥⌘↓ | Go to the split on that side; elsewhere without Ctrl |
+| ⌘1 to ⌘9 | Go to a tab |
+| ⌃Tab, ⌃⇧Tab | Go to the next tab, or the one before |
 | ⌘F, ⇧⌘F | Search this channel, or all your channels |
+| Page Up, Page Down, Home, End | Scroll, and go to the top or the newest message |
 | ⌘E | Find an emote or emoji to write |
 | ⌘B | Show or hide the tabs |
-| ⌘+, ⌘−, ⌘0 | Text size |
+| ⌘+, ⌘-, ⌘0 | Text size |
+| ⌘, | Settings |
 | Tab, ⇧Tab | Complete an emote, a name or a command, and go to the next or the one before |
-| ↑, ↓, Enter, Esc | In the list above the message box: choose, take, close |
-| Enter, Esc | Send; stop answering, close the search, the user card or the mod tools, or go to the newest message |
+| Enter, Esc | Send; stop answering, close what is open, or go to the newest message |
 | ⌃Enter | Send, and keep the text in the box |
-| ↑, ↓ in the message box | What you sent before in this channel, and back to what you were writing |
+| ↑, ↓ | In the message box, what you sent before in this channel, and back to what you were writing. In a list above it, choose |
 | ⌘R | Answer the last one who mentioned you; again for the one before |
+
+Settings, *Keys* has them all, and more that have no key at first. Click + there and press the key you want, or click a key to take it away. A key can also run a command. If a key already does something else, Coven says what and asks. It says so too when a key belongs to the system or is needed for writing. *Set all to standard* brings the list above back. Keys are for this device only.
 
 A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merged channels it looks through all of them. Click a message to see it in its chat. More can be asked as in Chatterino: `has:link`, `in:CHANNEL`, `badge:mod`, `regex:PATTERN`, and `is:` with `sub`, `reply`, `deleted`, `system`, `first-msg`, `cheer-msg`, `redemption`, `shared`, `watch-streak` or `announcement`. A `!` or `-` in front asks for the opposite, and commas mean "or".
 
