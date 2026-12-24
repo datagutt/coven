@@ -46,6 +46,8 @@ A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merge
 
 Settings, *Colours and fonts* changes how Coven looks: colours, fonts, spacing and what a message shows, for everything or for one channel. Your themes are on all your devices. You can send one as text, or share it with the others on your server.
 
+A theme can also let what is behind the window shine through, blurred like frosted glass: *See-through*, under the theme's colours. It is off in the themes that come with Coven. Menus, cards and the message box stay solid, and so does everything while the Mac is set to reduce transparency. If you capture the window in OBS, use a solid theme: a capture of one window leaves out what is behind it, so your scene would show through the chat instead.
+
 ## Settings of the server
 
 They are in a file called `coven.toml`. Copy [the example](config/coven.example.toml), which explains them all:

@@ -1,4 +1,4 @@
-// How the Mac is set to look, and which fonts it has.
+// How the Mac is set to look, whether it wants solid windows, and which fonts it has.
 #import <Cocoa/Cocoa.h>
 #include <stdatomic.h>
 #include "coven_mac.h"
@@ -21,6 +21,22 @@ uint32_t coven_look_dark(void) {
         }
     });
     return atomic_load(&dark);
+}
+
+static atomic_bool solid = false;
+
+static void read_solid(void) { atomic_store(&solid, NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency); }
+
+uint32_t coven_look_solid(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        @autoreleasepool {
+            read_solid();
+            [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                                                                    usingBlock:^(NSNotification *n) { (void)n; read_solid(); coven_wake(); }];
+        }
+    });
+    return atomic_load(&solid);
 }
 
 uint64_t coven_look_fonts(uint8_t *out, size_t cap) {

@@ -47,10 +47,11 @@ r('(try ui.desktop.open_url(a.browse)).is_err()','{ std.sys.Stdio.eprintln("brow
 # The clipboard is a file, so the user's own stays as it is.
 r('let _ = sh.clipboard_write(a.copy)','let _ = try std.sys.Fs.write("$dir/clipboard", std.bytes.of_str(a.copy))')
 s=s.replace('sh.clipboard_read() ?? ""','read_file("$dir/clipboard")')
-# `set light` acts as if the Mac was set to light.
+# `set light` acts as if the Mac was set to light, `set solid` as if it was set to reduce transparency.
 p2='client/theme.blood'; t=open(p2).read(); assert 'NativeLook.dark() != 0' in t
-open(p2,'w').write(t.replace('a.mac_dark = NativeLook.dark() != 0\n',''))
-r('        if a.restyle(mut sh)','        a.mac_dark = !((try std.sys.Fs.exists("$dir/light")) is .Ok(yes) && yes)\n        if a.restyle(mut sh)')
+assert 'NativeLook.solid() != 0' in t
+open(p2,'w').write(t.replace('a.mac_dark = NativeLook.dark() != 0\n','').replace('a.mac_solid = NativeLook.solid() != 0\n',''))
+r('        if a.restyle(mut sh)','        a.mac_dark = !((try std.sys.Fs.exists("$dir/light")) is .Ok(yes) && yes)\n        a.mac_solid = (try std.sys.Fs.exists("$dir/solid")) is .Ok(yes) && yes\n        if a.restyle(mut sh)')
 # The user's clipboard is theirs, and a file dialog would open a window.
 r('if a.fetch_plugin(sh) { changed = true }','if a.paste_plugin || a.pick_plugin { a.paste_plugin = false; a.pick_plugin = false; a.add_plugin((try std.sys.Fs.read_text("$dir/plugin")).ok() ?? ""); changed = true }')
 r('pub fn main()','''fn read_file(path: str) -> str needs { std.sys.Fs } { let text: Option<str> = try std.sys.Fs.read_text(path); text ?? "" }

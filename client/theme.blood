@@ -90,7 +90,7 @@ pub fn look_of(t: protocol.Theme) -> Look {
         stripe: tint(t, "stripe", ui.Color.mix_srgb(bg, text, 0.035)), divider: tint(t, "divider", ui.Color.mix_srgb(bg, line, 0.5)), thumb: tint(t, "scrollbar", ui.Color.mix_srgb(line, muted, 0.35))
         held: tint(t, "held", ui.Color.mix_srgb(bg, warn, 0.08)), banner: tint(t, "banner", ui.Color.mix_srgb(bg, warn, 0.18))
         delete: tint(t, "delete", muted), timeout: tint(t, "timeout", warn), ban: tint(t, "ban", danger)
-        twitch: given(t, "twitch"), kick: given(t, "kick"), youtube: given(t, "youtube")
+        twitch: given(t, "twitch"), kick: given(t, "kick"), youtube: given(t, "youtube"), solid: 1.0
         shape: Shape {
             size: t.size ?? Shape {}.size, line: t.line ?? LINE, gap: t.gap ?? Shape {}.gap, margin: t.margin ?? PAD_X, corners: t.corners ?? 1.0
             clock: match t.time ?? "" { "12h" => .Half, "off" => .Off, _ => .Full }, gone: match t.deleted ?? "" { "struck" => .Struck, "hidden" => .Hidden, _ => .Faded }
@@ -146,11 +146,13 @@ fn Look.legible(move l: Look) -> Look {
 }
 
 /// The backgrounds a message's words may end up on. Which of two stripes it gets can change.
-fn Look.grounds(l: Look, marked: bool, notice: bool) -> [ui.Color; 2] {
-    if marked { [l.marked, l.marked] } else if notice { [l.event, l.event] } else { [l.bg, if l.shape.stripes { l.stripe } else { l.bg }] }
+fn Look.grounds(l: Look, marked: bool, notice: bool) -> [ui.Color; 4] {
+    let (x, y) = if marked { (l.marked, l.marked) } else if notice { (l.event, l.event) } else { (l.bg, if l.shape.stripes { l.stripe } else { l.bg }) }
+    let (a, b) = (shown_as(x, l.solid), shown_as(y, l.solid))
+    [a[0], a[1], b[0], b[1]]
 }
 
-fn dark_grounds() -> [ui.Color; 2] { dark().grounds(false, false) }
+fn dark_grounds() -> [ui.Color; 4] { dark().grounds(false, false) }
 
 /// The fonts that themes ask for, among the window's faces.
 pub struct Faces {
@@ -193,7 +195,7 @@ fn Faces.look(mut f: Faces, mut sh: ui.Window, t: protocol.Theme) -> Look needs 
 }
 
 /// What the looks were last made from.
-struct Worn { rev: u64 = std.u64.MAX, own: Option<protocol.Picked> = .None, size: f32 = 0.0, dark: bool = true }
+struct Worn { rev: u64 = std.u64.MAX, own: Option<protocol.Picked> = .None, size: f32 = 0.0, dark: bool = true, solid: bool = false, trying: Option<Option<f32>> = .None }
 
 /// This device's choice when it has one, else the one for all the user's devices.
 fn App.picked(a: App) -> protocol.Picked { if a.prefs.look is .Some(p) { p.clone() } else { a.m.themes.picked.clone() } }
@@ -216,18 +218,24 @@ fn App.sized(a: App, move l: Look) -> Look { l.shape.size = std.num.clamp<f32>(l
 /// Makes the looks anew when what they come from changed; false when it didn't.
 pub fn App.restyle(mut a: App, mut sh: ui.Window) -> bool needs { NativeLook, ui.WindowHost } {
     a.mac_dark = NativeLook.dark() != 0
-    if a.worn.rev == a.m.themes_rev && a.worn.size == a.prefs.size && a.worn.dark == a.mac_dark && a.worn.own == a.prefs.look { return false }
-    a.worn = Worn { rev: a.m.themes_rev, own: a.prefs.look.clone(), size: a.prefs.size, dark: a.mac_dark }
+    a.mac_solid = NativeLook.solid() != 0
+    a.can_glass = sh.has_cap(ui.CAP_GLASS)
+    let trying = a.trying_glass()
+    if a.worn.rev == a.m.themes_rev && a.worn.size == a.prefs.size && a.worn.dark == a.mac_dark && a.worn.own == a.prefs.look && a.worn.solid == a.mac_solid && a.worn.trying == trying { return false }
+    a.worn = Worn { rev: a.m.themes_rev, own: a.prefs.look.clone(), size: a.prefs.size, dark: a.mac_dark, solid: a.mac_solid, trying }
     // So the app starts in the right look next time, before it hears from the server.
     if a.prefs.themes != a.m.themes { a.prefs.themes = a.m.themes.clone(); a.save_prefs = true }
     if a.faces.used.len() > 40 { a.faces.used = [] }
     let base = a.m.theme(a.theme_name())
-    a.look = a.sized(a.faces.look(mut sh, base))
+    let clear = a.clearness(base)
+    a.look = a.sized(a.faces.look(mut sh, base)).glazed(clear)
+    a.studio.stale = true
     let special: Map<i64, Look> = Map.new()
-    for c in a.m.themes.channels { special.insert(c.channel, a.sized(a.faces.look(mut sh, c.theme.over(base)).legible())) }
+    for c in a.m.themes.channels { special.insert(c.channel, a.sized(a.faces.look(mut sh, c.theme.over(base)).legible().glazed(clear))) }
     a.ink.dress_in(a.look, move special)
     a.brushes = Map.new()
     let _ = sh.set_theme(if light_of(a.look.bg) > 0.18 { .Light } else { .Dark })
+    a.glaze(mut sh)
     // How much more room words need where it was chosen for the system's font.
     let words = "Log in Channels Settings"
     a.widen = std.f32.max(1.0, sh.measure_text(words, 12.0, a.look.shape.app + ui.FACE_MEDIUM, "") / std.f32.max(1.0, sh.measure_text(words, 12.0, ui.FACE_MEDIUM, "")))
