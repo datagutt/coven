@@ -1,0 +1,159 @@
+/// Names in the paints that 7TV users give them. The UI library can't fill letters with a gradient,
+/// so each letter gets the colour the gradient has at its middle. Shadows aren't drawn: the library
+/// can't blur letters either, and glows are what they are used for.
+namespace coven
+
+/// People remembered before starting over. The server repeats itself well before that.
+const MAX_WEARERS: u64 = 100000
+
+/// Who wears what, by platform and number, such as `twitch 123`.
+pub struct Wardrobe { paints: Map<str, protocol.Paint> = Map.new(), people: Map<str, str> = Map.new(), changed: Vec<str> = [] }
+
+fn Wardrobe.take(mut w: Wardrobe, paints: Vec<protocol.Paint>, wearers: Vec<protocol.Wearer>) {
+    for p in paints { w.paints.insert(p.id.clone(), p.clone()) }
+    if w.people.len() > MAX_WEARERS { w.people = Map.new() }
+    for x in wearers {
+        let who = "${x.platform} ${x.user_id}"
+        if x.paint.is_empty() { let _ = w.people.remove(who) } else { w.people.insert(who.clone(), x.paint.clone()) }
+        w.changed.push(who)
+    }
+}
+
+/// Where each letter of a name starts, and the end. A name whose letters may join is one piece.
+fn letters(name: str) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    if right_to_left(name) { out.push(name.len()); return out }
+    while out[out.len() - 1] < name.len() { out.push(std.text.next_grapheme(name, out[out.len() - 1])) }
+    out
+}
+
+fn stop_color(s: protocol.Stop, own: ui.Color) -> ui.Color { ui.Color.over_srgb(own, ui.Color.from_rgb(s.color >> 8, 1.0), (s.color & 255).to_f32() / 255.0) }
+
+/// The colour a gradient has at `t`. Two stops in one place are a hard edge.
+fn color_at(p: protocol.Paint, own: ui.Color, t: f32) -> ui.Color {
+    let n = p.stops.len()
+    let first = p.stops[0].at
+    let span = p.stops[n - 1].at - first
+    let at = if p.repeat && span > 0.0 { let turns = (t - first) / span; first + (turns - std.f32.floor(turns)) * span } else { t }
+    if at < first { return stop_color(p.stops[0], own) }
+    for i in 1..n {
+        if p.stops[i].at <= at { continue }
+        let from = p.stops[i - 1].at
+        return ui.Color.mix_srgb(stop_color(p.stops[i - 1], own), stop_color(p.stops[i], own), (at - from) / (p.stops[i].at - from))
+    }
+    stop_color(p.stops[n - 1], own)
+}
+
+/// The colours of letters this wide in a line `high` points high, light enough to read. `own` is
+/// the chatter's own colour. The paint must have stops.
+pub fn letter_colors(p: protocol.Paint, own: ui.Color, widths: Vec<f32>, high: f32) -> Vec<ui.Color> {
+    let wide: f32 = 0.0
+    for w in widths { wide += w }
+    let turn = p.angle * 0.017453293
+    let along = std.f32.sin(turn)
+    // How long CSS makes a gradient's line, so that its ends reach the corners.
+    let length = std.f32.max(wide * std.f32.abs(along) + high * std.f32.abs(std.f32.cos(turn)), 1.0)
+    let x = -wide / 2.0
+    let out: Vec<ui.Color> = []
+    for w in widths {
+        let off = x + w / 2.0
+        out.push(readable(color_at(p, own, if p.radial { std.f32.abs(off) / std.f32.max(std.f32.max(wide, high) / 2.0, 1.0) } else { 0.5 + off * along / length })))
+        x += w
+    }
+    out
+}
+
+/// The name in a row, without what follows it, or "" when there is none.
+fn Row.name(r: Row) -> str {
+    for run in r.lay.runs {
+        if run.is_atom || run.style_ix != NAME { continue }
+        return bare(r.doc.text[run.byte_start.to_u64()..(run.byte_start + run.byte_len).to_u64()]).clone()
+    }
+    ""
+}
+
+/// A name without the colon or space behind it.
+fn bare(s: str) -> str {
+    let end = s.len()
+    while end > 0 && (s.byte(end - 1) == ' ' || s.byte(end - 1) == ':') { end -= 1 }
+    s[0..end].clone()
+}
+
+fn App.wearer(a: App, channel: i64, user_id: str) -> str { "${a.m.platform(channel)} $user_id" }
+
+/// The colours of someone's letters, or none when their name isn't painted.
+fn App.brush(a: App, channel: i64, user_id: str) -> Option<Vec<ui.Color>> {
+    if !a.prefs.paints || user_id.is_empty() || a.brushes.is_empty() { .None } else { a.brushes.lookup(a.wearer(channel, user_id)) }
+}
+
+/// Works out the letters' colours for one person, unless that is done; false when nothing changed.
+fn App.mix(mut a: App, who: str, name: str, own: ui.Color) -> bool {
+    let id = a.m.wardrobe.people.lookup(who) ?? return false
+    let paint = a.m.wardrobe.paints.lookup(id) ?? return false
+    if paint.stops.is_empty() { return false }
+    let at = letters(name)
+    let widths = [a.ink.wide(name[at[i]..at[i + 1]]) for i in 0..at.len() - 1]
+    a.brushes.insert(who.clone(), letter_colors(paint, own, widths, a.ink.size * 1.2))
+    true
+}
+
+/// Readies the painted names on screen; false when nothing changed there.
+fn App.paint_names(mut a: App) -> bool {
+    let changed = false
+    for who in std.mem.replace(mut a.m.wardrobe.changed, []) { if a.brushes.remove(who).is_some() { changed = true } }
+    if !a.prefs.paints || a.m.wardrobe.people.is_empty() { return changed }
+    if a.brushes.len() > MAX_NAMES { a.brushes = Map.new() }
+    for i in 0..a.panes.len() {
+        let at = a.panes[i].rows.list.shown()
+        for n in at.first..at.end {
+            if a.panes[i].rows.rows[n].user_id.is_empty() { continue }
+            let from = a.panes[i].rows.rows[n].from
+            let who = a.wearer(if from == 0 { a.panes[i].frame.channel } else { from }, a.panes[i].rows.rows[n].user_id)
+            if a.brushes.contains(who) { continue }
+            let name = a.panes[i].rows.rows[n].name()
+            let own = a.panes[i].rows.rows[n].color
+            if !name.is_empty() && a.mix(who, name, own) { changed = true }
+        }
+    }
+    if a.m.person is .Some(p) && !a.told.name.is_empty() {
+        let who = a.wearer(p.channel, p.user_id)
+        let name = a.told.name.clone()
+        let own = a.told.color
+        if !a.brushes.contains(who) && a.mix(who, name, own) { changed = true }
+    }
+    changed
+}
+
+/// How wide a name is in a chat; its letters must be measured already.
+fn Ink.wide(k: Ink, text: str) -> f32 { Advances { map: k.advances, size: k.size }.measure_text(text, styles(k.size)[NAME.to_u64()]).to_f32() / 64.0 }
+
+/// A name letter by letter, and in `rest` what follows it. In a chat the letters are as wide as the
+/// layout has them; elsewhere, without `wide`, as they are.
+fn draw_painted(a: App, mut v: ui.View<Msg>, key: str, text: str, colors: Vec<ui.Color>, font: ui.Font, h: f32, wide: Option<f32>) {
+    let name = bare(text)
+    let at = letters(name)
+    v.row(key, ui.Box { w: if wide is .Some(w) { .Fixed(w) } else { .Fill }, h: .Fixed(h) }) { mut v =>
+        let from: u64 = 0
+        while from < at.len() {
+            // The last piece is what follows the name.
+            let last = from + 1 == at.len()
+            let to = from + 1
+            // Letters of one colour are one piece, which is cheaper.
+            while !last && to + 1 < at.len() && (to >= colors.len() || alike(colors[to], colors[to - 1])) { to += 1 }
+            let part = if last { text[name.len()..text.len()].clone() } else { name[at[from]..at[to]].clone() }
+            let st = v.style(ui.Style { font, color: .Some(if last { a.look.text } else { colors[std.num.min<u64>(from, colors.len() - 1)] }), skip_text_measure: wide.is_some() })
+            if !part.is_empty() { v.text_box("$from", part, if wide.is_some() { .Fixed(a.ink.wide(part)) } else { .Hug }, .Fixed(h), st) }
+            from = to
+        }
+    }
+}
+
+fn alike(a: ui.Color, b: ui.Color) -> bool { a.r == b.r && a.g == b.g && a.b == b.b }
+
+/// The part of the settings about paints.
+fn draw_paint_switch(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "paint", "7TV paints", 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "paint_how", "Shows names in the colours people chose on 7TV.", 13.0, ui.FACE_REGULAR, l.muted)
+    v.row("paint_row", ui.Box { gap: 8.0 }) { mut v => button(a, mut v, "paint_switch", if a.prefs.paints { "Turn off" } else { "Turn on" }, false, .PaintSwitch) }
+}

@@ -28,9 +28,9 @@ fn print_invite(name: str, url: str) needs { sql.Db, std.sys.Clock, std.sys.Rand
 }
 
 /// Runs the hub and says why it ended, or "" when it was told to stop.
-fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, can_log_in: bool, extras: bool, kick_page: str, images: str) -> str
+fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, can_log_in: bool, extras: bool, kick_page: str, images: str) -> str
     needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    try { run_hub(inbox, wakes, reader, tube, kick_chat, lists, quick, slow, kick, extra, ears, can_log_in, extras, kick_page, images)?; "" } catch {
+    try { run_hub(inbox, wakes, reader, tube, kick_chat, lists, quick, slow, kick, extra, ears, halls, can_log_in, extras, kick_page, images)?; "" } catch {
         std.sys.IoError { kind, .. } => "network: ${kind.message()}"
         std.os.Errno { .. } => "no random numbers from the system"
         sql.Error.Busy => "another program is using the database"
@@ -63,12 +63,13 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     let kick = std.sync.Channel.unbounded<Errand>()
     let extra = std.sync.Channel.unbounded<Errand>()
     let ears = std.sync.Channel.unbounded<Ears>()
+    let halls = std.sync.Channel.unbounded<Halls>()
     let can_log_in = !app.id.is_empty() && !app.secret.is_empty()
     let wakes = std.sync.Channel.new<std.sys.Waker>(1)
     log("listening on port $port")
     let failed: str = scope {
         // Without its hub the server is no use, so it stops and Docker starts it again.
-        let hub = fork { let why = hub_task(to_hub, wakes, to_reader, to_tube, to_kick, to_lists, quick, slow, kick, extra, ears, can_log_in, private && can_log_in, kick_app.page(), images); wakes.close(); handle.shutdown(); why }
+        let hub = fork { let why = hub_task(to_hub, wakes, to_reader, to_tube, to_kick, to_lists, quick, slow, kick, extra, ears, halls, can_log_in, private && can_log_in, kick_app.page(), images); wakes.close(); handle.shutdown(); why }
         match (try wakes.recv()) {
             .Err(_) => { server.close(); hub.join_ok() }
             .Ok(wake) => {
@@ -82,6 +83,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 let kicker = fork { run_kick_errands(kick, to_hub, wake, kick_app) }
                 let extras = fork { run_extra_errands(extra, to_hub, wake, app) }
                 let listener = fork { listen_events(ears, to_hub, wake, app) }
+                let seven = fork { listen_seven(halls, to_hub, wake) }
                 let workers = fork { provide { http.SseHub.None, Pictures(pictures, words) } { pool.run() } }
                 let web = try {
                     provide { Web(to_hub, wake), http.Ticker.None, http.SseHub.None, http.WorkerLane.FromPool(pool), http.PipeLane.None } { server.run_on_signals(signals)?; "" }
@@ -99,6 +101,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 kick.close()
                 extra.close()
                 ears.close()
+                halls.close()
                 if to_hub.send(.Stop) is .Err(e) { discard(move e) }
                 wake.wake()
                 reader.join_ok()
@@ -110,6 +113,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 kicker.join_ok()
                 extras.join_ok()
                 listener.join_ok()
+                seven.join_ok()
                 workers.join_ok()
                 wake.release()
                 let why = hub.join_ok()
@@ -126,6 +130,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     kick.release()
     extra.release()
     ears.release()
+    halls.release()
     wakes.close_drain() { move w => w.release() }
     empty(move to_hub)
     if !failed.is_empty() { log("stopped: $failed"); return 1 }

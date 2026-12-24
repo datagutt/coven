@@ -7,6 +7,7 @@
 #   try.sh DIR browse [no]        does what the user does in the browser when logging in to Kick,
 #                                 once "Open Kick" was clicked; `no` refuses
 #   try.sh DIR twitch PATH        makes the pretend Twitch do something; eventsub.mjs lists the paths
+#   try.sh DIR seven PATH         makes the pretend 7TV do something; seven.mjs lists the paths
 #   try.sh DIR down               stops what `up` started
 #
 # Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY [DX], text ..., enter, escape,
@@ -27,7 +28,7 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)
-ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); kick=$((base + 3)); tube=$((base + 4)); kick_chat=$((base + 5)); }
+ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); kick=$((base + 3)); tube=$((base + 4)); kick_chat=$((base + 5)); seven=$((base + 6)); }
 case ${2:-} in
 build)
   [ -f "$dir/port" ] || echo $((20000 + RANDOM % 20000)) > "$dir/port"; ports
@@ -40,6 +41,7 @@ build)
   sed -i.bak "s/back: \"\$url\$KICK_BACK\" }/back: \"\$url\$KICK_BACK\", api: \"localhost\", auth: \"localhost\", port: $kick, tls: false }/" server/main.blood
   sed -i.bak "s/Site.new(TUBE_HOST, 443, true)/Site.new(\"localhost\", $tube, false)/" server/youtube_reader.blood
   sed -i.bak "s/COVEN_KICK_CHAT\", KICK_CHAT) }/COVEN_KICK_CHAT\", KICK_CHAT), site: \"localhost\", pusher: \"localhost\", port: $kick_chat, tls: false }/" server/main.blood
+  sed -i.bak "s/\"events.7tv.io\"/\"localhost\"/; s/SEVEN_PORT: u64 = 443/SEVEN_PORT: u64 = $seven/; s/SEVEN_TLS: bool = true/SEVEN_TLS: bool = false/" server/seven.blood
   rm -f server/*.bak; blood pkg lock > /dev/null 2>&1
   blood build coven_server.main --release -o "$dir/server" 2>&1 | grep -v '^  '
   blood build coven.main --release -o "$dir/app" 2>&1 | grep -v '^  ' ;;
@@ -49,6 +51,7 @@ up)
   IRC_PORT=$irc API_PORT=$api node "$here/twitch.mjs" > twitch.log 2>&1 & echo $! >> pids
   KICK_PORT=$kick node "$here/kick.mjs" > kick.log 2>&1 & echo $! >> pids
   KICK_PORT=$kick_chat node "$here/kick_chat.mjs" > kick_chat.log 2>&1 & echo $! >> pids
+  SEVEN_PORT=$seven node "$here/seven.mjs" > seven.log 2>&1 & echo $! >> pids
   COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret COVEN_KICK_ID=kickid COVEN_KICK_SECRET=kicksecret ./server > server.log 2>&1 & echo $! >> pids
   TUBE_PORT=$tube node "$here/youtube.mjs" > youtube.log 2>&1 & echo $! >> pids
   for _ in $(seq 40); do grep -q listening server.log && break; sleep 0.25; done
@@ -62,6 +65,7 @@ do)
 browse)
   ports; KICK_PORT=$kick node "$here/kick.mjs" browse "$(sed -n 's/^browse //p' "$dir/app.log" | tail -1)" "${3:-}" ;;
 twitch) ports; curl -s "http://localhost:$api$3" ;;
+seven) ports; curl -s "http://localhost:$seven$3" ;;
 down)
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
 *) sed -n '2,27p' "$0" ;;

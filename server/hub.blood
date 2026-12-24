@@ -13,6 +13,8 @@ pub struct Seat {
     session: Option<Session> = .None
     opened: Set<i64> = Set.new()
     out: Vec<protocol.Event> = []
+    /// The paints, and the people who wear them, that it knows.
+    told: Set<str> = Set.new()
     /// Deliver `out`, then hang up.
     leave: bool = false
 }
@@ -34,6 +36,7 @@ pub struct Hub {
     /// Where clients find pictures.
     images: str = ""
     offers: Offers = Offers.new()
+    wardrobe: Wardrobe = Wardrobe {}
     /// The channels whose emote lists are kept fresh.
     listed: Vec<Listed> = []
     /// The lists' task must be told about `listed`.
@@ -92,6 +95,7 @@ fn Hub.refresh_channels(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Er
     let off: Set<i64> = Set.new()
     for key in h.names.keys_view() { if h.names.lookup(key) is .Some(id) && h.off.contains(id) { let _ = off.insert(id) } }
     h.off = move off
+    h.wardrobe.moved = true
     h.rejoin = true
     let listed: Vec<Listed> = []
     for r in h.listed { if h.names.lookup("${r.platform} ${r.login}") == .Some(r.channel) { listed.push(r.clone()) } else { h.offers.drop(r.channel); forget_offers(r.channel)? } }
@@ -300,10 +304,11 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
     let batch: Vec<Incoming> = []
     match move n {
         .Lines { lines } => for l in lines {
-            if h.names.lookup("twitch ${l.channel()}") is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.dress(id, l, move what) }) }
+            if h.names.lookup("twitch ${l.channel()}") is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.pin("twitch", h.dress(id, l, move what)) }) }
         }
-        .Heard { platform, heard } => for (name, what) in move heard { if h.names.lookup("$platform $name") is .Some(id) { batch.push(Incoming { channel: id, what: if platform == "kick" { h.dress_kick(id, move what) } else { what } }) } }
+        .Heard { platform, heard } => for (name, what) in move heard { if h.names.lookup("$platform $name") is .Some(id) { batch.push(Incoming { channel: id, what: if platform == "kick" { h.pin(platform, h.dress_kick(id, move what)) } else { h.pin(platform, move what) } }) } }
         .In { platform, name, id: number } => if h.names.lookup("$platform $name") is .Some(id) {
+            h.wardrobe.enter(id, platform, number)
             let r = Listed { channel: id, id: number, login: name, platform: platform.clone() }
             // Others have no lists.
             if (platform == "twitch" || platform == "kick") && !h.listed.contains(r) && made_of(r.id, 1, 20, { b => is_digit(b) }) { h.listed.push(move r); h.relist = true }

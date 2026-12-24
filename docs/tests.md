@@ -318,6 +318,31 @@ Tried on 24 December 2026 from a Mac, without an account, with the User-Agent `c
 
 Not covered: asking TikTok's chat address itself without a signature, other networks and countries, and whether a client that calls itself a browser gets further, which we don't do.
 
+## 7TV paints and badges: passed against a made-up 7TV, and read-only against the real one
+
+Run on 24 December 2026 with `tools/try`, which now has a pretend 7TV (`seven.mjs`), at 1000x720 and 340x400. Paint images and badges came from the real cdn.7tv.app.
+
+- Names got their paints in chat, in a merged split and in a user card: a striped and a plain gradient, a radial one and an image. Badges stood behind the others.
+- A paint put on after someone wrote coloured the messages already shown, and one taken off gave the old colour back. A badge only shows on messages from then on.
+- After 7TV cut the connection the server came back, asked for the same channels and heard what had changed.
+- "Turn off" in Settings gave the names their own colours at once, and was remembered.
+- The server followed two busy public Twitch chats through the real 7TV for 90 seconds. Some names came painted, and a badge came from someone's second message on.
+- Tests use what 7TV sent on that day, with the people changed. In recordings of about 20 public channels, everything people wore had been described by 7TV.
+
+Following 20 messages a second over two splits for 40 seconds, against commit 4f2becf. Four of the six chatters wore a paint, and two of those a badge:
+
+| | Before | Paints on | Paints off |
+|---|---|---|---|
+| App, million instructions a second | 84 to 85 | 125 | 92 |
+| App, share of a core | 1.6 to 1.9% | 2.0 to 2.4% | 2.0 to 2.3% |
+| App, wakeups a second | 17 | 17 | 17 |
+| Server, million instructions a second | 19 | 19 | 18 |
+| Server, wakeups a second | 13 | 16 | 14 |
+
+A painted name costs more because each letter is a text of its own. Where the rest comes from with paints off wasn't looked into; the badges still show then.
+
+Not covered: Kick, which 7TV describes the same way but which has no chat here; 7TV's message that someone took something off, which never came in the recordings, so its form is Chatterino's; more than 166 channels, of which only the first 166 get paints; and a real window.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.

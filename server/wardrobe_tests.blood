@@ -1,0 +1,85 @@
+namespace coven_server
+
+/// What `raw` from 7TV means.
+fn worn_of(raw: Vec<str>) -> Vec<Worn> { let out: Vec<Worn> = []; for r in raw { if read_worn(r) is .Some(w) { out.push(move w) } }; out }
+
+/// Kaia and Zork, who both have forsen's chat open.
+fn watching() -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let _ = sql.migrate(migrations())?
+    let h = Hub.new()?
+    joined(mut h, "kaia", 1000)?
+    joined(mut h, "zork", 1000)?
+    for at in 0..2u64 { h.ask(at, .Add { platform: "twitch", name: "forsen" }, 1000)?; h.ask(at, .Open { channel: 1, after: 0 }, 1000)? }
+    for at in 0..2u64 { let _ = heard(mut h, at) }
+    h
+}
+
+/// Has Ada (5000) and Bertil (5001) write, and says what the first device is told, by kind.
+fn after_talk(mut h: Hub, now: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    h.hear(lines(["@id=a$now;user-id=5000;tmi-sent-ts=2000 :ada!x@x PRIVMSG #forsen :hi", "@id=b$now;user-id=5001;tmi-sent-ts=2000 :bertil!x@x PRIVMSG #forsen :hi"]), now)?
+    h.introduce(0)
+    heard(mut h, 0)
+}
+
+test "a paint is told once, before the message, and changes reach every device" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = watching()?
+        h.worn(worn_of([NORTH_STAR, SUBSCRIBER, DRESSED]))
+        let first = heard(mut h, 0)
+        assert first.len() == 1 && first[0].contains("\"stops\"") && first[0].contains("\"wearers\":[{\"platform\":\"twitch\",\"user_id\":\"5000\"")
+        // The same again is no news, and neither is a message from someone already known.
+        h.worn(worn_of([NORTH_STAR, DRESSED]))
+        assert heard(mut h, 0).is_empty()
+        let talk = after_talk(mut h, 3000)?
+        assert talk[talk.len() - 1].contains("\"7tv-badge/01H85D5AM800020G66EN3RFP9A\"") && !std.text.join(talk, "").contains("Paints")
+        // A device that comes later hears of it with the messages it gets, first the paint.
+        joined(mut h, "ada", 4000)?
+        let _ = heard(mut h, 2)
+        h.ask(2, .Add { platform: "twitch", name: "forsen" }, 4000)?
+        h.ask(2, .Open { channel: 1, after: 0 }, 4000)?
+        h.introduce(2)
+        let late = heard(mut h, 2)
+        assert late[0].starts_with("{\"Paints\"") && late[0].contains("\"stops\"") && !late[0].contains("5001")
+        h.worn([.Off { who: ["twitch 5000"], id: "01HGHA0FA0000A0RAV1AFV8A9Q" }])
+        for at in 0..3u64 { if at != 1 { assert heard(mut h, at) == ["{\"Paints\":{\"paints\":[],\"wearers\":[{\"platform\":\"twitch\",\"user_id\":\"5000\",\"paint\":\"\"}]}}"] } }
+        // Put on again, the paint itself is known.
+        h.worn(worn_of([DRESSED]))
+        assert heard(mut h, 0) == ["{\"Paints\":{\"paints\":[],\"wearers\":[{\"platform\":\"twitch\",\"user_id\":\"5000\",\"paint\":\"01HGHA0FA0000A0RAV1AFV8A9Q\"}]}}"]
+    }
+}
+
+test "a paint that is still being fetched is told when it is here" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = watching()?
+        h.worn(worn_of([std.text.replace(DRESSED, "01HGHA0FA0000A0RAV1AFV8A9Q", "01MA0HMV8FBGH87CBCG4EHGNJF")]))
+        assert heard(mut h, 0).is_empty() && !std.text.join(after_talk(mut h, 3000)?, "").contains("Paints")
+        h.worn([.Paint { paint: protocol.Paint { id: "01MA0HMV8FBGH87CBCG4EHGNJF", stops: [protocol.Stop { at: 0.0, color: 1 }] } }])
+        assert heard(mut h, 0)[0].contains("\"user_id\":\"5000\",\"paint\":\"01MA0HMV8FBGH87CBCG4EHGNJF\"")
+    }
+}
+
+test "the same number on another platform is someone else, and strangers are told nothing" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = watching()?
+        let _ = sit(mut h, 9)
+        h.worn(worn_of([NORTH_STAR, SUBSCRIBER, std.text.replace(DRESSED, "\"id\":\"5000\",\"platform\":\"TWITCH\"", "\"id\":\"5000\",\"platform\":\"KICK\"")]))
+        assert h.seats[2].out.is_empty()
+        let talk = std.text.join(after_talk(mut h, 3000)?, "")
+        assert !talk.contains("7tv-badge")
+    }
+}
+
+test "the listener is told the channels' numbers, once, and only of those somebody has" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = watching()?
+        h.wardrobe.moved = false
+        h.hear(.In { platform: "twitch", name: "forsen", id: "22484632" }, 1000)?
+        assert h.wardrobe.moved && h.halls() == ["twitch 22484632"]
+        h.wardrobe.moved = false
+        h.hear(.In { platform: "twitch", name: "forsen", id: "22484632" }, 1000)?
+        h.hear(.In { platform: "twitch", name: "forsen", id: "1\",\"x" }, 1000)?
+        assert !h.wardrobe.moved && h.halls() == ["twitch 22484632"]
+        for at in 0..2u64 { h.ask(at, .Remove { channel: 1 }, 3000)? }
+        assert h.wardrobe.moved && h.halls().is_empty()
+    }
+}

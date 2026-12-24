@@ -1,0 +1,193 @@
+/// Listens to 7TV's EventAPI, which tells what paint and badge people wear as they chat. 7TV learns
+/// which channels this server follows, as it does from the emote lists, and nothing about its users.
+namespace coven_server
+
+const SEVEN_HOST: str = "events.7tv.io"
+const SEVEN_PORT: u64 = 443
+const SEVEN_TLS: bool = true
+const SEVEN_KINDS: [str; 3] = ["cosmetic.create", "entitlement.create", "entitlement.delete"]
+/// 7TV allows 500 subscriptions, which is `SEVEN_KINDS` for this many channels.
+const SEVEN_ROOMS: u64 = 166
+const MAX_PAINT_IMAGE: u64 = 4194304
+/// An image becomes a gradient with this many colours, about one for each letter.
+const COLUMNS_OF: u64 = 12
+
+/// Hub to listener: every channel, as `twitch 22484632`.
+pub struct Halls { rooms: Vec<str> }
+
+/// Listener to hub.
+pub enum Worn {
+    Paint { paint: protocol.Paint }
+    /// A paint that is an image; the listener turns it into a `Paint` first.
+    Image { id: str, path: str }
+    Badge { id: str, title: str }
+    /// What someone wears now, "" for nothing. `who` has them on each platform, as `twitch 123`.
+    On { who: Vec<str>, paint: str, badge: str }
+    /// They took off the paint or badge `id`.
+    Off { who: Vec<str>, id: str }
+}
+
+@derive(std.Json) struct SevenStop { at: f64 = 0.0, color: i64 = 0 }
+@derive(std.Json) struct SevenCosmetic { name: str = "", tooltip: Option<str> = .None, function: str = "", color: Option<i64> = .None, repeat: bool = false, angle: f64 = 0.0, image_url: Option<str> = .None, stops: Option<Vec<SevenStop>> = .None }
+@derive(std.Json) struct SevenStyle { paint_id: Option<str> = .None, badge_id: Option<str> = .None }
+@derive(std.Json) struct SevenConnection { id: str = "", platform: str = "" }
+@derive(std.Json) struct SevenPerson { style: Option<SevenStyle> = .None, connections: Option<Vec<SevenConnection>> = .None }
+@derive(std.Json) struct SevenObject { id: str = "", kind: str = "", ref_id: str = "", data: Option<SevenCosmetic> = .None, user: Option<SevenPerson> = .None }
+@derive(std.Json) struct SevenBody { object: Option<SevenObject> = .None }
+@derive(std.Json) struct SevenDispatch { type: str = "", body: SevenBody = SevenBody {} }
+@derive(std.Json) struct SevenNews { d: SevenDispatch }
+@derive(std.Json) struct SevenHello { heartbeat_interval: u64 }
+@derive(std.Json) struct SevenGreeting { d: SevenHello }
+@derive(std.Json) struct SevenOp { op: u64 }
+
+/// What 7TV said about paints and badges, or none when it said something else.
+pub fn read_worn(text: str) -> Option<Worn> {
+    // Most of what it says is emote sets, which are large.
+    let named = false
+    for kind in SEVEN_KINDS { if text.contains("\"type\":\"$kind\"") { named = true } }
+    if !named { return .None }
+    let news: Option<SevenNews> = try std.json.decode<SevenNews>(text)
+    let n = news ?? return .None
+    let o = n.d.body.object ?? return .None
+    if n.d.type == "cosmetic.create" { return read_cosmetic(o) }
+    let person = o.user ?? return .None
+    let who: Vec<str> = []
+    for c in person.connections ?? [] { if (c.platform == "TWITCH" || c.platform == "KICK") && !c.id.is_empty() { who.push("${std.text.lower(c.platform)} ${c.id}") } }
+    if who.is_empty() { return .None }
+    if n.d.type == "entitlement.delete" { return .Some(.Off { who, id: o.ref_id.clone() }) }
+    let style = person.style ?? SevenStyle {}
+    .Some(.On { who, paint: style.paint_id ?? "", badge: style.badge_id ?? "" })
+}
+
+fn read_cosmetic(o: SevenObject) -> Option<Worn> {
+    let c = o.data ?? return .None
+    if picture_url("7tv-badge", o.id) is .None { return .None }
+    if o.kind == "BADGE" { return .Some(.Badge { id: o.id.clone(), title: if c.tooltip is .Some(t) && !t.is_empty() { t.clone() } else { c.name.clone() } }) }
+    if o.kind != "PAINT" { return .None }
+    if c.function == "URL" { return .Some(.Image { id: o.id.clone(), path: paint_path(c.image_url ?? "") ?? return .None }) }
+    let stops = [protocol.Stop { at: s.at.to_f32(), color: rgba(s.color) } for s in c.stops ?? []]
+    if stops.is_empty() { stops.push(protocol.Stop { at: 0.0, color: rgba(c.color ?? return .None) }) }
+    .Some(.Paint { paint: protocol.Paint { id: o.id.clone(), radial: c.function == "RADIAL_GRADIENT", angle: c.angle.to_f32(), repeat: c.repeat, stops } })
+}
+
+/// 7TV writes colours as signed numbers.
+fn rgba(v: i64) -> u32 { (v & 0xffffffff).to_u32() }
+
+/// Where a paint's image is on 7TV's picture server, the only one that is ever asked.
+fn paint_path(url: str) -> Option<str> {
+    let start = "https://cdn.7tv.app/paint/"
+    if !url.starts_with(start) || !url.ends_with(".webp") || url.contains("..") { return .None }
+    let path = url["https://cdn.7tv.app".len()..url.len()].clone()
+    if made_of(path, 1, 200, { b => is_word(b) || b == '/' || b == '.' }) { .Some(path) } else { .None }
+}
+
+/// The average colours of an image's first frame from left to right.
+fn image_stops(p: pictures.Picture) -> Vec<protocol.Stop> {
+    let out: Vec<protocol.Stop> = []
+    for n in 0..COLUMNS_OF {
+        let from = n * p.w / COLUMNS_OF
+        let to = std.num.min<u64>(std.num.max<u64>((n + 1) * p.w / COLUMNS_OF, from + 1), p.w)
+        let sum: [u64; 4] = [0; 4]
+        for y in 0..p.h { for x in from..to {
+            let at = (y * p.w + x) * 4
+            let a = p.frames[0][at + 3].to_u64()
+            for i in 0..3u64 { sum[i] += p.frames[0][at + i].to_u64() * a }
+            sum[3] += a
+        } }
+        let color: u64 = 0
+        for i in 0..3u64 { color = color * 256 + if sum[3] == 0 { 0 } else { sum[i] / sum[3] } }
+        out.push(protocol.Stop { at: (n.to_f32() + 0.5) / COLUMNS_OF.to_f32(), color: (color * 256 + sum[3] / ((to - from) * p.h)).to_u32() })
+    }
+    out
+}
+
+fn fetch_paint(id: str, path: str) -> protocol.Paint needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, image.Error } {
+    let site = fetch.Site.new("cdn.7tv.app", 443, true)
+    defer fetch.Site.close(move site)
+    // Moving ones also have a still, which is a small part of the size.
+    let a = site.ask("${path[0..path.len() - ".webp".len()]}_static.webp", "", "", MAX_PAINT_IMAGE)?
+    if a.status == 404 { a = site.ask(path, "", "", MAX_PAINT_IMAGE)? }
+    if a.status != 200 { fail wire.Fault.Failed }
+    protocol.Paint { id: id.clone(), angle: 90.0, stops: image_stops(pictures.decode(a.body.view_of())?) }
+}
+
+/// A question about one channel: `op` 35 subscribes, 36 stops.
+fn seven_asks(op: u64, room: str) -> Vec<str> {
+    let (platform, id) = cut(room, " ")
+    ["{\"op\":$op,\"d\":{\"type\":\"$kind\",\"condition\":{\"ctx\":\"channel\",\"platform\":\"${std.text.upper(platform)}\",\"id\":\"$id\"}}}" for kind in SEVEN_KINDS]
+}
+
+/// Images that are still to be fetched, and when.
+struct Unfetched { id: str, path: str, due: u64 }
+
+/// One connection, from dialling until it breaks or `asked` closes.
+fn follow_seven(asked: std.sync.Channel<Halls>, mut rooms: Vec<str>, mut images: Vec<Unfetched>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, mut worked: bool)
+    needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random } fails { wire.Fault, http.WsError, std.os.Errno } {
+    let ear = Ear.dial(0, TwitchApp { id: "", secret: "", port: SEVEN_PORT, tls: SEVEN_TLS }, SEVEN_HOST, "/v3", false)?
+    defer Ear.close(move ear)
+    let inside: Set<str> = Set.new()
+    loop {
+        while true { match asked.try_recv() { .Ok(next) => rooms = next.rooms.clone(), .Err(.Closed) => return, .Err(_) => break } }
+        if worked {
+            let gone = [r.clone() for r in inside.items_view() if !rooms.contains(r)]
+            for r in gone { let _ = inside.remove(r); for q in seven_asks(36, r) { ear.ws.send_text(q, event_mask()?)? } }
+            for r in rooms {
+                if inside.len() >= SEVEN_ROOMS || !inside.insert(r.clone()) { continue }
+                for q in seven_asks(35, r) { ear.ws.send_text(q, event_mask()?)? }
+            }
+        }
+        let said: Vec<str> = []
+        ear.listen(ROUND_MS, mut said)?
+        let news: Vec<Worn> = []
+        for text in said {
+            if read_worn(text) is .Some(x) {
+                if x is .Image { id, path } { images.push(Unfetched { id: id.clone(), path: path.clone(), due: 0 }) } else { news.push(x) }
+                continue
+            }
+            let op: Option<SevenOp> = try std.json.decode<SevenOp>(text)
+            match (op ?? continue).op {
+                1 => {
+                    let hello: Option<SevenGreeting> = try std.json.decode<SevenGreeting>(text)
+                    // As patient as Chatterino: three heartbeats.
+                    if hello is .Some(h) { ear.patience = std.num.clamp<u64>(h.d.heartbeat_interval, 5000, 120000) * 3000000 }
+                    worked = true
+                }
+                4 | 7 => fail wire.Fault.Closed
+                _ => {}
+            }
+        }
+        if fetch_one(mut images) is .Some(p) { news.push(.Paint { paint: p }) }
+        if !news.is_empty() {
+            if hub.send(.Worn(move news)) is .Err(e) { discard(move e) }
+            wake.wake()
+        }
+    }
+}
+
+/// Fetches the first image that is due, one at a time so that listening goes on.
+fn fetch_one(mut images: Vec<Unfetched>) -> Option<protocol.Paint> needs { wire.NativeWire, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    for i in 0..images.len() {
+        if images[i].due > now { continue }
+        let got: Option<protocol.Paint> = try fetch_paint(images[i].id, images[i].path)
+        if got.is_some() { let _ = try images.swap_remove(i) } else { images[i].due = now + AGAIN_NS }
+        return got
+    }
+    .None
+}
+
+/// Runs until `asked` closes.
+pub fn listen_seven(asked: std.sync.Channel<Halls>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let rooms: Vec<str> = []
+    let images: Vec<Unfetched> = []
+    let pause = FIRST_PAUSE_MS
+    while !asked.is_closed() {
+        while rooms.is_empty() { match (try asked.recv()) { .Ok(next) => rooms = next.rooms.clone(), .Err(_) => return } }
+        let worked = false
+        let fine: Option<()> = try follow_seven(asked, mut rooms, mut images, hub, wake, mut worked)
+        if fine.is_some() { return }
+        pause = if worked { FIRST_PAUSE_MS } else { std.num.min<u64>(pause * 2, LONGEST_PAUSE_MS) }
+        // Everybody's server loses 7TV at once when it restarts.
+        if asked.recv_timeout(pause * 1000000) is .Ok(next) { rooms = next.rooms.clone() }
+    }
+}
