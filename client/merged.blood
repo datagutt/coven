@@ -11,35 +11,47 @@ pub fn channels_of(s: protocol.Split) -> Vec<i64> {
     out
 }
 
-fn split_of(share: u64, ids: Vec<i64>) -> Option<protocol.Split> {
-    if ids.is_empty() { .None } else { .Some(protocol.Split { share, channel: ids[0], also: ids.slice(1, ids.len()) }) }
+fn split_of(share: u64, ids: Vec<i64>) -> Option<protocol.Split> { only(protocol.Split { share, channel: 0 }, ids) }
+
+/// The split with these channels in it, or none without any.
+fn only(s: protocol.Split, ids: Vec<i64>) -> Option<protocol.Split> {
+    if ids.is_empty() { .None } else { .Some(protocol.Split { channel: ids[0], also: ids.slice(1, ids.len()), ..s.clone() }) }
 }
 
 /// What is left of a split with only `channels`, each of them once in a tab: `here` has those so far.
 fn sift(s: protocol.Split, channels: Vec<i64>, mut here: Vec<i64>) -> Option<protocol.Split> {
     let left: Vec<i64> = []
     for id in channels_of(s) { if may_stay(id, channels) && !here.contains(id) && (!is_special(id) || s.also.is_empty()) { here.push(id); left.push(id) } }
-    split_of(s.share, left)
+    only(s, left)
 }
 
 /// The channels of the split that shows `id`, or none when the tab doesn't show it.
 pub fn mates(t: protocol.Tab, id: i64) -> Vec<i64> {
-    for c in t.columns { for s in c.splits { let all = channels_of(s); if all.contains(id) { return all } } }
+    for s in leaves(t.columns) { let all = channels_of(s); if all.contains(id) { return all } }
     []
 }
 
 /// Puts `channel` in tab `id` at `place`, seen from the split that shows `by`; false when it is
-/// there already. Merging takes it out of the split it was in.
+/// there already. Merging, and taking a split's place, takes it out of the split it was in.
 pub fn put_at(mut tabs: Vec<protocol.Tab>, id: i64, by: i64, channel: i64, place: Place) -> bool {
+    if place is .Instead {
+        let t = tab_at(tabs, id) ?? return false
+        let old = mates(tabs[t], by)
+        if old.is_empty() || old == [channel] { return false }
+        let next: Vec<Option<protocol.Split>> = []
+        for s in leaves(tabs[t].columns) { next.push(only(s, if channels_of(s) == old { [channel] } else { [x for x in channels_of(s) if x != channel] })) }
+        if with_leaves(tabs[t], next) is .Some(new) { tabs[t] = new }
+        return true
+    }
     // Only channels can be merged.
     if place != .Merge || is_special(by) || is_special(channel) { return put(mut tabs, id, by, channel, place is .Below) }
     let t = tab_at(tabs, id) ?? return false
     let all = mates(tabs[t], by)
     if all.is_empty() || all.contains(channel) { return false }
     take(mut tabs, id, channel)
-    for c in 0..tabs[t].columns.len() { for s in 0..tabs[t].columns[c].splits.len() {
-        if tabs[t].columns[c].splits[s].channel == all[0] { tabs[t].columns[c].splits[s].also.push(channel) }
-    } }
+    let joined: Vec<Option<protocol.Split>> = []
+    for s in leaves(tabs[t].columns) { let ids = channels_of(s); if s.channel == all[0] { ids.push(channel) }; joined.push(only(s, ids)) }
+    if with_leaves(tabs[t], joined) is .Some(new) { tabs[t] = new }
     true
 }
 

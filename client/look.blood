@@ -225,37 +225,29 @@ fn draw_splits(a: App, mut v: ui.View<Msg>) {
         }
         return
     }
-    let columns = a.panes[a.panes.len() - 1].frame.column + 1
-    v.row("splits", ui.Box { h: .Fill }) { mut v =>
-        for c in 0..columns {
-            let wide: f32 = 0.0
-            for p in a.panes { if p.frame.column == c { wide = p.frame.w } }
-            v.col_ix(c, ui.Box { w: .Fixed(wide), h: .Fill }) { mut v =>
-                for i in 0..a.panes.len() { if a.panes[i].frame.column == c {
-                    draw_split(a, mut v, i)
-                    if i + 1 < a.panes.len() && a.panes[i + 1].frame.column == c { grip(a, mut v, a.panes[i].frame.row, .Some(c)) }
-                } }
-            }
-            if c + 1 < columns { grip(a, mut v, c, .None) }
+    v.stack("splits", ui.Box { h: .Fill }) { mut v =>
+        for i in 0..a.panes.len() {
+            let f = a.panes[i].frame
+            v.row_at("at", split_key(f.channel), placed(f)) { mut v => v.col("in", ui.Box { w: .Fixed(f.w), h: .Fixed(f.h) }) { mut v => draw_split(a, mut v, i) } }
         }
+        for g in a.grips { draw_grip(a, mut v, g) }
     }
 }
 
-/// The line between two columns or, with `column`, between two splits in it.
-fn grip(a: App, mut v: ui.View<Msg>, n: u64, column: Option<u64>) {
-    let l = a.look
-    let st = v.style(ui.Style { bg: .Some(l.line), hover_bg: .Some(l.accent) })
-    let size = ui.Box { w: if column.is_none() { .Fixed(GRIP) } else { .Fill }, h: if column.is_none() { .Fill } else { .Fixed(GRIP) }, style: st }
-    v.rect("grip$n", size)
-    let left = a.left
-    let top = a.top
-    let wide = a.wide
-    let tall = a.tall
-    v.on_drag() { e =>
-        match e.kind {
-            .Start => .None
-            .Move => .Some(Msg.Size { column, n, at: if column.is_none() { (e.x - left) / wide } else { (e.y - top) / tall } })
-            .End | .Cancel => .Some(Msg.Sized)
+/// A box in a stack that puts what is in it at its place on screen.
+fn placed(f: Frame) -> ui.Box { ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: f.x, top: f.y, right: 0.0, bottom: 0.0, specified: true } } }
+
+/// A line that can be dragged to size the splits beside it.
+fn draw_grip(a: App, mut v: ui.View<Msg>, g: Grip) {
+    let start = if g.across { a.top + g.from } else { a.left + g.from }
+    v.row("grip ${std.text.join(["$n" for n in g.path], " ")} ${g.n}", placed(g.frame)) { mut v =>
+        v.rect("line", ui.Box { w: .Fixed(g.frame.w), h: .Fixed(g.frame.h), style: v.style(ui.Style { bg: .Some(a.look.line), hover_bg: .Some(a.look.accent) }) })
+        v.on_drag() { e =>
+            match e.kind {
+                .Start => .None
+                .Move => .Some(Msg.Size { path: g.path.clone(), n: g.n, at: ((if g.across { e.y } else { e.x }) - start) / g.size })
+                .End | .Cancel => .Some(Msg.Sized)
+            }
         }
     }
 }
