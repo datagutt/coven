@@ -1,0 +1,234 @@
+namespace coven_server
+
+const BOT: str = r#"{"name":"Bot","about":"","rights":["messages","write","moderate","lines","channels","complete"],"hosts":["a.example"],"commands":[{"name":"go","about":""}],"menu":[{"name":"m","about":"Look up"}]}"#
+
+fn log_in_kaia(mut h: Hub, mods: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    h.keep(1, "twitch", Grant { access: "t1", refresh: "r1", seconds: 14000, id: "9", login: "kaia", name: "Kaia", mods: .Some(mods.clone()) }, 1000)?
+    for at in 0..2u64 { let _ = heard(mut h, at) }
+}
+
+/// Lets the plugin do `acts`, on whatever waits for it.
+fn act(mut h: Hub, acts: str, now: i64) needs { sql.Db } fails { sql.Error } { finish(mut h, .Ok("{\"acts\":[$acts]}"), now)?; h.send_for_plugins(now)? }
+
+fn saying(text: str, what: str = "say") -> str { "{\"what\":\"$what\",\"channel\":\"forsen\",\"platform\":\"twitch\",\"text\":\"$text\"}" }
+
+/// What Twitch is asked to do, as words.
+fn sent(mut h: Hub) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in std.mem.replace(mut h.errands, []) { match e.task { .Send { text, .. } => out.push(text.clone()), .Ban { whom, .. } => out.push("ban ${whom.login}"), .Tool { .. } => out.push("tool"), .Describe { .. } => out.push("describe"), _ => {} } }
+    out
+}
+
+test "a plugin writes and moderates only where its user said" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin(BOT)?
+        // It has both rights, but no channel to use them in. 0 doesn't mean all here.
+        assert h.plugs.list[0].info.writes.is_empty() && h.plugs.list[0].places.contains(r#""read":true,"write":false,"moderate":false"#)
+        set(mut h, 0, true, [0], 2000, [0, 9], [0])?
+        assert h.plugs.list[0].info.writes.is_empty() && h.plugs.list[0].info.moderates.is_empty()
+        log_in_kaia(mut h, ["22484632"])?
+        say(mut h, 1, 2000)?
+        act(mut h, "${saying("hi")},${saying("/ban spam", "run")}", 2000)?
+        assert sent(mut h).is_empty() && h.plugs.list[0].info.problem.contains("moderate in forsen, where it may not")
+        // A yes to one is not a yes to the other, and `say` never runs a command.
+        set(mut h, 0, true, [0], 3000, [1], [])?
+        say(mut h, 2, 3000)?
+        act(mut h, "${saying("hi")},${saying("/ban spam", "say")},${saying("/ban spam", "run")}", 3000)?
+        assert sent(mut h) == ["hi"]
+        set(mut h, 0, true, [0], 5000, [], [1])?
+        say(mut h, 3, 5000)?
+        act(mut h, "${saying("hi", "run")},${saying("/ban spam", "run")},${saying("/slow 10", "run")}", 5000)?
+        assert sent(mut h) == ["ban spam", "tool"]
+        // The choice survives a restart.
+        assert Hub.new()?.plugs.list[0].info.moderates == [1]
+        // Without the right, the channels don't count.
+        h.plugs.list[0].info.rights = [.Messages]
+        say(mut h, 4, 6000)?
+        act(mut h, saying("/ban spam", "run"), 6000)?
+        assert sent(mut h).is_empty()
+    }
+}
+
+test "a plugin can only do what the user's own account can" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin(BOT)?
+        set(mut h, 0, true, [0], 2000, [1], [1])?
+        say(mut h, 1, 2000)?
+        act(mut h, saying("hi"), 2000)?
+        assert sent(mut h).is_empty() && h.plugs.list[0].info.problem == "Log in to Twitch to let it write."
+        log_in_kaia(mut h, [])?
+        say(mut h, 2, 3000)?
+        act(mut h, saying("/ban spam", "run"), 3000)?
+        assert sent(mut h).is_empty() && h.plugs.list[0].info.problem.contains("where you aren't a moderator")
+        // Twitch takes one message a second, so the next ones wait instead of being lost.
+        say(mut h, 3, 10000)?
+        act(mut h, "${saying("one")},${saying("two")}", 10000)?
+        assert sent(mut h) == ["one"]
+        h.send_for_plugins(10500)?
+        assert sent(mut h).is_empty()
+        h.send_for_plugins(11000)?
+        assert sent(mut h) == ["two"]
+        // What Twitch refuses is told in Settings, never as an unsent message of the user's.
+        say(mut h, 4, 20000)?
+        act(mut h, saying("no"), 20000)?
+        let _ = heard(mut h, 0)
+        done(mut h, .Refused { why: "Twitch says: no" }, 20000)?
+        assert heard(mut h, 0)[0].contains("\\\"no\\\" wasn't sent. Twitch says: no") && h.plugs.list[0].log[h.plugs.list[0].log.len() - 1].contains("Twitch says: no")
+    }
+}
+
+/// Kaia's own message arrives from Twitch.
+fn echoed(mut h: Hub, n: u64, text: str, now: i64) needs { sql.Db } fails { sql.Error } { h.hear(lines(["@id=k$n;user-id=9;tmi-sent-ts=2000 :kaia!x@x PRIVMSG #forsen :$text"]), now)? }
+
+test "a plugin doesn't hear itself, and one in a loop is turned off" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin(BOT)?
+        log_in_kaia(mut h, [])?
+        set(mut h, 0, true, [0], 2000, [1], [])?
+        say(mut h, 1, 2000)?
+        act(mut h, "${saying("hello  you")}", 2000)?
+        assert sent(mut h) == ["hello  you"]
+        echoed(mut h, 1, "hello you", 2100)?
+        assert h.tend_plugins(2100)?.is_empty()
+        // The same words from the user themselves are news, and so are those of others.
+        echoed(mut h, 2, "hello you", 2200)?
+        finish(mut h, .Ok("{}"), 2200)?
+        say(mut h, 2, 2200)?
+        finish(mut h, .Ok("{}"), 2200)?
+        // Two bots that answer each other.
+        for n in 3..20u64 { if !h.plugs.list[0].info.on { break }; let now = 2000 + n.to_i64() * 4000; say(mut h, n, now)?; act(mut h, saying("beep $n"), now)? }
+        assert !h.plugs.list[0].info.on && h.plugs.list[0].info.problem.contains("10 messages in a minute") && sent(mut h).len() == 9
+        assert std.text.join(heard(mut h, 0), "").contains("The plugin Bot sent too much, so it was turned off.")
+    }
+}
+
+test "plugins together leave the user room to write" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin(BOT)?
+        log_in_kaia(mut h, ["22484632"])?
+        set(mut h, 0, true, [0], 2000, [1], [])?
+        h.plugs.list.push(Plug { user: 1, info: protocol.Plugin { id: 2, name: "Other", about: "", rights: [] }, code: "", store: "", sent: [2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000] })
+        say(mut h, 1, 2000)?
+        act(mut h, "${saying("one")},${saying("two")}", 2000)?
+        assert sent(mut h) == ["one"] && h.plugs.list[0].info.on && h.plugs.list[0].info.problem.contains("left out")
+        h.ask(0, .Send { channel: 1, account: 1, text: "me", reply: 0 }, 2000)?
+        assert sent(mut h) == ["me"]
+    }
+}
+
+test "timers, and what goes when a plugin is turned off" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin(BOT)?
+        say(mut h, 1, 2000)?
+        act(mut h, r#"{"what":"later","seconds":0.1,"text":"a"},{"what":"later","seconds":60,"text":"b"},{"what":"later","seconds":90,"text":"b"},{"what":"connect","to":"wss://a.example/"}"#, 2000)?
+        // The connection is made now, and the first timer waits a second.
+        let jobs = h.tend_plugins(2500)?
+        assert jobs.len() == 1 && jobs[0] is .Dial { url, hosts, .. } && url == "wss://a.example/" && hosts == ["a.example"]
+        h.played(.Dialled, 2500)?
+        let next = h.tend_plugins(3000)?
+        assert next.len() == 1 && next[0] is .Play { event, .. } && event.contains("\"timer\":\"a\"")
+        h.played(.Done { plugin: 1, turn: h.plugs.turns, did: .Ok("{}"), logged: ["hm"], fetched: 0, busy_ns: 0 }, 3000)?
+        assert h.tend_plugins(62000)?.is_empty() && h.plugs.list[0].timers.len() == 1
+        set(mut h, 0, false, [0], 70000)?
+        assert h.plugs.list[0].timers.is_empty() && h.plugs.list[0].links.is_empty() && h.plugs.sockets.len() == 1 && h.plugs.sockets[0].text.is_none()
+        // One that opens after that is hung up on.
+        h.played(.Socket { plugin: 1, url: "wss://a.example/", event: "open", text: "" }, 70000)?
+        assert h.plugs.sockets.len() == 2 && h.tend_plugins(200000)?.is_empty()
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(1, .PluginLog { id: 1 }, 70000)?
+        h.ask(0, .PluginLog { id: 1 }, 70000)?
+        assert heard(mut h, 1).is_empty() && heard(mut h, 0) == [r#"{"PluginLog":{"id":1,"lines":["hm"]}}"#]
+    }
+}
+
+test "WebSockets are few, and tell the plugin what happens" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin(BOT)?
+        say(mut h, 1, 2000)?
+        act(mut h, std.text.join(["{\"what\":\"connect\",\"to\":\"wss://a.example/$n\"}" for n in 0..4u64], ","), 2000)?
+        assert h.plugs.list[0].links.len() == 3 && h.plugs.dials.len() == 3 && h.plugs.list[0].waiting[0].event.contains("too many connections")
+        h.plugs.dials = []
+        h.plugs.list[0].waiting = []
+        h.played(.Socket { plugin: 1, url: "wss://a.example/1", event: "text", text: "news" }, 2000)?
+        act(mut h, r#"{"what":"tell","to":"wss://a.example/1","text":"ok"},{"what":"tell","to":"wss://b.example/","text":"no"},{"what":"disconnect","to":"wss://a.example/2"}"#, 2000)?
+        assert h.plugs.sockets.len() == 2 && h.plugs.sockets[0].text == .Some("ok") && h.plugs.sockets[1].url == "wss://a.example/2"
+        h.played(.Socket { plugin: 1, url: "wss://a.example/1", event: "close", text: "gone" }, 2000)?
+        assert h.plugs.list[0].links == ["wss://a.example/0"] && h.plugs.list[0].waiting[0].event.contains(r#""event":"close","text":"gone""#)
+    }
+}
+
+/// The plugin asks something while it runs; what it is told.
+fn asked(mut h: Hub, what: str, about: str) -> str needs { sql.Db } fails { sql.Error } {
+    h.plugs.answers = []
+    h.played(.Asked { plugin: 1, turn: h.plugs.turns, what: what.clone(), about: about.clone(), ask: 7 }, 2000)?
+    if h.plugs.answers.is_empty() { "" } else { h.plugs.answers[0].text.clone() }
+}
+
+test "what a plugin can ask about a channel" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin(BOT)?
+        for n in 1..4u64 { say(mut h, n, 2000)? }
+        let _ = h.tend_plugins(2000)?
+        let here = r#"{"channel":"forsen","platform":"twitch","count":2}"#
+        let past = asked(mut h, "recent", here)?
+        assert !past.contains("hi 1") && past.contains("hi 2") && past.contains("hi 3")
+        assert asked(mut h, "recent", r#"{"channel":"xqc","platform":"twitch"}"#)?.contains("there is no channel xqc")
+        // Without a login we know only its name and number.
+        assert asked(mut h, "about", here)?.starts_with(r#"{"channel":"forsen","platform":"twitch","id":"22484632","account":null,"broadcaster":null"#)
+        log_in_kaia(mut h, ["22484632"])?
+        assert asked(mut h, "about", here)?.is_empty() && h.errands[0].task is .Describe { room, mod } && room == "22484632" && mod
+        let e = h.errands[0].clone()
+        h.ran(Ran { errand: e.clone(), answer: .Described { about: Described { live: .Some(true), viewers: .Some(5) } } }, 2000)?
+        assert h.plugs.answers[0].ask == 7 && h.plugs.answers[0].text.contains(r#""login":"kaia""#) && h.plugs.answers[0].text.contains(r#""broadcaster":false,"moderator":true,"vip":null,"live":true"#)
+        h.plugs.answers = []
+        h.undone(e, "Twitch didn't answer.")
+        assert h.plugs.answers[0].text.contains("Twitch didn't answer.")
+        // Its rights count here too, whatever the sandbox says, and an old run gets nothing.
+        h.plugs.list[0].info.rights = []
+        h.plugs.list[0].hears = []
+        assert asked(mut h, "about", here)?.contains("may not") && asked(mut h, "recent", here)?.contains("may not")
+        set(mut h, 0, false, [], 2000)?
+        assert asked(mut h, "about", here)?.contains("it was changed")
+    }
+}
+
+test "the menu, Tab and lines of its own" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin(BOT)?
+        set(mut h, 0, true, [], 2000)?
+        say(mut h, 1, 2000)?
+        assert h.tend_plugins(2000)?.is_empty()
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        // Only the owner's click counts, and only on a line it has.
+        h.ask(1, .UseMenu { plugin: 1, name: "m", channel: 1, seq: 1 }, 2000)?
+        h.ask(0, .UseMenu { plugin: 1, name: "x", channel: 1, seq: 1 }, 2000)?
+        assert h.tend_plugins(2000)?.is_empty()
+        h.ask(0, .UseMenu { plugin: 1, name: "m", channel: 1, seq: 1 }, 2000)?
+        assert h.plugs.list[0].waiting[0].event.contains("hi 1") && h.plugs.list[0].waiting[0].event.contains(r#""picked":"m""#)
+        act(mut h, r#"{"what":"show","channel":"forsen","platform":"twitch","bits":[{"text":"now"}]}"#, 2000)?
+        assert heard(mut h, 0) == [r#"{"Answered":{"channel":1,"by":"Bot","text":[{"text":"now","color":""}],"asked":false}}"#] && heard(mut h, 1).is_empty()
+        // Only the last Tab counts.
+        for text in ["one t", "one two"] { h.ask(0, .Complete { channel: 1, text: text.clone() }, 2000)? }
+        assert h.plugs.list[0].waiting.len() == 1 && h.plugs.list[0].waiting[0].event.contains(r#"{"word":"two","text":"one two","first":false"#)
+        finish(mut h, .Ok(r#"{"suggest":["twofold","two\nway"]}"#), 2000)?
+        assert heard(mut h, 0) == [r#"{"Completions":{"channel":1,"text":"one two","words":["twofold","two way"]}}"#]
+    }
+}
+
+test "what plugins may send along with a request" {
+    let h = web_headers([HeaderLine { name: "X-Key", value: " a b " }])?
+    assert h.len() == 1 && h[0].1 == "a b"
+    for (name, value) in [("Host", "x"), ("content-length", "1"), ("Sec-WebSocket-Key", "x"), ("Proxy-Authorization", "x"), ("A B", "x"), ("", "x"), ("X", "a\r\nHost: b")] { assert (try web_headers([HeaderLine { name: name.clone(), value: value.clone() }])).is_err() }
+    for link in ["ws://a.example/", "https://a.example/", "wss://127.0.0.1/", "wss://a.example:81/"] { assert (try read_web_link(link, "wss://")).is_err() }
+}
+
+test "what Twitch and Kick say about a channel" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let (asked, a) = try_task(.Describe { room: "2000", mod: false }, ["200 {\"data\":[{\"title\":\"Hi\",\"game_name\":\"\"}]}", "200 {\"data\":[{\"viewer_count\":5,\"started_at\":\"1970-01-01T00:00:02Z\"}]}", "200 {\"data\":[{\"slow_mode\":true,\"slow_mode_wait_time\":10,\"follower_mode\":false,\"follower_mode_duration\":null,\"subscriber_mode\":false,\"emote_mode\":true,\"unique_chat_mode\":false}]}"])?
+        assert a is .Described { about } && about == Described { live: .Some(true), title: .Some("Hi"), viewers: .Some(5), since: .Some(2000), modes: .Some(protocol.Modes { slow: 10, followers: .None, subscribers: false, emotes: true, unique: false }) }
+        assert asked[1].starts_with("GET /helix/streams?user_id=2000 ") && asked[2].starts_with("GET /helix/chat/settings?broadcaster_id=2000 ")
+        let (_, k) = try_kick([.Describe { room: "xqc", mod: false }], ["200 {\"data\":[{\"slug\":\"xqc\",\"stream_title\":\"Yo\",\"category\":{\"id\":1,\"name\":\"Slots\"},\"stream\":{\"is_live\":false,\"viewer_count\":0,\"start_time\":\"0001-01-01T00:00:00Z\"}}]}"])?
+        assert k is .Described { about } && about == Described { live: .Some(false), title: .Some("Yo"), game: .Some("Slots") }
+        assert try_kick([.Describe { room: "xqc", mod: false }], ["401 "])?.1 is .Denied
+    }
+}

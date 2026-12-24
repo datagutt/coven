@@ -2,7 +2,7 @@ namespace coven
 
 fn remark(mut a: App, r: protocol.Remark) { a.m.hear(.Remarks { channel: 1, fresh: false, remarks: [r.clone()] }) }
 
-fn note(seq: i64, text: str) -> protocol.Remark { protocol.Remark { seq, plugin: 1, by: "P", note: text.clone() } }
+fn note(seq: i64, text: str) -> protocol.Remark { protocol.Remark { seq, plugin: 1, by: "P", note: [protocol.Bit { text: text.clone() }] } }
 
 /// Where message `seq` is in the first split, in points below its top edge.
 fn spot(a: App, seq: i64) -> f32 {
@@ -84,28 +84,32 @@ test "a message only a plugin hid doesn't light its tab" {
 
 test "an answer goes under the newest message of the split, and stays there" {
     let a = merged()
-    a.m.hear(.Answered { channel: 1, by: "Dice", text: "4" })
-    a.m.hear(.Answered { channel: 1, by: "Dice", text: "5" })
+    a.m.hear(.Answered { channel: 1, by: "Dice", text: [protocol.Bit { text: "4" }], asked: true })
+    a.m.hear(.Answered { channel: 1, by: "Dice", text: [protocol.Bit { text: "5", color: "#ff0000" }], asked: false })
     let last = a.m.rooms[1].messages[a.m.rooms[1].messages.len() - 1].seq
-    assert last > 299 && a.m.notes_on(2, last) == "\nDice: 4\nDice: 5"
+    assert last > 299 && protocol.plain_text(a.m.notes_on(2, last)) == "\nDice: 4\nDice: 5"
     a.m.hear(.Remarks { channel: 2, fresh: true, remarks: [] })
-    assert a.m.notes_on(2, last) == "\nDice: 4\nDice: 5"
+    assert protocol.plain_text(a.m.notes_on(2, last)) == "\nDice: 4\nDice: 5"
     // With no message to go under it is said at the bottom.
     let m = joined()
-    m.hear(.Answered { channel: 2, by: "Dice", text: "4" })
+    m.hear(.Answered { channel: 2, by: "Dice", text: [protocol.Bit { text: "4" }], asked: true })
+    assert m.done == "Dice: 4"
+    // One nobody asked for doesn't show up elsewhere.
+    m.hear(.Answered { channel: 2, by: "Dice", text: [protocol.Bit { text: "5" }], asked: false })
     assert m.done == "Dice: 4"
 }
 
 test "a plugin just added opens, and can't be turned on without a channel" {
     let a = App { m: joined() }
-    let p = protocol.Plugin { id: 3, name: "P", about: "", rights: [.Messages] }
+    let p = protocol.Plugin { id: 3, name: "P", about: "", rights: [.Messages, .Write] }
     a.add_plugin("code")
     assert a.hear(.Heard { event: .Plugins { plugins: [p.clone()] } })
-    let f = a.plugging ?? fail std.NotFound {}
+    let f = a.plugging.clone() ?? fail std.NotFound {}
     assert f.id == 3 && f.channels.is_empty()
     a.m.out = []
-    a.plugin(.Set { id: 3, on: true, channels: [], rights: p.rights.clone() })
+    a.plugin(.Set { form: f.clone(), on: true, rights: p.rights.clone() })
     assert a.m.out.is_empty() && a.m.failed.contains("channel")
-    a.plugin(.Set { id: 3, on: true, channels: [1], rights: p.rights.clone() })
-    assert a.m.out == [.SetPlugin { id: 3, on: true, channels: [1], rights: [.Messages] }] && a.plugging.is_none()
+    // Where it writes stays empty until the user says so.
+    a.plugin(.Set { form: f.with(.Reads, [1]), on: true, rights: p.rights.clone() })
+    assert a.m.out == [.SetPlugin { id: 3, on: true, channels: [1], writes: [], moderates: [], rights: [.Messages, .Write] }] && a.plugging.is_none()
 }

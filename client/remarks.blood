@@ -26,10 +26,21 @@ fn Model.remarks_on(m: Model, channel: i64, seq: i64) -> Vec<protocol.Remark> {
 }
 
 /// The lines plugins add under a message.
-fn Model.notes_on(m: Model, channel: i64, seq: i64) -> str {
-    let out = ""
-    for r in m.remarks_on(channel, seq) { if !r.note.is_empty() { out.push("\n${r.by}: ${r.note}") } }
+fn Model.notes_on(m: Model, channel: i64, seq: i64) -> Vec<protocol.Bit> {
+    let out: Vec<protocol.Bit> = []
+    for r in m.remarks_on(channel, seq) { if !r.note.is_empty() { out.push(protocol.Bit { text: "\n${r.by}: " }); for b in r.note { out.push(b.clone()) } } }
     out
+}
+
+/// Adds a plugin's words to a row, in its colours where it chose some.
+fn Draft.noted(mut d: Draft, mut k: Ink, sh: ui.Window, bits: Vec<protocol.Bit>) needs { ui.WindowHost } {
+    for b in bits {
+        if b.color.is_empty() { d.text(mut k, sh, b.text, QUIET); continue }
+        k.learn(sh, b.text, BODY)
+        let _ = d.doc.push_style(styles(k.size)[BODY.to_u64()])
+        let _ = d.doc.push_text(b.text, NAMED + d.tints.len().to_u16())
+        d.tints.push(readable(b.color))
+    }
 }
 
 /// Takes what plugins did in a channel.
@@ -61,8 +72,9 @@ fn Model.remark(mut m: Model, channel: i64, fresh: bool, remarks: Vec<protocol.R
     }
 }
 
-/// Shows a plugin's answer to a command under the newest message of the split it was typed in.
-fn Model.answered(mut m: Model, channel: i64, by: str, text: str) {
+/// Shows a line from a plugin under the newest message of the split it is for. One the user `asked`
+/// for they see wherever they are.
+fn Model.answered(mut m: Model, channel: i64, by: str, text: Vec<protocol.Bit>, asked: bool) {
     let to: Option<(i64, i64)> = .None
     for id in m.mates(channel) {
         let i = m.at(id) ?? continue
@@ -74,11 +86,11 @@ fn Model.answered(mut m: Model, channel: i64, by: str, text: str) {
         if to.is_none() || (to is .Some(x) && x.1 < seq) { to = .Some((id, seq)) }
     }
     match to {
-        .Some((id, seq)) if m.shows(channel) => {
+        .Some((id, seq)) if m.shows(channel) || !asked => {
             m.answers += 1
             m.remark(id, false, [protocol.Remark { seq, plugin: 0 - m.answers, by: by.clone(), note: text.clone() }])
         }
-        _ => m.done = "$by: $text"
+        _ => if asked { m.done = "$by: ${protocol.plain_text(text)}" }
     }
 }
 

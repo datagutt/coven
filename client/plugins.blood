@@ -2,16 +2,32 @@
 namespace coven
 
 /// A plugin whose settings are open, with the channels chosen so far.
-pub struct PlugForm { id: i64, channels: Vec<i64> }
+pub struct PlugForm { id: i64, channels: Vec<i64> = [], writes: Vec<i64> = [], moderates: Vec<i64> = [] }
+
+/// What a list of channels in the form is for.
+@derive(std.Eq, Copy) pub enum Reach { Reads, Writes, Moderates }
+
+fn PlugForm.at(f: PlugForm, r: Reach) -> Vec<i64> { match r { .Reads => f.channels.clone(), .Writes => f.writes.clone(), .Moderates => f.moderates.clone() } }
+
+fn PlugForm.with(f: PlugForm, r: Reach, move list: Vec<i64>) -> PlugForm {
+    let next = f.clone()
+    match r { .Reads => next.channels = move list, .Writes => next.writes = move list, .Moderates => next.moderates = move list }
+    next
+}
 
 pub enum Plugging {
-    /// Opens or changes the form, or with none closes it.
+    Open { id: i64 }
+    /// Changes the form, or with none closes it.
     Edit { form: Option<PlugForm> }
+    /// Asks again what it logged.
+    Log { id: i64 }
+    /// Uses its line in the menu of a message.
+    Use { id: i64, name: str, channel: i64, seq: i64 }
     /// Adds what is on the clipboard, or a file the user picks.
     Paste
     Pick
     /// `rights` are the ones on screen, which the user says yes to.
-    Set { id: i64, on: bool, channels: Vec<i64>, rights: Vec<protocol.Right> }
+    Set { form: PlugForm, on: bool, rights: Vec<protocol.Right> }
     Remove { id: i64 }
 }
 
@@ -19,19 +35,35 @@ fn App.plugin(mut a: App, what: Plugging) {
     a.m.failed = ""
     match what {
         .Edit { form } => { a.plugging = form.clone(); return }
+        .Open { id } => { a.open_plugin(id); return }
         _ => if !a.m.online { a.m.failed = "Plugins can't be changed while the server is out of reach."; return }
     }
     match what {
         .Paste => a.paste_plugin = true
         .Pick => a.pick_plugin = true
-        .Set { id, on, channels, rights } => {
-            if on && rights.contains(.Messages) && channels.is_empty() { a.m.failed = "Choose at least one channel for it."; return }
-            a.m.ask(.SetPlugin { id, on, channels: channels.clone(), rights: rights.clone() })
+        .Set { form: f, on, rights } => {
+            if on && rights.contains(.Messages) && f.channels.is_empty() { a.m.failed = "Choose at least one channel for it to read."; return }
+            a.m.ask(.SetPlugin { id: f.id, on, channels: f.channels.clone(), writes: f.writes.clone(), moderates: f.moderates.clone(), rights: rights.clone() })
             a.plugging = .None
         }
         .Remove { id } => { a.m.ask(.RemovePlugin { id }); a.plugging = .None }
+        .Log { id } => a.m.ask(.PluginLog { id })
+        .Use { id, name, channel, seq } => a.m.ask(.UseMenu { plugin: id, name: name.clone(), channel, seq })
         _ => {}
     }
+}
+
+/// Opens the settings of a plugin.
+fn App.open_plugin(mut a: App, id: i64) {
+    a.m.new_plugin = 0
+    a.m.plugin_log = .None
+    for p in a.m.plugins { if p.id == id { a.plugging = .Some(PlugForm { id, channels: p.channels.clone(), writes: p.writes.clone(), moderates: p.moderates.clone() }) } }
+    a.m.ask(.PluginLog { id })
+}
+
+/// What plugins add to the menu of a message.
+fn App.plugin_choices(a: App, channel: i64, seq: i64, mut out: Vec<Choice>) {
+    for p in a.m.plugins { if p.on { for r in p.rights { if r is .Menu { name, label } { out.push(choice(label, .Plugin { what: .Use { id: p.id, name: name.clone(), channel, seq } })) } } } }
 }
 
 /// Sends a plugin, or a link to one, to the server.
@@ -69,12 +101,12 @@ fn Model.take_plugins(mut m: Model, plugins: Vec<protocol.Plugin>) {
 fn draw_plugins(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     say(mut v, "plugins", "Plugins", 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "plugins_why", "Small programs that your Coven server runs for you alone. They can't write in chat, moderate or see your logins. Only add one you trust with the chats you choose for it.", 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "plugins_why", "Small programs that your Coven server runs for you alone. They never see your logins, and only do what you allow here. Only add one you trust with the chats you choose for it.", 13.0, ui.FACE_REGULAR, l.muted)
     for p in a.m.plugins {
         if a.plugging is .Some(f) && f.id == p.id { draw_plugin_form(a, mut v, p, f); continue }
         v.row_at("plugin", p.id.to_u64(), ui.Box { gap: 6.0, align: .Center }) { mut v =>
             say(mut v, "what", "${p.name}${if p.on { "" } else { " (off)" }}${if p.about.is_empty() { "" } else { ": ${p.about}" }}", 13.0, ui.FACE_REGULAR, if p.on { l.text } else { l.muted })
-            chip(a, mut v, "edit", if p.on { "Edit" } else { "Turn on" }, l.text, .Plugin { what: .Edit { form: .Some(PlugForm { id: p.id, channels: p.channels.clone() }) } })
+            chip(a, mut v, "edit", if p.on { "Edit" } else { "Turn on" }, l.text, .Plugin { what: .Open { id: p.id } })
             chip(a, mut v, "remove", "Remove", l.text, .Plugin { what: .Remove { id: p.id } })
         }
         if !p.problem.is_empty() { v.row_at("problem", p.id.to_u64(), ui.Box {}) { mut v => say(mut v, "said", p.problem, 12.0, ui.FACE_REGULAR, l.warn) } }
@@ -96,40 +128,64 @@ fn draw_plugin_form(a: App, mut v: ui.View<Msg>, p: protocol.Plugin, f: PlugForm
             say(mut v, "can", if p.on { "It can:" } else { "If you turn it on, it can:" }, 13.0, ui.FACE_REGULAR, l.text)
             v.col("rights", ui.Box { gap: 3.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => for i in 0..p.rights.len() { say(mut v, "r$i", "• ${p.rights[i].words()}", 13.0, ui.FACE_REGULAR, l.text) } }
         }
-        if p.rights.contains(.Messages) {
-            say(mut v, "where_why", "The channels it reads:", 13.0, ui.FACE_REGULAR, l.text)
-            let names: Vec<(i64, str)> = [(0, "Every channel")]
-            for x in a.m.rooms { names.push((x.info.id, x.info.name.clone())) }
-            // The library doesn't wrap rows, so guess how many names fit in one.
-            let room = a.window_w - 76.0
-            let n: u64 = 0
-            while n < names.len() {
-                let first = n
-                let used: f32 = 0.0
-                while n < names.len() && (n == first || used + names[n].1.char_count().to_f32() * 8.0 + 22.0 <= room) { used += names[n].1.char_count().to_f32() * 8.0 + 22.0; n += 1 }
-                v.row_at("where", first, ui.Box { gap: 4.0 }) { mut v =>
-                    for k in first..n { draw_place(a, mut v, f, names[k].0, names[k].1) }
-                    v.space()
-                }
+        if p.rights.contains(.Messages) { draw_places(a, mut v, f, .Reads, "The channels it reads:") }
+        if p.rights.contains(.Write) { draw_places(a, mut v, f, .Writes, "The channels it may write in${as_whom(a)}:") }
+        if p.rights.contains(.Moderate) { draw_places(a, mut v, f, .Moderates, "The channels where it may use moderator commands:") }
+        if p.on && a.m.plugin_log is .Some((id, lines)) && id == p.id {
+            v.row("log_top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                say(mut v, "log_what", if lines.is_empty() { "It hasn't logged anything lately." } else { "What it did and logged lately:" }, 13.0, ui.FACE_REGULAR, l.text)
+                chip(a, mut v, "again", "Look again", l.text, .Plugin { what: .Log { id } })
             }
+            if !lines.is_empty() { v.col("log", ui.Box { gap: 2.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => for i in 0..lines.len() { say(mut v, "l$i", lines[i], 11.5, ui.FACE_MONO, l.muted) } } }
         }
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-            button(a, mut v, "save", if p.on { "Save" } else { "Turn on" }, true, .Plugin { what: .Set { id: p.id, on: true, channels: f.channels.clone(), rights: p.rights.clone() } })
-            if p.on { button(a, mut v, "off", "Turn off", false, .Plugin { what: .Set { id: p.id, on: false, channels: f.channels.clone(), rights: p.rights.clone() } }) }
+            button(a, mut v, "save", if p.on { "Save" } else { "Turn on" }, true, .Plugin { what: .Set { form: f.clone(), on: true, rights: p.rights.clone() } })
+            if p.on { button(a, mut v, "off", "Turn off", false, .Plugin { what: .Set { form: f.clone(), on: false, rights: p.rights.clone() } }) }
             button(a, mut v, "cancel", "Cancel", false, .Plugin { what: .Edit { form: .None } })
         }
     }
 }
 
-/// One of the channels a plugin can read. "Every channel" and the others rule each other out.
-fn draw_place(a: App, mut v: ui.View<Msg>, f: PlugForm, id: i64, name: str) {
+/// Such as ` as Kaia`: the first account on each platform is the one plugins use.
+fn as_whom(a: App) -> str {
+    let seen: Vec<str> = []
+    let names: Vec<str> = []
+    for c in a.m.accounts { if !c.broken && !seen.contains(c.platform) { seen.push(c.platform.clone()); if !names.contains(c.name) { names.push(c.name.clone()) } } }
+    if names.is_empty() { "" } else { " as ${std.text.join(names, " or ")}" }
+}
+
+/// The channels to choose from for one thing. Reading can be for all, those added later included.
+fn draw_places(a: App, mut v: ui.View<Msg>, f: PlugForm, r: Reach, what: str) {
+    let key = match r { .Reads => "reads", .Writes => "writes", .Moderates => "moderates" }
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        say(mut v, "why", what, 13.0, ui.FACE_REGULAR, a.look.text)
+        let names: Vec<(i64, str)> = if r == .Reads { [(0, "Every channel")] } else { [] }
+        for x in a.m.rooms { names.push((x.info.id, x.info.name.clone())) }
+        // The library doesn't wrap rows, so guess how many names fit in one.
+        let room = a.window_w - 76.0
+        let n: u64 = 0
+        while n < names.len() {
+            let first = n
+            let used: f32 = 0.0
+            while n < names.len() && (n == first || used + names[n].1.char_count().to_f32() * 8.0 + 22.0 <= room) { used += names[n].1.char_count().to_f32() * 8.0 + 22.0; n += 1 }
+            v.row_at("where", first, ui.Box { gap: 4.0 }) { mut v =>
+                for k in first..n { draw_place(a, mut v, f, r, names[k].0, names[k].1) }
+                v.space()
+            }
+        }
+    }
+}
+
+/// One of the channels. "Every channel" and the others rule each other out.
+fn draw_place(a: App, mut v: ui.View<Msg>, f: PlugForm, r: Reach, id: i64, name: str) {
     let l = a.look
-    let on = f.channels.contains(id)
-    let next: Vec<i64> = if on { [c for c in f.channels if c != id] } else if id == 0 { [0] } else { [c for c in f.channels if c != 0] }
+    let old = f.at(r)
+    let on = old.contains(id)
+    let next: Vec<i64> = if on { [c for c in old if c != id] } else if id == 0 { [0] } else { [c for c in old if c != 0] }
     if !on && id != 0 { next.push(id) }
     let st = v.style(ui.Style {
         pad: ui.Insets.xy(9.0, 4.0), radius: 4.0, font: ui.Font.sized(12.0, ui.FACE_MEDIUM), focus_for: v.scope_id().child("c$id")
         bg: .Some(if on { l.accent } else { l.raised }), hover_bg: .Some(if on { l.accent } else { l.line }), color: .Some(if on { l.on_accent } else { l.text })
     })
-    v.button_styled("c$id", name, st, .Plugin { what: .Edit { form: .Some(PlugForm { id: f.id, channels: next }) } })
+    v.button_styled("c$id", name, st, .Plugin { what: .Edit { form: .Some(f.with(r, next)) } })
 }

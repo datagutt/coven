@@ -139,8 +139,8 @@ fn keep_up(mut h: Hub, mut l: Link, now: i64) -> bool needs { std.sys.Net } {
 }
 
 /// Runs until `Stop`. Hands out through `wakes` the way to wake it.
-pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, plugins: std.sync.Channel<Job>, can_log_in: bool, kick_page: str, images: str)
-    needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.os.Errno } {
+pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Told>>>, plugged: std.sync.Channel<ToSockets>, can_log_in: bool, kick_page: str, images: str)
+    needs { sql.Db, wire.NativeWire, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.os.Errno } {
     let poller = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poller)?
     match wakes.send(poller.waker(std.sys.Token { raw: 0 })?) {
@@ -203,7 +203,7 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
             }
         }
         h.tend(now)?
-        for j in h.tend_plugins(now)? { let _ = plugins.send(j.clone()) }
+        h.direct(plugins, letters, plugged, now)?
         let sleep = h.tend_searches(now)?
         for e in std.mem.replace(mut h.errands, []) { let _ = if e.platform == "kick" { kick.send(e.clone()) } else if e.prompt() { quick.send(e.clone()) } else { slow.send(e.clone()) } }
         if h.rejoin {

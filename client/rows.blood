@@ -219,11 +219,14 @@ pub fn Ink.day(mut k: Ink, ms: i64) -> str needs { std.sys.Clock } {
 const DEFAULT_COLORS: [u32; 8] = [0xff7f50, 0x5f9ea0, 0x1e90ff, 0xdaa520, 0xff69b4, 0x9acd32, 0x00ff7f, 0xb57bff]
 
 /// The user's own colour, or one that is always the same for them, light enough to read.
-pub fn name_color(m: protocol.Message) -> ui.Color {
-    let own: Option<u64> = if m.color.len() == 7 { try std.num.parse_u64_radix(m.color[1..7], 16) } else { .None }
+pub fn name_color(m: protocol.Message) -> ui.Color { readable(m.color, m.login) }
+
+/// `#rrggbb` made light enough to read, or a colour that is always the same for `login`.
+fn readable(color: str, login: str = "") -> ui.Color {
+    let own: Option<u64> = if color.len() == 7 { try std.num.parse_u64_radix(color[1..7], 16) } else { .None }
     let rgb = match own {
         .Some(v) => v.to_u32()
-        .None => { let sum: u64 = 0; for i in 0..m.login.len() { sum += m.login.byte(i).to_u64() }; DEFAULT_COLORS[sum % 8] }
+        .None => { let sum: u64 = 0; for i in 0..login.len() { sum += login.byte(i).to_u64() }; DEFAULT_COLORS[sum % 8] }
     }
     let c = ui.Color.from_rgb(rgb, 1.0)
     let white = ui.Color.from_rgb(0xffffff, 1.0)
@@ -237,7 +240,7 @@ pub fn name_color(m: protocol.Message) -> ui.Color {
 
 fn plain(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
 
-fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: str = "") -> Row needs { ui.WindowHost, std.sys.Clock } {
+fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<protocol.Bit> = []) -> Row needs { ui.WindowHost, std.sys.Clock } {
     let d = Draft { doc: ui.tokens.RichDoc.new(), marks: [] }
     let color = name_color(m)
     k.meet(m, color)
@@ -263,11 +266,11 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: str 
             d.said(mut k, sh, m, if m.kind is .Action { TINTED } else { BODY })
         }
     }
-    if !notes.is_empty() { d.text(mut k, sh, notes, QUIET) }
+    d.noted(mut k, sh, notes)
     let lay = ui.tokens.RichLayout.new()
     let _ = ui.tokens.layout_rich(d.doc, pt64(width - 2.0 * PAD_X), Advances { map: k.advances, size: k.size }, mut lay)
     let Draft { doc, marks, tints } = move d
-    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + PAD_Y, doc: move doc, lay: move lay, marks: move marks, tints: move tints, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) || right_to_left(notes) }
+    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + PAD_Y, doc: move doc, lay: move lay, marks: move marks, tints: move tints, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) || right_to_left(protocol.plain_text(notes)) }
 }
 
 /// The row for a message, or none when the user's rules hide it.

@@ -5,11 +5,13 @@ namespace fetch
 pub struct Page { status: u64, kind: str, location: str, body: std.bytes.Bytes }
 
 /// Asks `host`, which must be at `address`, for `path` and returns at most `most` bytes of it.
-pub fn look(host: str, address: str, port: u64, tls: bool, path: str, most: u64, timeout_ms: u64) -> Page needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+/// `method`, `headers` and `body` are as for `Site.ask`.
+pub fn look(host: str, address: str, port: u64, tls: bool, path: str, most: u64, timeout_ms: u64, method: str = "GET", headers: str = "", body: str = "") -> Page needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
     let until = std.sys.Clock.now() + timeout_ms * 1000000
     let w = wire.Wire.open(address, port, tls, timeout_ms, -1, host)?
     defer wire.Wire.close(move w)
-    w.send("GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: coven\r\nAccept: */*\r\nConnection: close\r\n\r\n")?
+    let length = if body.is_empty() && method == "GET" { "" } else { "Content-Length: ${body.len()}\r\n" }
+    w.send("$method $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: coven\r\nAccept: */*\r\nConnection: close\r\n$headers$length\r\n$body")?
     let rx = std.bytes.Bytes.new()
     let closed = false
     loop {

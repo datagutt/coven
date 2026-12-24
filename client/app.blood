@@ -59,6 +59,7 @@ pub struct App {
     aims: Map<i64, i64> = Map.new()
     ruling: Option<RuleForm> = .None
     plugging: Option<PlugForm> = .None
+    tabbing: Option<Tabbing> = .None
     /// The user asked to add the plugin on the clipboard, or one from a file.
     paste_plugin: bool = false
     pick_plugin: bool = false
@@ -153,6 +154,8 @@ pub enum Msg {
     Write { channel: i64, text: str }
     /// Sends what was written.
     Say { channel: i64 }
+    /// Completes the last word written.
+    Tab { channel: i64 }
     ReplyTo { channel: i64, seq: i64 }
     StopReply { channel: i64 }
     /// Makes a merged split's message box write to this one of its channels.
@@ -242,9 +245,9 @@ pub fn App.hear(mut a: App, n: FromNet) -> bool {
             .Accounts { .. } => { a.m.hear(event.clone()); a.inspect() }
             .Plugins { .. } => {
                 a.m.hear(event.clone())
-                if a.m.new_plugin != 0 { a.plugging = .Some(PlugForm { id: a.m.new_plugin, channels: [] }); a.m.new_plugin = 0 }
+                if a.m.new_plugin != 0 { a.open_plugin(a.m.new_plugin) }
             }
-            _ => { a.m.hear(event.clone()); a.take_back() }
+            _ => { a.m.hear(event.clone()); a.take_back(); a.take_hints() }
         }
     }
     true
@@ -340,6 +343,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
         .Write { channel, text } => { a.typed.insert(channel, text.clone()); if channel != a.m.current { a.m.choose(channel) } }
         .Say { channel } => a.say(channel)
+        .Tab { channel } => { a.press_tab(channel); cmds.focus(a.box_id(channel)) }
         .ReplyTo { channel, seq } => { a.aim_at(channel); a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
         .StopReply { channel } => { let _ = a.quotes.remove(channel) }
         .Aim { channel } => { a.aim_at(channel); a.m.choose(channel); cmds.focus(a.box_id(channel)) }

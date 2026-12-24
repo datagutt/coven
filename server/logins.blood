@@ -148,6 +148,7 @@ fn Hub.run(mut h: Hub, k: u64, move e: Errand) {
 
 /// Tells the device that asked why something wasn't done.
 fn Hub.undone(mut h: Hub, e: Errand, why: str) {
+    if e.plugin is .Some(p) { h.plugin_undone(p, e, why); return }
     if !e.typed.is_empty() { h.tell_seat(e.seat, .Unsent { channel: e.channel, text: e.typed.clone(), reply: e.reply, why: why.clone() }); return }
     match e.task {
         .Ban { .. } | .Unban { .. } | .Delete { .. } | .Tool { .. } => h.tell_seat(e.seat, .Failed { what: why.clone() })
@@ -175,7 +176,7 @@ fn Hub.send(mut h: Hub, at: u64, user: i64, channel: i64, account: i64, text: st
     if !why.is_empty() { h.tell_seat(seat, .Unsent { channel, text: text.clone(), reply, why }) }
 }
 
-fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, text: str, reply: i64, now_ms: i64) -> str needs { sql.Db } fails { sql.Error } {
+fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, text: str, reply: i64, now_ms: i64, plugin: Option<ForPlugin> = .None) -> str needs { sql.Db } fails { sql.Error } {
     let k = h.key(account) ?? return "This account is no longer logged in."
     if h.keys[k].user != user || !has_channel(user, channel)? { return "This account is no longer logged in." }
     let (platform, _) = h.place(channel)
@@ -202,7 +203,7 @@ fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, te
     }
     if !(task is .Send { .. }) && !mod { return "This account isn't a moderator here." }
     if platform == "kick" { task = match kick_task(channel, move task)? { .Ok(t) => t, .Err(why) => return why } }
-    h.run(k, Errand { task, user, seat, born: now_ms, typed: text.clone(), channel, reply })
+    h.run(k, Errand { task, user, seat, born: now_ms, typed: text.clone(), channel, reply, plugin: plugin.clone() })
     ""
 }
 
@@ -358,6 +359,7 @@ pub fn Hub.ran(mut h: Hub, r: Ran, now_ms: i64) needs { sql.Db } fails { sql.Err
         }
         .Profile { made_ms, follow } => if e.task is .Look { whom, .. } { h.tell_seat(e.seat, .Profile { user_id: whom.id.clone(), made_ms, follow }) }
         .Found { found } => h.found(e, found)
+        .Described { about } => if e.plugin is .Some(p) { h.describe_channel(e.user, e.channel, p, about)? }
         .Refused { why } => h.undone(e, why)
         .TooLate => if e.task is .Review { message, .. } { h.settle(message)?; h.tell_seat(e.seat, .Failed { what: "It is too late: someone else decided, or Twitch gave up on this message." }) }
         .Unreached => {

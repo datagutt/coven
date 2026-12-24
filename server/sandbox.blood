@@ -19,9 +19,10 @@ const MAX_PAGE: u64 = 131072
     /// Asks what a plugin is and wants.
     Learn { code: str }
     Load { code: str }
-    Run { event: str, store: str }
-    /// Answers `Fetch`: a page as JSON, or `{"problem": "…"}`.
-    Fetched { page: str }
+    /// `places` are the channels it may know of, as JSON.
+    Run { event: str, store: str, places: str }
+    /// Answers `Ask` in JSON, or with `{"problem": "…"}`.
+    Told { text: str }
 }
 
 @derive(std.Json, std.Show) enum FromSandbox {
@@ -31,7 +32,8 @@ const MAX_PAGE: u64 = 131072
     Did { deeds: str }
     /// Why it failed, in words for whoever wrote it.
     Broke { why: str }
-    Fetch { url: str }
+    /// Something it wants to know before it goes on. `about` is JSON.
+    Ask { what: str, about: str }
 }
 
 /// The plugin's own text starts on the first line, so that line numbers in errors are right.
@@ -52,35 +54,74 @@ const words = (what, list) => {
 return JSON.stringify({
   name: String(s.name ?? ''), about: String(s.about ?? ''), rights: words('rights', s.rights ?? []), hosts: words('hosts', s.hosts ?? []),
   commands: Object.entries(s.commands ?? {}).map(([name, about]) => ({ name, about: String(about) })),
+  menu: Object.entries(s.menu ?? {}).map(([name, about]) => ({ name, about: String(about) })),
 });
 "#
 
 const RUN_JS: str = r#"
 })();
-const event = JSON.parse(__event), did = {};
+const event = JSON.parse(__event), did = { acts: [] };
+const go = event.start ? exports.start : exports.run;
+if (!go) return '{}';
 const may = (right, f) => event.rights.includes(right) ? f : () => { throw new Error(`the spec doesn't ask for the right "${right}"`); };
+const ask = (what, about) => {
+  const said = JSON.parse(__ask(what, JSON.stringify(about)));
+  if (said.problem) throw new Error(said.problem);
+  return said;
+};
+const bits = x => (Array.isArray(x) ? x : [x]).map(b => b && typeof b === 'object' ? { text: String(b.text), color: String(b.color ?? '') } : { text: String(b), color: '' });
+const act = (what, more) => {
+  if (did.acts.length >= 20) throw new Error('it wants more than 20 things done at once');
+  did.acts.push({ what, ...more });
+};
+const place = where => {
+  const p = where ?? event.here;
+  if (!p?.channel) throw new Error('it has to say in which channel');
+  return { channel: String(p.channel), platform: String(p.platform ?? 'twitch') };
+};
+const headers = how => Object.entries(how?.headers ?? {}).map(([name, value]) => ({ name, value: String(value) }));
 const ctx = {
-  message: event.message, command: event.command, store: JSON.parse(__store || '{}'),
-  note: may('notes', text => { did.note = String(text); }),
+  message: event.message, command: event.command, timer: event.timer, socket: event.socket, writing: event.writing, picked: event.picked,
+  channels: JSON.parse(__places || '[]'), store: JSON.parse(__store || '{}'),
+  note: may('notes', text => { did.note = bits(text); }),
   highlight: may('highlight', () => { did.highlight = true; }),
   hide: may('hide', () => { did.hide = true; }),
   alert: may('alerts', text => { did.alert = String(text); }),
-  answer: text => { did.answer = String(text); },
-  fetch: async url => {
-    const page = JSON.parse(__fetch(String(url)));
-    if (page.problem) throw new Error(page.problem);
+  answer: text => { did.answer = bits(text); },
+  show: may('lines', (text, where) => act('show', { ...place(where), bits: bits(text) })),
+  say: may('write', (text, where) => {
+    if (/^\s*\/(?!me )/.test(text)) throw new Error('ctx.say only says things; commands are for ctx.run');
+    act('say', { ...place(where), text: String(text) });
+  }),
+  run: may('moderate', (text, where) => {
+    if (!/^\s*\/(?!me )/.test(text)) throw new Error('ctx.run only takes commands, such as "/slow 30"');
+    act('run', { ...place(where), text: String(text) });
+  }),
+  later: (seconds, name = 'later') => {
+    if (!(seconds >= 0)) throw new Error('ctx.later needs a number of seconds');
+    act('later', { seconds: Math.min(Number(seconds), 86400), text: String(name) });
+  },
+  suggest: may('complete', words => { did.suggest = Array.from(words, String); }),
+  about: may('channels', async where => ask('about', place(where))),
+  recent: may('messages', async (count = 50, where) => ask('recent', { ...place(where), count: Math.max(1, Math.min(Math.floor(count) || 1, 50)) }).messages),
+  log: (...what) => { ask('log', what.map(x => typeof x === 'object' ? JSON.stringify(x) : String(x)).join(' ')); },
+  fetch: async (link, how) => {
+    const page = ask('fetch', { url: String(link), method: String(how?.method ?? ''), headers: headers(how), body: String(how?.body ?? '') });
     return { status: page.status, type: page.kind, location: page.location, text: page.text };
   },
+  connect: (link, how) => act('connect', { to: String(link), headers: headers(how) }),
+  tell: (link, text) => act('tell', { to: String(link), text: String(text) }),
+  disconnect: link => act('disconnect', { to: String(link) }),
 };
 const before = JSON.stringify(ctx.store);
-return Promise.resolve(exports.run(ctx)).then(() => {
+return Promise.resolve(go(ctx)).then(() => {
   const store = JSON.stringify(ctx.store) ?? '{}';
   if (store !== before) { may('store', () => {})(); did.store = store; }
   return JSON.stringify(did);
 });
 "#
 
-/// Time as a plugin's limit sees it: it stands still while the server fetches something.
+/// Time as a plugin's limit sees it: it stands still while the server looks something up.
 layer WorkClock(waited: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock needs { std.sys.Clock } {
     fn now() -> u64 { std.sys.Clock.now() - std.sync.Shared.with(waited) { w => w.load(.SeqCst) } }
     fn wall() -> std.time.Timestamp { std.sys.Clock.wall() }
@@ -139,8 +180,8 @@ fn run_script(c: ps.Compiled, globals: Vec<ps.Global>) -> str needs { ps.Host, s
 }
 
 /// Runs a plugin on one event.
-fn play(c: ps.Compiled, event: str, store: str) -> str needs { ps.Host, std.sys.Clock } fails { Wrong } {
-    run_script(c, [.HostFn { name: "__fetch" }, .Value { name: "__event", value: ps.str(event) }, .Value { name: "__store", value: ps.str(store) }])?
+fn play(c: ps.Compiled, event: str, store: str, places: str = "") -> str needs { ps.Host, std.sys.Clock } fails { Wrong } {
+    run_script(c, [.HostFn { name: "__ask" }, .Value { name: "__places", value: ps.str(places) }, .Value { name: "__event", value: ps.str(event) }, .Value { name: "__store", value: ps.str(store) }])?
 }
 
 /// Lines arriving from the server.
@@ -166,16 +207,17 @@ fn tell_server(m: FromSandbox) needs { std.sys.Stdio } {
     let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${std.json.encode(m)}\n"))
 }
 
-/// Has the server fetch what a plugin asks for.
+/// Passes on to the server what a plugin asks.
 layer ByServer(lines: std.sync.Shared<std.sync.Mutex<Lines>>, waited: std.sync.Shared<std.sync.Atomic<u64>>): ps.Host needs { std.sys.Stdio, std.sys.Clock } {
     fn call(_name: str, args: Vec<ps.Value>) -> ps.Return {
-        let url = if args.len() > 0 && args[0] is .Str { value, .. } { value.clone() } else { "" }
+        let words = [if a is .Str { value, .. } { value.clone() } else { "" } for a in args]
+        if words.len() != 2 { return .Interrupt }
         let from = std.sys.Clock.now()
-        tell_server(.Fetch { url })
-        let page = std.sync.Shared.with_mutex(lines) { mut l => l.next() }
+        tell_server(.Ask { what: words[0].clone(), about: words[1].clone() })
+        let said = std.sync.Shared.with_mutex(lines) { mut l => l.next() }
         let took = std.sys.Clock.now() - from
         std.sync.Shared.with(waited) { w => { let _ = w.fetch_add(took, .SeqCst) } }
-        match page { .Some(.Fetched { page }) => .Value { value: ps.str(page) }, _ => .Interrupt }
+        match said { .Some(.Told { text }) => .Value { value: ps.str(text) }, _ => .Interrupt }
     }
     fn decide(_d: ps.Decision) -> ps.Verdict { .Allow }
     fn derive(_d: ps.Derivation) -> ps.Derived { .Allow }
@@ -197,11 +239,11 @@ pub fn run_sandbox() needs { std.sys.Stdio, std.sys.Clock } {
                     tell_server(match spec { .Ok(spec) => .Learned { spec }, .Err(e) => .Broke { why: e.why } })
                 }
                 .Load { code } => { plugin = try { compile_plugin(code, RUN_JS)? }; tell_server(.Loaded) }
-                .Run { event, store } => {
-                    let did: Result<str, Wrong> = match plugin { .Ok(c) => try { play(c, event, store)? }, .Err(e) => .Err(Wrong { why: e.why.clone() }) }
+                .Run { event, store, places } => {
+                    let did: Result<str, Wrong> = match plugin { .Ok(c) => try { play(c, event, store, places)? }, .Err(e) => .Err(Wrong { why: e.why.clone() }) }
                     tell_server(match did { .Ok(deeds) => .Did { deeds }, .Err(e) => .Broke { why: e.why } })
                 }
-                .Fetched { .. } => {}
+                .Told { .. } => {}
             }
         }
     }

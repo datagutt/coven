@@ -25,19 +25,21 @@ test "a name is only followed to an open address" {
     }
 }
 
+/// A hub that knows nothing.
+layer NoHub: HubAnswers { fn ask_hub(_what: str, _about: str, _ns: u64) -> Option<str> { .None } }
+
 test "a sandbox that dies, talks nonsense or asks on and on is stopped, and the next one works" {
-    provide { std.sys.Host, wire.NativeWire } {
+    provide { std.sys.Host, wire.NativeWire, NoHub } {
         let loaded = r#"read a; echo '"Loaded"'; read b;"#
-        for (script, why) in [("exit 1", "it crashed"), ("$loaded exit 1", "it crashed"), ("$loaded echo hello", "it crashed"), (r#"while read a; do echo '{"Fetch":{"url":"https://b.example"}}'; done"#, "it fetched too much"), ("$loaded sleep 60", "it didn't stop")] {
+        for (script, why) in [("exit 1", "it crashed"), ("$loaded exit 1", "it crashed"), ("$loaded echo hello", "it crashed"), (r#"while read a; do echo '{"Ask":{"what":"fetch","about":"{}"}}'; done"#, "it asked for too much"), ("$loaded sleep 60", "it didn't stop")] {
             let c = Cage.new("/bin/sh", ["-c", script.clone()])
             defer Cage.close(move c)
-            let (did, _, _) = play_plugin(mut c, "code", ["a.example"], "{}", "", 2)
-            assert did == .Err(why.clone()) && c.child.is_empty()
+            assert play_plugin(mut c, "code", ["a.example"], "{}", "", "[]", 2).did == .Err(why.clone()) && c.child.is_empty()
             c.args = ["-c", r#"read a; echo '"Loaded"'; read b; echo '{"Did":{"deeds":"{}"}}'"#]
-            assert play_plugin(mut c, "code", [], "{}", "", 2).0 == .Ok("{}")
+            assert play_plugin(mut c, "code", [], "{}", "", "[]", 2).did == .Ok("{}")
             // One that dies between two runs is replaced without a word.
             while (try c.child[0].try_wait()) is .Ok(.None) { std.sys.Clock.sleep(std.time.millis(1)) }
-            assert play_plugin(mut c, "code", [], "{}", "", 2).0 == .Ok("{}")
+            assert play_plugin(mut c, "code", [], "{}", "", "[]", 2).did == .Ok("{}")
         }
     }
 }
@@ -58,19 +60,27 @@ const SPEC: str = r#"{"name":"P","about":"","rights":["messages","notes"],"hosts
 const MORE: str = r#"{"name":"P","about":"","rights":["messages","notes","hide"],"hosts":[],"commands":[]}"#
 
 /// A hub with two users who both read channel 1, and kaia's plugin, turned on for every channel.
-fn with_plugin() -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+fn with_plugin(spec: str = SPEC) -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let _ = sql.migrate(migrations())?
     let h = Hub.new()?
+    h.can_log_in = true
     joined(mut h, "kaia", 1000)?
     joined(mut h, "zork", 1000)?
     for at in 0..2u64 { h.ask(at, .Add { platform: "twitch", name: "forsen" }, 1000)?; h.ask(at, .Open { channel: 1, after: 0 }, 1000)? }
     h.hear(.In { platform: "twitch", name: "forsen", id: "22484632" }, 1000)?
     h.ask(0, .AddPlugin { text: "code" }, 1000)?
     assert h.tend_plugins(1000)?.len() == 1
-    h.played(.Learned { user: 1, seat: 1, code: "code", spec: .Ok(SPEC) }, 1000)?
-    h.ask(0, .SetPlugin { id: 1, on: true, channels: [0], rights: h.plugs.list[0].info.rights.clone() }, 1000)?
+    h.played(.Learned { user: 1, seat: 1, code: "code", spec: .Ok(spec.clone()) }, 1000)?
+    set(mut h, 0, true, [0], 1000)?
+    // It starts first.
+    finish(mut h, .Ok("{}"), 1000)?
     for at in 0..2u64 { let _ = heard(mut h, at) }
     h
+}
+
+/// Seat `at` turns the plugin on or off, with the rights it asks for.
+fn set(mut h: Hub, at: u64, on: bool, channels: Vec<i64>, now: i64, writes: Vec<i64> = [], moderates: Vec<i64> = []) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    h.ask(at, .SetPlugin { id: 1, on, channels: channels.clone(), writes: writes.clone(), moderates: moderates.clone(), rights: h.plugs.list[0].info.rights.clone() }, now)?
 }
 
 fn say(mut h: Hub, n: u64, now: i64) needs { sql.Db } fails { sql.Error } { h.hear(lines(["@id=m$n;user-id=7;tmi-sent-ts=2000 :x!x@x PRIVMSG #forsen :hi $n"]), now)? }
@@ -79,7 +89,7 @@ fn say(mut h: Hub, n: u64, now: i64) needs { sql.Db } fails { sql.Error } { h.he
 fn finish(mut h: Hub, did: Result<str, str>, now: i64) needs { sql.Db } fails { sql.Error } {
     let jobs = h.tend_plugins(now)?
     assert jobs.len() == 1
-    match jobs[0] { .Play { plugin, turn, .. } => h.played(.Done { plugin, turn, did: did.clone(), fetched: 0, busy_ns: 1000000 }, now)?, _ => assert false }
+    match jobs[0] { .Play { plugin, turn, .. } => h.played(.Done { plugin, turn, did: did.clone(), logged: [], fetched: 0, busy_ns: 1000000 }, now)?, _ => assert false }
 }
 
 test "a plugin does what its user allowed, for its user alone" {
@@ -88,20 +98,20 @@ test "a plugin does what its user allowed, for its user alone" {
         say(mut h, 1, 2000)?
         for at in 0..2u64 { assert heard(mut h, at).len() == 1 }
         // It has no right to hide or alert, whatever comes out of the sandbox.
-        finish(mut h, .Ok(r#"{"note":" one\ntwo ","hide":true,"highlight":true,"alert":"x","store":"{}"}"#), 2000)?
-        assert heard(mut h, 0) == [r#"{"Remarks":{"channel":1,"fresh":false,"remarks":[{"seq":1,"plugin":1,"by":"P","note":"one two","highlight":false,"hide":false}]}}"#]
+        finish(mut h, .Ok(r##"{"note":[{"text":" one\n","color":"#ff0000"},{"text":"two ","color":"red"}],"hide":true,"highlight":true,"alert":"x","store":"{}"}"##), 2000)?
+        assert heard(mut h, 0) == [r##"{"Remarks":{"channel":1,"fresh":false,"remarks":[{"seq":1,"plugin":1,"by":"P","note":[{"text":" one ","color":"#ff0000"},{"text":"two ","color":""}],"highlight":false,"hide":false}]}}"##]
         assert heard(mut h, 1).is_empty() && h.plugs.list[0].store.is_empty()
         // They come again when the channel is opened, and not to others.
         for at in 0..2u64 { h.ask(at, .Open { channel: 1, after: 0 }, 2000)? }
-        assert heard(mut h, 0)[1].contains("one two") && heard(mut h, 1).len() == 1
+        assert heard(mut h, 0)[1].contains("two ") && heard(mut h, 1).len() == 1
         // Its command is not said aloud, and only the one who typed it hears the answer.
         h.ask(0, .Send { channel: 1, account: 0, text: "/dice 2d6 ", reply: 0 }, 2000)?
-        finish(mut h, .Ok(r#"{"answer":"7"}"#), 2000)?
-        assert heard(mut h, 0) == [r#"{"Answered":{"channel":1,"by":"P","text":"7"}}"#]
+        finish(mut h, .Ok(r#"{"answer":[{"text":"7","color":""}]}"#), 2000)?
+        assert heard(mut h, 0) == [r#"{"Answered":{"channel":1,"by":"P","text":[{"text":"7","color":""}],"asked":true}}"#]
         h.ask(1, .Send { channel: 1, account: 0, text: "/dice 2d6", reply: 0 }, 2000)?
         assert h.tend_plugins(2000)?.is_empty() && heard(mut h, 1)[0].contains("Unsent")
         // Nobody else can turn it on or off, or remove it.
-        h.ask(1, .SetPlugin { id: 1, on: false, channels: [], rights: [] }, 2000)?
+        set(mut h, 1, false, [], 2000)?
         h.ask(1, .RemovePlugin { id: 1 }, 2000)?
         assert h.plugs.list[0].info.on
         // What it did goes when it does.
@@ -121,9 +131,9 @@ test "other rights need another yes, and a plugin survives a restart" {
         h.played(.Learned { user: 1, seat: 1, code: "worse", spec: .Ok(MORE) }, 2000)?
         assert !h.plugs.list[0].info.on && h.plugs.list[0].info.problem.contains("something else")
         // A yes to the rights it had before doesn't count.
-        h.ask(0, .SetPlugin { id: 1, on: true, channels: [1, 9], rights: old }, 2000)?
+        h.ask(0, .SetPlugin { id: 1, on: true, channels: [1, 9], writes: [], moderates: [], rights: old }, 2000)?
         assert !h.plugs.list[0].info.on
-        h.ask(0, .SetPlugin { id: 1, on: true, channels: [1, 9], rights: h.plugs.list[0].info.rights.clone() }, 2000)?
+        set(mut h, 0, true, [1, 9], 2000)?
         h.plugs.list[0].store = "{\"a\":1}"
         h.plugs.list[0].unsaved = true
         h.save_plugins()?
@@ -140,11 +150,12 @@ test "a plugin that can't keep up skips messages, and one that keeps failing is 
         // Old ones are left out too, and never more than one runs at a time.
         assert h.tend_plugins(2000)?.len() == 1 && h.tend_plugins(2000)?.is_empty()
         assert h.tend_plugins(20000)?.is_empty() && h.plugs.list[0].waiting.is_empty()
-        h.ask(0, .SetPlugin { id: 1, on: false, channels: [0], rights: [] }, 20000)?
-        h.ask(0, .SetPlugin { id: 1, on: true, channels: [0], rights: h.plugs.list[0].info.rights.clone() }, 20000)?
+        set(mut h, 0, false, [0], 20000)?
+        set(mut h, 0, true, [0], 20000)?
+        finish(mut h, .Ok("{}"), 20000)?
         // The answer to what it did before that is not for now.
         let _ = heard(mut h, 0)
-        h.played(.Done { plugin: 1, turn: 1, did: .Ok("{\"note\":\"late\"}"), fetched: 0, busy_ns: 0 }, 20000)?
+        h.played(.Done { plugin: 1, turn: 1, did: .Ok("{\"answer\":[{\"text\":\"late\"}]}"), logged: [], fetched: 0, busy_ns: 0 }, 20000)?
         assert heard(mut h, 0).is_empty()
         for n in 60..65u64 { assert h.plugs.list[0].info.on; say(mut h, n, 20000)?; finish(mut h, .Err("no\nidea"), 20000)? }
         assert !h.plugs.list[0].info.on && h.plugs.list[0].info.problem == "It kept failing, so it was turned off. It failed: no idea."
@@ -158,7 +169,7 @@ test "a user's plugins get a share of the time and no more" {
         say(mut h, 1, 2000)?
         let jobs = h.tend_plugins(2000)?
         assert jobs.len() == 1
-        h.played(.Done { plugin: 1, turn: 1, did: .Ok("{}"), fetched: 0, busy_ns: 6000000000 }, 2000)?
+        h.played(.Done { plugin: 1, turn: 2, did: .Ok("{}"), logged: [], fetched: 0, busy_ns: 6000000000 }, 2000)?
         say(mut h, 2, 2000)?
         assert h.tend_plugins(5000)?.is_empty()
         assert h.tend_plugins(7000)?.len() == 1
