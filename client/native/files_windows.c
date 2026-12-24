@@ -1,4 +1,4 @@
-// Opening a page and choosing a plugin's file. Everything here runs on the window's thread.
+// Opening a page and choosing a file. Everything here runs on the window's thread.
 #define COBJMACROS
 #include "coven_windows.h"
 #include <objbase.h>
@@ -35,16 +35,16 @@ static void take(IFileOpenDialog *d) {
 }
 
 // Returns once the user has chosen, or closed the dialog.
-void coven_file_pick(void) {
-    static const COMDLG_FILTERSPEC scripts = { L"JavaScript", L"*.js" };
+void coven_file_pick(uint32_t what) {
+    static const COMDLG_FILTERSPEC kinds[] = { { L"JavaScript", L"*.js" }, { L"JSON", L"*.json" } };
     HRESULT ready = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     IFileOpenDialog *d = NULL;
     if (SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d))) {
         FILEOPENDIALOGOPTIONS how = 0;
         (void)IFileOpenDialog_GetOptions(d, &how);
         (void)IFileOpenDialog_SetOptions(d, how | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_FILEMUSTEXIST);
-        (void)IFileOpenDialog_SetFileTypes(d, 1, &scripts);
-        (void)IFileOpenDialog_SetOkButtonLabel(d, L"Add");
+        (void)IFileOpenDialog_SetFileTypes(d, 1, &kinds[what == 1]);
+        (void)IFileOpenDialog_SetOkButtonLabel(d, what == 1 ? L"Choose" : L"Add");
         if (SUCCEEDED(IFileOpenDialog_Show(d, coven_window()))) take(d);
         IFileOpenDialog_Release(d);
     }

@@ -1,0 +1,396 @@
+/// Reads the files Chatterino keeps, and says what is in them the way Coven does. What Coven can't do
+/// the same way stays behind, with a reason. Nothing here draws, or changes anything.
+///
+/// settings.json holds logins too. Nothing takes it apart as a whole: only the lists and values named
+/// here are looked at, and why something couldn't be read is never told in the file's own words.
+namespace coven
+
+/// Chatterino's own files are far smaller, and nest far less.
+const OLD_FILE: u64 = 8388608
+const OLD_DEPTH: u64 = 24
+/// Each one added is told to all of the user's devices, with all the others.
+const OLD_CHANNELS: u64 = 300
+
+/// What can be brought over.
+@derive(std.Eq, std.Show, Copy) pub enum Bring { Tabs, Highlights, Ignores, Commands }
+
+/// Things that stay behind for one reason. `what` is one of them, such as `highlight`.
+@derive(std.Eq, std.Show) pub struct Behind { from: Bring, what: str, why: str, names: Vec<str> }
+
+/// A platform and a channel's name there.
+@derive(std.Eq, std.Show) pub struct Address { platform: str, name: str }
+
+/// More than one channel is a merged split. Shares are parts of the whole.
+@derive(std.Eq, std.Show) pub struct OldSplit { share: f32, channels: Vec<Address> }
+@derive(std.Eq, std.Show) pub struct OldColumn { share: f32, splits: Vec<OldSplit> }
+
+/// What Chatterino's files have for Coven.
+@derive(std.Eq, std.Show) pub struct Brought {
+    tabs: Vec<Vec<OldColumn>> = []
+    highlights: Vec<protocol.Rule> = []
+    ignores: Vec<protocol.Rule> = []
+    commands: Vec<protocol.OwnCommand> = []
+    /// Where the tabs are: `top`, `left`, `right`, `bottom`, or "" when the file doesn't say.
+    side: str = ""
+    behind: Vec<Behind> = []
+    /// Tabs with names, splits with filters, and tabs whose splits had to be put another way.
+    named: u64 = 0
+    filtered: u64 = 0
+    bent: u64 = 0
+}
+
+fn Brought.leave(mut b: Brought, from: Bring, what: str, why: str, name: str) {
+    for i in 0..b.behind.len() { if b.behind[i].from == from && b.behind[i].what == what && b.behind[i].why == why { b.behind[i].names.push(name.clone()); return } }
+    b.behind.push(Behind { from, what: what.clone(), why: why.clone(), names: [name.clone()] })
+}
+
+/// The channels in all tabs, each once.
+pub fn Brought.channels(b: Brought) -> Vec<Address> {
+    let out: Vec<Address> = []
+    for t in b.tabs { for c in t { for s in c.splits { for x in s.channels { if !out.contains(x) { out.push(x.clone()) } } } } }
+    out
+}
+
+// ---- JSON
+
+/// A whole file that is one JSON object, or none.
+fn old_file(file: [u8]) -> Option<std.json.Cursor> {
+    let c = std.json.Cursor.new(if file.len >= 3 && file[0] == 0xef && file[1] == 0xbb && file[2] == 0xbf { file[3..file.len] } else { file })
+    let all = c
+    if (try all.skip_value()).is_err() || !all.at_end() { return .None }
+    if (try c.kind()) is .Ok(k) && k is .Object { .Some(c) } else { .None }
+}
+
+// Something of another kind than expected counts as not being there.
+fn old_in(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> { match (try c.opt_field(key)) { .Ok(v) => v, .Err(_) => .None } }
+fn old_text(c: std.json.Cursor, key: str) -> str { match (try c.opt_str(key)) { .Ok(.Some(s)) => s, _ => "" } }
+fn old_flag(c: std.json.Cursor, key: str, or: bool) -> bool { match (try c.opt_bool(key)) { .Ok(.Some(b)) => b, _ => or } }
+fn old_number(c: std.json.Cursor, key: str) -> Option<f64> { match (try c.opt_f64(key)) { .Ok(n) => n, .Err(_) => .None } }
+
+/// The list called `key`. Without one it is `c`, which is no list, and `old_next` finds nothing in that.
+fn old_list(c: std.json.Cursor, key: str) -> std.json.Cursor { old_in(c, key) ?? c }
+
+fn old_next(mut list: std.json.Cursor) -> Option<std.json.Cursor> { match (try list.next_elem()) { .Ok(x) => x, .Err(_) => .None } }
+
+/// A name short enough for a list of them.
+fn old_name(text: str) -> str {
+    let s = std.text.split(text.trim(), "\n")[0].clone()
+    if s.char_count() <= 30 { s } else { "${s[0..s.floor_char_boundary(30)]}…" }
+}
+
+// ---- Tabs
+
+/// Takes window-layout.json; false when it can't be read.
+pub fn Brought.take_layout(mut b: Brought, file: [u8]) -> bool {
+    let c = old_file(file) ?? return false
+    let known: Vec<Address> = []
+    // The main window's tabs go before those of other windows.
+    for main in [true, false] {
+        let windows = old_list(c, "windows")
+        while old_next(mut windows) is .Some(w) {
+            if (old_text(w, "type") == "main") != main { continue }
+            let tabs = old_list(w, "tabs")
+            while old_next(mut tabs) is .Some(t) {
+                let bent = false
+                let filtered = b.filtered
+                let columns = if old_in(t, "splits2") is .Some(root) { b.columns_of(root, 0, mut bent) } else { [] }
+                let left = b.once(columns, mut known)
+                if left.is_empty() { b.filtered = filtered; continue }
+                if b.tabs.len() >= OLD_CHANNELS { b.leave(.Tabs, "tab", "after the first $OLD_CHANNELS, which is as many as Coven brings", old_name(old_text(t, "title"))); continue }
+                if !old_text(t, "title").trim().is_empty() { b.named += 1 }
+                if bent { b.bent += 1 }
+                b.tabs.push(move left)
+            }
+        }
+    }
+    true
+}
+
+/// Coven shows a channel once in a tab.
+fn Brought.once(mut b: Brought, columns: Vec<OldColumn>, mut known: Vec<Address>) -> Vec<OldColumn> {
+    let here: Vec<Address> = []
+    let out: Vec<OldColumn> = []
+    for c in columns {
+        let splits: Vec<OldSplit> = []
+        for s in c.splits {
+            let channels: Vec<Address> = []
+            for x in s.channels {
+                if here.contains(x) { b.leave(.Tabs, "channel", "that a tab had twice", x.name); continue }
+                if !known.contains(x) {
+                    if known.len() >= OLD_CHANNELS { b.leave(.Tabs, "channel", "after the first $OLD_CHANNELS, which is as many as Coven brings", x.name); continue }
+                    known.push(x.clone())
+                }
+                here.push(x.clone())
+                channels.push(x.clone())
+            }
+            if !channels.is_empty() { splits.push(OldSplit { share: s.share, channels }) }
+        }
+        if !splits.is_empty() { out.push(OldColumn { share: c.share, splits }) }
+    }
+    out
+}
+
+/// A split, or splits beside or below each other, as columns of splits. Chatterino nests these as deep
+/// as one likes. Coven has columns with splits, so of rows above each other the first columns become
+/// one, and so on. `bent` is set when that isn't how it looked.
+fn Brought.columns_of(mut b: Brought, c: std.json.Cursor, deep: u64, mut bent: bool) -> Vec<OldColumn> {
+    let kind = old_text(c, "type")
+    if kind == "split" {
+        let channels = if old_in(c, "data") is .Some(d) { b.channels_at(d) } else { [] }
+        if channels.is_empty() { return [] }
+        let filters = old_list(c, "filters")
+        if old_next(mut filters).is_some() { b.filtered += 1 }
+        return [OldColumn { share: 1.0, splits: [OldSplit { share: 1.0, channels }] }]
+    }
+    if deep >= OLD_DEPTH { return [] }
+    let across = kind != "vertical"
+    let parts: Vec<(f32, Vec<OldColumn>)> = []
+    let most: u64 = 0
+    let items = old_list(c, "items")
+    while old_next(mut items) is .Some(x) {
+        let inside = b.columns_of(x, deep + 1, mut bent)
+        if inside.is_empty() { continue }
+        let n = old_number(x, if across { "flexh" } else { "flexv" }) ?? 1.0
+        if inside.len() > (if parts.is_empty() { 0 } else { parts[most].1.len() }) { most = parts.len() }
+        parts.push((if n >= 0.01 && n <= 1000.0 { n.to_f32() } else { 1.0 }, inside))
+    }
+    if parts.is_empty() { return [] }
+    let sum: f32 = 0.0
+    for p in parts { sum += p.0 }
+    let out: Vec<OldColumn> = []
+    if across {
+        for p in parts { for k in p.1 { out.push(OldColumn { share: k.share * p.0 / sum, splits: k.splits.clone() }) } }
+        return out
+    }
+    for i in 0..parts[most].1.len() {
+        let splits: Vec<OldSplit> = []
+        let tall: f32 = 0.0
+        for p in parts {
+            if i >= p.1.len() { bent = true; continue }
+            if std.f32.abs(p.1[i].share - parts[most].1[i].share) > 0.02 { bent = true }
+            tall += p.0
+            for s in p.1[i].splits { splits.push(OldSplit { share: s.share * p.0, channels: s.channels.clone() }) }
+        }
+        for k in 0..splits.len() { splits[k].share /= tall }
+        out.push(OldColumn { share: parts[most].1[i].share, splits })
+    }
+    out
+}
+
+/// The channels a split shows. Mentions, whispers and the like have none.
+fn Brought.channels_at(mut b: Brought, c: std.json.Cursor) -> Vec<Address> {
+    let out: Vec<Address> = []
+    match old_text(c, "type") {
+        "twitch" => b.address(mut out, "twitch", c)
+        "kick" => b.address(mut out, "kick", c)
+        // The fork's merged split.
+        "multi" => {
+            let all = old_list(c, "children")
+            while old_next(mut all) is .Some(x) { b.address(mut out, std.text.lower(old_text(x, "platform")), x) }
+        }
+        "" => {}
+        "automod" | "mentions" | "watching" | "whispers" | "live" | "misc" => b.leave(.Tabs, "split", "with mentions, whispers and the like, and not a channel", "")
+        _ => b.leave(.Tabs, "split", "of a kind that Coven doesn't know", "")
+    }
+    out
+}
+
+fn Brought.address(mut b: Brought, mut out: Vec<Address>, platform: str, c: std.json.Cursor) {
+    // Files from before 2018 say `channel`, and the fork's merged splits do.
+    let name = old_text(c, "name")
+    if name.is_empty() { name = old_text(c, "channel") }
+    // A split whose channel wasn't chosen yet.
+    if name.trim().is_empty() { return }
+    let known = if platform == "twitch" || platform == "kick" { protocol.channel_name(platform, name) } else { Option<str>.None }
+    match known { .Some(n) => out.push(Address { platform: platform.clone(), name: n }), .None => b.leave(.Tabs, "channel", "with a name that Twitch and Kick don't have", old_name(name)) }
+}
+
+// ---- Highlights, ignores and where the tabs are
+
+/// Takes settings.json; false when it can't be read.
+pub fn Brought.take_settings(mut b: Brought, file: [u8]) -> bool {
+    let c = old_file(file) ?? return false
+    if old_in(c, "appearance") is .Some(look) && old_number(look, "tabDirection") is .Some(n) {
+        b.side = if n == 0.0 { "top" } else if n == 1.0 { "left" } else if n == 2.0 { "right" } else if n == 3.0 { "bottom" } else { "" }
+    }
+    if old_in(c, "highlighting") is .Some(h) {
+        // Newer ones have all kinds in one list, and leave the old lists in the file.
+        if old_in(h, "highlights2") is .Some(l) { let all = l; while old_next(mut all) is .Some(x) { b.new_highlight(x) } }
+        else {
+            let words = old_list(h, "highlights")
+            while old_next(mut words) is .Some(x) { b.highlight(old_text(x, "pattern"), false, old_flag(x, "regex", false), old_flag(x, "case", false), old_flag(x, "alert", false) || old_flag(x, "sound", false)) }
+            let users = old_list(h, "users")
+            while old_next(mut users) is .Some(x) { b.highlight(old_text(x, "pattern"), true, old_flag(x, "regex", false), old_flag(x, "case", false), old_flag(x, "alert", false) || old_flag(x, "sound", false)) }
+            let badges = old_list(h, "badges")
+            while old_next(mut badges) is .Some(x) { b.leave(.Highlights, "highlight", NO_BADGES, old_name(old_text(x, "displayName"))) }
+        }
+        let never = old_list(h, "blacklist")
+        while old_next(mut never) is .Some(x) { b.leave(.Highlights, "name", "that Chatterino never highlights, which Coven has no setting for", old_name(old_text(x, "pattern"))) }
+    }
+    if old_in(c, "ignore") is .Some(i) {
+        let phrases = old_list(i, "phrases")
+        while old_next(mut phrases) is .Some(x) { b.ignore(x) }
+    }
+    true
+}
+
+const NO_BADGES: str = "for a badge, which Coven doesn't have"
+const NO_REGEX: str = "with a pattern (regex), which Coven doesn't have"
+const NO_CASE: str = "that tell capital letters from small ones, which Coven doesn't"
+const TOO_MANY: str = "over the ${protocol.MAX_RULES} rules Coven has room for"
+const TOO_LONG: str = "with more than ${protocol.MAX_RULE} characters, which is as long as Coven's can be"
+
+/// One in the list that has all kinds.
+fn Brought.new_highlight(mut b: Brought, x: std.json.Cursor) {
+    let kind = old_text(x, "type")
+    // Without one it is built in: the user's own name, subs and the like.
+    if kind.is_empty() { return }
+    let text = old_text(x, if kind == "user" { "username" } else { "pattern" })
+    if !old_flag(x, "enabled", true) { b.leave(.Highlights, "highlight", "that are turned off in Chatterino", old_name(if text.is_empty() { old_text(x, "name") } else { text })); return }
+    let notify = old_flag(x, "alert", true) || !old_text(x, "sound").is_empty()
+    match kind {
+        "message" => b.highlight(text, false, old_flag(x, "regex", false), old_flag(x, "caseSensitive", false), notify)
+        "user" => b.highlight(text, true, old_flag(x, "regex", false), old_flag(x, "caseSensitive", false), notify)
+        "badge" => b.leave(.Highlights, "highlight", NO_BADGES, old_name(old_text(x, "name")))
+        _ => b.leave(.Highlights, "highlight", "of a kind that Coven doesn't have", old_name(old_text(x, "name")))
+    }
+}
+
+/// Small letters and capitals are the same in some scripts, and in numbers.
+fn caseless(s: str) -> bool { std.text.lower(s) == std.text.upper(s) }
+
+fn has_control(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < 32 { return true } }; false }
+
+/// How it starts and ends as a word: whether a letter next to it would make it another one.
+fn edges(s: str) -> (bool, bool) { (joins(after(s, 0)), joins(before(s, s.len()))) }
+
+fn Brought.highlight(mut b: Brought, text: str, user: bool, regex: bool, exact: bool, notify: bool) {
+    if text.trim().is_empty() { return }
+    let why = if regex { NO_REGEX } else if exact && !user && !caseless(text) { NO_CASE } else if text.char_count() > protocol.MAX_RULE { TOO_LONG } else { "" }
+    // Next to other signs or letters Chatterino doesn't find these, and Coven does.
+    if why.is_empty() && !user && edges(text) != (true, true) { why = "that Coven would find in more places, because of how they start or end" }
+    if why.is_empty() && has_control(text) { why = "with characters that can't be written" }
+    if !why.is_empty() { b.leave(.Highlights, "highlight", why, old_name(text)); return }
+    let r = protocol.Rule { text: text.trim().clone(), chatter: user, notify }
+    if b.highlights.contains(r) { return }
+    if b.highlights.len() >= protocol.MAX_RULES { b.leave(.Highlights, "highlight", TOO_MANY, old_name(text)) } else { b.highlights.push(move r) }
+}
+
+fn Brought.ignore(mut b: Brought, x: std.json.Cursor) {
+    let text = old_text(x, "pattern")
+    if text.trim().is_empty() { return }
+    let why = if !old_flag(x, "isBlock", false) { "that Chatterino only cut out or replaced, where Coven hides the message" }
+        else if old_flag(x, "regex", false) { NO_REGEX }
+        else if old_flag(x, "caseSensitive", true) && !caseless(text) { NO_CASE }
+        else if text.char_count() > protocol.MAX_RULE { TOO_LONG }
+        else if edges(text) != (false, false) || text.trim() != text { "that Chatterino also hid inside longer words, where Coven looks for whole ones" }
+        else if has_control(text) { "with characters that can't be written" }
+        else { "" }
+    if !why.is_empty() { b.leave(.Ignores, "ignored phrase", why, old_name(text)); return }
+    let r = protocol.Rule { text: text.clone(), hide: true }
+    if b.ignores.contains(r) { return }
+    if b.ignores.len() >= protocol.MAX_RULES { b.leave(.Ignores, "ignored phrase", TOO_MANY, old_name(text)) } else { b.ignores.push(move r) }
+}
+
+// ---- Commands
+
+/// Takes commands.json; false when it can't be read.
+pub fn Brought.take_commands(mut b: Brought, file: [u8]) -> bool {
+    let c = old_file(file) ?? return false
+    let all = old_list(c, "commands")
+    while old_next(mut all) is .Some(x) {
+        let name = old_text(x, "name").trim().clone()
+        let text = old_text(x, "func")
+        if name.is_empty() || text.trim().is_empty() { continue }
+        match own_from(name, text) {
+            .Ok(own) => {
+                let twice = false
+                for o in b.commands { if o.name == own.name { twice = true } }
+                // Chatterino uses the first.
+                if twice { continue }
+                if b.commands.len() >= protocol.MAX_OWN { b.leave(.Commands, "command", NO_ROOM, old_name(name)) } else { b.commands.push(own) }
+            }
+            .Err(why) => b.leave(.Commands, "command", why, old_name(name))
+        }
+    }
+    true
+}
+
+const NO_ROOM: str = "over the ${protocol.MAX_OWN} Coven has room for"
+const NO_BRACES: str = "with braces that Coven reads another way"
+
+/// Chatterino's command as one of Coven's, or why that can't be. A missing word is nothing in
+/// Chatterino, so `{1}` becomes `{1;}`.
+fn own_from(name: str, text: str) -> Result<protocol.OwnCommand, str> {
+    if !name.starts_with("/") { return .Err("that don't start with /, as Coven's do") }
+    if has_control(text) { return .Err("with more than one line") }
+    if names_emoji(text) { return .Err("with an emoji written as a name between colons, which Coven sends as it stands") }
+    let said = text.trim().clone()
+    if said.starts_with("/") {
+        let first = std.text.split(said, " ")[0].clone()
+        if first.contains("{") { return .Err(NO_BRACES) }
+        if first == "/poll" || first == "/prediction" { return .Err("with $first, which is written another way in Coven") }
+        if protocol.command_of(first).is_none() { return .Err("with ${old_name(first)}, which Coven doesn't have") }
+    }
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let open = std.text.find_sub_in(text, at, text.len(), "{") ?? text.len()
+        out.push(text[at..open])
+        if open == text.len() { break }
+        let run: u64 = 1
+        while open + run < text.len() && text.byte(open + run) == '{' { run += 1 }
+        // Chatterino drops some of three braces, and one at the very start.
+        if run > 2 { return .Err(NO_BRACES) }
+        if run == 2 { out.push("{{"); at = open + 2; continue }
+        let end = std.text.find_sub_in(text, open, text.len(), "}") ?? text.len()
+        match place_from(text[open + 1..end], end < text.len()) {
+            .Ok(p) => if !p.is_empty() { out.push(p); at = end + 1 } else { if open == 0 { return .Err(NO_BRACES) }; out.push("{{"); at = open + 1 }
+            .Err(why) => return .Err(why)
+        }
+    }
+    let c = protocol.OwnCommand { name: name[1..name.len()].clone(), text: out.trim().clone() }
+    if !c.wrong().is_empty() { return .Err("with a name or text that Coven's can't have") }
+    .Ok(c)
+}
+
+/// What Coven writes for what is between two braces, "" when that means nothing in Chatterino, or why
+/// Coven has nothing like it.
+fn place_from(inside: str, closed: bool) -> Result<str, str> {
+    if !closed { return .Ok("") }
+    let head = std.text.split(inside, ";")[0].clone()
+    let other: Option<str> = if head.len() == inside.len() { .None } else { .Some(inside[head.len() + 1..inside.len()].clone()) }
+    if other is .Some(o) && (o.is_empty() || o.contains("{{")) { return .Err(NO_BRACES) }
+    let more = head.ends_with("+")
+    let digits = if more { head[0..head.len() - 1].clone() } else { head.clone() }
+    let number = !digits.is_empty()
+    for i in 0..digits.len() { if !std.text.is_ascii_digit(digits.byte(i)) { number = false } }
+    if number {
+        let n = std.num.parse_u64(digits) ?? 100
+        if n == 0 { return .Ok("") }
+        if n > 99 { return .Err(NO_BRACES) }
+        return .Ok(if other is .Some(o) { "{$n${if more { "+" } else { "" }};$o}" } else if more { "{$n+}" } else { "{$n;}" })
+    }
+    match head {
+        "channel" | "channel.name" => .Ok("{channel}")
+        "my.name" => .Ok("{me}")
+        "user" | "user.name" | "message" | "msg.text" => if other.is_some() { .Err("with something else to say when no message is answered, which Coven doesn't have") } else { .Ok(if head.starts_with("user") { "{user}" } else { "{message}" }) }
+        "channel.id" | "stream.game" | "stream.title" | "my.id" | "msg.id" | "msg-id" | "input.text" | "element.copytext" => .Err("with {$head}, which Coven doesn't have")
+        _ => .Ok("")
+    }
+}
+
+/// Whether there is something like `:joy:` in it, which Chatterino sends as the emoji.
+fn names_emoji(text: str) -> bool {
+    let from: Option<u64> = .None
+    let letters = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == ':' {
+            if from is .Some(f) && letters && i > f + 2 { return true }
+            from = .Some(i)
+            letters = false
+        } else if std.text.is_ascii_alpha(c) { letters = true } else if !(std.text.is_ascii_digit(c) || c == '_' || c == '-' || c == '+') { from = .None }
+    }
+    false
+}

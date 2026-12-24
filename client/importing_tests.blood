@@ -1,0 +1,251 @@
+namespace coven
+
+const TOKEN: str = "s3cr3tt0ken"
+
+/// What `settings.json` looks like, with logins of both platforms and an uploader's key. None is real.
+fn old_settings() -> str {
+    r##"{"accounts":{"uid1":{"username":"ada","userID":"1","clientID":"s3cr3tt0ken-c","oauthToken":"s3cr3tt0ken-a"},"current":"ada"},"kickAccounts":{"uid2":{"username":"ada","authToken":"s3cr3tt0ken-k","refreshToken":"s3cr3tt0ken-r"}},"external":{"imageUploader":{"headers":"Authorization: s3cr3tt0ken-u"}},"appearance":{"tabDirection":3},"highlighting":{"highlights":[{"pattern":"coven","showInMentions":true,"alert":true,"sound":true,"regex":false,"case":false,"soundUrl":"","color":"#4b282828"},{"pattern":"^x$","regex":true,"case":false}],"users":[]},"ignore":{"phrases":[{"pattern":"!drop!","regex":false,"isBlock":true,"replaceWith":"***","caseSensitive":false}]}}"##
+}
+
+const OLD_COMMANDS: str = r#"{"commands":[{"name":"/hug","func":"/me hugs {1}","showInMsgContextMenu":false},{"name":"/w2","func":"/w {1} hi","showInMsgContextMenu":false}]}"#
+
+fn three_tabs() -> str {
+    old_layout([old_window("main", [
+        old_tab("", old_box("horizontal", "1", [old_split("one"), old_split("red")]))
+        old_tab("", old_split("red"))
+        old_tab("", old_box("vertical", "1", [old_split("green"), old_split("blue"), old_split("red")]))
+    ])])
+}
+
+fn brought() -> Brought {
+    let b = laid(three_tabs())
+    assert b.take_settings(std.bytes.of_str(old_settings())) && b.take_commands(std.bytes.of_str(OLD_COMMANDS))
+    b
+}
+
+/// The user on the page, with an account and the channels `one` and `two`.
+fn on_page() -> App {
+    let a = in_settings(false)
+    a.account = .Some(Account { host: "127.0.0.1", port: 5, tls: false, token: "mine", local: false })
+    page(mut a, .Open { page: IMPORT })
+    a.import.dir = "/old"
+    a.import.read = true
+    a.import.brought = brought()
+    a.m.out = []
+    a
+}
+
+/// Answers like the server: a channel is there at once, but for those in `no`. Returns what was asked.
+fn answer(mut m: Model, no: Vec<str>, mut log: Vec<protocol.Request>) {
+    for r in std.mem.replace(mut m.out, []) {
+        log.push(r.clone())
+        if r is .Add { platform, name } {
+            if no.contains(name) { if name != "silent" { m.hear(.Failed { what: "No $name here." }) }; continue }
+            let all: Vec<protocol.Channel> = [x.info.clone() for x in m.rooms]
+            let next = channel(all.len().to_i64() + 1, name, 0)
+            next.platform = platform.clone()
+            all.push(move next)
+            m.hear(.Channels { channels: all })
+        }
+    }
+}
+
+/// Goes on until the import is over, a minute at a time while the server says nothing.
+fn go_through(mut a: App, no: Vec<str>) -> Vec<protocol.Request> {
+    let log: Vec<protocol.Request> = []
+    let now: u64 = 1
+    for _ in 0..2000u64 {
+        answer(mut a.m, no, mut log)
+        let r = (a.import.run ?? break).clone()
+        if !r.step(mut a.m, now) { now += 60000000000 }
+        if r.done { a.finish_import(r) } else { a.import.run = .Some(r) }
+    }
+    assert a.import.run.is_none()
+    [r.clone() for r in log if !(r is .Open { .. })]
+}
+
+fn do_import(mut a: App, what: Importing) { let _ = on(mut a, importing(what.clone()), ui.Cmds.new<Msg>()) }
+
+fn tab_names(m: Model) -> Vec<str> {
+    let name: Vec<str> = [r.info.name.clone() for r in m.rooms]
+    [std.text.join([std.text.join([std.text.join([name[(id - 1).to_u64()].clone() for id in channels_of(s)], "+") for s in c.splits], " / ") for c in t.columns], " | ") for t in m.tabs]
+}
+
+test "everything comes over beside what was there, and a second time nothing does" {
+    let a = on_page()
+    assert tab_names(a.m) == ["one", "two"]
+    do_import(mut a, .Start)
+    let sent = go_through(mut a, [])
+    assert tab_names(a.m) == ["one", "two", "one | red", "red", "green / blue / red"]
+    assert [r.clone() for r in sent if r is .Add { .. }].len() == 3
+    assert sent.contains(.Arrange { tabs: a.m.tabs.clone() })
+    assert a.m.rules == [protocol.Rule { text: "coven" }, protocol.Rule { text: "!drop!", hide: true }]
+    assert sent.contains(.SetRules { rules: a.m.rules.clone() }) && sent.contains(.SetCommands { commands: a.m.own.clone() })
+    assert a.import.came == "New in Coven: 3 tabs, 3 channels, 1 highlight, 1 ignored phrase and 1 command."
+    assert a.import.stayed == ["Highlights with a pattern (regex), which Coven doesn't have: 1 (^x$)", "Commands with /w, which Coven doesn't have: 1 (/w2)"]
+    let tabs = a.m.tabs.clone()
+    do_import(mut a, .Again)
+    do_import(mut a, .Start)
+    assert go_through(mut a, []).is_empty() && a.m.tabs == tabs && a.import.came.starts_with("There was nothing new")
+}
+
+test "what the server refuses is told, and the rest goes on" {
+    let a = on_page()
+    let b = laid(old_layout([old_window("main", [old_tab("", old_box("horizontal", "1", [old_split("gone"), old_split("red")])), old_tab("", old_split("silent")), old_tab("", old_split("blue"))])]))
+    a.import.brought = b
+    do_import(mut a, .Start)
+    let _ = go_through(mut a, ["gone", "silent"])
+    assert tab_names(a.m) == ["one", "two", "red", "blue"]
+    assert a.import.stayed == ["gone: No gone here.", "Channels that the server didn't answer about: 1 (silent)"]
+}
+
+test "a server that says nothing at all is not asked for ever" {
+    let a = on_page()
+    let tabs: Vec<str> = [old_tab("", old_split("silent$i")) for i in 0..50u64]
+    a.import.brought = laid(old_layout([old_window("main", tabs)]))
+    do_import(mut a, .Start)
+    let now: u64 = 1
+    let asked: u64 = 0
+    while a.import.run is .Some(x) {
+        let r = x.clone()
+        let _ = r.step(mut a.m, now)
+        now += 31000000000
+        asked += [y.clone() for y in std.mem.replace(mut a.m.out, []) if y is .Add { .. }].len()
+        if r.done { a.finish_import(r) } else { a.import.run = .Some(r) }
+    }
+    assert asked == 3 && a.import.stayed == ["Channels that the server didn't answer about: 50 (silent0, silent1, silent2, silent3, silent4, silent5, silent6, silent7 and 42 more)"]
+}
+
+test "when the server is lost midway it goes on afterwards, and nothing comes twice" {
+    // Lost after each of the steps, with all that was on its way.
+    for at in 0..8u64 {
+        let a = on_page()
+        do_import(mut a, .Start)
+        let kept = a.m.tabs.clone()
+        let log: Vec<protocol.Request> = []
+        for _ in 0..at {
+            if a.import.run is .Some(x) { let r = x.clone(); let _ = r.step(mut a.m, 1); a.import.run = .Some(r) }
+            answer(mut a.m, [], mut log)
+            for q in log { if q is .Arrange { tabs } { kept = tabs.clone() } }
+        }
+        let channels: Vec<protocol.Channel> = [x.info.clone() for x in a.m.rooms]
+        a.m.lost()
+        if a.import.run is .Some(x) { let r = x.clone(); assert !r.step(mut a.m, 2); a.import.run = .Some(r) }
+        a.m.hear(.Welcome { user: "me", host: false, channels, tabs: kept, images: "" })
+        a.m.hear(.Rules { rules: [] })
+        a.m.hear(.Commands { commands: [] })
+        let _ = go_through(mut a, [])
+        let names = tab_names(a.m)
+        names.sort()
+        assert names == ["green / blue / red", "one", "one | red", "red", "two"]
+        assert a.m.rules.len() == 2 && a.m.own.len() == 1
+    }
+}
+
+test "merged splits come over, and an import can be stopped" {
+    let a = on_page()
+    a.import.brought = laid(old_layout([old_window("main", [
+        old_tab("", "{\"type\":\"split\",\"data\":{\"type\":\"multi\",\"children\":[{\"platform\":\"Kick\",\"channel\":\"red\"},{\"platform\":\"Twitch\",\"channel\":\"red\"},{\"platform\":\"Twitch\",\"channel\":\"one\"}]}}")
+        old_tab("", old_split("blue"))
+    ])]))
+    do_import(mut a, .Start)
+    let log: Vec<protocol.Request> = []
+    while a.m.rooms.len() < 5 { if a.import.run is .Some(x) { let r = x.clone(); let _ = r.step(mut a.m, 1); a.import.run = .Some(r) }; answer(mut a.m, [], mut log) }
+    assert tab_names(a.m) == ["one", "two", "red+red+one", "blue"] && a.m.rooms[2].info.platform == "kick"
+    do_import(mut a, .Stop)
+    assert a.import.run.is_none() && a.import.came.starts_with("New in Coven") && a.import.stayed[0].starts_with("You stopped it")
+}
+
+test "only what is wanted, and never more than fits" {
+    let a = on_page()
+    do_import(mut a, .Switch { what: .Tabs })
+    do_import(mut a, .Switch { what: .Commands })
+    a.m.rules = [protocol.Rule { text: "r$i" } for i in 0..149u64]
+    do_import(mut a, .Start)
+    let sent = go_through(mut a, [])
+    assert sent.len() == 1 && a.m.rules.len() == 150 && a.m.tabs.len() == 2 && a.m.own.is_empty()
+    assert a.import.came == "New in Coven: 1 highlight."
+    assert a.import.stayed[0] == "Ignored phrases over the 150 rules Coven has room for: 1 (!drop!)"
+    // One with the same name is kept, and the texts of all of them must fit in one request.
+    let b = on_page()
+    b.m.own = [protocol.OwnCommand { name: "hug", text: "mine" }]
+    for i in 0..60u64 { b.import.brought.commands.push(protocol.OwnCommand { name: "c$i", text: "草".repeat(500) }) }
+    do_import(mut b, .Start)
+    for r in go_through(mut b, []) { assert std.json.encode(r).len() < 65536 }
+    assert b.m.own[0].text == "mine" && b.m.own.len() > 30 && b.m.own.len() < 61 && b.import.stayed.len() == 4
+    do_import(mut b, .Again)
+    for k in [Bring.Tabs, Bring.Highlights, Bring.Ignores, Bring.Commands] { do_import(mut b, .Switch { what: k }) }
+    do_import(mut b, .Start)
+    assert b.import.run.is_none() && !b.m.failed.is_empty()
+}
+
+test "a hundred channels are asked for one at a time, and the tabs fit in one request" {
+    let a = on_page()
+    let tabs: Vec<str> = [old_tab("", old_box("horizontal", "1", [old_split("left_channel_$i"), old_split("right_channel_$i")])) for i in 0..150u64]
+    a.import.brought = laid(old_layout([old_window("main", tabs)]))
+    do_import(mut a, .Start)
+    let most: u64 = 0
+    for r in go_through(mut a, []) { most = std.num.max<u64>(most, std.json.encode(r).len()) }
+    assert a.m.rooms.len() == 302 && a.m.tabs.len() == 152 && most < 60000 && a.import.stayed.is_empty()
+}
+
+test "logins in the file end up nowhere" {
+    let broken = old_settings()
+    for text in [old_settings(), broken[0..broken.len() - 1].clone(), broken.replace("\"appearance\"", "appearance")] {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/old")?
+            std.sys.Fs.write("/old/settings.json", std.bytes.of_str(text))?
+            std.sys.Fs.write("/old/commands.json", std.bytes.of_str(OLD_COMMANDS))?
+            std.sys.Fs.write("/old/window-layout.json", std.bytes.of_str(three_tabs()))?
+            let a = on_page()
+            a.import.brought = Brought {}
+            a.import.read_files()
+            let whole = text == old_settings()
+            assert a.import.problems.len() == (if whole { 0 } else { 1 }) && a.import.brought.tabs.len() == 3
+            assert (a.import.brought.highlights.len() == 1) == whole
+            let all = "${a.import.brought} ${a.import.problems}"
+            let part = Part { topic: .Chatterino, page: IMPORT, words: "" }
+            all.push(a.written(part))
+            do_import(mut a, .Start)
+            for r in go_through(mut a, []) { all.push(std.json.encode(r)) }
+            all.push(a.written(part))
+            all.push("${a.import.came} ${a.import.stayed} ${a.import.problems} ${a.m.failed}")
+            assert text.contains(TOKEN) && all.contains("hugs") && all.contains("Logins don't move") && !all.contains(TOKEN) && !all.contains("ada")
+        }
+    }
+}
+
+test "one of Chatterino's files is never taken for a plugin" {
+    let a = on_page()
+    assert !a.took_old("/x/plugin.js") && !a.took_old("?")
+    assert a.took_old("/x/y/settings.json") && a.import.dir == "/x/y" && !a.import.read
+    a.import.picking = true
+    assert !a.took_old("/x/plugin.js") && a.import.picking
+    assert a.took_old("/x/settings (1).json") && !a.import.picking && a.m.failed.starts_with("Choose")
+    assert a.m.out.is_empty() && !a.m.adding_plugin
+}
+
+test "the page says what it found, and someone without channels gets an offer" {
+    let part = Part { topic: .Chatterino, page: IMPORT, words: "" }
+    let a = on_page()
+    let text = a.written(part)
+    for x in ["3 tabs with 4 channels", "one, red, green and blue", "1 highlight", "/hug", "What stays behind", "Choose another file"] { assert text.contains(x) }
+    a.import.dir = ""
+    assert a.written(part).contains("aren't where they usually are")
+    a.import.dir = "/old"
+    a.import.brought = Brought {}
+    assert a.written(part).contains("nothing in these files")
+}
+
+test "Chatterino is found where it keeps its files, and only then" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        assert find_old().is_empty()
+        std.sys.Env.Test.set("HOME", "/me")
+        std.sys.Env.Test.set("APPDATA", "C:\\me")
+        let dir = old_homes("/me", "C:\\me", "")[0].clone()
+        std.sys.Fs.make_dir_all(dir)?
+        assert find_old().is_empty()
+        std.sys.Fs.write("$dir/commands.json", std.bytes.of_str("{}"))?
+        assert find_old() == dir
+    }
+}

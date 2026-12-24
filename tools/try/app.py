@@ -54,6 +54,7 @@ open(p2,'w').write(t.replace('a.mac_dark = NativeLook.dark() != 0\n','').replace
 r('        if a.restyle(mut sh)','        a.mac_dark = !((try std.sys.Fs.exists("$dir/light")) is .Ok(yes) && yes)\n        a.mac_solid = (try std.sys.Fs.exists("$dir/solid")) is .Ok(yes) && yes\n        if a.restyle(mut sh)')
 # The user's clipboard is theirs, and a file dialog would open a window.
 r('if a.fetch_plugin(sh) { changed = true }','if a.paste_plugin || a.pick_plugin { a.paste_plugin = false; a.pick_plugin = false; a.add_plugin((try std.sys.Fs.read_text("$dir/plugin")).ok() ?? ""); changed = true }')
+r('if a.tend_import(','if a.import.pick { a.import.pick = false; a.import.picking = true; let _ = a.took_old(read_file("$dir/chosen").trim()) }\n        if a.tend_import(')
 r('pub fn main()','''fn read_file(path: str) -> str needs { std.sys.Fs } { let text: Option<str> = try std.sys.Fs.read_text(path); text ?? "" }
 
 fn number(s: str) -> f32 { (std.num.parse_f64(s) ?? 0.0).to_f32() }
