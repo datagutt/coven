@@ -2,11 +2,11 @@
 
 # Coven
 
-Twitch, Kick and YouTube chat in one native app for Mac and Linux, with a small server of your own that never stops reading. Close the laptop, and what you missed is there when you open it again. [coven.im](https://coven.im)
+Twitch, Kick and YouTube chat in one native app for Mac, Linux and Windows, with a small server of your own that never stops reading. Close the laptop, and what you missed is there when you open it again. [coven.im](https://coven.im)
 
 It has tabs, splits and merged channels, emotes and badges, search, themes and translation. Log in, and you can write, reply and moderate too.
 
-**There is no stable release yet.** You build it yourself, things change without warning, and the Linux app is new and hasn't been on many computers. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you need to build them.
+**There is no stable release yet.** You build it yourself, things change without warning, the Linux app is new and hasn't been on many computers, and the Windows app hasn't been on a real one yet. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you need to build them.
 
 ## Use it on your own computer
 
@@ -25,7 +25,7 @@ There is no download yet. Until there is, somebody has to build the app for you 
 Everything Coven keeps for you moves along: channels, messages, themes and logins.
 
 1. In Coven, open Settings, **This computer**, and press **Stop**. Don't start it there again afterwards, or Twitch ends your login.
-2. Copy `coven.db`, and `coven.db-wal` if it is there, from `~/Library/Application Support/Coven/server` (on Linux `~/.local/share/coven/server`) to where the new server keeps its database. The file has your logins in it, so don't send it to anybody.
+2. Copy `coven.db`, and `coven.db-wal` if it is there, from `~/Library/Application Support/Coven/server` (on Linux `~/.local/share/coven/server`, on Windows `%LOCALAPPDATA%\Coven\server`) to where the new server keeps its database. The file has your logins in it, so don't send it to anybody.
 3. Put `id = "g701dutqpfzcz6zgwutqsdlvzxs36h"` under `[twitch]` in the new server's `coven.toml`, without a secret. That is Coven's own Twitch app, which your login was made with. With another app you only have to log in again.
 4. Start the new server, and run `coven-server invite NAME` there with the name that Settings, *Devices and invites* shows. It prints a link.
 5. In Coven, sign out under *Devices and invites* and paste the link.
@@ -44,9 +44,9 @@ COVEN_URL=http://localhost:8080 ./coven-server   # prints an invite link
 
 The app can translate messages: right-click one, or turn on Translate at the top of a split. macOS does it on the Mac, which needs macOS 26 and Apple Silicon. After changing `client/native/translate_mac.swift`, run `tools/translate.sh`; Blood doesn't build Swift, so what it makes is kept in the repository.
 
-The server keeps everything in `coven.db` in the folder you start it from, and up to 1 GB of emotes and badges in `pictures` beside it. The app keeps its sign-in in `~/Library/Application Support/Coven`, on Linux in `~/.local/share/coven`, or in `$COVEN_HOME` if you set it.
+The server keeps everything in `coven.db` in the folder you start it from, and up to 1 GB of emotes and badges in `pictures` beside it. The app keeps its sign-in in `~/Library/Application Support/Coven`, on Linux in `~/.local/share/coven`, on Windows in `%LOCALAPPDATA%\Coven`, or in `$COVEN_HOME` if you set it.
 
-On Linux, Ctrl takes the place of ⌘ in the keys below. Translation, spelling and see-through windows are only for Mac.
+On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Translation, spelling and see-through windows are only for Mac.
 
 | Keys in the app | |
 |---|---|
