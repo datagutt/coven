@@ -13,8 +13,9 @@ fn known(name: str, source: str, id: str, w: u64, h: u64, over: bool) -> Option<
 @derive(std.Json) struct SevenHost { files: Option<Vec<SevenFile>> = .None }
 @derive(std.Json) struct SevenData { flags: u64 = 0, host: Option<SevenHost> = .None }
 @derive(std.Json) struct SevenEmote { id: str = "", name: str = "", flags: u64 = 0, data: Option<SevenData> = .None }
-@derive(std.Json) struct SevenSet { emotes: Option<Vec<SevenEmote>> = .None }
-@derive(std.Json) struct SevenUser { emote_set: Option<SevenSet> = .None }
+@derive(std.Json) struct SevenSet { id: str = "", flags: u64 = 0, emotes: Option<Vec<SevenEmote>> = .None }
+@derive(std.Json) struct SevenOwner { id: str = "", emote_sets: Option<Vec<SevenSet>> = .None }
+@derive(std.Json) struct SevenUser { emote_set: Option<SevenSet> = .None, user: Option<SevenOwner> = .None }
 
 fn seven_set(s: SevenSet) -> Vec<Known> {
     let out: Vec<Known> = []
@@ -81,14 +82,19 @@ fn kick_set(all: Vec<KickShelf>, everywhere: bool) -> Vec<Known> {
     out
 }
 
+/// 7TV's answer about a streamer, with which set it is and whose. It is 3 MB for a big channel, so it is
+/// read once.
+fn read_seven(body: str) -> Offer fails { std.json.Bad } {
+    let u = std.json.decode<SevenUser>(body)?
+    let o = Offer { channel: 0, source: .SevenTv, known: [], owner: if u.user is .Some(p) { p.id.clone() } else { "" } }
+    if u.emote_set is .Some(s) { o.set = s.id.clone(); o.known = seven_set(s) }
+    o
+}
+
 /// What `source` answered for a channel, or for every channel when `everywhere`.
 pub fn read_offer(source: Source, everywhere: bool, body: str) -> Vec<Known> fails { std.json.Bad } {
     match source {
-        .SevenTv => {
-            if everywhere { return seven_set(std.json.decode<SevenSet>(body)?) }
-            let u = std.json.decode<SevenUser>(body)?
-            if u.emote_set is .Some(s) { seven_set(s) } else { [] }
-        }
+        .SevenTv => if everywhere { seven_set(std.json.decode<SevenSet>(body)?) } else { read_seven(body)?.known }
         .Bttv => {
             let out: Vec<Known> = []
             if everywhere { bttv_set(mut out, std.json.decode<Vec<BttvEmote>>(body)?) } else {
@@ -101,5 +107,7 @@ pub fn read_offer(source: Source, everywhere: bool, body: str) -> Vec<Known> fai
         .Kick => kick_set(std.json.decode<Vec<KickShelf>>(body)?, everywhere)
         .Ffz => ffz_sets(std.json.decode<FfzSets>(body)?)
         .Badges => read_badges(body)?
+        // See `read_crowd` and `read_room_badges`.
+        .FfzRoom | .FfzBadges | .BttvBadges | .ChatterinoBadges => []
     }
 }

@@ -1,19 +1,30 @@
 /// Finds the emotes and badges in a message. Pure, so it is tested on recorded chat.
 namespace coven_server
 
-/// Where an emote or badge comes from. In a channel's chat, an earlier source wins.
-@derive(std.Eq, std.Show, Copy) pub enum Source { SevenTv, Bttv, Ffz, Badges, Kick }
+/// Where an emote or badge comes from. In a channel's chat, an earlier source wins. `FfzRoom` is what comes
+/// with `Ffz`: a channel's pictures for its moderators and VIPs. The last three say who has a badge.
+@derive(std.Eq, std.Show, Copy) pub enum Source { SevenTv, Bttv, Ffz, Badges, Kick, FfzRoom, FfzBadges, BttvBadges, ChatterinoBadges }
 
-pub const SOURCES: [Source; 5] = [.SevenTv, .Bttv, .Ffz, .Badges, .Kick]
+pub const SOURCES: [Source; 9] = [.SevenTv, .Bttv, .Ffz, .Badges, .Kick, .FfzRoom, .FfzBadges, .BttvBadges, .ChatterinoBadges]
 
-pub fn Source.key(s: Source) -> str { match s { .SevenTv => "7tv", .Bttv => "bttv", .Ffz => "ffz", .Badges => "badges", .Kick => "kick" } }
+pub fn Source.key(s: Source) -> str { match s { .SevenTv => "7tv", .Bttv => "bttv", .Ffz => "ffz", .Badges => "badges", .Kick => "kick", .FfzRoom => "ffz-room", .FfzBadges => "ffz-badges", .BttvBadges => "bttv-badges", .ChatterinoBadges => "chatterino-badges" } }
 
 /// An emote by the word that shows it, or a badge by its Twitch name, such as `subscriber/12`.
 @derive(std.Json, std.Eq, std.Show)
 pub struct Known { name: str, image: str, w: u64, h: u64, over: bool = false, title: str = "" }
 
 /// What one source offers in a channel, or everywhere when `channel` is 0.
-pub struct Offer { channel: i64, source: Source, known: Vec<Known> }
+pub struct Offer {
+    channel: i64
+    source: Source
+    known: Vec<Known>
+    /// 7TV's set, and its number for the streamer.
+    set: str = ""
+    owner: str = ""
+    /// A channel's own badges on FrankerFaceZ.
+    room: Vec<Known> = []
+    crowd: Option<Crowd> = .None
+}
 
 /// Every offer, ready to look up in.
 pub struct Offers { priv by: Map<str, Map<str, Known>> }
@@ -39,6 +50,8 @@ fn Offers.emote(all: Offers, sources: [Source], channel: i64, word: str) -> Opti
     for place in [channel, 0] { for s in sources { if all.find(place, s, word) is .Some(k) { return .Some(k) } } }
     .None
 }
+
+fn named(some: Vec<Known>, word: str) -> Option<Known> { for k in some { if k.name == word { return .Some(k.clone()) } }; .None }
 
 fn add_emote(mut out: Vec<protocol.Emote>, image: str, w: u64, h: u64, over: bool, len: u64, at: u64) {
     for i in 0..out.len() { if out[i].image == image && out[i].len == len { out[i].at.push(at); return } }
@@ -67,34 +80,38 @@ fn twitch_emotes(tag: str, text: str) -> Vec<protocol.Emote> {
     out
 }
 
-/// Every emote in a channel's message, given Twitch's `emotes` tag.
-pub fn Offers.emotes(all: Offers, channel: i64, text: str, tag: str) -> Vec<protocol.Emote> {
+/// Every emote in a channel's message, given Twitch's `emotes` tag and what only its author can use.
+pub fn Offers.emotes(all: Offers, channel: i64, text: str, tag: str, mine: Vec<Known> = []) -> Vec<protocol.Emote> {
     let out = twitch_emotes(tag, text)
-    all.add_words([.SevenTv, .Bttv, .Ffz], channel, text, mut out)
+    all.add_words([.SevenTv, .Bttv, .Ffz], channel, text, mut out, mine)
     out
 }
 
-/// Adds the emotes that `sources` offer for words of a channel's message that aren't emotes yet.
-fn Offers.add_words(all: Offers, sources: [Source], channel: i64, text: str, mut out: Vec<protocol.Emote>) {
+/// Adds the author's own emotes, and those that `sources` offer, for words of a channel's message that
+/// aren't emotes yet.
+fn Offers.add_words(all: Offers, sources: [Source], channel: i64, text: str, mut out: Vec<protocol.Emote>, mine: Vec<Known> = []) {
     let taken: Set<u64> = Set.new()
     for e in out { for at in e.at { let _ = taken.insert(at) } }
     let from: u64 = 0
     for i in 0..text.len() + 1 {
         if i < text.len() && text.byte(i) != ' ' { continue }
         if i > from && i - from <= 100 && !taken.contains(from) {
-            if all.emote(sources, channel, text[from..i]) is .Some(k) { add_emote(mut out, k.image, k.w, k.h, k.over, i - from, from) }
+            let own = named(mine, text[from..i])
+            if (if own.is_some() { own } else { all.emote(sources, channel, text[from..i]) }) is .Some(k) { add_emote(mut out, k.image, k.w, k.h, k.over, i - from, from) }
         }
         from = i + 1
     }
 }
 
-/// The badges in a tag such as `subscriber/12,premium/1`. A channel's own replace Twitch's.
+/// The badges in a tag such as `subscriber/12,premium/1`. A channel's own replace Twitch's, and those it
+/// has on FrankerFaceZ say what they replace.
 pub fn Offers.badges(all: Offers, channel: i64, tag: str) -> Vec<protocol.Badge> {
     let out: Vec<protocol.Badge> = []
     if tag.is_empty() { return out }
     for name in tag.split(",") {
         let k = all.find(channel, .Badges, name) ?? all.find(0, .Badges, name) ?? continue
-        out.push(protocol.Badge { image: k.image.clone(), title: k.title.clone() })
+        let own = all.find(channel, .FfzRoom, name)
+        out.push(if own is .Some(f) { protocol.Badge { image: f.image.clone(), title: f.title.clone(), was: k.image.clone() } } else { protocol.Badge { image: k.image.clone(), title: k.title.clone() } })
     }
     out
 }
@@ -113,11 +130,17 @@ fn made_of(s: str, least: u64, most: u64, ok: |u8| -> bool) -> bool {
 /// hosts are ever asked, so a client can't make the server fetch something else.
 pub fn picture_url(source: str, id: str) -> Option<(str, str)> {
     let ok = match source {
-        "7tv" | "7tv-badge" => made_of(id, 24, 26) { b => is_word(b) }
+        "7tv" | "7tv-badge" | "7tv-moving" => made_of(id, 24, 26) { b => is_word(b) }
         "bttv" => made_of(id, 24, 24) { b => is_hex(b) }
         "ffz" | "ffz-moving" => made_of(id, 1, 12) { b => is_digit(b) }
         "twitch" => made_of(id, 1, 80) { b => is_word(b) }
-        "badge" => made_of(id, 36, 36) { b => is_hex(b) || b == '-' }
+        "badge" | "bttv-pro" => made_of(id, 36, 36) { b => is_hex(b) || b == '-' }
+        "ffz-badge" | "ffz-mod" | "ffz-vip" => { let (n, rest) = cut(id, "-"); made_of(n, 1, 12, { b => is_digit(b) }) && made_of(rest, 6, if source == "ffz-badge" { 6 } else { 40 }, { b => is_hex(b) }) }
+        "chatterino" => made_of(id, 1, 40) { b => is_word(b) }
+        "face" | "no-face" => made_of(id, 5, 120, { b => is_word(b) || b == '-' || b == '.' }) && !id.contains("..")
+        "kick-face" => { let (n, rest) = cut(id, "-"); made_of(n, 1, 12, { b => is_digit(b) }) && made_of(rest, 36, 36, { b => is_hex(b) || b == '-' }) }
+        // `ytc.` for a folder that some are in.
+        "youtube-face" => made_of(id.replace("ytc.", ""), 20, 200) { b => is_word(b) || b == '-' }
         "youtube" => made_of(id, 20, 200) { b => is_word(b) || b == '-' }
         "kick-emote" | "kick-sub" => made_of(id, 1, 12) { b => is_digit(b) }
         "kick-badge" | "kick-own" => made_of(id, 1, 100) { b => is_word(b) || b == '-' }
@@ -127,7 +150,17 @@ pub fn picture_url(source: str, id: str) -> Option<(str, str)> {
     .Some(match source {
         "7tv" => ("cdn.7tv.app", "/emote/$id/2x.webp")
         "7tv-badge" => ("cdn.7tv.app", "/badge/$id/2x_static.webp")
+        "7tv-moving" => ("cdn.7tv.app", "/badge/$id/2x.webp")
         "bttv" => ("cdn.betterttv.net", "/emote/$id/2x.webp")
+        "bttv-pro" => ("cdn.betterttv.net", "/badges/pro/$id.webp")
+        "ffz-badge" => ("cdn.frankerfacez.com", "/badge/${cut(id, "-").0}/2")
+        "ffz-mod" | "ffz-vip" => ("cdn.frankerfacez.com", "/room-badge/${source["ffz-".len()..source.len()]}/id/${cut(id, "-").0}/v/${cut(id, "-").1}/2")
+        "chatterino" => ("fourtf.com", "/chatterino/badges/${id}2x.png")
+        // Of people.
+        "face" => ("static-cdn.jtvnw.net", "/jtv_user_pictures/$id")
+        "no-face" => ("static-cdn.jtvnw.net", "/user-default-pictures-uv/$id")
+        "kick-face" => ("files.kick.com", "/images/user/${cut(id, "-").0}/profile_image/conversion/${cut(id, "-").1}-medium.webp")
+        "youtube-face" => ("yt3.ggpht.com", "/${id.replace("ytc.", "ytc/")}=s88-c-k-c0x00ffffff-no-rj")
         "ffz" => ("cdn.frankerfacez.com", "/emote/$id/2")
         "ffz-moving" => ("cdn.frankerfacez.com", "/emote/$id/animated/2")
         "twitch" => ("static-cdn.jtvnw.net", "/emoticons/v2/$id/default/dark/2.0")

@@ -1,0 +1,143 @@
+/// Badges that come from elsewhere than the platform: FrankerFaceZ, BetterTTV and Chatterino each list
+/// who has theirs. Those lists have tens of thousands of people, so they are kept small.
+namespace coven_server
+
+/// Badges in one list. A person and a badge make one number.
+const CROWD_KINDS: u64 = 16
+/// FrankerFaceZ draws its picture for moderators on this, whatever the picture.
+const FFZ_MOD: str = "34ae0a"
+
+/// Badges by their number in the list, and everybody who has one, sorted.
+pub struct Crowd { badges: Map<u64, protocol.Badge> = Map.new(), who: Vec<u64> = [] }
+
+pub struct Crowds {
+    by: Map<str, Crowd> = Map.new()
+    /// BetterTTV tells of the badges people pay for only when they are in a chat.
+    pros: Map<str, str> = Map.new()
+    /// People on Kick by their number on Twitch, which 7TV says.
+    twins: Map<str, str> = Map.new()
+}
+
+fn Crowd.add(mut c: Crowd, number: str, badge: u64) {
+    let n = std.num.parse_u64(number) ?? return
+    if n < 1000000000000 && badge < CROWD_KINDS { c.who.push(n * CROWD_KINDS + badge) }
+}
+
+/// Adds the badges of the person with this number on Twitch.
+fn Crowd.pin(c: Crowd, number: u64, mut out: Vec<protocol.Badge>) {
+    let want = number * CROWD_KINDS
+    let lo: u64 = 0
+    let hi = c.who.len()
+    while lo < hi { let mid = (lo + hi) / 2; if c.who[mid] < want { lo = mid + 1 } else { hi = mid } }
+    while lo < c.who.len() && c.who[lo] < want + CROWD_KINDS { if c.badges.lookup(c.who[lo] - want) is .Some(b) { out.push(b) }; lo += 1 }
+}
+
+/// Adds what someone, such as `twitch 123`, wears from elsewhere.
+fn Hub.adorn(h: Hub, who: str, mut out: Vec<protocol.Badge>) {
+    let twin = if who.starts_with("twitch ") { "" } else { h.crowds.twins.lookup(who) ?? return }
+    let known = if twin.is_empty() { who.clone() } else { "twitch $twin" }
+    let n = std.num.parse_u64(known["twitch ".len()..known.len()]) ?? return
+    if n >= 1000000000000 { return }
+    for s in [Source.FfzBadges, .BttvBadges, .ChatterinoBadges] { if h.crowds.by.get_view(s.key()) is .Some(c) { c.pin(n, mut out) } }
+    if h.crowds.pros.lookup(known) is .Some(image) { out.push(protocol.Badge { image, title: "BetterTTV Pro" }) }
+}
+
+/// Notes which number someone on Kick has on Twitch.
+fn Hub.know_twins(mut h: Hub, who: Vec<str>) {
+    let twitch = ""
+    for w in who { if w.starts_with("twitch ") { twitch = w.clone() } }
+    if twitch.is_empty() { return }
+    for w in who {
+        if !w.starts_with("kick ") { continue }
+        if h.crowds.twins.len() >= MAX_WORN && !h.crowds.twins.contains(w) { h.crowds.twins = Map.new() }
+        h.crowds.twins.insert(w.clone(), twitch["twitch ".len()..twitch.len()].clone())
+    }
+}
+
+@derive(std.Json) struct FfzBadge { id: u64 = 0, title: str = "", color: Option<str> = .None }
+@derive(std.Json) struct FfzBadges { badges: Vec<FfzBadge> = [], users: Map<str, Vec<u64>> = Map.new() }
+@derive(std.Json) struct BttvStaffBadge { r#type: u64 = 0, description: str = "", svg: str = "" }
+@derive(std.Json) struct BttvStaff { providerId: str = "", badge: BttvStaffBadge = BttvStaffBadge {} }
+@derive(std.Json) struct ChatterinoBadge { tooltip: str = "", image2: str = "", users: Vec<str> = [] }
+@derive(std.Json) struct ChatterinoBadges { badges: Vec<ChatterinoBadge> = [] }
+
+/// Reads who has which of a source's badges.
+pub fn read_crowd(source: Source, body: str) -> Crowd fails { std.json.Bad } {
+    let c = Crowd {}
+    match source {
+        .FfzBadges => {
+            let all = std.json.decode<FfzBadges>(body)?
+            for b in all.badges {
+                let color = std.text.lower((b.color ?? "").replace("#", ""))
+                let id = "${b.id}-${if color.len() == 6 { color } else { "755000" }}"
+                if b.id < CROWD_KINDS && picture_url("ffz-badge", id).is_some() { c.badges.insert(b.id, protocol.Badge { image: "ffz-badge/$id", title: b.title.clone() }) }
+            }
+            for key in all.users.keys_view() { for n in all.users.lookup(key) ?? [] { c.add("$n", std.num.parse_u64(key) ?? CROWD_KINDS) } }
+        }
+        .BttvBadges => for p in std.json.decode<Vec<BttvStaff>>(body)? {
+            // They only have drawings (SVG) of them, so we have our own.
+            let role = p.badge.svg.replace("https://cdn.betterttv.net/badges/", "").replace(".svg", "")
+            if bttv_role(role).is_none() { continue }
+            c.badges.insert(p.badge.r#type, protocol.Badge { image: "bttv-badge/$role", title: p.badge.description.clone() })
+            c.add(p.providerId, p.badge.r#type)
+        }
+        .ChatterinoBadges => {
+            let all = std.json.decode<ChatterinoBadges>(body)?
+            for i in 0..all.badges.len() {
+                let id = all.badges[i].image2.replace("https://fourtf.com/chatterino/badges/", "").replace("2x.png", "")
+                if picture_url("chatterino", id).is_none() || i >= CROWD_KINDS { continue }
+                c.badges.insert(i, protocol.Badge { image: "chatterino/$id", title: all.badges[i].tooltip.clone() })
+                for u in all.badges[i].users { c.add(u, i) }
+            }
+        }
+        _ => {}
+    }
+    c.who.sort()
+    c
+}
+
+@derive(std.Json) struct FfzRoomInfo { mod_urls: Option<Map<str, str>> = .None, vip_badge: Option<Map<str, str>> = .None }
+@derive(std.Json) struct FfzRoomAnswer { room: Option<FfzRoomInfo> = .None }
+
+/// The pictures a channel has on FrankerFaceZ for its moderators and VIPs, in place of Twitch's.
+pub fn read_room_badges(body: str) -> Vec<Known> {
+    let out: Vec<Known> = []
+    let a: Option<FfzRoomAnswer> = try std.json.decode<FfzRoomAnswer>(body)
+    let room = (a ?? return out).room ?? return out
+    for (urls, kind, name, title) in [(room.mod_urls, "mod", "moderator/1", "Moderator"), (room.vip_badge, "vip", "vip/1", "VIP")] {
+        let all = urls ?? continue
+        for key in all.keys_view() {
+            let url = all.lookup(key) ?? continue
+            let start = "https://cdn.frankerfacez.com/room-badge/$kind/id/"
+            if !url.starts_with(start) { continue }
+            let parts = url[start.len()..url.len()].clone().split("/")
+            if parts.len() != 4 || parts[1] != "v" { continue }
+            let id = "${parts[0]}-${parts[2]}"
+            if picture_url("ffz-$kind", id).is_some() { out.push(Known { name: name.clone(), image: "ffz-$kind/$id", w: 18, h: 18, title: title.clone() }) }
+            break
+        }
+    }
+    out
+}
+
+/// The colour that belongs behind a picture that has none of its own.
+fn ground_of(source: str, id: str) -> Option<u32> {
+    let hex = match source { "ffz-badge" => cut(id, "-").1, "ffz-mod" => FFZ_MOD.clone(), _ => return .None }
+    let v: u32 = 0
+    for i in 0..hex.len() { let b = hex.byte(i); v = v * 16 + (if is_digit(b) { b - '0' } else { b - 'a' + 10 }).to_u32() }
+    .Some(v)
+}
+
+/// The picture on its colour, as a PNG.
+fn grounded(b: Vec<u8>, color: u32) -> Vec<u8> fails { image.Error } {
+    let p = image.decode(b.view_of(), image.Caps { max_pixels: 65536 })?
+    let back = [color >> 16 & 255, color >> 8 & 255, color & 255]
+    for at in 0..p.pixels.len() / 4 {
+        let a = p.pixels[at * 4 + 3].to_u32()
+        for i in 0..3u64 { p.pixels[at * 4 + i] = ((p.pixels[at * 4 + i].to_u32() * a + back[i] * (255 - a)) / 255).to_u8() }
+        p.pixels[at * 4 + 3] = 255
+    }
+    image.png_encode(p)?
+}
+
+pub fn bttv_role(role: str) -> Option<Vec<u8>> { drawn(BTTV_ROLES, role) }

@@ -1,0 +1,49 @@
+namespace coven_server
+
+// Read on 24 December 2026, with the people changed.
+const FFZ_LIST: str = r##"{"badges":[{"id":2,"name":"bot","title":"Bot","slot":1,"replaces":"moderator","color":"#595959","image":"https://cdn.frankerfacez.com/badge/2/1"},{"id":3,"name":"supporter","title":"FFZ Supporter","slot":5,"replaces":null,"color":"#755000"},{"id":1,"name":"developer","title":"FFZ Developer","slot":5,"replaces":null,"color":"#FAAF19"}],"users":{"1":[5000],"2":[5002],"3":[5001,17,5000]}}"##
+const CHATTERINO_LIST: str = r#"{"badges":[{"tooltip":"Chatterino Top Donator","image1":"https://fourtf.com/chatterino/badges/topd.png","image2":"https://fourtf.com/chatterino/badges/topd2x.png","image3":"https://fourtf.com/chatterino/badges/topd3x.png","users":["5001"]},{"tooltip":"Chatterino Contributor","image1":"https://fourtf.com/chatterino/badges/helper.png","image2":"https://fourtf.com/chatterino/badges/helper2x.png","image3":"https://fourtf.com/chatterino/badges/helper3x.png","users":["5000","x"]},{"tooltip":"Elsewhere","image2":"https://example.com/a2x.png","users":["5000"]}]}"#
+const BTTV_LIST: str = r#"[{"id":"54ee2465b822020506c52a52","name":"ada","displayName":"Ada","providerId":"5000","badge":{"type":1,"description":"NightDev Developer","svg":"https://cdn.betterttv.net/badges/developer.svg"}},{"id":"x","name":"cleo","displayName":"Cleo","providerId":"5001","badge":{"type":9,"description":"New","svg":"https://cdn.betterttv.net/badges/new.svg"}}]"#
+const FFZ_ROOM: str = r#"{"room":{"_id":166895,"twitch_id":71092938,"id":"xqc","set":166907,"moderator_badge":"https://cdn.frankerfacez.com/room-badge/mod/id/71092938/v/98a226c4/1","vip_badge":null,"mod_urls":{"1":"https://cdn.frankerfacez.com/room-badge/mod/id/71092938/v/98a226c4/1"},"user_badge_ids":{},"css":null},"sets":{}}"#
+
+fn worn_from(h: Hub, who: str) -> str { let out: Vec<protocol.Badge> = []; h.adorn(who, mut out); std.text.join(["${b.image}=${b.title}" for b in out], " ") }
+
+test "each list's badges find their people" {
+    let h = Hub {}
+    for (s, body) in [(Source.FfzBadges, FFZ_LIST), (.BttvBadges, BTTV_LIST), (.ChatterinoBadges, CHATTERINO_LIST)] { h.crowds.by.insert(s.key(), read_crowd(s, body)?) }
+    assert worn_from(h, "twitch 5000") == "ffz-badge/1-faaf19=FFZ Developer ffz-badge/3-755000=FFZ Supporter bttv-badge/developer=NightDev Developer chatterino/helper=Chatterino Contributor"
+    assert worn_from(h, "twitch 5001") == "ffz-badge/3-755000=FFZ Supporter chatterino/topd=Chatterino Top Donator"
+    assert worn_from(h, "twitch 17") == "ffz-badge/3-755000=FFZ Supporter"
+    for nobody in ["twitch 5003", "twitch 1", "twitch 99999999999999999", "twitch ", "youtube 5000", "kick 5000"] { assert worn_from(h, nobody).is_empty() }
+    // 7TV knows who someone on Kick is on Twitch.
+    h.know_twins(["twitch 17", "kick 979"])
+    assert worn_from(h, "kick 979") == "ffz-badge/3-755000=FFZ Supporter"
+    h.crowds.pros.insert("twitch 5003", "bttv-pro/0260f418-9f27-405e-bd03-422b36d818a7")
+    assert worn_from(h, "twitch 5003") == "bttv-pro/0260f418-9f27-405e-bd03-422b36d818a7=BetterTTV Pro"
+}
+
+test "a channel's picture for moderators says which it replaces" {
+    let room = read_room_badges(FFZ_ROOM)
+    assert room.len() == 1 && room[0].name == "moderator/1" && room[0].image == "ffz-mod/71092938-98a226c4"
+    assert read_room_badges("{\"room\":{\"mod_urls\":null}}").is_empty() && read_room_badges(std.text.replace(FFZ_ROOM, "cdn.frankerfacez.com", "example.com")).is_empty()
+    let all = Offers.new()
+    all.put(Offer { channel: 0, source: .Badges, known: [Known { name: "moderator/1", image: "badge/m", w: 18, h: 18, title: "Moderator" }] })
+    all.put(Offer { channel: 1, source: .FfzRoom, known: room })
+    assert all.badges(1, "moderator/1") == [protocol.Badge { image: "ffz-mod/71092938-98a226c4", title: "Moderator", was: "badge/m" }]
+    assert all.badges(2, "moderator/1") == [protocol.Badge { image: "badge/m", title: "Moderator" }]
+}
+
+test "a see-through picture gets its colour behind it" {
+    assert ground_of("ffz-badge", "3-755000") == .Some(0x755000) && ground_of("ffz-mod", "1-98a226c4") == .Some(0x34ae0a) && ground_of("ffz-vip", "1-98a226c4").is_none() && ground_of("7tv", "x").is_none()
+    let p = image.Image { w: 2, h: 1, pixels: [255, 255, 255, 128, 9, 9, 9, 0] }
+    let back = image.decode(grounded(image.png_encode(p)?, 0x34ae0a)?.view_of(), image.Caps {})?
+    assert back.pixels == [153, 214, 132, 255, 0x34, 0xae, 0x0a, 255]
+}
+
+test "pictures of badges and people have an address, and nothing else does" {
+    for (source, id, path) in [("ffz-badge", "3-755000", "/badge/3/2"), ("ffz-mod", "71092938-98a226c4", "/room-badge/mod/id/71092938/v/98a226c4/2"), ("chatterino", "dev", "/chatterino/badges/dev2x.png"), ("bttv-pro", "0260f418-9f27-405e-bd03-422b36d818a7", "/badges/pro/0260f418-9f27-405e-bd03-422b36d818a7.webp"), ("kick-face", "723-87a305ea-3bc8-4e65-8772-9a453e8b9f37", "/images/user/723/profile_image/conversion/87a305ea-3bc8-4e65-8772-9a453e8b9f37-medium.webp"), ("face", "020b0710-fd65-4bdb-9c43-9e4f47b579e7-profile_image-70x70.png", "/jtv_user_pictures/020b0710-fd65-4bdb-9c43-9e4f47b579e7-profile_image-70x70.png"), ("youtube-face", "ytc.AIdro_nFYiPyeN9vQtmeZOV", "/ytc/AIdro_nFYiPyeN9vQtmeZOV=s88-c-k-c0x00ffffff-no-rj")] {
+        assert picture_url(source, id) is .Some((_, there)) && there == path
+    }
+    for (source, id) in [("ffz-badge", "3"), ("ffz-badge", "3-75500g"), ("ffz-mod", "1-../../../x"), ("chatterino", "a/b"), ("face", "../../x"), ("face", "a/b.png"), ("kick-face", "1-x"), ("youtube-face", "ytc/AIdro_nFYiPyeN9vQtmeZOV")] { assert picture_url(source, id) is .None }
+    for (role, _) in BTTV_ROLES { assert picture_type(bttv_role(role) ?? []) == .Some("image/png") }
+}

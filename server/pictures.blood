@@ -11,12 +11,15 @@ fn picture_type(b: [u8]) -> Option<str> {
     if b.len < 12 { return .None }
     if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return .Some("image/webp") }
     if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return .Some("image/gif") }
+    // Some people's own.
+    if b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff { return .Some("image/jpeg") }
     if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return .Some("image/png") }
     .None
 }
 
 fn picture(dir: str, source: str, id: str) -> Option<Vec<u8>> needs { wire.NativeWire, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { wire.Fault, std.sys.IoError, std.os.Errno } {
     if source == "kick" { return kick_role(id) }
+    if source == "bttv-badge" { return bttv_role(id) }
     let (host, path) = picture_url(source, id) ?? return .None
     let file = "$dir/$source-$id"
     if (try std.sys.Fs.read(file)) is .Ok(b) { return .Some(b.clone()) }
@@ -26,6 +29,7 @@ fn picture(dir: str, source: str, id: str) -> Option<Vec<u8>> needs { wire.Nativ
     if a.status == 404 { return .None }
     let b = std.bytes.Bytes.into_vec(move a.body)
     if a.status != 200 || picture_type(b).is_none() { fail wire.Fault.Failed }
+    if ground_of(source, id) is .Some(color) { b = grounded(b, color) ?? fail wire.Fault.Failed }
     // Another worker may be storing the same one.
     let part = "$file.${std.rand.below(1000000000)?}.part"
     std.sys.Fs.write(part, b)?

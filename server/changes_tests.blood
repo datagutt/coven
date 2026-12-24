@@ -1,0 +1,161 @@
+namespace coven_server
+
+// Heard from 7TV and BetterTTV on 24 December 2026, with the people changed and what we don't read left out.
+const OWN_SET: str = "{\"d\":{\"type\":\"emote_set.create\",\"body\":{\"id\":\"01JEY2SMVTRMC4ZHWCYKBA6M5R\",\"kind\":3,\"object\":{\"id\":\"01JEY2SMVTRMC4ZHWCYKBA6M5R\",\"name\":\"NNYS 2024\",\"flags\":11,\"tags\":[],\"immutable\":true,\"privileged\":true,\"capacity\":5}}},\"op\":0,\"t\":1798133925257,\"s\":67}"
+const OWN_FILLED: str = "{\"d\":{\"type\":\"emote_set.update\",\"body\":{\"id\":\"01JEY2SMVTRMC4ZHWCYKBA6M5R\",\"kind\":3,\"pushed\":[{\"key\":\"emotes\",\"index\":0,\"type\":\"object\",\"value\":{\"id\":\"01JEY1AVYFC8W79KN6PA98YQBG\",\"name\":\"nnysBop\",\"flags\":0,\"timestamp\":1734027341775,\"data\":{\"id\":\"01JEY1AVYFC8W79KN6PA98YQBG\",\"name\":\"nnysBop\",\"flags\":1,\"state\":[\"PERSONAL\",\"LISTED\"],\"animated\":true,\"host\":{\"url\":\"//cdn.7tv.app/emote/01JEY1AVYFC8W79KN6PA98YQBG\",\"files\":[{\"name\":\"1x.webp\",\"static_name\":\"1x_static.webp\",\"width\":32,\"height\":32,\"frame_count\":46,\"size\":28470,\"format\":\"WEBP\"}]}},\"origin_id\":null}}]}},\"op\":0,\"t\":1798133925257,\"s\":68}"
+const OWN_EMPTY: str = "{\"d\":{\"type\":\"emote_set.update\",\"body\":{\"id\":\"01HNFV1JDG00073X3YPDZ7764P\",\"kind\":3}},\"op\":0,\"t\":1798133925257,\"s\":70}"
+const OWN_GIVEN: str = "{\"d\":{\"type\":\"entitlement.create\",\"body\":{\"id\":\"00000000000000000000000000\",\"kind\":5,\"object\":{\"id\":\"00000000000000000000000000\",\"kind\":\"EMOTE_SET\",\"ref_id\":\"01JEY2SMVTRMC4ZHWCYKBA6M5R\",\"user\":{\"id\":\"01J00000000000000000000001\",\"username\":\"ada\",\"display_name\":\"Ada\",\"style\":{\"color\":0,\"paint_id\":\"01HGHA0FA0000A0RAV1AFV8A9Q\"},\"connections\":[{\"id\":\"5000\",\"platform\":\"TWITCH\",\"username\":\"ada\"},{\"id\":\"979\",\"platform\":\"KICK\",\"username\":\"ada\"}]}}}},\"op\":0,\"t\":1798133925257,\"s\":75}"
+const PRO: str = "{\"name\":\"lookup_user\",\"data\":{\"name\":\"ada\",\"providerId\":\"5000\",\"channel\":\"twitch:22484632\",\"pro\":true,\"subscribed\":true,\"emotes\":[],\"badge\":{\"url\":\"https://cdn.betterttv.net/badges/pro/0260f418-9f27-405e-bd03-422b36d818a7.webp\",\"startedAt\":\"2019-06-07T10:40:03.000Z\"}}}"
+
+const FORSEN_SET: str = "01FORSENSET0000000000000AA"
+const FORSEN_7TV: str = "01FORSENOWNER0000000000000"
+
+fn an_emote(id: str, name: str) -> str { "{\"id\":\"$id\",\"name\":\"$name\",\"flags\":0,\"data\":{\"flags\":0,\"host\":{\"files\":[{\"name\":\"1x.webp\",\"width\":48,\"height\":32}]}}}" }
+
+/// A change to a set as 7TV writes it. `what` is such as `pushed`.
+fn a_change(set: str, what: str, value: str, old: str) -> str {
+    let parts: Vec<str> = []
+    if !value.is_empty() { parts.push("\"value\":$value") }
+    if !old.is_empty() { parts.push("\"old_value\":$old") }
+    "{\"op\":0,\"d\":{\"type\":\"emote_set.update\",\"body\":{\"id\":\"$set\",\"kind\":3,\"actor\":{\"id\":\"x\",\"display_name\":\"Bertil\"},\"$what\":[{\"key\":\"emotes\",\"index\":3,\"type\":\"object\",${std.text.join(parts, ",")}}]}}}"
+}
+
+const POG: str = "01FPOG0000000000000000000A"
+const CLAP: str = "01FCLAP000000000000000000A"
+
+test "what 7TV says about emotes" {
+    assert read_shift(OWN_SET) is .Some(.Set { id, known }) && id == "01JEY2SMVTRMC4ZHWCYKBA6M5R" && known.is_none()
+    // A channel's set isn't personal.
+    assert read_shift(std.text.replace(OWN_SET, "\"flags\":11", "\"flags\":0")) is .None
+    assert read_shift(OWN_FILLED) is .Some(.Changed(filled)) && names(filled.added) == "nnysBop=7tv/01JEY1AVYFC8W79KN6PA98YQBG:32x32" && filled.by.is_empty()
+    assert read_shift(OWN_EMPTY) is .None
+    assert read_shift(OWN_GIVEN) is .Some(.Has { who, set, on }) && who == ["twitch 5000", "kick 979"] && set == "01JEY2SMVTRMC4ZHWCYKBA6M5R" && on
+    assert read_shift(std.text.replace(OWN_GIVEN, "entitlement.create", "entitlement.delete")) is .Some(.Has { on: still, .. }) && !still
+    assert read_shift(a_change(FORSEN_SET, "pushed", an_emote(POG, "Pog"), "")) is .Some(.Changed(a)) && a.by == "Bertil" && a.place == FORSEN_SET && names(a.added) == "Pog=7tv/$POG:48x32"
+    assert read_shift(a_change(FORSEN_SET, "pulled", "", an_emote(POG, "Pog"))) is .Some(.Changed(b)) && b.gone == ["7tv/$POG"] && b.added.is_empty()
+    assert read_shift(a_change(FORSEN_SET, "updated", an_emote(POG, "Pogger"), an_emote(POG, "Pog"))) is .Some(.Changed(c)) && c.renamed == [("7tv/$POG", "Pogger")]
+    let moved = "{\"op\":0,\"d\":{\"type\":\"user.update\",\"body\":{\"id\":\"$FORSEN_7TV\",\"kind\":1,\"actor\":{\"display_name\":\"Forsen\"},\"updated\":[{\"key\":\"connections\",\"index\":0,\"nested\":true,\"value\":[{\"key\":\"emote_set\",\"old_value\":{\"id\":\"$FORSEN_SET\",\"name\":\"Mine\"},\"value\":{\"id\":\"$POG\",\"name\":\"Christmas\"}},{\"key\":\"emote_set_id\",\"value\":null}]}]}}}"
+    assert read_shift(moved) is .Some(.Switched { owner, by, name }) && owner == FORSEN_7TV && by == "Forsen" && name == "Christmas"
+    // Their other changes, and nonsense.
+    for other in [std.text.replace(moved, "connections", "style"), "", "{\"type\":\"emote_set.update\"", std.text.replace(a_change(FORSEN_SET, "pushed", an_emote(POG, "Pog"), ""), FORSEN_SET, "a\\\"b")] { assert read_shift(other) is .None }
+    // Someone's sets say nothing of what they wear.
+    assert read_worn(OWN_GIVEN) is .Some(.Emotes { shift }) && shift is .Has { .. }
+}
+
+test "what BetterTTV says" {
+    let made = "{\"name\":\"emote_create\",\"data\":{\"channel\":\"twitch:22484632\",\"emote\":{\"id\":\"54fa8f1401e468494b85b537\",\"code\":\"tf\",\"imageType\":\"png\",\"animated\":false,\"user\":{\"id\":\"x\",\"name\":\"bertil\"}}}}"
+    assert read_bttv(made) is .Some(.Changed(a)) && a.place == "twitch 22484632" && names(a.added) == "tf=bttv/54fa8f1401e468494b85b537:28x28"
+    assert read_bttv("{\"name\":\"emote_update\",\"data\":{\"channel\":\"twitch:1\",\"emote\":{\"id\":\"54fa8f1401e468494b85b537\",\"code\":\"tf2\"}}}") is .Some(.Changed(b)) && b.renamed == [("bttv/54fa8f1401e468494b85b537", "tf2")]
+    assert read_bttv("{\"name\":\"emote_delete\",\"data\":{\"channel\":\"twitch:1\",\"emoteId\":\"54fa8f1401e468494b85b537\"}}") is .Some(.Changed(c)) && c.gone == ["bttv/54fa8f1401e468494b85b537"]
+    assert read_bttv(PRO) is .Some(.Pro { who, badge }) && who == "twitch 5000" && badge == "bttv-pro/0260f418-9f27-405e-bd03-422b36d818a7"
+    for other in ["", "[]", "{\"name\":\"emote_create\",\"data\":{}}", std.text.replace(PRO, "0260f418", "../../x"), std.text.replace(made, "twitch:", "youtube:")] { assert read_bttv(other) is .None }
+}
+
+/// Kaia and Zork in forsen's chat, whose set on 7TV has Pog.
+fn emoting() -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let h = watching()?
+    h.hear(.In { platform: "twitch", name: "forsen", id: "22484632" }, 1000)?
+    h.offered(Offer { channel: 1, source: .SevenTv, known: [emote("Pog", "7tv/$POG", false)], set: FORSEN_SET, owner: FORSEN_7TV })?
+    for at in 0..2u64 { let _ = heard(mut h, at) }
+    h
+}
+
+fn told_by_seven(mut h: Hub, raw: Vec<str>, now: i64) needs { sql.Db } fails { sql.Error } { h.worn(worn_of(raw)); h.tend_changes(now)? }
+
+/// The lines about emotes that the first device got.
+fn emote_lines(mut h: Hub) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in h.seats[0].out { if e is .Messages { messages, .. } { for m in messages { if m.facts is .Some(f) && f.what == "emotes" { out.push(m.notice.clone()) } } } }
+    h.seats[0].out = []
+    out
+}
+
+test "a new emote works at once, and one line says who did what" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = emoting()?
+        assert h.wardrobe.moved && h.whole_halls() == Halls { rooms: ["twitch 22484632"], sets: [FORSEN_SET], owners: [FORSEN_7TV] }
+        h.ask(0, .Emotes { channel: 1, have: [] }, 5000)?
+        let _ = heard(mut h, 0)
+        told_by_seven(mut h, [a_change(FORSEN_SET, "pushed", an_emote(CLAP, "Clap"), "")], 5000)?
+        // Those who write are offered it, and it is in the next message. The line waits for more.
+        assert lists_heard(mut h, 0) == ["1 7tv Pog,Clap"]
+        h.hear(lines(["@id=a;user-id=5000;tmi-sent-ts=2000 :ada!x@x PRIVMSG #forsen :Clap"]), 5100)?
+        assert std.text.join(heard(mut h, 0), "").contains("\"image\":\"7tv/$CLAP\"")
+        // The same twice is one change.
+        told_by_seven(mut h, [a_change(FORSEN_SET, "pushed", an_emote(CLAP, "Clap"), ""), a_change(FORSEN_SET, "updated", an_emote(CLAP, "Clapper"), an_emote(CLAP, "Clap")), a_change(FORSEN_SET, "pulled", "", an_emote(POG, "Pog"))], 6000)?
+        assert emote_lines(mut h).is_empty()
+        h.tend_changes(7000)?
+        assert emote_lines(mut h) == ["Bertil added the emote Clap, removed the emote Pog and renamed the emote Clap to Clapper on 7TV."]
+        h.tend_changes(20000)?
+        assert emote_lines(mut h).is_empty()
+        // Another channel's set.
+        told_by_seven(mut h, [a_change(CLAP, "pulled", "", an_emote(CLAP, "Clapper"))], 21000)?
+        h.tend_changes(30000)?
+        assert emote_lines(mut h).is_empty()
+        // It is remembered over a restart.
+        assert names(Hub.new()?.offers.known(1, .SevenTv)) == "Clapper=7tv/$CLAP:48x32"
+    }
+}
+
+test "a list that is older than a change doesn't undo it, and a new set gets a line" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = emoting()?
+        told_by_seven(mut h, [a_change(FORSEN_SET, "pushed", an_emote(CLAP, "Clap"), "")], 5000)?
+        h.offered(Offer { channel: 1, source: .SevenTv, known: [emote("Pog", "7tv/$POG", false)], set: FORSEN_SET, owner: FORSEN_7TV })?
+        assert h.offers.known(1, .SevenTv).len() == 2
+        h.tend_changes(5000 + STALE_MS)?
+        h.offered(Offer { channel: 1, source: .SevenTv, known: [emote("Pog", "7tv/$POG", false)], set: FORSEN_SET, owner: FORSEN_7TV })?
+        assert h.offers.known(1, .SevenTv).len() == 1
+        let _ = emote_lines(mut h)
+        h.relist = false
+        h.worn([.Emotes { shift: .Switched { owner: FORSEN_7TV.clone(), by: "Forsen", name: "Christmas" } }])
+        h.tend_changes(700000)?
+        assert h.relist && h.changes.again == [1]
+        h.offered(Offer { channel: 1, source: .SevenTv, known: [], set: CLAP, owner: FORSEN_7TV })?
+        h.tend_changes(700000 + GATHER_MS)?
+        assert emote_lines(mut h) == ["Forsen switched to the emotes of \"Christmas\" on 7TV."]
+        // Read again, it is no news.
+        h.offered(Offer { channel: 1, source: .SevenTv, known: [], set: CLAP, owner: FORSEN_7TV })?
+        h.tend_changes(710000)?
+        assert emote_lines(mut h).is_empty()
+    }
+}
+
+test "a line names only the first of many, and BetterTTV doesn't say who" {
+    let t = Telling { channel: 1, source: .Bttv, by: "", since: 0, added: ["e$n" for n in 0..12u64], gone: ["x"] }
+    assert t.words() == "BetterTTV: added the emotes e0, e1, e2, e3, e4, e5, e6, e7, e8, e9 and 2 more and removed the emote x."
+}
+
+test "a personal emote shows in its owner's messages only, the one just written too" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = emoting()?
+        h.hear(lines(["@id=a;user-id=5000;tmi-sent-ts=2000 :ada!x@x PRIVMSG #forsen :nnysBop Pog", "@id=b;user-id=5001;tmi-sent-ts=2000 :cleo!x@x PRIVMSG #forsen :nnysBop"]), 2000)?
+        assert !std.text.join(heard(mut h, 0), "").contains("01JEY1AVYFC8W79KN6PA98YQBG")
+        told_by_seven(mut h, [OWN_SET, OWN_FILLED, OWN_GIVEN], 3000)?
+        let again = heard(mut h, 0)
+        assert again.len() == 1 && again[0].contains("\"seq\":1") && again[0].contains("7tv/01JEY1AVYFC8W79KN6PA98YQBG") && again[0].contains("7tv/$POG")
+        // The same is told each time they write.
+        told_by_seven(mut h, [OWN_SET, OWN_FILLED, OWN_GIVEN], 3500)?
+        assert heard(mut h, 0).is_empty()
+        h.hear(lines(["@id=c;user-id=5000;tmi-sent-ts=4000 :ada!x@x PRIVMSG #forsen :nnysBop", "@id=d;user-id=5001;tmi-sent-ts=4000 :cleo!x@x PRIVMSG #forsen :nnysBop"]), 4000)?
+        let got = heard(mut h, 0)[0].split("\"seq\":")
+        assert got[1].contains("7tv/01JEY1AVYFC8W79KN6PA98YQBG") && !got[2].contains("7tv/01JEY1AVYFC8W79KN6PA98YQBG")
+        told_by_seven(mut h, [std.text.replace(OWN_GIVEN, "entitlement.create", "entitlement.delete")], 60000)?
+        assert h.personal("twitch 5000").is_empty() && h.personal("kick 979").is_empty()
+    }
+}
+
+test "an account is offered its own emotes, and only its user hears of them" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        let me = "${h.keys[0].platform} ${h.keys[0].id}"
+        assert h.own_people().contains(me)
+        for at in 0..2u64 { h.ask(at, .Emotes { channel: 1, have: [] }, 20000)?; let _ = heard(mut h, at) }
+        h.worn([.Emotes { shift: .Set { id: POG.clone(), known: .Some([emote("Mine", "7tv/$POG", false)]) } }, .Emotes { shift: .Has { who: [me.clone()], set: POG.clone(), on: true } }])
+        h.tend_changes(21000)?
+        assert lists_heard(mut h, 0) == ["0 7tv-own Mine"] && lists_heard(mut h, 1).is_empty()
+        h.ask(0, .Emotes { channel: 1, have: [] }, 22000)?
+        assert lists_heard(mut h, 0) == ["0 7tv-own Mine"]
+    }
+}
