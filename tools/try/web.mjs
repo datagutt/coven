@@ -4,13 +4,22 @@
 //   /late  answers after 3 seconds
 //   /away  sends you to /            /gone  is a 404
 //   /echo  answers with what was asked, headers and all
+//   /short  sends you to /news, which has a title and a picture; /loop sends you round for ever,
+//   and /home to the computer itself. /pic.png is a picture
 //   /plugins/NAME.js  is one of this repository's example plugins
 //
 // Over a WebSocket it says each text back. The text `flood` gets 500 texts, `big` one of 40 KB,
 // `close` ends it, and /mute never answers anything, pings neither.
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
+
+// A picture of a few stripes, 320 by 180.
+const crc = b => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; } return ~c >>> 0; };
+const part = (t, d) => { const b = Buffer.concat([Buffer.from(t), d]), l = Buffer.alloc(4), e = Buffer.alloc(4); l.writeUInt32BE(d.length); e.writeUInt32BE(crc(b)); return Buffer.concat([l, b, e]); };
+const head = Buffer.from([0, 0, 1, 64, 0, 0, 0, 180, 8, 2, 0, 0, 0]), rows = Buffer.concat(Array.from({ length: 180 }, (_, y) => Buffer.concat([Buffer.from([0]), ...Array.from({ length: 320 }, (_, x) => Buffer.from((x + y) % 64 < 32 ? [90, 60, 160] : [240, 170, 60]))])));
+const picture = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), part('IHDR', head), part('IDAT', deflateSync(rows)), part('IEND', Buffer.alloc(0))]);
 
 http.createServer((q, r) => {
   console.log(q.headers.host, q.url, q.headers['user-agent']);
@@ -18,11 +27,15 @@ http.createServer((q, r) => {
   if (url.pathname === '/slow') return setTimeout(() => r.end('late'), 60000);
   if (url.pathname === '/late') return setTimeout(() => r.end('late'), 3000);
   if (url.pathname === '/away') { r.writeHead(302, { location: `https://${q.headers.host}/` }); return r.end(); }
+  const sent = { '/short': `https://news.example/news`, '/loop': '/loop', '/home': 'https://127.0.0.1/' }[url.pathname];
+  if (sent) { r.writeHead(302, { location: sent }); return r.end(); }
+  if (url.pathname === '/pic.png' || url.pathname.startsWith('/vi/')) { r.setHeader('content-type', 'image/png'); return r.end(picture); }
+  if (url.pathname === '/news') { r.setHeader('content-type', 'text/html; charset=utf-8'); return r.end('<!doctype html><title>Cat &amp; dog agree on the song name after nine hours of talks, sources say</title><meta property="og:image" content="/pic.png"><p>Hello.'); }
   if (url.pathname === '/gone') { r.writeHead(404); return r.end('gone'); }
   if (url.pathname === '/big') { let n = 0; const more = () => { while (n < 160) { n++; if (!r.write('x'.repeat(65536))) return r.once('drain', more); } r.end(); }; return more(); }
   if (/^\/plugins\/[\w-]+\.js$/.test(url.pathname)) return r.end(readFileSync(new URL(`../..${url.pathname}`, import.meta.url)));
   if (url.pathname === '/echo') { let b = ''; q.on('data', d => b += d); return q.on('end', () => r.end(JSON.stringify({ method: q.method, headers: q.headers, body: b.length > 200 ? b.length : b }))); }
-  if (url.pathname === '/oembed') { r.setHeader('content-type', 'application/json'); return r.end(JSON.stringify({ title: `Video ${url.searchParams.get('url').slice(-11)}` })); }
+  if (url.pathname === '/oembed') { r.setHeader('content-type', 'application/json'); return r.end(JSON.stringify({ title: `Video ${url.searchParams.get('url').slice(-11)}`, author_name: 'Somebody' })); }
   r.setHeader('content-type', 'text/html; charset=utf-8');
   r.end(`<!doctype html><title>${q.headers.host} &amp; the page ${url.pathname}</title><p>Hello.`);
 }).on('upgrade', (q, sock) => {

@@ -32,8 +32,8 @@ pub struct Hover {
     /// Where the pointer was.
     x: f32 = -1.0
     y: f32 = -1.0
-    /// How many lines the title takes.
-    lines: u64 = 1
+    /// How many lines the title takes, or 0 before there is one.
+    lines: u64 = 0
 }
 
 /// Whether a card is about to come, so that the window looks again soon.
@@ -117,7 +117,10 @@ fn App.tend_hover(mut a: App, sh: ui.Window) -> bool needs { ui.WindowHost } {
         a.held_until = a.now + CARD_HOLD_NS
         a.ask_about(o)
     }
-    if a.m.about is .Some(x) && x.what == o.link && !x.title.is_empty() { a.hover.lines = if sh.measure_text(x.title, 13.0, a.look.shape.app + ui.FACE_SEMIBOLD, "") > LINK_W * a.widen - 28.0 { 2 } else { 1 } }
+    if !was || a.hover.lines == 0 {
+        let title = if o.link.is_empty() { o.named() } else if a.m.about is .Some(x) && x.what == o.link { x.title.clone() } else { "" }
+        a.hover.lines = if title.is_empty() { 0 } else if sh.measure_text(title, 13.0, a.look.shape.app + ui.FACE_SEMIBOLD, "") > a.card_width(o) - 30.0 { 2 } else { 1 }
+    }
     !was
 }
 
@@ -186,16 +189,20 @@ fn App.hover_pictures(a: App, mut keys: Vec<str>) {
     if a.m.about is .Some(x) && x.what == s.link && !x.picture.is_empty() { keys.push(x.picture.clone()) }
 }
 
+fn Pointed.named(s: Pointed) -> str { std.text.join([l.name.clone() for l in s.layers], " + ") }
+
+fn App.card_width(a: App, s: Pointed) -> f32 { std.f32.min((if s.link.is_empty() { HOVER_W } else { LINK_W }) * a.widen, a.window_w - 8.0) }
+
 fn draw_hover(a: App, mut v: ui.View<Msg>) {
     if !a.hover.shown { return }
     let s = a.hover.spot ?? return
     let l = a.look
     let what = if s.link.is_empty() { s.layers[0].key.clone() } else { s.link.clone() }
     let about: Option<protocol.About> = match a.m.about { .Some(x) if x.what == what => .Some(x.clone()), _ => .None }
-    let wide = std.f32.min((if s.link.is_empty() { HOVER_W } else { LINK_W }) * a.widen, a.window_w - 8.0)
+    let wide = a.card_width(s)
     // Everything in it has a height that is known, so that it can stand above what it is about.
     let picture = card_picture(a, s, about, wide - 28.0)
-    let words = if s.link.is_empty() { emote_words(s, about) } else { link_words(s, about, a.hover.lines) }
+    let words = if s.link.is_empty() { emote_words(s, about, a.hover.lines) } else { link_words(s, about, a.hover.lines) }
     let tall: f32 = 18.0 + (if picture is .Some(p) { p.h + 6.0 } else { 0.0 })
     for w in words { tall += w.lines.to_f32() * 17.0 }
     let x = std.num.clamp<f32>(s.x + s.w / 2.0 - wide / 2.0, 4.0, std.f32.max(4.0, a.window_w - wide - 4.0))
@@ -206,8 +213,8 @@ fn draw_hover(a: App, mut v: ui.View<Msg>) {
             if picture is .Some(p) { v.row("picture", ui.Box { w: .Hug, h: .Fixed(p.h + 6.0) }) { mut v => draw_mark(a, mut v, "large", p, p.w, l, l.shape) } }
             for n in 0..words.len() {
                 let w = words[n]
-                let look = v.style(ui.Style { font: ui.Font.sized(if n == 0 { 13.0 } else { 12.0 }, l.shape.app + (if n == 0 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })), color: .Some(if n == 0 { l.text } else { l.muted }) })
-                v.row_ix(n, ui.Box { h: .Fixed(w.lines.to_f32() * 17.0), justify: if s.link.is_empty() { .Center } else { .Start }, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text_box("words", w.text, if s.link.is_empty() { .Hug } else { .Fill }, .Hug, look) }
+                let look = v.style(ui.Style { font: ui.Font.sized(if n == 0 { 13.0 } else { 12.0 }, l.shape.app + (if n == 0 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })), color: .Some(if n == 0 { l.text } else { l.muted }), text_align: if s.link.is_empty() { .Some(.Center) } else { .None } })
+                v.row_ix(n, ui.Box { h: .Fixed(w.lines.to_f32() * 17.0), justify: if s.link.is_empty() { .Center } else { .Start }, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text_box("words", w.text, .Fill, .Hug, look) }
             }
         }
     }
@@ -234,10 +241,10 @@ fn card_picture(a: App, s: Pointed, about: Option<protocol.About>, room: f32) ->
     .Some(Mark { layers, w: w * by, h: h * by, word: s.layers[0].name.clone() })
 }
 
-fn emote_words(s: Pointed, about: Option<protocol.About>) -> Vec<CardLine> {
+fn emote_words(s: Pointed, about: Option<protocol.About>, lines: u64) -> Vec<CardLine> {
     let key = s.layers[0].key
     let from = origin_of(key)
-    let out = [CardLine { text: std.text.join([l.name.clone() for l in s.layers], " + ") }]
+    let out = [CardLine { text: s.named(), lines: std.num.max<u64>(lines, 1) }]
     if !from.is_empty() { out.push(CardLine { text: if about is .Some(x) && x.here { "$from of this channel" } else if about is .Some(x) && x.everywhere { "$from for every channel" } else { from } }) }
     // Its line is there from the start, so the card doesn't grow.
     if !emote_page(key).is_empty() { out.push(CardLine { text: match about { .Some(x) if !x.by.is_empty() => "Made by ${x.by}", .Some(_) => "Maker unknown", .None => "" } }) }
@@ -247,7 +254,7 @@ fn emote_words(s: Pointed, about: Option<protocol.About>) -> Vec<CardLine> {
 fn link_words(s: Pointed, about: Option<protocol.About>, lines: u64) -> Vec<CardLine> {
     let x = about ?? return [CardLine { text: "Looking at the page…" }]
     if !x.problem.is_empty() { return [CardLine { text: "No preview" }, CardLine { text: x.problem.clone() }] }
-    let out = [CardLine { text: if x.title.is_empty() { "A page without a title" } else { x.title.clone() }, lines }]
+    let out = [CardLine { text: if x.title.is_empty() { "A page without a title" } else { x.title.clone() }, lines: std.num.max<u64>(lines, 1) }]
     if !x.by.is_empty() { out.push(CardLine { text: "By ${x.by}" }) }
     out.push(CardLine { text: if x.address.is_empty() { s.link.clone() } else { x.address.clone() } })
     out

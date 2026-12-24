@@ -68,6 +68,7 @@ build)
   sed -i.bak "s/WEB_PORT: u64 = 443/WEB_PORT: u64 = $web/; s/WEB_TLS: bool = true/WEB_TLS: bool = false/; s/WEB_AT: str = \"\"/WEB_AT: str = \"127.0.0.1\"/" server/plugin_web.blood
   # Films have pictures of their own, on the same port.
   if [ -z "${FILM:-}" ]; then
+    sed -i.bak "s/Site.new(host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/abouts.blood
     sed -i.bak "s/Site.new(q.host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/lists.blood
     sed -i.bak "s/Site.new(host, 443, true)/Site.new(\"localhost\", $emotes, false)/" server/pictures.blood
   fi

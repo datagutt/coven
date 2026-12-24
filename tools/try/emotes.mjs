@@ -2,7 +2,7 @@
 // and their pictures, each with its number on it. EMOTES says how many a channel has on 7TV.
 // An emote's id says what its picture is like: still, moving (`m`) or see-through to go on top (`z`),
 // and how large. `/slow?ms=N` makes pictures take that long, and `/none?on=1`
-// makes there be none.
+// makes there be none. It also says who made an emote, and large pictures are twice as large.
 import http from 'http'; import zlib from 'zlib';
 const many=+process.env.EMOTES||1500, pad=(n,k)=>String(n).padStart(k,'0');
 const heads='pepe cat dog frog owl fox bear duck goose crab rat wolf moon sun star ghost king'.split(' '), tails='Dance Jam Laugh Cry Wave Nod Sleep Run Eat Think Shrug Clap Rage Love Hide Peek Spin'.split(' ');
@@ -35,16 +35,18 @@ let slow=0, none=0;
 if(process.env.EMOTES_PORT) http.createServer((q,s)=>{const u=new URL(q.url,'http://x'), p=u.pathname, json=o=>{console.log(p); s.writeHead(200,{'Content-Type':'application/json'}); s.end(JSON.stringify(o))};
  if(p==='/slow'){slow=+u.searchParams.get('ms'); return json({slow})}
  if(p==='/none'){none=+u.searchParams.get('on'); return json({none})}
+ if(p.startsWith('/v3/emotes/')) return json({id:p.slice(11),owner:{display_name:'Zork_the_Maker'}});
+ if(p.startsWith('/v1/emote/')) return json({emote:{id:1,owner:{display_name:'Cat Person'}}});
  if(p==='/v3/emote-sets/global') return json({emotes:times(60,n=>seven(n+90000,'G'))});
  if(p.startsWith('/v3/users/')) return json({emote_set:{emotes:times(many,n=>seven(n,''))}});
  if(p==='/3/cached/emotes/global') return json(times(60,n=>bttv(n,'BG')));
- if(p.startsWith('/3/cached/users/')) return json({channelEmotes:times(100,n=>bttv(n+100,'B')),sharedEmotes:times(50,n=>bttv(n+200,'B'))});
+ if(p.startsWith('/3/cached/users/')) return json({channelEmotes:times(100,n=>bttv(n+100,'B')),sharedEmotes:times(50,n=>({...bttv(n+200,'B'),user:{displayName:'Bertil'}}))});
  if(p==='/v1/set/global') return json({default_sets:[3],sets:{3:{emoticons:times(20,n=>ffz(n,'FG'))}}});
  if(p.startsWith('/v1/room/id/')) return json({sets:{9:{emoticons:times(80,n=>ffz(n+100,'F'))}}});
  if(p.startsWith('/emotes/')&&!p.includes('fullsize')) return json([{id:12,slug:p.slice(8),emotes:times(30,n=>({id:+digits(n+300),name:name(n,'K'),subscribers_only:n>9}))},{id:'Global',name:'Global',emotes:times(64,n=>({id:+digits(n+400),name:name(n,'KG'),subscribers_only:false}))}]);
  const at=/\d+/.exec(p), m=/([smz])(\d{3})(\d{3})(\d{4,5})(\/|$)/.exec(p)||/([12])(\d{3})(\d{3})(\d{4,5})(\/|$)/.exec(p)||(at&&[p,'s','028','028',at[0].slice(-4)]);
  if(!m||none){console.log('?',p); s.writeHead(404); return s.end()}
- const k={1:'s',2:'m'}[m[1]]||m[1], b=(k==='m'?gif:png)(k,+m[2]*2,+m[3]*2,+m[4]);
+ const k={1:'s',2:'m'}[m[1]]||m[1], by=/(4x(_static)?\.webp|3x\.webp|3\.0|\/4)$/.test(p)?4:2, b=(k==='m'?gif:png)(k,+m[2]*by,+m[3]*by,+m[4]);
  setTimeout(()=>{console.log('picture',m[0]); s.writeHead(200,{'Content-Type':k==='m'?'image/gif':'image/png','Content-Length':b.length}); s.end(b)},slow)}).listen(+process.env.EMOTES_PORT,()=>console.log('ready'));
 // The pretend Twitch's: everybody's, those of the streamers the user subscribes to, and followers'.
 const own=(n,type,owner,mark)=>({id:`emotesv2_${n%4===0?'m':'s'}028028${pad(n,4)}`,name:name(n,mark),emote_type:type,emote_set_id:'1',owner_id:owner,format:['static'],scale:['1.0','2.0','3.0'],theme_mode:['light','dark']});
