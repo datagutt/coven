@@ -136,6 +136,7 @@ fn draw_strip(a: App, mut v: ui.View<Msg>) {
             v.spacer("fill", .Fill, .Fixed(1.0))
             if n == 0 {
                 if a.m.accounts.is_empty() && a.m.online { small(a, mut v, "login", "Log in", false, 12.0, paging(.Open { page: ACCOUNTS })) }
+                if a.m.online && a.must_log_in() { small(a, mut v, "again", "Log in again", true, 12.0, paging(.Open { page: ACCOUNTS })) }
                 small(a, mut v, "plus", "+", a.adding.is_some(), 17.0, if a.adding.is_some() { .StopAdding } else { .StartAdding { place: .Tab } })
                 small(a, mut v, "channels", "Channels", a.prefs.channels, 12.0, .Channels)
                 small(a, mut v, "settings", "Settings", false, 12.0, .Settings)
@@ -191,14 +192,15 @@ fn draw_channels(a: App, mut v: ui.View<Msg>) {
 fn draw_sign_in(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     v.col("sign_in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.col("form", ui.Box { w: .Fixed(400.0), gap: 12.0 }) { mut v =>
+        v.col("form", ui.Box { w: .Fixed(std.f32.min(400.0, a.window_w - 32.0)), gap: 12.0 }) { mut v =>
             say(mut v, "title", "Coven", 30.0, ui.FACE_BOLD, l.text)
-            say(mut v, "how", "Paste the link you were given. A link from the host makes an account; a link from another of your devices signs this one in.", 13.0, ui.FACE_REGULAR, l.muted)
+            if a.local.offered { draw_use_local(a, mut v) }
+            say(mut v, "how", "${if a.local.offered { "Or connect to a server." } else { "" }} Paste the link you were given. A link from the host makes an account; a link from another of your devices signs this one in.", 13.0, ui.FACE_REGULAR, l.muted)
             field(a, mut v, "link", "https://chat.example.com/i/…", a.link, .Link, .SignIn)
             // Only an invite can make an account.
             if a.link.contains("/i/") { field(a, mut v, "name", "Your name, if this is a new account", a.name, .Name, .SignIn) }
             v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                button(a, mut v, "go", if a.busy { "Connecting…" } else { "Connect" }, true, .SignIn)
+                button(a, mut v, "go", if a.busy && !(a.local.offered && a.link.is_empty()) { "Connecting…" } else { "Connect" }, !a.local.offered || !a.link.is_empty(), .SignIn)
                 if a.account.is_some() && !a.busy { button(a, mut v, "retry", "Try again without a link", false, .Retry) }
             }
             if !a.problem.is_empty() { say(mut v, "problem", a.problem, 13.0, ui.FACE_REGULAR, l.warn) }
@@ -209,8 +211,14 @@ fn draw_sign_in(a: App, mut v: ui.View<Msg>) {
 fn draw_banner(a: App, mut v: ui.View<Msg>) {
     if a.m.online { return }
     let l = a.look
-    let st = v.style(ui.Style { bg: .Some(l.banner), pad: ui.Insets.xy(PAD_X, 7.0) })
+    let st = v.style(ui.Style { bg: .Some(l.banner), pad: ui.Insets.xy(PAD_X, 0.0) })
     v.row("banner", ui.Box { h: .Fixed(BANNER), align: .Center, style: st }) { mut v =>
+        if a.is_local() {
+            let (why, does) = a.missing_local()
+            say(mut v, "why", why, 12.0, ui.FACE_MEDIUM, l.warn)
+            if !does.is_empty() { chip(a, mut v, "start", does, l.text, locally(.Start)) }
+            return
+        }
         say(mut v, "why", if a.offline.is_empty() { "Connecting…" } else { "Lost the server: ${a.offline}. Trying again…" }, 12.0, ui.FACE_MEDIUM, l.warn)
     }
 }

@@ -45,8 +45,8 @@ fn store_prefs(dir: str, p: Prefs) needs { std.sys.Fs } fails { std.sys.IoError 
     std.sys.Fs.write("$dir/look.json", std.bytes.of_str(std.json.encode(p)))?
 }
 
-fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<FromNet>, wanted: std.sync.Channel<Want>, got: std.sync.Channel<Got>, wake: std.os.Fd) -> u8
-    needs { NativeMouse, NativeWindow, NativeLook, NativeAlerts, NativeTranslate, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Env, std.sys.Stdio } {
+fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<FromNet>, wanted: std.sync.Channel<Want>, got: std.sync.Channel<Got>, orders: std.sync.Channel<Order>, wake: std.os.Fd) -> u8
+    needs { NativeMouse, NativeWindow, NativeLook, NativeAlerts, NativeTranslate, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Process } {
     NativeAlerts.start()
     NativeTranslate.start()
     // `tabbed` leaves Cmd+W to us, for closing a split; Shift+Cmd+W closes the window.
@@ -61,7 +61,8 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
     let a = App { device: std.sys.Env.hostname() ?? "Mac", account: load_account(dir), prefs: load_prefs(dir) }
     a.m.themes = a.prefs.themes.clone()
     if a.device.ends_with(".local") { a.device = a.device[0..a.device.len() - 6].clone() }
-    if a.account is .Some(s) { a.screen = .Chat; a.tell.push(.SignIn { account: s.clone() }) }
+    a.local = Local { offered: has_server(), choice: load_choice("$dir/server") ?? protocol.LocalChoice {} }
+    if a.account is .Some(s) { a.screen = .Chat; if s.local { a.keep_local(false) } else { a.tell.push(.SignIn { account: s.clone() }) } }
     let w = ui.Scene.open<Msg>(4096, WIDTH, HEIGHT)
     let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let ev = std.buf.filled<ui.engine.HostEvent>(32, none)
@@ -124,6 +125,7 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
         if shown { a.gallery.show(mut sh, a.pictures(), now / 1000000, mut changed, mut moved) }
         if a.account is .Some(s) { for key in std.mem.replace(mut a.gallery.want, []) { let _ = wanted.send(Want { account: s.clone(), images: a.gallery.images.clone(), key: key.clone() }) } }
         for r in std.mem.replace(mut a.m.out, []) { a.tell.push(.Say { request: r.clone() }) }
+        for o in std.mem.replace(mut a.local.orders, []) { let _ = orders.send(o.clone()) }
         if a.tell.len() > 0 {
             for t in move std.mem.replace(mut a.tell, []) { let _ = asked.send(move t) }
             nudge(wake)
@@ -146,16 +148,21 @@ pub fn main() -> u8 fails { std.os.Errno } {
         let news = std.sync.Channel.unbounded<FromNet>()
         let wanted = std.sync.Channel.unbounded<Want>()
         let got = std.sync.Channel.unbounded<Got>()
+        let orders = std.sync.Channel.unbounded<Order>()
+        let near_us = look_around()
         let code: u8 = scope {
             let net = fork { run_net(asked, news, far) }
+            let keeper = fork { run_keeper(dir, near_us, orders, news, far) }
             // The first emotes of a busy chat come sooner over a few connections.
             let fetchers = [fork { run_fetcher(wanted, got, far) } for _ in 0..3u64]
-            let code = run_window(dir, asked, news, wanted, got, near)
+            let code = run_window(dir, asked, news, wanted, got, orders, near)
             while wanted.try_recv() is .Ok(_) {}
             wanted.close()
             asked.close()
+            orders.close()
             nudge(near)
             net.join_ok()
+            keeper.join_ok()
             for f in move fetchers { f.join_ok() }
             code
         }
@@ -163,6 +170,7 @@ pub fn main() -> u8 fails { std.os.Errno } {
         news.release()
         wanted.release()
         got.release()
+        orders.release()
         std.sys.Net.close_quiet(move near)
         std.sys.Net.close_quiet(move far)
         code

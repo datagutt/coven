@@ -27,7 +27,7 @@ net.createServer(sock=>{const c={sock,rooms:new Set()}; conns.add(c); let buf=''
  }}); sock.on('close',()=>conns.delete(c)); sock.on('error',()=>{})}).listen(+process.env.IRC_PORT);
 const words='this chat is moving along quite nicely today and nobody has asked for the song name yet which has to be some kind of record honestly'.split(' ');
 // What the login allows; a new one allows what it is asked for.
-let granted=[], wants=[], old=!!process.env.OLD_LOGIN; const NEEDS='moderator:manage:automod';
+let granted=[], wants=[], once='', old=!!process.env.OLD_LOGIN; const NEEDS='moderator:manage:automod';
 // Who says a message that a moderator let through.
 export const hooks={say};
 export const events=eventsub({port:+process.env.API_PORT,home:()=>byRoom[2000],find,users,say:(...a)=>hooks.say(...a),allowed:()=>granted.includes(NEEDS)});
@@ -38,8 +38,11 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  const f=new URLSearchParams(b);
  if(tv(p,q,P,f,b,out,users)) return;
  if(p==='/oauth2/device'){polls=0; wants=f.get('scopes').split(' '); return out(200,{device_code:'dev'+Date.now(),user_code:'ABCDWXYZ',verification_uri:'https://www.twitch.tv/activate?public=true&device-code=ABCDWXYZ',expires_in:1800,interval:2})}
+ if(p==='/oauth2/token'&&!f.has('client_secret')&&f.get('grant_type')==='refresh_token'){ // An app without a secret can use each refresh token once.
+  if(f.get('refresh_token')!==once) return out(400,{status:400,message:'Invalid refresh token'}); once='refresh'+Date.now(); return out(200,{access_token:'access'+once,refresh_token:once,expires_in:14000,scope:granted,token_type:'bearer'})}
+ if(p==='/try/forget'){once=''; return out(200,{})}
  if(p==='/oauth2/token'){ if(f.get('grant_type')==='refresh_token') return out(200,{access_token:'access2',refresh_token:'refresh2',expires_in:14000,scope:granted,token_type:'bearer'});
-  if(++polls<4) return out(400,{status:400,message:'authorization_pending'}); granted=old?tools.OLD:wants; old=false; return out(200,{access_token:'access1',refresh_token:'refresh1',expires_in:14000,scope:granted,token_type:'bearer'})}
+  if(++polls<4) return out(400,{status:400,message:'authorization_pending'}); granted=old?tools.OLD:wants; old=false; once='refresh1'; return out(200,{access_token:'access1',refresh_token:'refresh1',expires_in:14000,scope:granted,token_type:'bearer'})}
  if(p==='/oauth2/validate') return out(200,{client_id:'x',login:'coventester',scopes:granted,user_id:'1000',expires_in:1000});
  if(p==='/oauth2/revoke') return out(200);
  if(p==='/sub'){const w=users[P.get('who')||'ada'], r=P.get('room')||'modded'; all(r,`@badges=;color=;display-name=${w.display_name};emotes=;id=${crypto.randomUUID()};login=${w.login};msg-id=resub;room-id=${rooms[r]};system-msg=${esc(P.get('notice'))};tmi-sent-ts=${Date.now()};user-id=${w.id} :tmi.twitch.tv USERNOTICE #${r}${P.get('text')?` :${P.get('text')}`:''}`); return out(200,{})}

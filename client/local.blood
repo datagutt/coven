@@ -1,0 +1,171 @@
+/// The server on this computer, for people who have no other: starting it on the first screen, and
+/// its page in the settings. `keeper.blood` does the work.
+namespace coven
+
+const HERE: str = "This computer"
+
+pub struct Local {
+    /// This app came with a server.
+    offered: bool = false
+    choice: protocol.LocalChoice = protocol.LocalChoice {}
+    /// What it last said, or none while it doesn't run.
+    state: Option<protocol.LocalState> = .None
+    problem: str = ""
+    /// Where other devices find this computer, or "".
+    address: str = ""
+    /// Keeping messages for fewer days waits for a yes, because it erases some.
+    fewer: Option<u64> = .None
+    /// For the keeper.
+    orders: Vec<Order> = []
+}
+
+pub enum Locally {
+    /// Makes the server on this computer this app's own.
+    Use
+    Start
+    Stop
+    Stay { on: bool }
+    Network { on: bool }
+    Keep { days: u64 }
+    Fewer { yes: bool }
+}
+
+fn locally(move what: Locally) -> Msg { .Local { what: move what } }
+
+/// Whether the app is signed in to the server on this computer.
+pub fn App.is_local(a: App) -> bool { if a.account is .Some(s) { s.local } else { false } }
+
+/// Has the server run as the user chose, unless that failed: then only the user tries again.
+pub fn App.keep_local(mut a: App, asked: bool) {
+    if asked { a.local.problem = "" }
+    if !a.local.problem.is_empty() || (!asked && !a.local.choice.on) { return }
+    a.local.state = .None
+    a.local.orders.push(Order { choice: a.local.choice.clone(), asked })
+}
+
+fn App.on_local(mut a: App, what: Locally) {
+    match what {
+        .Use => { if a.busy { return }; a.busy = true; a.problem = ""; a.local.choice.on = true }
+        .Start => a.local.choice.on = true
+        .Stop => a.local.choice.on = false
+        .Stay { on } => a.local.choice.stay = on
+        .Network { on } => a.local.choice.network = on
+        .Keep { days } => {
+            let now = a.local.choice.days
+            a.local.fewer = .None
+            if days == now { return }
+            if days != 0 && (now == 0 || days < now) { a.local.fewer = .Some(days); return }
+            a.local.choice.days = days
+        }
+        .Fewer { yes } => {
+            let days = a.local.fewer ?? return
+            a.local.fewer = .None
+            if !yes { return }
+            a.local.choice.days = days
+        }
+    }
+    a.keep_local(true)
+}
+
+/// Takes what the keeper says.
+pub fn App.hear_local(mut a: App, state: Option<protocol.LocalState>, problem: str, address: str) {
+    a.local.state = state.clone()
+    a.local.problem = problem.clone()
+    a.local.address = address.clone()
+    if !a.is_local() && !a.busy { return }
+    if state is .Some(s) {
+        // The port is another one when something else had the old one.
+        let here = Account { host: "127.0.0.1", port: s.port, tls: false, token: s.key.clone(), local: true }
+        if a.account != .Some(here.clone()) { a.account = .Some(here.clone()); a.save = true } else if a.m.online { return }
+        a.tell.push(.SignIn { account: here })
+        return
+    }
+    // Nothing will answer, so nothing needs to call.
+    a.tell.push(.Leave)
+    a.m.lost()
+    if a.busy { a.busy = false; a.problem = if problem.is_empty() { "" } else { "Coven couldn't start on this computer: $problem." } }
+}
+
+/// The server no longer knows this device. For the one on this computer that means the user signed
+/// out, and it would only run for nobody.
+fn App.leave_local(mut a: App) {
+    a.local.choice.on = false
+    a.keep_local(true)
+    a.problem = ""
+}
+
+/// Why there is no server, for the line above the chats, and what a button there does about it.
+fn App.missing_local(a: App) -> (str, str) {
+    if !a.local.choice.on { ("Coven is stopped on this computer and reads no chats.", "Start") }
+    else if !a.local.problem.is_empty() { ("Coven reads no chats: ${a.local.problem}.", "Try again") }
+    else { ("Starting…", "") }
+}
+
+/// What the first screen says above the field for a link, when the app came with a server.
+fn draw_use_local(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "here_how", "Coven can read your chats on this computer, with nothing to set up. It goes on doing so in the background when you close Coven. You can change that in Settings.", 13.0, ui.FACE_REGULAR, l.muted)
+    v.row("here_row", ui.Box {}) { mut v => button(a, mut v, "here", if a.busy && a.link.is_empty() { "Starting…" } else { "Use this computer" }, true, locally(.Use)) }
+    v.rect("or", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.line) }) })
+}
+
+/// Whether the server runs, and whether it goes on without the app.
+fn draw_local(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let c = a.local.choice
+    say(mut v, "local", "Coven on this computer", 15.0, ui.FACE_SEMIBOLD, l.text)
+    let fine = a.local.state.is_some()
+    v.row("runs", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        let (why, does) = a.missing_local()
+        say(mut v, "now", if fine { "It is running and reads your chats." } else { why }, 13.0, ui.FACE_REGULAR, if a.local.problem.is_empty() { l.text } else { l.warn })
+        if !does.is_empty() { button(a, mut v, "start", does, true, locally(.Start)) } else { button(a, mut v, "stop", "Stop", false, locally(.Stop)) }
+    }
+    switch(a, mut v, "stay", "Keep reading while Coven is closed", c.stay, locally(.Stay { on: !c.stay }))
+    let at_login = if a.local.state is .Some(s) { s.at_login } else { false }
+    let after = if !c.stay { "It stops when you close Coven, and messages sent until you open it again are missing." }
+        else if at_login { "It also starts again after this computer restarts." }
+        else { "After this computer restarts, it starts again when you open Coven." }
+    say(mut v, "after", after, 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "gaps", "It reads nothing while this computer is off or asleep. A Coven server that is always on has no such gaps. Coven's README on GitHub says how to move to one.", 13.0, ui.FACE_REGULAR, l.muted)
+}
+
+/// Letting other devices in.
+fn draw_network(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let on = a.local.choice.network
+    say(mut v, "network", "Other devices on your network", 15.0, ui.FACE_SEMIBOLD, l.text)
+    switch(a, mut v, "network_switch", "Let them use Coven on this computer", on, locally(.Network { on: !on }))
+    say(mut v, "open", "What they send and receive isn't encrypted, so do this only on a network you trust.", 13.0, ui.FACE_REGULAR, l.muted)
+    if !on { return }
+    if a.local.state is .Some(s) && s.port != s.wanted { say(mut v, "port", "Another program has port ${s.wanted}, where they look for it. Close that program, then stop and start Coven here.", 13.0, ui.FACE_REGULAR, l.warn) }
+    if a.local.address.is_empty() && a.local.state.is_some() { say(mut v, "alone", "This computer isn't on a network now.", 13.0, ui.FACE_REGULAR, l.warn); return }
+    say(mut v, "ask", "If this computer asks whether coven-server may accept connections, allow it. Then make a link for each device.", 13.0, ui.FACE_REGULAR, l.muted)
+    v.row("link_row", ui.Box {}) { mut v => button(a, mut v, "links", "Make a link…", false, paging(.Open { page: a.devices_page() })) }
+}
+
+fn kept_for(days: u64) -> str { match days { 0 => "For ever", 365 => "1 year", _ => "$days days" } }
+
+/// How long messages are kept.
+fn draw_keeping(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let now = a.local.choice.days
+    say(mut v, "keeping", "How long messages are kept", 15.0, ui.FACE_SEMIBOLD, l.text)
+    let all: Vec<u64> = [30, 90, 365, 0]
+    if !all.contains(now) { all.push(now) }
+    v.row("days", ui.Box { gap: 8.0 }) { mut v => for d in all { button(a, mut v, "d$d", kept_for(d), d == now, locally(.Keep { days: d })) } }
+    if a.local.fewer is .Some(d) {
+        say(mut v, "fewer", "This erases the messages that are older than ${if d == 365 { "a year" } else { "$d days" }}.", 13.0, ui.FACE_REGULAR, l.warn)
+        v.row("fewer_row", ui.Box { gap: 8.0 }) { mut v =>
+            button(a, mut v, "yes", "Erase them", true, locally(.Fewer { yes: true }))
+            button(a, mut v, "no", "Cancel", false, locally(.Fewer { yes: false }))
+        }
+    }
+}
+
+/// Instead of the button that makes a link, while a link would lead nowhere. True when it was drawn.
+fn draw_shut(a: App, mut v: ui.View<Msg>) -> bool {
+    if !a.is_local() || (a.local.choice.network && !a.local.address.is_empty()) { return false }
+    say(mut v, "shut", "Only this computer can use Coven here for now.", 13.0, ui.FACE_REGULAR, a.look.muted)
+    v.row("shut_row", ui.Box {}) { mut v => button(a, mut v, "let", "Let others in…", false, paging(.Open { page: HERE })) }
+    true
+}
