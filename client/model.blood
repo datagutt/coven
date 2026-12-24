@@ -22,6 +22,8 @@ pub struct Room {
     /// aren't here, the newest the server has.
     shown: i64 = 0
     marked: i64 = 0
+    /// The threads the user takes part in, each from the message on with which they joined.
+    threads: Vec<(i64, i64)> = []
     past: Past = Past {}
     /// Kept only while the channel is on screen.
     change: Change = Change {}
@@ -74,6 +76,15 @@ pub struct Model {
     /// The commands the user made.
     own: Vec<protocol.OwnCommand> = []
     sieve: Sieve = Sieve {}
+    filters: Filters = Filters {}
+    /// What the user ignores, what they call people and whom they blocked on Twitch, and that ready to be used.
+    ignores: protocol.Ignores = protocol.Ignores {}
+    nicknames: Vec<protocol.Nickname> = []
+    blocks: Vec<protocol.Blocked> = []
+    veil: Veil = Veil {}
+    /// Patterns that were tried: those to use, and those that take too long.
+    good: Set<str> = Set.new()
+    bad: Set<str> = Set.new()
     plugins: Vec<protocol.Plugin> = []
     /// The user just added one, and the one that came of it, or 0.
     adding_plugin: bool = false
@@ -105,6 +116,9 @@ pub struct Model {
     find: Find = Find {}
     wardrobe: Wardrobe = Wardrobe {}
     lists: Lists = Lists {}
+    dressed: Dressed = Dressed {}
+    /// Channels whose unread messages are being judged again.
+    sifting: Vec<Sifting> = []
     /// Messages to give back to the user.
     unsent: Vec<Unsent> = []
     /// Who may write, by channel, and which of the user's accounts may not.
@@ -113,6 +127,11 @@ pub struct Model {
     /// What AutoMod holds back in the channels the user moderates, the oldest first, and a number that changes with it.
     held: Vec<protocol.Held> = []
     held_rev: u64 = 0
+    feed: Feed = Feed {}
+    streams: Streams = Streams {}
+    closing: Closing = Closing {}
+    /// A split that has all the room of the tab on screen, or 0.
+    zoom: i64 = 0
     /// Requests to send.
     out: Vec<protocol.Request> = []
     /// A channel being added, to show once it is there.
@@ -149,6 +168,7 @@ pub fn Model.lit_by(m: Model, e: protocol.Event) -> Option<Lit> {
 
 /// Whether `e` is about held messages that aren't on screen.
 pub fn Model.unseen(m: Model, e: protocol.Event) -> bool {
+    if m.has_split(protocol.AUTOMOD) { return false }
     if e is .Held { held } { for x in held { if m.shows(x.channel) { return false } }; return true }
     if e is .Settled { channel, .. } { return !m.shows(channel) }
     false
@@ -157,8 +177,11 @@ pub fn Model.unseen(m: Model, e: protocol.Event) -> bool {
 /// Queues a request; offline it is dropped, because nothing may be sent late.
 pub fn Model.ask(mut m: Model, move r: protocol.Request) { if m.online { m.out.push(move r) } }
 
+/// The tab on screen, or one with nothing in it.
+fn Model.tab_now(m: Model) -> protocol.Tab { if tab_at(m.tabs, m.tab) is .Some(t) { m.tabs[t].clone() } else { protocol.Tab { id: 0, columns: [] } } }
+
 /// The channels on screen.
-pub fn Model.shown(m: Model) -> Vec<i64> { if tab_at(m.tabs, m.tab) is .Some(t) { channels_in(m.tabs[t]) } else { [] } }
+pub fn Model.shown(m: Model) -> Vec<i64> { if m.zoomed() { m.mates(m.zoom) } else if tab_at(m.tabs, m.tab) is .Some(t) { channels_in(m.tabs[t]) } else { [] } }
 
 fn Model.shows(m: Model, id: i64) -> bool { m.shown().contains(id) }
 
@@ -166,6 +189,7 @@ fn Model.shows(m: Model, id: i64) -> bool { m.shown().contains(id) }
 fn Model.go(mut m: Model, tab: i64, channel: i64) {
     let before = m.shown()
     m.tab = tab
+    m.zoom = 0
     let now = m.shown()
     for id in now { if !before.contains(id) && m.at(id) is .Some(i) { m.rooms[i].change = Change { reset: true } } }
     m.current = if now.contains(channel) { m.home(channel) } else if now.is_empty() { 0 } else { now[0] }
@@ -191,6 +215,7 @@ pub fn Model.turn(mut m: Model, by: i64) {
 
 /// Shows a channel the user has at `place`.
 pub fn Model.open(mut m: Model, id: i64, place: Place) {
+    let old = m.mates(m.current)
     let changed = match place {
         .Tab => { let own = false; for t in m.tabs { if channels_in(t) == [id] { own = true; let tab = t.id; m.go(tab, id); break } }; if own { false } else { let tab = new_tab(mut m.tabs, id); m.go(tab, id); true } }
         _ => put_at(mut m.tabs, m.tab, m.current, id, place)
@@ -199,31 +224,18 @@ pub fn Model.open(mut m: Model, id: i64, place: Place) {
         if changed && m.at(id) is .Some(i) { m.rooms[i].change = Change { reset: true } }
         m.choose(id)
     }
-    if changed { m.ask(.Arrange { tabs: m.tabs.clone() }) }
+    if changed { m.ask(.Arrange { tabs: m.tabs.clone() }); if place is .Instead { m.let_go(old) } }
 }
 
 /// Closes the split that shows a channel.
 pub fn Model.close(mut m: Model, id: i64) {
     if !m.online { return }
     let all = m.mates(id)
-    m.leave(all)
+    m.leave(m.tab, all)
 }
 
-/// Sizes the columns of the tab on screen, or with `column` the splits in that one.
-pub fn Model.size(mut m: Model, column: Option<u64>, n: u64, at: f32) {
-    let t = tab_at(m.tabs, m.tab) ?? return
-    match column {
-        .None => {
-            let s = drag([c.share for c in m.tabs[t].columns], n, at)
-            for i in 0..s.len() { m.tabs[t].columns[i].share = s[i] }
-        }
-        .Some(c) => {
-            if c >= m.tabs[t].columns.len() { return }
-            let s = drag([x.share for x in m.tabs[t].columns[c].splits], n, at)
-            for i in 0..s.len() { m.tabs[t].columns[c].splits[i].share = s[i] }
-        }
-    }
-}
+/// Sizes what the `n`th line at `path` divides in the tab on screen, see `Grip`.
+pub fn Model.size(mut m: Model, path: Vec<u64>, n: u64, at: f32) { if tab_at(m.tabs, m.tab) is .Some(t) { resize(mut m.tabs[t].columns, path, 0, n, at) } }
 
 /// Tells the user's other devices about the sizes, once dragging has ended.
 pub fn Model.sized(mut m: Model) { m.ask(.Arrange { tabs: m.tabs.clone() }) }
@@ -239,7 +251,8 @@ fn Model.settle(mut m: Model) {
 /// Takes tabs from the server.
 fn Model.arrange(mut m: Model, tabs: Vec<protocol.Tab>) {
     let before = m.shown()
-    m.tabs = fit(tabs, [r.info.id for r in m.rooms])
+    m.tabs = tabs.clone()
+    m.tabs = fit(tabs, m.settled_channels())
     for id in m.shown() { if !before.contains(id) && m.at(id) is .Some(i) { m.rooms[i].change = Change { reset: true } } }
     m.settle()
 }
@@ -247,17 +260,21 @@ fn Model.arrange(mut m: Model, tabs: Vec<protocol.Tab>) {
 /// Adds the channel a user typed or pasted a link to, or shows it when it is already here.
 pub fn Model.add(mut m: Model, typed: str, place: Place) {
     m.failed = ""
+    // What Chatterino calls them.
+    if typed.trim() == "/whispers" && m.at(protocol.WHISPERS).is_some() { m.open(protocol.WHISPERS, place); return }
     let platform = protocol.platform_of(typed)
     match protocol.channel_name(platform, typed) {
-        .Some(name) => {
-            for r in m.rooms { if r.info.name == name && r.info.platform == platform { let id = r.info.id; m.open(id, place); return } }
-            if !m.online { m.failed = "Channels can't be added while the server is out of reach."; return }
-            m.adding = name.clone()
-            m.adding_to = place
-            m.ask(.Add { platform, name })
-        }
+        .Some(name) => m.join(platform, name, place)
         .None => m.failed = "\"${typed.trim()}\" isn't a ${protocol.platform_name(platform)} channel Coven can read."
     }
+}
+
+fn Model.join(mut m: Model, platform: str, name: str, place: Place) {
+    for r in m.rooms { if r.info.name == name && r.info.platform == platform { let id = r.info.id; m.open(id, place); return } }
+    if !m.online { m.failed = "Channels can't be added while the server is out of reach."; return }
+    m.adding = name.clone()
+    m.adding_to = place
+    m.ask(.Add { platform: platform.clone(), name: name.clone() })
 }
 
 /// Asks for messages before the oldest one here, once.
@@ -345,6 +362,7 @@ pub fn Model.lost(mut m: Model) {
     m.lists.asked = Set.new()
     m.code = .None
     m.more.lost()
+    m.closing.lost()
     if m.find.looking { m.find.looking = false; m.find.note = "The server was lost before it answered. Search again." }
     for i in 0..m.rooms.len() { m.rooms[i].asked = false; m.rooms[i].past = Past { newer: m.rooms[i].past.newer } }
 }
@@ -353,6 +371,7 @@ pub fn Model.lost(mut m: Model) {
 fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_start: bool) {
     let old = std.mem.replace(mut m.rooms, [])
     let added: i64 = 0
+    m.feed.due = true
     for info in channels {
         let room = Room { info: info.clone(), shown: info.newest }
         for i in 0..old.len() { if old[i].info.id == info.id {
@@ -365,6 +384,7 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
             room.behind = old[i].behind
             room.shown = old[i].shown
             room.marked = old[i].marked
+            room.threads = old[i].threads.clone()
             room.wiped = old[i].wiped
             room.info.newest = std.num.max<i64>(info.newest, old[i].info.newest)
         } }
@@ -376,10 +396,14 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
         // YouTube link's channel is called.
         if !known && !m.adding.is_empty() && (info.name == m.adding || (!fresh_start && info.platform == "youtube")) { m.adding = ""; added = info.id }
     }
+    let gone = m.mates(m.current)
     if added != 0 && m.adding_to != .Tab && put_at(mut m.tabs, m.tab, m.current, added, m.adding_to) {
         if m.at(added) is .Some(i) { m.rooms[i].change = Change { reset: true } }
         m.ask(.Arrange { tabs: m.tabs.clone() })
+        if m.adding_to is .Instead { m.let_go(gone) }
     }
+    m.closing.leaving = [id for id in m.closing.leaving if m.at(id).is_some()]
+    if m.bring_back() { m.ask(.Arrange { tabs: m.tabs.clone() }) }
     let tabs = m.tabs.clone()
     m.arrange(tabs)
     if added != 0 { m.choose(added) }
@@ -393,6 +417,7 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
     let live = !m.rooms[i].behind && !fresh
     m.rooms[i].behind = false
     if fresh {
+        m.sifting.retain { s => s.channel != id }
         m.rooms[i].messages = []
         m.rooms[i].rev = 0
         m.rooms[i].shown = 0
@@ -410,15 +435,16 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
         m.said(id, x)
         if m.rooms[i].messages.is_empty() || m.rooms[i].messages[m.rooms[i].messages.len() - 1].seq < seq {
             m.rooms[i].info.newest = std.num.max<i64>(m.rooms[i].info.newest, seq)
+            m.join_thread(i, x)
             m.note(i, x, live)
             // There are others between this one and ours.
             if m.rooms[i].past.newer { continue }
             m.rooms[i].messages.push(move x)
             if on_screen && !m.rooms[i].change.reset { m.rooms[i].change.added += 1 }
         } else {
-            // One we don't have is older than what we loaded, and comes when we scroll there.
             let (at, here) = place(m.rooms[i].messages, seq)
-            if here { m.rooms[i].messages[at] = move x; m.edited(i, seq) }
+            m.feed.changed(x)
+            if here { m.rooms[i].messages[at] = move x; m.edited(i, seq) } else { m.tuck(i, at, x) }
         }
     }
     // The window trims the channels on screen, and only while they follow the newest message.
@@ -458,12 +484,13 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
             for x in move std.mem.replace(mut m.rooms[i].messages, []) { all.push(move x) }
             m.rooms[i].messages = move all
         }
-        .Cleared { channel, rev, user_id, since_ms } => {
+        .Cleared { channel, rev, user_id, since_ms, until_ms } => {
+            m.feed.clear(channel, user_id, since_ms, until_ms)
             let i = m.at(channel) ?? return
             m.rooms[i].rev = std.num.max<i64>(m.rooms[i].rev, rev)
             for k in 0..m.rooms[i].messages.len() {
                 let x = m.rooms[i].messages[k].clone()
-                if x.sent_ms < since_ms || x.deleted || !(x.kind is .Chat || x.kind is .Action) || (!user_id.is_empty() && x.user_id != user_id) { continue }
+                if x.sent_ms < since_ms || (until_ms != 0 && x.sent_ms > until_ms) || x.deleted || !(x.kind is .Chat || x.kind is .Action) || (!user_id.is_empty() && x.user_id != user_id) { continue }
                 m.rooms[i].messages[k].deleted = true
                 let gone = m.rooms[i].messages[k].clone()
                 m.said(channel, gone)
@@ -472,14 +499,18 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         }
         .Live { channel, live } => { if m.at(channel) is .Some(i) { m.rooms[i].info.live = live; m.rooms[i].info.offline = false } }
         .Offline { channel } => { if m.at(channel) is .Some(i) { m.rooms[i].info.live = false; m.rooms[i].info.offline = true } }
-        .Read { channel, seq } => { if m.at(channel) is .Some(i) { m.rooms[i].info.read = std.num.max<i64>(m.rooms[i].info.read, seq) } }
+        .Read { channel, seq } => { if channel == protocol.MENTIONS { m.feed.read = std.num.max<i64>(m.feed.read, seq) } else if m.at(channel) is .Some(i) { m.rooms[i].info.read = std.num.max<i64>(m.rooms[i].info.read, seq) } }
         .Code { code, invite, expires_ms } => m.code = .Some(Code { text: code, invite, expires_ms })
         .Devices { devices } => m.devices = devices
         .Paints { paints, wearers } => m.wardrobe.take(paints, wearers)
-        .Failed { what } => { if !m.used(what) { m.failed = what }; m.adding = ""; m.adding_plugin = false }
-        .Accounts { accounts } => { m.lists.log_in(m.accounts, accounts); m.accounts = accounts; m.sift(); m.recheck_held() }
+        .Failed { what } => { if !m.used(what) { m.failed = what }; m.adding = ""; m.adding_plugin = false; m.closing.lost() }
+        .Accounts { accounts } => { m.lists.log_in(m.accounts, accounts); m.accounts = accounts; m.sift(); if !(m.ignores.spare is .Nowhere) { m.veil_anew() }; m.recheck_held(); m.streams.asked_ns = 0 }
         .Google { host, own, back } => m.google = Googles { host, own, back }
-        .Rules { rules } => { m.rules = rules; m.sift() }
+        .Rules { rules } => { m.rules = [r.clone() for r in rules if !r.hide]; m.sift() }
+        .Filters { filters } => m.take_filters(filters)
+        .Ignores { ignores } => { m.ignores = ignores; m.veil_anew() }
+        .Nicknames { nicknames } => { m.nicknames = nicknames; m.veil_anew() }
+        .Blocks { blocked } => { m.blocks = blocked; m.veil_anew() }
         .Themes { themes } => { m.themes = themes; m.themes_rev += 1 }
         .Offered { themes } => m.offered = themes
         .Picks { picks } => { m.lists.picks = picks; m.lists.rev += 1 }
@@ -502,6 +533,8 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Found { channel, found } => m.found(channel, move found)
         .Extra { channel, extra } => m.hear_more(channel, move extra)
         .Hits { id, hits, before, note } => m.take_hits(id, move hits, before, note)
+        .Streams { platform, all } => m.take_streams(platform, all)
+        .Mentions { id, hits, before, read } => m.take_mentions(id, hits, before, read)
         .Around { channel, seq, messages, more, newer } => m.turn_back(channel, seq, move messages, more, newer)
         .Newer { channel, messages, more } => m.come_forward(channel, move messages, more)
         .Card { card } => if m.person is .Some(p) && p.channel == card.channel && p.user_id == card.user_id {

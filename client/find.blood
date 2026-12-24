@@ -90,6 +90,8 @@ fn Model.stop_looking(mut m: Model) {
 /// Opens the search in the current split. What it found before stays, unless it was for elsewhere.
 fn Model.open_find(mut m: Model, everywhere: bool) {
     if m.current == 0 { return }
+    // Only channels have a history to look through.
+    let everywhere = everywhere || is_special(m.current)
     let here = m.mates(m.current)
     let moved = !m.find.scope.is_empty() && m.find.scope != here
     m.find.at = m.current
@@ -232,7 +234,7 @@ fn App.settle_past(mut a: App, n: u64, came: bool) -> bool {
     let target: i64 = 0
     for id in all { if a.m.at(id) is .Some(i) { target = std.num.max<i64>(target, std.mem.replace(mut a.m.rooms[i].past.target, 0)) } }
     if target == 0 { if came { a.m.newest(all[0]) }; return changed }
-    if !a.panes[n].rows.show(target) { a.m.done = "Your rules hide that message." }
+    if !a.panes[n].rows.show(target) { a.m.done = if a.m.strained(all[0]).is_empty() { "Your rules hide that message." } else { "Your rules or this split's filters hide that message." } }
     true
 }
 
@@ -247,10 +249,8 @@ fn App.newest(mut a: App, channel: i64) {
 fn App.finds_in(a: App, channel: i64) -> bool { a.m.find.at != 0 && a.m.home(a.m.find.at) == a.m.home(channel) }
 
 /// Where the search's field is in the window's tree, for giving it the keyboard.
-fn App.find_id(a: App, channel: i64) -> ui.Id {
-    let column: u64 = 0
-    for p in a.panes { if p.frame.channel == channel { column = p.frame.column } }
-    chats_id().child("splits").index(column).child("split").index(channel.to_u64()).child("find").child("bar").child("text")
+fn App.find_id(_a: App, channel: i64) -> ui.Id {
+    split_id(channel).child("find").child("bar").child("text")
 }
 
 fn App.finding(mut a: App, what: Finding, mut cmds: ui.Cmds<Msg>) {
@@ -267,7 +267,7 @@ fn App.finding(mut a: App, what: Finding, mut cmds: ui.Cmds<Msg>) {
             a.m.close_find()
             if a.speaks() { cmds.focus(a.box_id(at)) }
         }
-        .Show { channel, seq } => { a.m.close_find(); a.m.go_to(channel, seq) }
+        .Show { channel, seq } => { a.m.close_find(); if channel == protocol.WHISPERS && !a.m.has_split(channel) { a.open_whispers() }; a.m.go_to(channel, seq) }
     }
 }
 
@@ -281,7 +281,7 @@ fn App.tell_found(mut a: App) -> bool needs { std.sys.Clock } {
         let x = h.message
         let place = if a.m.at(h.channel) is .Some(i) && a.m.find.scope.len() != 1 { a.m.rooms[i].info.name.clone() } else { "" }
         let text = if x.notice.is_empty() { x.text.clone() } else if x.text.is_empty() { x.notice.clone() } else { "${x.notice} ${x.text}" }
-        lines.push(Line { channel: h.channel, seq: x.seq, time: a.ink.clock(x.sent_ms), name: if x.name.is_empty() { x.login.clone() } else { x.name.clone() }, color: name_color(x, [backs[0], backs[1], a.look.raised]), place, text, deleted: x.deleted })
+        lines.push(Line { channel: h.channel, seq: x.seq, time: a.ink.clock(x.sent_ms), name: a.m.called(x.login, x.name), color: name_color(x, [backs[0], backs[1], a.look.raised]), place, text, deleted: x.deleted })
     }
     a.lines = move lines
     true
@@ -294,7 +294,7 @@ fn draw_find(a: App, mut v: ui.View<Msg>) {
     v.col("find", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.sheet(l.bg)) }) }) { mut v =>
         let bar = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets { left: 6.0, top: 5.0, right: 2.0, bottom: 5.0, specified: true } })
         v.row("bar", ui.Box { h: .Fixed(FIND_BAR), gap: 4.0, align: .Center, style: bar }) { mut v =>
-            field(a, mut v, "text", "Words, a \"phrase\" or from:name", f.typed, .Find, .Find { what: .Go })
+            field(a, mut v, "text", "Words, a \"phrase\", from:name or has:link", f.typed, .Find, .Find { what: .Go })
             small(a, mut v, "close", "×", false, 15.0, .Find { what: .Close })
         }
         let line = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 4.0, specified: true }, clip_children: true })

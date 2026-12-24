@@ -1,0 +1,101 @@
+/// Splits that aren't one channel's chat: mentions, and others like them. In tabs and panes they stand
+/// under a number below 0 where others have their channel's, so everything that looks a channel up
+/// finds none and leaves them alone. Whispers aren't like that: they are a channel, see whispers.blood.
+///
+/// A new one needs its number in `SPECIALS` and a line in each function here that has a `match`.
+namespace coven
+
+const SPECIALS: Vec<i64> = [protocol.MENTIONS, protocol.STREAMS, protocol.AUTOMOD]
+
+pub fn is_special(id: i64) -> bool { id < 0 && id != protocol.WHISPERS }
+
+fn special_name(id: i64) -> str {
+    match id { protocol.MENTIONS => "Mentions", protocol.STREAMS => "Live", protocol.AUTOMOD => "AutoMod", _ => "" }
+}
+
+/// Whether a split may stay in a tab: it shows a channel the user has, or is one of these.
+fn may_stay(id: i64, channels: Vec<i64>) -> bool { if is_special(id) { SPECIALS.contains(id) } else { channels.contains(id) } }
+
+/// A number for a split in the window's tree, where none may be below 0.
+fn split_key(id: i64) -> u64 { if id < 0 { (1000000000000 - id).to_u64() } else { id.to_u64() } }
+
+/// Whether some tab has this split.
+fn Model.has_split(m: Model, id: i64) -> bool {
+    for t in m.tabs { if channels_in(t).contains(id) { return true } }
+    false
+}
+
+/// How such a split lights its tab.
+fn Model.special_lit(m: Model, id: i64) -> Lit {
+    match id {
+        protocol.MENTIONS => if m.mentions_wait() { .Highlighted } else { .Quiet }
+        protocol.STREAMS => if m.streams.news { .Unread } else { .Quiet }
+        protocol.AUTOMOD => if m.held.is_empty() { .Quiet } else { .Highlighted }
+        _ => .Quiet
+    }
+}
+
+/// Fills the `n`th pane, which `came` just now; false when it looks as it did.
+fn App.fill_special(mut a: App, sh: ui.Window, n: u64) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    let f = a.panes[n].frame
+    match f.channel {
+        protocol.MENTIONS => a.panes[n].rows.feed(mut a.ink, sh, mut a.m, f.w, f.h - HEAD)
+        protocol.STREAMS => a.fill_streams()
+        protocol.AUTOMOD => a.update_strip(sh, f)
+        _ => false
+    }
+}
+
+/// What `App.attend` does for channels.
+fn App.attend_special(mut a: App, n: u64, looking: bool) {
+    match a.panes[n].frame.channel {
+        protocol.MENTIONS => {
+            // There may be little to show of what comes, with a filter, or when the server has many words to look for.
+            if !a.panes[n].rows.near_top() && !a.panes[n].rows.short() { a.panes[n].rows.looked = 0 }
+            if (a.panes[n].rows.near_top() || a.panes[n].rows.short()) && a.panes[n].rows.looked < MOST_LOOKS { let out = a.m.out.len(); a.m.older_mentions(); if a.m.out.len() > out { a.panes[n].rows.looked += 1 } }
+            if looking && a.panes[n].rows.follow && !a.finds_in(protocol.MENTIONS) { a.m.saw_mentions() }
+        }
+        protocol.STREAMS => if looking { a.m.streams.news = false }
+        _ => {}
+    }
+}
+
+fn draw_special(a: App, mut v: ui.View<Msg>, i: u64) {
+    let l = a.look
+    let f = a.panes[i].frame
+    let id = f.channel
+    let here = id == a.m.current && a.panes.len() > 1
+    v.col_at("split", split_key(id), ui.Box { h: .Fixed(f.h) }) { mut v =>
+        let head = v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true } })
+        v.row("head", ui.Box { h: .Fixed(HEAD), gap: 8.0, align: .Center, style: head }) { mut v =>
+            v.on_click(.Choose { id })
+            if i == 0 { draw_corner(a, mut v, "head") }
+            v.text_box("name", special_name(id), .Fill, .Fixed(18.0), v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.accent } else { l.text }) }))
+            head_does(a, mut v, id)
+            if id == protocol.MENTIONS { draw_filtered(a, mut v, i) }
+            draw_zoomed(a, mut v, id)
+            small(a, mut v, "close", "×", false, 15.0, .Close { channel: id })
+        }
+        if a.finds_in(id) { draw_find(a, mut v); return }
+        match id { protocol.MENTIONS => draw_mentions(a, mut v, i), protocol.STREAMS => draw_streams(a, mut v, i), protocol.AUTOMOD => draw_automod(a, mut v, i), _ => {} }
+    }
+    let over = a.over == id
+    v.on_input() { move e => around(id, over, e) }
+}
+
+/// A few words in the middle of a split that has nothing to show.
+fn draw_nothing(a: App, mut v: ui.View<Msg>, i: u64, words: str) {
+    let own = a.look_at(a.panes[i].frame.channel)
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(PAD_X), style: v.style(ui.Style { bg: .Some(own.sheet(own.bg)) }) }) { mut v =>
+        v.text("hint", words, v.style(ui.Style { font: ui.Font.sized(13.0, 0), color: .Some(own.muted) }))
+    }
+}
+
+/// Offers these splits while a channel is being added.
+fn draw_specials(a: App, mut v: ui.View<Msg>) {
+    v.row("specials", ui.Box { gap: 2.0, align: .Center }) { mut v =>
+        if a.wide >= 420.0 * a.widen { v.text("or", "Or show", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.muted) })) }
+        for id in SPECIALS { small(a, mut v, special_name(id), special_name(id), false, 12.0, .Lay { what: .Show { id } }) }
+        if a.whispers() { small(a, mut v, "Whispers", "Whispers", false, 12.0, .Lay { what: .Show { id: protocol.WHISPERS } }) }
+    }
+}

@@ -1,0 +1,124 @@
+/// Which of the user's channels stream now, and which others they follow on Twitch, in a split of its
+/// own. The server is asked once a minute while a tab has that split, on screen or not, so that the tab
+/// can light when somebody goes live.
+namespace coven
+
+const STREAMS_NS: u64 = 60000000000
+const STREAM_ROW: f32 = 42.0
+
+pub struct Streams {
+    /// From Twitch and Kick, as they last answered.
+    all: Vec<protocol.Stream> = []
+    /// The platforms that have answered. What the first answer brings isn't news.
+    heard: Vec<str> = []
+    /// Somebody went live since the user last looked at the split.
+    news: bool = false
+    asked_ns: u64 = 0
+    /// What the split shows, and for which `rev` and minute that was made.
+    rows: Vec<StreamRow> = []
+    rev: u64 = 0
+    made: u64 = 0
+    minute: i64 = 0
+}
+
+/// `channel` is the user's own, or 0 when they don't have it.
+struct StreamRow { stream: protocol.Stream, channel: i64, about: str }
+
+/// A channel's page, by its name as in `Channel.name`: on YouTube `@name` or an id.
+fn channel_page(platform: str, name: str) -> str {
+    if platform != "youtube" { return protocol.page_of(platform, name) }
+    if name.starts_with("@") { protocol.page_of(platform, name[1..name.len()].clone()) } else { "https://www.youtube.com/channel/$name" }
+}
+
+/// Asks again when it is time.
+fn Model.tend_streams(mut m: Model, now: u64) {
+    if !m.online || !m.has_split(protocol.STREAMS) || (m.streams.asked_ns != 0 && now - m.streams.asked_ns < STREAMS_NS) { return }
+    m.streams.asked_ns = std.num.max<u64>(now, 1)
+    m.ask(.Streams)
+}
+
+fn Model.take_streams(mut m: Model, platform: str, all: Vec<protocol.Stream>) {
+    if m.streams.heard.contains(platform) {
+        for s in all { if ![o.platform == s.platform && o.login == s.login for o in m.streams.all].contains(true) { m.streams.news = true } }
+    } else { m.streams.heard.push(platform.clone()) }
+    let kept = [o.clone() for o in m.streams.all if o.platform != platform]
+    for s in all { kept.push(s.clone()) }
+    m.streams.all = move kept
+    m.streams.rev += 1
+}
+
+/// Who streams, the last to start first, and at the end those of whom it isn't known.
+fn Model.stream_rows(m: Model, now_ms: i64) -> Vec<StreamRow> {
+    let out: Vec<StreamRow> = []
+    let used: Vec<i64> = []
+    let order: Vec<(i64, u64)> = [(0 - m.streams.all[i].since_ms, i) for i in 0..m.streams.all.len()]
+    order.sort()
+    for (_, i) in order {
+        let s = m.streams.all[i]
+        let channel: i64 = 0
+        for r in m.rooms { if r.info.platform == s.platform && r.info.name == s.login { channel = r.info.id } }
+        let long = std.num.max<i64>(now_ms - s.since_ms, 0) / 60000
+        let since = if s.since_ms == 0 { "" } else if long < 60 { " · $long min" } else { " · ${long / 60} h ${long % 60} min" }
+        out.push(StreamRow { stream: s.clone(), channel, about: "${grouped(std.num.max<i64>(s.viewers, 0).to_u64())} watching$since" })
+    }
+    // YouTube has a chat only while the channel streams.
+    for r in m.rooms { if r.info.platform == "youtube" && r.info.live { out.push(StreamRow { stream: protocol.Stream { platform: "youtube", login: r.info.name.clone(), name: r.info.name.clone() }, channel: r.info.id, about: "" }) } }
+    out
+}
+
+/// Makes the split's rows anew when something changed, but never under the pointer; false when they stay.
+fn App.fill_streams(mut a: App) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1000000
+    if (a.m.streams.made == a.m.streams.rev && a.m.streams.minute == now / 60000) || (a.over == protocol.STREAMS && !a.m.streams.rows.is_empty()) { return false }
+    a.m.streams.made = a.m.streams.rev
+    a.m.streams.minute = now / 60000
+    a.m.streams.rows = a.m.stream_rows(now)
+    true
+}
+
+/// Why some of the user's channels can't be here, or "".
+fn App.streams_lack(a: App) -> str {
+    let out: Vec<str> = []
+    for platform in ["twitch", "kick"] {
+        let has = false
+        for r in a.m.rooms { if r.info.platform == platform { has = true } }
+        for c in a.m.accounts { if c.platform == platform && !c.broken { has = false } }
+        if has { out.push(protocol.platform_name(platform)) }
+    }
+    if out.is_empty() { "" } else { "Log in to ${listed(out)} to see who is live there." }
+}
+
+fn draw_streams(a: App, mut v: ui.View<Msg>, i: u64) {
+    let lack = a.streams_lack()
+    if a.m.streams.rows.is_empty() {
+        draw_nothing(a, mut v, i, if !lack.is_empty() { lack } else if a.m.streams.heard.is_empty() && !a.m.accounts.is_empty() { "Asking who is live…" } else { "None of your channels is live." })
+        return
+    }
+    let l = a.look_at(protocol.STREAMS)
+    v.col("streams", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.sheet(l.bg)) }) }) { mut v =>
+        v.scroll("rows", ui.Box { h: .Fill }) { mut v => for n in 0..a.m.streams.rows.len() { draw_stream(a, mut v, a.m.streams.rows[n], l, a.panes[i].frame.w) } }
+        if !lack.is_empty() { v.row("lack", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(PAD_X, 0.0), style: v.style(ui.Style { bg: .Some(l.sheet(l.side)), clip_children: true }) }) { mut v => say(mut v, "why", lack, 11.5, ui.FACE_REGULAR, l.muted) } }
+    }
+}
+
+fn draw_stream(a: App, mut v: ui.View<Msg>, r: StreamRow, l: Look, wide: f32) {
+    let s = r.stream
+    // A click goes to the chat; one that the user doesn't have yet has a button for that.
+    let st = v.style(ui.Style { clip_children: true, hover_bg: if r.channel != 0 { .Some(l.raised) } else { .None } })
+    v.row("${s.platform} ${s.login}", ui.Box { h: .Fixed(STREAM_ROW), gap: 6.0, align: .Center, pad: ui.Insets { left: PAD_X, top: 0.0, right: 4.0, bottom: 0.0, specified: true }, style: st }) { mut v =>
+        if r.channel != 0 { v.on_click(.Choose { id: r.channel }) }
+        v.col("words", ui.Box { gap: 1.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.row("top", ui.Box { h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
+                draw_icon(a, mut v, s.platform)
+                v.text("name", s.name, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(l.text) }))
+                draw_platform(a, mut v, s.platform)
+                v.text_box("about", r.about, .Fill, .Fixed(15.0), v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(l.muted) }))
+            }
+            let what = if s.game.is_empty() { s.title.clone() } else if s.title.is_empty() { s.game.clone() } else { "${s.game} · ${s.title}" }
+            // What doesn't fit wraps out of sight.
+            v.text_box("what", what, .Fill, .Fixed(16.0), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) }))
+        }
+        if r.channel == 0 { tiny(a, mut v, "add", "Add", l.text, .Lay { what: .Join { platform: s.platform.clone(), name: s.login.clone() } }) }
+        if wide >= 220.0 { tiny(a, mut v, "watch", "Watch", l.text, .Browse { url: channel_page(s.platform, s.login) }) }
+    }
+}

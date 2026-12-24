@@ -1,0 +1,267 @@
+/// Twitch's whispers in the app. The server gives them as one more channel, `protocol.WHISPERS`, so
+/// they have splits, rows, a message box and a search like any other. Here is what is their own: how
+/// they are written and answered, how the app says that there are new ones, and showing them among the
+/// messages of every chat on Twitch.
+///
+/// `App.open_whispers` is all that decides where their split goes.
+namespace coven
+
+/// The button that opens them.
+const ENVELOPE: f32 = 30.0
+
+pub enum Whispering {
+    Open
+    /// Begins a whisper to someone in the message box of a channel.
+    To { channel: i64, login: str }
+    /// Shows them in every chat on Twitch too.
+    Inline { on: bool }
+    Alerts { on: bool }
+}
+
+/// The whispers whose words were looked up among Twitch's emotes: with which lists, the first, the last
+/// and how many. `rev` changes when any came of it.
+pub struct Dressed { lists: u64 = 0, first: i64 = 0, last: i64 = 0, many: u64 = 0, rev: u64 = 0 }
+
+/// Which whispers are among the rows of a split: the first, the last, how many, and `Dressed.rev`.
+@derive(std.Eq, Copy) pub struct Woven { first: i64 = 0, last: i64 = 0, many: u64 = 0, rev: u64 = 0 }
+
+fn whispering(move what: Whispering) -> Msg { .Whisper { what: move what } }
+
+/// The user can have whispers: they have a login on Twitch.
+fn App.whispers(a: App) -> bool { a.m.at(protocol.WHISPERS).is_some() }
+
+fn Model.woven(m: Model) -> Woven {
+    let i = m.at(protocol.WHISPERS) ?? return Woven {}
+    let n = m.rooms[i].messages.len()
+    if n == 0 { return Woven { rev: m.dressed.rev } }
+    Woven { first: m.rooms[i].messages[0].seq, last: m.rooms[i].messages[n - 1].seq, many: n, rev: m.dressed.rev }
+}
+
+/// Whether what came after `old` only stands behind it.
+fn Woven.goes_on(now: Woven, old: Woven) -> bool { old.many == 0 || (now.first == old.first && now.last >= old.last && now.many >= old.many && now.rev == old.rev) }
+
+/// Whether split `f` is to have the whispers among its messages. Not beside a split of their own.
+fn App.weaves(a: App, all: Vec<i64>) -> bool { a.prefs.inline_whispers && a.whispers() && !a.m.shown().contains(protocol.WHISPERS) && all.any({ id => a.m.platform(id) == "twitch" }) }
+
+/// The split that has the whispers among its messages: the one under the pointer, or else the current
+/// one, or else any.
+fn App.woven_in(a: App) -> Option<u64> {
+    let first: Option<u64> = .None
+    for want in [a.over, a.m.current] { for i in 0..a.panes.len() { if a.panes[i].inline {
+        if first.is_none() { first = .Some(i) }
+        if want != 0 && a.panes[i].all().contains(want) { return .Some(i) }
+    } } }
+    first
+}
+
+// ---- Telling
+
+/// Takes note of a whisper, as `Model.note` does of a message.
+fn Model.note_whisper(mut m: Model, i: u64, x: protocol.Message, live: bool, v: Verdict) {
+    if m.sieve.own("twitch", std.text.lower(x.login)) { return }
+    m.rooms[i].shown = x.seq
+    if live && (v.notify || v.sound != 0) { m.alerts.push(Alert { channel: protocol.WHISPERS, seq: x.seq, title: "${m.called(x.login, x.name)} whispers", text: m.wording(i, x).text.clone(), show: v.notify, sound: m.sieve.sound(v) }) }
+}
+
+/// Whether there are whispers the user hasn't read, and doesn't see now.
+fn App.new_whispers(a: App) -> bool { a.m.at(protocol.WHISPERS) is .Some(i) && a.m.rooms[i].unread() && a.pane(protocol.WHISPERS).is_none() }
+
+fn App.open_whispers(mut a: App) {
+    if !a.whispers() { return }
+    a.screen = .Chat
+    for t in a.m.tabs { if channels_in(t).contains(protocol.WHISPERS) { a.m.choose(protocol.WHISPERS); a.to_box = protocol.WHISPERS; return } }
+    a.m.open(protocol.WHISPERS, .Tab)
+    a.to_box = protocol.WHISPERS
+}
+
+/// An envelope, with a dot when there is something to read.
+fn draw_envelope(a: App, mut v: ui.View<Msg>) {
+    if !a.whispers() { return }
+    let l = a.look
+    let new = a.new_whispers()
+    v.stack("whispers", ui.Box { w: .Fixed(ENVELOPE), h: .Fill }) { mut v =>
+        let id = v.scope_id().child("open")
+        let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), focus_for: id, bg: .Some(ui.Color.clear()), hover_bg: .Some(l.line), color: .Some(ui.Color.clear()) })
+        // The words are for screen readers, as in `draw_gear`.
+        v.button_box("open", if new { "New whispers" } else { "Whispers" }, .Fill, .Fill, st, whispering(.Open))
+        let ink = if new || v.is_hovered(id) { l.text } else { l.muted }
+        v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.canvas_static("sign", ui.Size { w: 20.0, h: 16.0 }) { mut c =>
+                line(mut c, 2.0, 3.5, 16.0, 3.5, 1.4, ink)
+                line(mut c, 2.0, 13.0, 16.0, 13.0, 1.4, ink)
+                line(mut c, 2.0, 3.5, 2.0, 13.0, 1.4, ink)
+                line(mut c, 16.0, 3.5, 16.0, 13.0, 1.4, ink)
+                line(mut c, 2.0, 4.0, 9.0, 9.0, 1.4, ink)
+                line(mut c, 16.0, 4.0, 9.0, 9.0, 1.4, ink)
+                if new { c.arc(ui.canvas.Pt.new(16.5, 3.5), 1.75, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 3.5, ink: l.highlight }) }
+            }
+        }
+    }
+}
+
+// ---- Writing
+
+/// The login on the other side of a whisper, and the user's own.
+fn Model.sides(m: Model, x: protocol.Message) -> (str, str) {
+    let to = if x.to is .Some(t) { t.login.clone() } else { "" }
+    if m.sieve.own("twitch", std.text.lower(x.login)) { (to, x.login.clone()) } else { (x.login.clone(), to) }
+}
+
+/// The last whisper to the user that they see, or with `me` the last to that login of theirs.
+fn Model.last_whisper(m: Model, me: str = "") -> Option<protocol.Message> {
+    let i = m.at(protocol.WHISPERS) ?? return .None
+    let n = m.rooms[i].messages.len()
+    while n > 0 {
+        n -= 1
+        let x = m.rooms[i].messages[n]
+        if m.sieve.own("twitch", std.text.lower(x.login)) || m.see(i, x) is .Hidden { continue }
+        if me.is_empty() || (x.to is .Some(t) && t.login == me) { return .Some(x.clone()) }
+    }
+    .None
+}
+
+/// Puts `/w LOGIN ` before what is in a message box, in place of one that is there.
+fn App.whisper_to(mut a: App, channel: i64, login: str) {
+    let n = a.hand(channel)
+    let typed = a.writings[n].field.value.clone()
+    let said = if protocol.whisper_in(typed) is .Some(w) { w.1.clone() } else { typed.trim_start().clone() }
+    a.put_in(channel, 0, typed.len(), "/w $login $said")
+    let _ = a.quotes.remove(channel)
+}
+
+/// Answers a whisper: in their own split, or in the box of the chat it was shown in.
+fn App.answer_whisper(mut a: App, x: protocol.Message) {
+    let (login, me) = a.m.sides(x)
+    let account: i64 = 0
+    for c in a.m.accounts { if c.platform == "twitch" && c.login == me && !c.broken { account = c.id } }
+    if a.m.shown().contains(protocol.WHISPERS) {
+        if account != 0 { a.whisper_as = account }
+        a.m.choose(protocol.WHISPERS)
+        if a.speaks(protocol.WHISPERS) { a.whisper_to(protocol.WHISPERS, login) }
+        return
+    }
+    if a.over != 0 && a.m.shown().contains(a.over) { a.m.choose(a.over) }
+    let to = a.aim(a.m.current)
+    for id in a.m.mates(a.m.current) { if a.m.platform(to) != "twitch" || !a.speaks(to) { to = id } }
+    if a.m.platform(to) != "twitch" || !a.speaks(to) { return }
+    a.aim_at(to)
+    a.whisper_to(to, login)
+    // The box keeps its account, as others may not expect to see that one here.
+    if a.speaker(to) is .Some(k) && a.m.accounts[k].login != me && account != 0 { a.m.done = "They whispered to $me, and you answer as ${a.m.accounts[k].name}." }
+}
+
+/// `/r ` becomes `/w NAME ` while it is written, so that one sees whom it goes to.
+fn App.begin_answer(mut a: App, channel: i64) {
+    if (a.typed.lookup(channel) ?? "") != "/r " || a.m.platform(channel) != "twitch" { return }
+    for c in a.m.own { if c.name == "r" { return } }
+    let who = a.speaker(channel) ?? return
+    let me = a.m.accounts[who].login.clone()
+    let x = a.m.last_whisper(me) ?? return
+    a.put_in(channel, 0, 3, "/w ${x.login} ")
+}
+
+/// What is sent for `text`, as far as whispers go, or why nothing is.
+fn App.whispered(a: App, channel: i64, text: str) -> Result<str, str> {
+    let typed = text.trim()
+    let first = std.text.split(typed, " ")[0].clone()
+    if first == "/r" && a.m.platform(channel) == "twitch" {
+        let who = a.speaker(channel) ?? return .Ok(text.clone())
+        let x = a.m.last_whisper(a.m.accounts[who].login) ?? return .Err("Nobody has whispered to ${a.m.accounts[who].name} yet.")
+        return .Ok("/w ${x.login}${typed[2..typed.len()]}")
+    }
+    if channel == protocol.WHISPERS && !protocol.whispers(text) && first != "/clearmessages" { return .Err("Write it like this: /w name text. Or click a name here.") }
+    .Ok(text.clone())
+}
+
+/// What the message box of the split says while it is empty.
+fn whisper_hints(name: str) -> Vec<str> { ["Whisper as $name: /w name text", "/w name text"] }
+
+/// What the split says while it is empty.
+fn App.no_whispers(a: App) -> str {
+    for c in a.m.accounts { if c.platform == "twitch" && !c.missing.contains("whispers") { return "No whispers yet. Write one below: /w name text" } }
+    "Log in to Twitch again, under Settings, to get whispers here."
+}
+
+/// The menu of a whisper. Nothing in it moderates, and plugins have no part in it.
+fn App.whisper_choices(a: App, o: Menu, x: protocol.Message) -> Vec<MenuLine> {
+    let out: Vec<MenuLine> = []
+    let (login, _) = a.m.sides(x)
+    if !o.link.is_empty() { out.push(choice("Open link", .Follow { url: o.link.clone() })); out.push(choice("Copy link", .Copy { text: o.link.clone() })) }
+    let name = if x.to is .Some(t) && t.login == login { t.name.clone() } else { x.name.clone() }
+    out.push(choice("Whisper to ${short(a.m.called(login, name), 18)}", .ReplyTo { channel: o.channel, seq: x.seq }))
+    a.translate_choices(o.channel, x, mut out)
+    out.push(choice("Copy message", .Copy { text: if a.m.at(o.channel) is .Some(i) { a.m.reworded(i, x).text.clone() } else { x.text.clone() } }))
+    out.push(choice("Copy name", .Copy { text: login.clone() }))
+    out.push(choice("Open on Twitch", .Browse { url: protocol.page_of("twitch", login) }))
+    a.ignore_choices(o.channel, x, mut out)
+    out
+}
+
+fn App.on_whisper(mut a: App, what: Whispering) {
+    match what {
+        .Open => a.open_whispers()
+        .To { channel, login } => { a.m.person = .None; a.m.choose(channel); a.aim_at(channel); a.whisper_to(channel, login) }
+        .Inline { on } => { a.prefs.inline_whispers = on; a.save_prefs = true }
+        .Alerts { on } => { a.prefs.whisper_alerts = on; a.save_prefs = true; if !on { for i in 0..a.bell.rings.len() { if a.bell.rings[i].channel == protocol.WHISPERS { a.bell.rings[i].waiting = .None; a.bell.rings[i].more = 0 } } } }
+    }
+}
+
+/// On a user card: whispering to them. Only where the user can, and not to themselves.
+fn draw_whisper_chip(a: App, mut v: ui.View<Msg>, channel: i64, login: str) {
+    if a.m.platform(channel) != "twitch" || !a.speaks(channel) || a.m.sieve.own("twitch", login) { return }
+    chip(a, mut v, "whisper", "Whisper", a.look.text, whispering(.To { channel, login: login.clone() }))
+}
+
+// ---- Emotes
+
+/// Finds Twitch's own emotes in whispers. Twitch doesn't say where they are, so they are those that the
+/// user could write too. Looks only at what changed.
+fn App.dress_whispers(mut a: App, now: u64) {
+    let i = a.m.at(protocol.WHISPERS) ?? return
+    if a.m.rooms[i].messages.is_empty() || a.pane(protocol.WHISPERS).is_none() { return }
+    if !a.m.lists.asked.contains(protocol.WHISPERS) && a.speaker(protocol.WHISPERS) is .Some(k) { a.m.want_emotes(protocol.WHISPERS, a.m.accounts[k].id, false, now) }
+    let w = a.m.woven()
+    let d = a.m.dressed
+    if d.lists == a.m.lists.rev && d.first == w.first && d.last == w.last && d.many == w.many { return }
+    a.m.dressed = Dressed { lists: a.m.lists.rev, first: w.first, last: w.last, many: w.many, rev: d.rev }
+    let words: Map<str, protocol.Word> = Map.new()
+    for x in a.m.lists.all { if x.from == "twitch" { for e in protocol.unpack_emotes(x.emotes) { words.insert(e.name.clone(), e.clone()) } } }
+    if words.is_empty() { return }
+    let changed = false
+    for n in 0..a.m.rooms[i].messages.len() {
+        let more = emotes_among(a.m.rooms[i].messages[n], words)
+        if more.is_empty() { continue }
+        for e in more { a.m.rooms[i].messages[n].emotes.push(e.clone()) }
+        changed = true
+    }
+    if !changed { return }
+    a.m.dressed.rev += 1
+    if a.m.shown().contains(protocol.WHISPERS) { a.m.rooms[i].change.sifted = true }
+}
+
+/// The words of a message that are in `words` and aren't a picture yet.
+fn emotes_among(x: protocol.Message, words: Map<str, protocol.Word>) -> Vec<protocol.Emote> {
+    let out: Vec<protocol.Emote> = []
+    let at: u64 = 0
+    for w in std.text.split(x.text, " ") {
+        let from = at
+        at += w.len() + 1
+        let known = words.get_view(w) ?? continue
+        let taken = false
+        for e in x.emotes { if e.at.contains(from) { taken = true } }
+        if taken { continue }
+        let more = false
+        for i in 0..out.len() { if out[i].image == known.image && out[i].len == w.len() { out[i].at.push(from); more = true } }
+        if !more { out.push(protocol.Emote { image: known.image.clone(), w: known.w, h: known.h, over: known.over, len: w.len(), at: [from] }) }
+    }
+    out
+}
+
+// ---- Settings
+
+fn draw_whisper_settings(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "whispers", "Whispers", 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "whispers_how", "Private messages on Twitch. Write /w name text in any message box to send one. The envelope beside the tabs opens all of them. To have them beside a chat, add the channel /whispers there.", 13.0, ui.FACE_REGULAR, l.muted)
+    switch(a, mut v, "inline", "Show them in every Twitch chat too", a.prefs.inline_whispers, whispering(.Inline { on: !a.prefs.inline_whispers }))
+}

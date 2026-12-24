@@ -137,12 +137,18 @@ fn Hub.log_out(mut h: Hub, user: i64, account: i64, now_ms: i64) needs { sql.Db 
     h.log_out_second(user, account, now_ms)?
     let k = h.key(account) ?? return
     if h.keys[k].user != user { return }
+    h.forget_whispers(user, account)?
     let _ = sql"DELETE FROM accounts WHERE id = $account".exec()?
+    forget_blocks(account)?
     // Except on Twitch either token ends both, and this one is always there.
     let token = if h.keys[k].platform != "twitch" { h.keys[k].refresh.clone() } else { h.keys[k].token.clone() }
     if !token.is_empty() && !h.shares_login(user, h.keys[k].platform, h.keys[k].id, h.keys[k].app, account) { h.errands.push(Errand { task: .Revoke, platform: h.keys[k].platform.clone(), token, user, seat: 0, born: now_ms }) }
+    let twitch = h.keys[k].platform == "twitch"
     let _ = try h.keys.swap_remove(k)
+    if twitch { h.show_whispers(user)? }
     h.tell_accounts(user)?
+    let blocked = h.blocks_of(user)?
+    h.tell_user(user, .Blocks { blocked })
 }
 
 /// Has something done with an account, once it has a token.
@@ -210,6 +216,8 @@ fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, te
         .Timeout { login, seconds, reason } => .Ban { room, whom: Whom { id: "", login }, seconds, reason }
         .Unban { login } => .Unban { room, whom: Whom { id: "", login } }
         .Use { tool } => match h.keys[k].tool(room, tool) { .Ok(task) => task, .Err(why) => return why }
+        // The user's own never come here, see `ask_whispers`.
+        .Whisper { .. } => return "Only you can whisper, not a plugin."
         .Do { chore } => if plugin.is_some() { return "Only you can use that command, not a plugin." } else { .Chore { room, chore } }
     }
     let who = if protocol.command_of(text) is .Some(c) { c.who } else { protocol.Who.Anyone }
@@ -382,6 +390,7 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
             if mods is .Some(rooms) { h.keys[k].mods = set_of(rooms) }
             h.keys[k].scopes = .Some(set_of(scopes))
             h.tell_accounts(h.keys[k].user)?
+            h.read_blocks(k, now_ms)
         }
         .Fine => match e.task {
             .Ban { whom, seconds, .. } => h.tell_seat(e.seat, .Done { what: if seconds == 0 { "${whom.login} is banned." } else { "${whom.login} is timed out for ${long(seconds)}." } })
@@ -396,7 +405,11 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
         .Found { found } => h.found(e, found)
         .Extra { extra } => h.tell_seat(e.seat, .Extra { channel: e.channel, extra: extra.clone() })
         .Described { about } => if e.plugin is .Some(p) { h.describe_channel(e.user, e.channel, p, about)? }
+        .Streams { all } => h.tell_seat(e.seat, .Streams { platform: e.platform.clone(), all })
+        .Blocks { people } => h.keep_blocks(e.account, e.user, people)?
+        .Shunned { who, on } => { h.tell_seat(e.seat, .Done { what: if e.task is .Chore { chore, .. } { chore_done(chore) } else { "" } }); h.shunned(e.account, e.user, who, on)? }
         .Told { text } => h.tell_seat(e.seat, .Answered { channel: e.channel, by: protocol.platform_name(e.platform), text: [protocol.Bit { text: text.clone() }], asked: true })
+        .Whispered { to } => if e.task is .Whisper { text, .. } { h.whisper_sent(k, e, to, text, now_ms)? }
         .Refused { why } => h.undone(e, why)
         .TooLate => if e.task is .Review { message, .. } { h.settle(message)?; h.tell_seat(e.seat, .Failed { what: "It is too late: someone else decided, or Twitch gave up on this message." }) }
         .Unreached => {
@@ -449,5 +462,7 @@ fn Hub.keep(mut h: Hub, user: i64, platform: str, g: Grant, now_ms: i64) needs {
     if g.mods is .Some(rooms) { key.checked = now_ms; key.mods = set_of(rooms) }
     key.scopes = .Some(set_of(g.scopes))
     if h.key(account) is .Some(k) { key.subscribed = h.keys[k].subscribed.clone(); h.keys[k] = move key } else { h.keys.push(move key) }
+    if platform == "twitch" { h.show_whispers(user)? }
     h.tell_accounts(user)?
+    if h.key(account) is .Some(k) { h.read_blocks(k, now_ms) }
 }

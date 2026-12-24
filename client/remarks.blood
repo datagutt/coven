@@ -5,12 +5,24 @@ namespace coven
 /// Remarks kept for a channel, the oldest going first.
 const REMARKS: u64 = 1500
 
-/// Whether a message is hidden or marked, by the user's rules or by a plugin.
+/// Whether a message is hidden or marked: what the user ignores comes first, then their rules and plugins.
+/// One that was fetched later is coloured in the chat, but lights no tab and tells nobody.
 fn Model.judge(m: Model, i: u64, x: protocol.Message) -> Verdict {
-    let v = m.sieve.judge(m.rooms[i].info, x)
+    let v = m.deem(i, x)
+    if x.fetched { Verdict { hidden: v.hidden } } else { v }
+}
+
+/// The same, however the message came.
+fn Model.deem(m: Model, i: u64, x: protocol.Message) -> Verdict {
+    match m.see(i, x) { .Hidden => Verdict { hidden: true }, .Same => m.weigh(i, x), .Changed { message } => m.weigh(i, message) }
+}
+
+/// The same for a message as the user sees it.
+fn Model.weigh(m: Model, i: u64, x: protocol.Message) -> Verdict {
+    let v = m.sieve.judge(m.rooms[i].info, x, m.rooms[i].talks(x))
     for r in m.remarks_on(m.rooms[i].info.id, x.seq) {
         if r.hide { return Verdict { hidden: true } }
-        if r.highlight && !v.hidden { v.marked = true }
+        if r.highlight && !v.hidden { v.marked = true; v.mention = true }
     }
     v
 }
@@ -57,13 +69,16 @@ fn Model.remark(mut m: Model, channel: i64, fresh: bool, remarks: Vec<protocol.R
     let same = next == old
     m.remarks.insert(channel, move next)
     if same { return }
-    if fresh { m.sift(.Some(i)); return }
+    // One that is being judged again starts over.
+    if fresh || m.sifting.any({ x => x.channel == channel }) { m.sift(.Some(i)); if fresh { return } }
     for r in remarks {
         m.edited(i, r.seq)
         let (at, here) = place(m.rooms[i].messages, r.seq)
         if !here { continue }
         let v = m.judge(i, m.rooms[i].messages[at])
-        if v.marked { m.rooms[i].marked = std.num.max<i64>(m.rooms[i].marked, r.seq) }
+        let x = m.rooms[i].messages[at].clone()
+        if m.belongs(i, x, v) { m.mentioned(i, x) }
+        if v.mention { m.rooms[i].marked = std.num.max<i64>(m.rooms[i].marked, r.seq) }
         // A tab isn't lit for a message nobody will see.
         if v.hidden && m.rooms[i].shown == r.seq {
             while at > 0 && m.judge(i, m.rooms[i].messages[at]).hidden { at -= 1 }
@@ -80,7 +95,8 @@ fn Model.answered(mut m: Model, channel: i64, by: str, text: Vec<protocol.Bit>, 
         let i = m.at(id) ?? continue
         if m.rooms[i].past.newer { continue }
         let n = m.rooms[i].messages.len()
-        while n > 0 && m.judge(i, m.rooms[i].messages[n - 1]).hidden { n -= 1 }
+        let on = m.strain(id)
+        while n > 0 && !m.passes_whole(on, i, m.rooms[i].messages[n - 1]) { n -= 1 }
         if n == 0 { continue }
         let seq = m.rooms[i].messages[n - 1].seq
         if to.is_none() || (to is .Some(x) && x.1 < seq) { to = .Some((id, seq)) }
@@ -111,6 +127,8 @@ fn Rows.redo(mut r: Rows, n: u64, move row: Option<Row>) {
                 if r.reading(n) {
                     r.rows[n].deleted = next.deleted
                     r.rows[n].marked = next.marked
+                    r.rows[n].mention = next.mention
+                    r.rows[n].tint = next.tint
                     if !r.late.contains(seq) { r.late.push(seq) }
                     return
                 }

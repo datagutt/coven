@@ -1,0 +1,132 @@
+namespace filter
+
+fn chat(text: str) -> protocol.Message {
+    protocol.Message {
+        seq: 1, kind: .Chat, user_id: "42", login: "ada", name: "Ada", color: "#FF0000", text: text.clone(), sent_ms: 0
+        badges: [protocol.Badge { image: "badge/x", title: "Moderator" }, protocol.Badge { image: "7tv-badge/1", title: "NNYS 2024" }]
+        facts: .Some(protocol.Facts { badges: ["moderator", "subscriber"], months: 14 })
+    }
+}
+
+fn place() -> protocol.Channel { protocol.Channel { id: 1, platform: "twitch", name: "modded", live: true, read: 0, newest: 1 } }
+
+/// What an expression gives for `m`, or why it can't be read.
+fn given(text: str, m: protocol.Message) -> str {
+    let c = place()
+    match Filter.of_any(text) {
+        .Ok(f) => match f.value(f.root, About { message: m, channel: c }) {
+            .Texts { of } => "{${std.text.join(of, ",")}}"
+            .List { of } => "list of ${of.len()}"
+            .Text { of } => "\"$of\""
+            v => text_of(v)
+        }
+        .Err(e) => e.why.clone()
+    }
+}
+
+fn gives(text: str) -> str { given(text, chat("Hey there :) 2038-01-19 123")) }
+
+/// Where a mistake is, and what is said about it.
+fn trouble(text: str) -> str { match Filter.of(text) { .Ok(_) => "", .Err(e) => "${text[e.from..e.to]}: ${e.why}" } }
+
+test "sums go from left to right in 32 bits" {
+    for (text, want) in [("1 + 1", "2"), ("2 + 3 * 4", "20"), ("2 + (3 * 4)", "14"), ("3 - 4", "-1"), ("8 / 3", "2"), ("(3 - 10) / 2", "-3"), ("7 % 3", "1"), ("7 / 0", "0"), ("7 % 0", "0"), ("2147483647 + 1", "-2147483648"), ("007", "7")] { assert gives(text) == want }
+    for (text, want) in [("\"abc\" + 123", "\"abc123\""), ("\"a\" + \"b\" + (1 == 1)", "\"abtrue\""), ("\"\" + author.color", "\"#ff0000\"")] { assert gives(text) == want }
+}
+
+test "comparing" {
+    for text in ["5 == 5", "5 != 7", "0 <= 0", "3 >= 3", "2 > 1", "5 == \"5\"", "\"5\" == 5", "\"abc\" + 123 == \"ABC123\"", "\"Ærlig\" == \"æRLIG\"", "1 == (2 == 2)", "(1 == 1) == 7", "(1 == 1) == \"yes\"", "\"true\" == (1 == 1)",
+        "author.color == \"#ff0000\"", "author.color == \"#F00\"", "author.color == \"red\"", "\"#ff0000\" == author.color", "{\"a\"} == \"a\"", "{1, \"a\"} == {1, \"a\"}"] { assert gives(text) == "true" }
+    for text in ["5 == \"abc\"", "5 != 5", "\"05\" == 5", "5 == (1 == 1)", "(1 == 1) == \"false\"", "(1 == 1) == \"0\"", "author.color == \"blue\"", "\"#FF0000\" == author.color", "author.color == 5", "{\"a\", \"b\"} == \"a\"", "1 > 2"] { assert gives(text) == "false" }
+}
+
+test "not, and, or: and comes before or" {
+    for text in ["1 > 2 || 3 >= 3", "1 > 0 && 3 > 1", "1 == 1 || 1 == 2 && 1 == 2", "!(1 == 2)", "!author.no_color", "!message.content contains \"nope\"", "! 1 == 2 && 1 == 1", "(1 == 1) &&!(1 == 2)"] { assert gives(text) == "true" }
+    for text in ["1 > 2 && 3 > 1", "!(1 == 1)", "(1 == 1 || 1 == 2) && 1 == 2", "!1 == 1 || 1 == 2"] { assert gives(text) == "false" }
+}
+
+test "texts and lists don't mind capital letters, but mixed lists do" {
+    for text in ["\"Hello world\" contains \"LLO W\"", "\"Hello\" startswith \"he\"", "\"Hello\" endswith \"LO\"", "{\"abc\", \"def\"} contains \"DEF\"", "{\"abc\", \"def\"} startswith \"ABC\"", "{\"abc\", \"def\"} endswith \"Def\""
+        "{123, \"def\"} contains \"def\"", "{123, \"def\"} contains 123", "{\"5\"} contains 5", "{\"a\", 1} startswith \"a\"", "author.badges contains \"Moderator\"", "{\"ada\", \"bob\"} contains author.name", "author.external_badges contains \"7tv:nnys 2024\""] { assert gives(text) == "true" }
+    for text in ["\"Hello\" startswith \"lo\"", "{123, \"def\"} contains \"DEF\"", "{\"a\", 1} startswith \"A\"", "{} startswith \"a\"", "{} contains \"\"", "{123, \"def\"} contains \"123\"", "{\"abcd\"} contains \"abc\""] { assert gives(text) == "false" }
+    assert gives("{}") == "{}" && gives("{\"a\", 1, author.color}") == "list of 3" && gives("author.badges") == "{moderator,subscriber}"
+}
+
+test "patterns, and what their groups found" {
+    assert gives("message.content match r\"HEY THERE\"") == "false" && gives("message.content match ri\"HEY THERE\"") == "true" && gives("message.content match r\"\"") == "true"
+    let date = "message.content match {r\"(\\d{4})-(\\d\\d)-(\\d\\d)(x)?\", "
+    for (n, want) in [("0", "2038-01-19"), ("3", "19"), ("4", ""), ("5", ""), ("(1 - 2)", ""), ("1 ", "2038")] { assert gives("$date$n}") == "\"$want\"" }
+    assert gives("message.content match {r\"nope\", 0}") == "\"\"" && gives("(message.content match {r\"(\\d+)$\", 1}) == 123") == "true"
+    assert gives("(\"ada 7\" match {r\"\\d\", 0}) + \"!\"") == "\"7!\""
+}
+
+test "quotes in texts" {
+    for (text, want) in [("\"say \\\"hi\\\" now\"", "say \"hi\" now"), ("\"a\\b\"", "a\\b"), ("\"end\\\"", "end\\"), ("\"\"", ""), ("\"\\\\\"\"", "\\\"")] { assert gives(text) == "\"$want\"" }
+    assert gives("r\"a\" == r\"a\"") == "true" && gives("r\"a\" == ri\"a\"") == "false"
+}
+
+test "what a filter can ask" {
+    let sub = protocol.Message { seq: 2, kind: .Notice, name: "Bob", notice: "Bob subscribed.", sent_ms: 0, facts: .Some(protocol.Facts { what: "resub", first: true, shared: true, bits: 100, reward: "r1" }) }
+    for text in ["flags.sub_message", "flags.system_message", "flags.first_message", "flags.shared", "flags.cheer_message", "flags.reward_message", "bits.amount == 100", "reward.id == \"r1\"", "message.content == \"bob subscribed.\"", "author.no_color", "channel.name == \"MODDED\"", "channel.platform == \"twitch\"", "reward.cost == (0 - 1)", "reward.title == \"\""] { assert given(text, sub) == "true" }
+    sub.text = "14 months!"
+    for text in ["flags.system_message", "flags.action", "flags.reply", "flags.highlighted", "author.subbed", "flags.announcement", "flags.watch_streak", "flags.points_redeemed", "channel.live", "channel.watching", "flags.whisper"] { assert given(text, sub) == "false" }
+    assert given("message.content", sub) == "\"14 months!\""
+    assert given("flags.whisper", protocol.Message { seq: 1, kind: .Chat, sent_ms: 0, to: .Some(protocol.Peer { login: "me", name: "Me" }) }) == "true"
+    // Without facts there are no badges and the like.
+    assert given("author.badges", protocol.Message { seq: 1, kind: .Chat, sent_ms: 0 }) == "{}"
+    for (text, want) in [("author.name", "\"Ada\""), ("author.user_id", "\"42\""), ("author.subbed", "true"), ("author.sub_length", "14"), ("message.length", "27")] { assert gives(text) == want }
+    assert given("message.length", chat("a😀é")) == "4"
+    let words: Vec<str> = []
+    for k in names() {
+        assert Filter.of_any(k.word) is .Ok(f) && f.type == k.type && !words.contains(k.word)
+        words.push(k.word.clone())
+    }
+}
+
+test "what Chatterino takes and skips is taken here" {
+    for text in ["flags.reply;", "flags.reply & ", "[flags.reply]", "flags.reply\"", "\tflags.reply\n||flags.action", "author.name contains(\"a\")", "((flags.reply))", "\"abc\"==\"abc\"", "flags.reply == flags.action == ", "!author.badges contains \"vip\"&&bits.amount>=100"] {
+        assert Filter.of(text).is_ok() == !text.ends_with("== ")
+    }
+}
+
+test "mistakes are told where they are" {
+    for (text, want) in [
+        ("", ": Write what must be true of a message.")
+        ("author.nam == \"a\"", "author.nam: There is nothing called author.nam. Text goes in quotes: \"author.nam\".")
+        ("content contains \"a\"", "content: Did you mean message.content?")
+        ("author.Name == \"a\"", "author.Name: Did you mean author.name?")
+        ("author.name = \"a\"", "=: Write == to compare.")
+        ("author.name == 'a'", "': Texts go in double quotes, like \"this\".")
+        ("author.name == \"a", "\": This quote is never closed.")
+        ("author.name contains 5", "5: This is a number, but a text can only contain, start with or end with a text. Put it in quotes.")
+        ("message.content contains r\"a\"", "r\"a\": This is a pattern, but a text can only contain, start with or end with a text. For a pattern, write match.")
+        ("message.content match \"a\"", "\"a\": After match comes a pattern, like r\"^!\\w+\", or {r\"(\\d+)\", 1} for what is in its first group.")
+        ("message.content match r\"(\"", "r\"(\": This pattern doesn't work: ")
+        ("bits.amount", "bits.amount: This gives a number, but a filter must say yes or no. Compare it with something, like: > 5")
+        ("flags.reply && author.name", "author.name: This is text, but on both sides of && must be something that is true or not.")
+        ("!author.name", "author.name: This is text, but ! needs something that is true or not.")
+        ("!!flags.reply", "!: One ! is enough.")
+        ("(flags.reply", ": A ) is missing here.")
+        ("flags.reply)", "): This ) has no ( before it.")
+        ("author.name contians \"x\"", "contians: contians doesn't compare anything. Write ==, contains, startswith, endswith or match, or && for and.")
+        ("flags.reply flags.action", "flags.action: Something is missing before this, like &&, == or contains.")
+        ("author.name contains", ": The end is missing: here comes a value, like author.name, \"text\" or 5.")
+        ("author.name contains && 1", "&&: Here comes a value, like author.name, \"text\" or 5.")
+        ("5 == 2 + 3", "+: Put ( ) around what comes before this.")
+        ("bits.amount > 99999999999", "99999999999: Numbers are whole, and at most 2147483647.")
+        ("author.name > 5", "author.name: This is text. Only numbers can be more or less.")
+        ("{\"a\" \"b\"} contains \"a\"", "\"b\": A list ends with } and has a comma between its values.")
+        ("{\"a\",} contains \"a\"", "}: Here comes a value, like author.name, \"text\" or 5.")
+    ] { assert trouble(text).starts_with(want) }
+    for text in ["1 + (1==1)", "(1==1) + 1", "1 % \"\"", "\"\" - 1", "\"\" || (1==1)", "author.badges <= 1", "1 + ", "(1 + 1", "123 + \"abc\" == \"hello\"", "10 startswith 1", "1 contains \"\"", "1 match r\"1\"", "{(1+\"\"), 2} == 1", "\"abc\" match {ri\"foo\", \"bar\"}", "!{}", "{", "{,}", "{1!}", "(1) \"\"", "(", ")", "(1()", "author.badges match r\"a\""] { assert Filter.of(text).is_err() }
+}
+
+test "a filter has limits" {
+    let long = std.text.join(["author.name == \"a$i\"" for i in 0..200u64], " || ")
+    assert Filter.of(long).is_ok() && Filter.of("$long || $long").is_err()
+    assert Filter.of("${"(".repeat(90)}flags.reply${")".repeat(90)}").is_ok()
+    for text in ["${"(".repeat(2400)}flags.reply", "${"{".repeat(2400)}", "${"!(".repeat(1000)}flags.reply${")".repeat(1000)}", "1${"+1".repeat(2000)} == 1"] { assert Filter.of(text).is_err() }
+    // Adding a text to itself stops somewhere.
+    let grown = given("\"\"${" + message.content".repeat(90)}", chat("a".repeat(500)))
+    assert grown.len() > 20000 && grown.len() < 22000
+}

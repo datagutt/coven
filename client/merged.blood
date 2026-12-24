@@ -11,34 +11,45 @@ pub fn channels_of(s: protocol.Split) -> Vec<i64> {
     out
 }
 
-fn split_of(share: u64, ids: Vec<i64>) -> Option<protocol.Split> {
-    if ids.is_empty() { .None } else { .Some(protocol.Split { share, channel: ids[0], also: ids.slice(1, ids.len()) }) }
+/// The split `s` with only the channels `ids`.
+fn split_of(s: protocol.Split, ids: Vec<i64>) -> Option<protocol.Split> {
+    if ids.is_empty() { .None } else { .Some(protocol.Split { channel: ids[0], also: ids.slice(1, ids.len()), ..s.clone() }) }
 }
 
 /// What is left of a split with only `channels`, each of them once in a tab: `here` has those so far.
 fn sift(s: protocol.Split, channels: Vec<i64>, mut here: Vec<i64>) -> Option<protocol.Split> {
     let left: Vec<i64> = []
-    for id in channels_of(s) { if channels.contains(id) && !here.contains(id) { here.push(id); left.push(id) } }
-    split_of(s.share, left)
+    for id in channels_of(s) { if may_stay(id, channels) && !here.contains(id) && (!is_special(id) || s.also.is_empty()) { here.push(id); left.push(id) } }
+    split_of(s, left)
 }
 
 /// The channels of the split that shows `id`, or none when the tab doesn't show it.
 pub fn mates(t: protocol.Tab, id: i64) -> Vec<i64> {
-    for c in t.columns { for s in c.splits { let all = channels_of(s); if all.contains(id) { return all } } }
+    for s in leaves(t.columns) { let all = channels_of(s); if all.contains(id) { return all } }
     []
 }
 
 /// Puts `channel` in tab `id` at `place`, seen from the split that shows `by`; false when it is
-/// there already. Merging takes it out of the split it was in.
+/// there already. Merging, and taking a split's place, takes it out of the split it was in.
 pub fn put_at(mut tabs: Vec<protocol.Tab>, id: i64, by: i64, channel: i64, place: Place) -> bool {
-    if place != .Merge { return put(mut tabs, id, by, channel, place is .Below) }
+    if place is .Instead {
+        let t = tab_at(tabs, id) ?? return false
+        let old = mates(tabs[t], by)
+        if old.is_empty() || old == [channel] { return false }
+        let next: Vec<Option<protocol.Split>> = []
+        for s in leaves(tabs[t].columns) { next.push(split_of(s, if channels_of(s) == old { [channel] } else { [x for x in channels_of(s) if x != channel] })) }
+        if with_leaves(tabs[t], next) is .Some(new) { tabs[t] = new }
+        return true
+    }
+    // Only channels can be merged.
+    if place != .Merge || is_special(by) || is_special(channel) { return put(mut tabs, id, by, channel, place is .Below) }
     let t = tab_at(tabs, id) ?? return false
     let all = mates(tabs[t], by)
     if all.is_empty() || all.contains(channel) { return false }
     take(mut tabs, id, channel)
-    for c in 0..tabs[t].columns.len() { for s in 0..tabs[t].columns[c].splits.len() {
-        if tabs[t].columns[c].splits[s].channel == all[0] { tabs[t].columns[c].splits[s].also.push(channel) }
-    } }
+    let joined: Vec<Option<protocol.Split>> = []
+    for s in leaves(tabs[t].columns) { let ids = channels_of(s); if s.channel == all[0] { ids.push(channel) }; joined.push(split_of(s, ids)) }
+    if with_leaves(tabs[t], joined) is .Some(new) { tabs[t] = new }
     true
 }
 
@@ -51,23 +62,11 @@ pub fn Model.mates(m: Model, id: i64) -> Vec<i64> {
 /// The channel that the split showing `id` goes by.
 pub fn Model.home(m: Model, id: i64) -> i64 { m.mates(id)[0] }
 
-/// Takes channels out of the tab on screen. One that no other tab shows leaves this user's list.
-fn Model.leave(mut m: Model, ids: Vec<i64>) {
-    for id in ids { take(mut m.tabs, m.tab, id) }
-    m.settle()
-    m.ask(.Arrange { tabs: m.tabs.clone() })
-    for id in ids {
-        let elsewhere = false
-        for t in m.tabs { if channels_in(t).contains(id) { elsewhere = true } }
-        if !elsewhere { m.ask(.Remove { channel: id }) }
-    }
-}
-
 /// Takes a channel out of a merged split, into a split beside it or, with `close`, away.
 pub fn Model.part(mut m: Model, id: i64, close: bool) {
     let rest = [x for x in m.mates(id) if x != id]
     if !m.online || rest.is_empty() { return }
-    if close { m.leave([id]); return }
+    if close { m.leave(m.tab, [id]); return }
     take(mut m.tabs, m.tab, id)
     let _ = put(mut m.tabs, m.tab, rest[0], id, false)
     m.settle()
@@ -119,17 +118,22 @@ fn weave(m: Model, spans: Vec<Span>) -> Vec<(u64, u64)> {
 fn mark_size(size: f32) -> f32 { std.f32.round(size * 0.95) }
 fn gutter(size: f32) -> f32 { mark_size(size) + 5.0 }
 
-/// Like `row_for`, with room for the mark that says which channel it is from.
-fn marked(mut k: Ink, sh: ui.Window, m: Model, at: (u64, u64), width: f32) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
-    let row = row_for(mut k, sh, m, at.0, at.1, width - gutter(k.size)) ?? return .None
-    row.from = m.rooms[at.0].info.id
+/// Like `row_for`, with room for the mark that says which channel it is from. `all` are the split's.
+fn marked(mut k: Ink, sh: ui.Window, m: Model, at: (u64, u64), width: f32, all: Vec<i64>) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+    let id = m.rooms[at.0].info.id
+    let left = if all.len() > 1 { gutter(k.size) } else { 0.0 }
+    let row = row_for(mut k, sh, m, at.0, at.1, width - left, if all.contains(id) { 0 } else { all[0] }) ?? return .None
+    row.from = if all == [id] { 0 } else { id }
+    row.left = left
     .Some(move row)
 }
 
 /// `Rows.sync` for a merged split. A channel can catch up later than the others, so here new
-/// messages may belong anywhere.
-pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels: Vec<i64>, width: f32, height: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
+/// messages may belong anywhere. With `inline` the whispers that are here stand among the messages. No
+/// message waits for them, and as every split has them, none takes their `Change`.
+pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels: Vec<i64>, width: f32, height: f32, inline: bool = false) -> bool needs { ui.WindowHost, std.sys.Clock } {
     k.wear(channels[0])
+    k.filters = r.filters.clone()
     // What is here now doesn't fit together until all answers have come.
     if m.turning(channels) && !r.rows.is_empty() { return false }
     r.wake(mut m, channels)
@@ -159,6 +163,19 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
         if from < low { missing.push(Span { room: i, at: from, end: low }) }
         if high < end { missing.push(Span { room: i, at: high, end }) }
     }
+    if inline && m.at(protocol.WHISPERS) is .Some(i) {
+        let now = m.woven()
+        if !now.goes_on(r.woven) { sifted = true }
+        let (from, _) = place(m.rooms[i].messages, floor)
+        let end = std.num.max<u64>(from, m.rooms[i].upto(top))
+        every.push(Span { room: i, at: from, end })
+        let came = if r.woven.many == 0 { from } else { m.rooms[i].upto(std.num.min<i64>(r.woven.last, r.top)) }
+        let low = std.num.min<u64>(std.num.max<u64>(place(m.rooms[i].messages, r.floor).0, from), end)
+        let high = std.num.min<u64>(std.num.max<u64>(came, low), end)
+        if from < low { missing.push(Span { room: i, at: from, end: low }) }
+        if high < end { missing.push(Span { room: i, at: high, end }) }
+        r.woven = now
+    }
     r.floor = floor
     r.top = top
     let anew = reset || sifted || width != r.width || k.size != r.size || k.rev != r.rev
@@ -181,7 +198,7 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     let under: u64 = 0
     if anew {
         r.rows = []
-        for at in weave(m, every) { if marked(mut k, sh, m, at, width) is .Some(row) { r.rows.push(move row) } }
+        for at in weave(m, every) { if marked(mut k, sh, m, at, width, channels) is .Some(row) { r.rows.push(move row) } }
         r.renew(keep, within, odd)
         for at in news {
             let seq = m.rooms[at.0].messages[at.1].seq
@@ -191,7 +208,7 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
         if sifted && r.below > 0 { r.below = r.rows.len() - r.find(unseen); under = 0 }
     } else {
         let fresh: Vec<Row> = []
-        for at in news { if marked(mut k, sh, m, at, width) is .Some(row) { came += 1; if row.seq > keep { under += 1 }; fresh.push(move row) } }
+        for at in news { if marked(mut k, sh, m, at, width, channels) is .Some(row) { came += 1; if row.seq > keep { under += 1 }; fresh.push(move row) } }
         let after = r.rows.is_empty() || fresh.is_empty() || fresh[0].seq > r.rows[r.rows.len() - 1].seq
         if after {
             if taller { r.relist(r.find(keep), within) }
@@ -210,7 +227,7 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
             let n = r.find(seq)
             let (at, here) = place(m.rooms[i].messages, seq)
             if !here || n >= r.rows.len() || r.rows[n].seq != seq { continue }
-            let row = marked(mut k, sh, m, (i, at), width)
+            let row = marked(mut k, sh, m, (i, at), width, channels)
             if row.is_none() && m.rooms[i].messages[at].deleted { hidden.push(seq) } else { r.redo(n, move row) }
         }
         r.drop(hidden)
@@ -346,25 +363,30 @@ fn draw_sources(a: App, mut v: ui.View<Msg>, i: u64) {
                 v.text("name", a.m.rooms[r].info.name, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.accent } else { l.text }) }))
                 if !a.m.rooms[r].info.live && a.m.online { draw_state(a, mut v, a.m.rooms[r].info.offline) }
             }
-            v.on_input() { move e =>
-                match e.kind { .Down { .. } => .Send(Msg.OpenMenu { menu: Menu { channel: o.id, seq: 0, x: e.rect.x, y: e.rect.y + e.rect.h } }), _ => .Pass }
-            }
+            v.on_drag() { e => dragged_title(a, channel, e, .OpenMenu { menu: Menu { channel: o.id, seq: 0, x: e.rect.x, y: e.rect.y + e.rect.h } }) }
+            v.on_input() { move e => on_title(o.id, e) }
         }
     }
+    v.on_drag() { e => dragged_title(a, channel, e, .Choose { id: channel }) }
+    v.on_input() { move e => on_title(channel, e) }
+    draw_zoomed(a, mut v, channel)
+    draw_filtered(a, mut v, i)
     draw_translates(a, mut v, i)
     // For the channel the box writes to; the others have it in their menu.
     draw_opener(a, mut v, a.aim(channel))
     small(a, mut v, "close", "×", false, 15.0, .Close { channel })
 }
 
-/// The menu of a channel in a merged split's title.
+/// The menu of a split's title, or of a channel in a merged one's.
 fn App.source_choices(a: App, channel: i64) -> Vec<MenuLine> {
     let out: Vec<MenuLine> = []
-    if a.m.mates(channel).len() < 2 { return out }
+    if a.m.mates(channel).len() < 2 { a.title_choices(channel, mut out); return out }
     if a.speaks(channel) && a.aim(channel) != channel { out.push(choice("Write to this channel", .Aim { channel })) }
     if a.tooled(channel).is_some() { out.push(choice("Mod tools", panel_msg(.Open { channel }))) }
     out.push(choice("Move to a split of its own", .Part { channel, close: false }))
     out.push(choice("Close this channel", .Part { channel, close: true }))
+    out.push(MenuLine { label: "" })
+    a.title_choices(channel, mut out)
     out
 }
 

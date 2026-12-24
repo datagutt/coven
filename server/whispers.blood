@@ -1,0 +1,254 @@
+/// Twitch's whispers. Each belongs to one user here: it is stored with their number, and every
+/// question about whispers is answered for the user who asks. Two users with the same login on Twitch
+/// each have their own copy. Whispers are never in `messages`, which searches and plugins read.
+///
+/// A whisper takes its `seq` from the same counter as messages do, so clients can show it among them.
+namespace coven_server
+
+/// Allows receiving and sending.
+const WHISPER: str = "user:manage:whispers"
+const WHISPER_EVENT: str = "user.whisper.message"
+/// How many whispers one search reads.
+const WHISPERS_LOOKED: i64 = 1000
+
+/// `message` is a `protocol.Message` as JSON. `platform_id` is none for those the user sent, for which
+/// Twitch gives none.
+const WHISPER_TABLES: str = """
+CREATE TABLE whispers(seq INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, account_id INTEGER NOT NULL, platform_id TEXT, sent_ms INTEGER NOT NULL, message TEXT NOT NULL);
+CREATE UNIQUE INDEX whispers_platform_id ON whispers(account_id, platform_id);
+CREATE INDEX whispers_seq ON whispers(user_id, seq);
+ALTER TABLE users ADD COLUMN whispers_read INTEGER NOT NULL DEFAULT 0;
+"""
+
+@derive(sql.Row) struct WhisperRow { seq: i64, message: str }
+
+@derive(std.Json) struct WhisperText { text: str = "" }
+@derive(std.Json) struct WhisperEvent { from_user_id: str, from_user_login: str, from_user_name: str = "", to_user_id: str, whisper_id: str, whisper: WhisperText = WhisperText {} }
+@derive(std.Json) struct WhisperPayload { event: WhisperEvent }
+@derive(std.Json) struct WhisperMeta { message_timestamp: str = "" }
+@derive(std.Json) struct WhisperBody { metadata: WhisperMeta = WhisperMeta {}, payload: WhisperPayload }
+
+fn whisper_of(r: WhisperRow) -> Option<protocol.Message> {
+    let m: Option<protocol.Message> = try std.json.decode<protocol.Message>(r.message)
+    let x = m ?? return .None
+    x.seq = r.seq
+    .Some(move x)
+}
+
+/// A page of the user's whispers, oldest first, and whether there are more: those before `before` or,
+/// with `forward`, those after it.
+fn whisper_page(user: i64, before: i64, forward: bool = false) -> (Vec<protocol.Message>, bool) needs { sql.Db } fails { sql.Error } {
+    let limit = protocol.PAGE.to_i64() + 1
+    let rows = if forward { sql"SELECT seq, message FROM whispers WHERE user_id = $user AND seq > $before ORDER BY seq LIMIT $limit".query_as<WhisperRow>()? }
+        else { sql"SELECT seq, message FROM whispers WHERE user_id = $user AND seq < $before ORDER BY seq DESC LIMIT $limit".query_as<WhisperRow>()? }
+    let more = rows.len() > protocol.PAGE
+    if more { let _ = try rows.pop() }
+    if !forward { rows.reverse() }
+    let out: Vec<protocol.Message> = []
+    for r in rows { if whisper_of(r) is .Some(m) { out.push(m) } }
+    (move out, more)
+}
+
+/// The channel that a user's whispers are to clients, or none without a login on Twitch.
+fn whisper_channel(user: i64) -> Option<protocol.Channel> needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT count(*) FROM accounts WHERE user_id = $user AND platform = 'twitch'".scalar<i64>()? == 0 { return .None }
+    let read = sql"SELECT whispers_read FROM users WHERE id = $user".scalar_opt<i64>()? ?? 0
+    let newest = sql"SELECT seq FROM whispers WHERE user_id = $user ORDER BY seq DESC LIMIT 1".scalar_opt<i64>()? ?? 0
+    .Some(protocol.Channel { id: protocol.WHISPERS, platform: "twitch", name: "Whispers", live: true, read, newest })
+}
+
+/// Tells a user's devices whether they have whispers, after a login came or went.
+fn Hub.show_whispers(mut h: Hub, user: i64) needs { sql.Db } fails { sql.Error } { h.tell_user(user, .Channels { channels: channels_of(user, h.live, h.off)? }) }
+
+/// What a device that last saw `after` needs.
+fn whispers_since(user: i64, after: i64) -> protocol.Event needs { sql.Db } fails { sql.Error } {
+    let rev = sql"SELECT rev FROM counter".scalar<i64>()?
+    if after > 0 && after <= rev {
+        let (missed, more) = whisper_page(user, after, true)?
+        if !more { return .Messages { channel: protocol.WHISPERS, rev, fresh: false, messages: missed } }
+    }
+    let (messages, _) = whisper_page(user, std.i64.MAX)?
+    .Messages { channel: protocol.WHISPERS, rev, fresh: true, messages }
+}
+
+/// Stores a whisper; none when it was there already, because Twitch may tell of one twice.
+fn keep_whisper(user: i64, account: i64, platform_id: Option<str>, m: protocol.Message) -> Option<protocol.Message> needs { sql.Db } fails { sql.Error } {
+    let text = std.json.encode(m)
+    sql.tx_write() { mut tx: sql.Tx =>
+        let seq = tx.scalar<i64>(sql"SELECT rev FROM counter")? + 1
+        let n = tx.exec(sql"INSERT INTO whispers(seq, user_id, account_id, platform_id, sent_ms, message) VALUES($seq, $user, $account, $platform_id, ${m.sent_ms}, $text) ON CONFLICT(account_id, platform_id) DO NOTHING")?
+        if n > 0 { let _ = tx.exec(sql"UPDATE counter SET rev = $seq")? }
+        if n > 0 { let stored = m.clone(); stored.seq = seq; Option<protocol.Message>.Some(move stored) } else { Option<protocol.Message>.None }
+    }?
+}
+
+/// Erases whispers, which must be named by `seq`.
+fn erase_whispers(seqs: Vec<i64>) needs { sql.Db } fails { sql.Error } {
+    if seqs.is_empty() { return }
+    sql.tx_write() { mut tx: sql.Tx => for seq in seqs { let _ = tx.exec(sql"DELETE FROM whispers WHERE seq = $seq")? } }?
+}
+
+/// Erases whispers from before `before`, a time, as `expire` does with messages.
+fn expire_whispers(before: i64) needs { sql.Db } fails { sql.Error } { erase_whispers(sql.column<i64>(sql"SELECT seq FROM whispers WHERE sent_ms < $before")?)? }
+
+/// The colour that someone's name last had in one of the user's channels. Twitch doesn't tell it with
+/// a whisper.
+fn seen_color(user: i64, id: str) -> str needs { sql.Db } fails { sql.Error } {
+    let best: i64 = 0
+    let color = ""
+    for c in sql.column<i64>(sql"SELECT c.id FROM user_channels uc JOIN channels c ON c.id = uc.channel_id WHERE uc.user_id = $user AND c.platform = 'twitch'")? {
+        let seq = sql"SELECT seq FROM messages WHERE channel_id = $c AND user_id = $id ORDER BY seq DESC LIMIT 1".scalar_opt<i64>()? ?? continue
+        if seq > best { best = seq; color = sql"SELECT color FROM messages WHERE seq = $seq".scalar<str>()? }
+    }
+    color
+}
+
+/// Tells the devices of one user that follow their whispers.
+fn Hub.tell_whispers(mut h: Hub, user: i64, e: protocol.Event) {
+    for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user && h.seats[i].opened.contains(protocol.WHISPERS) { h.seats[i].out.push(e.clone()) } }
+}
+
+/// Stores a whisper for the user of login `k` and tells them.
+fn Hub.whisper_came(mut h: Hub, k: u64, platform_id: Option<str>, m: protocol.Message) needs { sql.Db } fails { sql.Error } {
+    let user = h.keys[k].user
+    if keep_whisper(user, h.keys[k].account, platform_id, m)? is .Some(stored) {
+        let seq = stored.seq
+        h.tell_whispers(user, .Messages { channel: protocol.WHISPERS, rev: seq, fresh: false, messages: [stored] })
+        // Whoever writes has read what came before.
+        if platform_id.is_none() { h.read_whispers(user, seq)? }
+    }
+}
+
+/// Takes one of Twitch's events, which came over the connection of `account`.
+fn Hub.hear_whisper(mut h: Hub, account: i64, body: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    // They may have logged out meanwhile.
+    let k = h.key(account) ?? return
+    let .Ok(b) = (try std.json.decode<WhisperBody>(body)) else { return }
+    let w = b.payload.event.clone()
+    if w.to_user_id != h.keys[k].id || h.keys[k].platform != "twitch" || w.whisper_id.is_empty() { return }
+    let sent = millis_of(b.metadata.message_timestamp)
+    let user = h.keys[k].user
+    let to = protocol.Peer { login: h.keys[k].login.clone(), name: h.keys[k].name.clone(), color: seen_color(user, w.to_user_id)? }
+    let m = protocol.Message { seq: 0, kind: .Chat, user_id: w.from_user_id.clone(), login: w.from_user_login.clone(), name: w.from_user_name.clone(), color: seen_color(user, w.from_user_id)?, text: w.whisper.text.clone(), sent_ms: if sent > 0 { sent } else { now_ms }, emotes: h.offers.emotes(0, w.whisper.text, ""), to: .Some(to) }
+    h.whisper_came(k, .Some(w.whisper_id.clone()), m)?
+}
+
+/// Takes in that Twitch let a whisper through. It doesn't tell the sender's other apps.
+fn Hub.whisper_sent(mut h: Hub, k: u64, e: Errand, to: Person, text: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let user = h.keys[k].user
+    let peer = protocol.Peer { login: to.login.clone(), name: to.display_name.clone(), color: seen_color(user, to.id)? }
+    let m = protocol.Message { seq: 0, kind: .Chat, user_id: h.keys[k].id.clone(), login: h.keys[k].login.clone(), name: h.keys[k].name.clone(), color: seen_color(user, h.keys[k].id)?, text: text.clone(), sent_ms: now_ms, emotes: h.offers.emotes(0, text, ""), to: .Some(peer) }
+    h.whisper_came(k, .None, m)?
+    // Written in another chat, it may show nowhere.
+    if e.channel != protocol.WHISPERS { h.tell_seat(e.seat, .Done { what: "Whispered to ${to.display_name}." }) }
+}
+
+fn Hub.read_whispers(mut h: Hub, user: i64, seq: i64) needs { sql.Db } fails { sql.Error } {
+    if sql"UPDATE users SET whispers_read = $seq WHERE id = $user AND whispers_read < $seq".exec()? > 0 { h.tell_whispers(user, .Read { channel: protocol.WHISPERS, seq }) }
+}
+
+/// Erases what an account whispered and was whispered, and tells its user's devices.
+fn Hub.forget_whispers(mut h: Hub, user: i64, account: i64) needs { sql.Db } fails { sql.Error } {
+    erase_whispers(sql.column<i64>(sql"SELECT seq FROM whispers WHERE account_id = $account AND user_id = $user")?)?
+    h.tell_whispers(user, whispers_since(user, 0)?)
+}
+
+/// Answers a request about the channel of whispers, for the user who asks; false when it is about
+/// something else.
+fn Hub.ask_whispers(mut h: Hub, at: u64, user: i64, r: protocol.Request, now_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let mine = protocol.WHISPERS
+    match r {
+        .Open { channel, after } if channel == mine => { let _ = h.seats[at].opened.insert(mine); h.seats[at].out.push(whispers_since(user, after)?) }
+        .Older { channel, before } if channel == mine => { let (messages, more) = whisper_page(user, before)?; h.seats[at].out.push(.Older { channel, messages, more }) }
+        .Newer { channel, after } if channel == mine => { let (messages, more) = whisper_page(user, after, true)?; h.seats[at].out.push(.Newer { channel, messages, more }) }
+        .Around { channel, seq } if channel == mine => {
+            let (messages, more) = whisper_page(user, seq + 1)?
+            let (after, newer) = whisper_page(user, seq, true)?
+            for m in after { messages.push(m.clone()) }
+            h.seats[at].out.push(.Around { channel, seq, messages, more, newer })
+        }
+        .Read { channel, seq } if channel == mine => h.read_whispers(user, seq)?
+        // They aren't in the list of channels, and stay when their split is closed.
+        .Remove { channel } if channel == mine => {}
+        .Search { id, text, channels, before } if channels == [mine] => h.search_whispers(at, user, id, text, before)
+        .Send { channel, account, text, reply } if channel == mine || protocol.whispers(text) => {
+            let seat = h.seats[at].id
+            let why = h.try_whisper(seat, user, channel, account, text, now_ms)?
+            if !why.is_empty() { h.tell_seat(seat, .Unsent { channel, text: text.clone(), reply, why }) }
+        }
+        // Plugins see nothing of a whisper while it is being written either.
+        .Complete { channel, text } if channel == mine || protocol.whispers(text) => {}
+        _ => return false
+    }
+    true
+}
+
+/// Sends a whisper, or says why not.
+fn Hub.try_whisper(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, text: str, now_ms: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let k = h.key(account) ?? return "This account is no longer logged in."
+    if h.keys[k].user != user { return "This account is no longer logged in." }
+    let platform = if channel == protocol.WHISPERS { "twitch" } else { h.place(channel).0 }
+    if !protocol.whispers(text) { return "Write it like this: /w name text. Or click a name here." }
+    let (login, said) = match read_command(text, platform) { .Ok(.Whisper { login, text: said }) => (login, said), .Err(why) => return why, _ => return "" }
+    if h.keys[k].platform != "twitch" { return "Only an account on Twitch can whisper." }
+    if h.keys[k].refresh.is_empty() { return "Twitch no longer accepts this login. Log in again in Settings." }
+    if !h.has_app(h.keys[k]) { return "This server no longer has an app for Twitch. Tell its host." }
+    if h.keys[k].scopes.is_some() && !h.keys[k].allows(WHISPER) { return "Log in to Twitch again in Settings to use whispers." }
+    if login == h.keys[k].login { return "You can't whisper to yourself." }
+    h.run(k, Errand { task: .Whisper { login, text: said }, user, seat, born: now_ms, typed: text.clone(), channel })
+    ""
+}
+
+/// Starts a search in the user's own whispers.
+fn Hub.search_whispers(mut h: Hub, at: u64, user: i64, id: u64, text: str, before: i64) {
+    let seat = h.seats[at].id
+    h.searches.retain { s => s.seat != seat }
+    if text.trim().is_empty() { return }
+    let wanted = sought(text)
+    let note = wanted.refusal(text)
+    if !note.is_empty() { h.seats[at].out.push(.Hits { id, hits: [], before: 0, note }); return }
+    h.searches.push(Search { seat, id, channels: [], whispers: .Some(user), sieve: wanted.sieve(), wanted, before: if before == 0 { std.i64.MAX } else { before } })
+}
+
+/// All of such a search at once. There are few whispers, so they have no index.
+fn look_in_whispers(s: Search, user: i64) -> protocol.Event needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT seq, message FROM whispers WHERE user_id = $user AND seq < ${s.before} ORDER BY seq DESC LIMIT $WHISPERS_LOOKED".query_as<WhisperRow>()?
+    let next = if rows.len().to_i64() == WHISPERS_LOOKED { rows[rows.len() - 1].seq } else { 0 }
+    let hits: Vec<protocol.Hit> = []
+    for r in rows {
+        let m = whisper_of(r) ?? continue
+        if !s.wants(m) { continue }
+        let words = " ${low(std.text.join(words_of(m.text), " "))} "
+        let all = true
+        for p in s.wanted.phrases { if !words.contains(" ${low(std.text.join(p, " "))} ") { all = false } }
+        if !all { continue }
+        hits.push(protocol.Hit { channel: protocol.WHISPERS, message: m })
+        if hits.len() == protocol.HITS { next = r.seq; break }
+    }
+    .Hits { id: s.id, hits, before: next, note: "" }
+}
+
+/// Why Twitch didn't take a whisper. It only answers in English prose, so what we know is told apart by
+/// its words, and the rest is passed on.
+fn whisper_no(r: fetch.Reply, to: str) -> Answer {
+    let why = std.text.lower(body_of(r))
+    if r.status == 401 && why.contains("phone") { return .Refused { why: "Twitch lets only accounts with a verified phone number whisper. Add yours on Twitch, under Settings, Security and Privacy." } }
+    if r.status == 400 && why.contains("themsel") { return .Refused { why: "You can't whisper to yourself." } }
+    if r.status == 403 && why.contains("recipient") { return .Refused { why: "$to doesn't take whispers from strangers, or has blocked you." } }
+    if r.status == 403 { return .Refused { why: "Twitch doesn't let this account whisper now. It may be suspended or restricted." } }
+    if r.status == 404 { return .Refused { why: "$to can't be whispered to. The account may be suspended." } }
+    if r.status == 429 { return .Refused { why: "Twitch allows 3 whispers a second, 100 a minute and 40 different people a day. Try again later." } }
+    no(r)
+}
+
+fn Desk.whisper(mut d: Desk, e: Errand, login: str, text: str) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let who = d.helix(e.token, "users?login=${escaped(login)}", "")?
+    if who.status != 200 { return no(who) }
+    let people = std.json.decode<People>(body_of(who))?
+    if people.data.is_empty() { return .Refused { why: "Twitch has no user called $login." } }
+    let to = people.data[0].clone()
+    let m: Map<str, str> = Map.new()
+    m.insert("message", text.clone())
+    let r = d.helix(e.token, "whispers?from_user_id=${e.me}&to_user_id=${escaped(to.id)}", std.json.encode(m))?
+    if r.status == 204 { .Whispered { to } } else { whisper_no(r, to.display_name) }
+}

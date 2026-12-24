@@ -1,7 +1,7 @@
 /// Chat history. A moderator's delete marks a message and never erases it.
 ///
 /// One counter numbers everything: a new message takes the next number as its `seq` and `rev`, and
-/// a later change to it takes a new `rev`.
+/// a later change to it takes a new `rev`. `earlier.blood` leaves out numbers for messages that come later.
 ///
 /// Our SQLite library finds rows for UPDATE and DELETE by reading the whole table unless they are
 /// named by `seq`, and `max(seq)` the same way. So look rows up with SELECT first.
@@ -23,11 +23,11 @@ pub enum Happening {
 
 pub struct Incoming { channel: i64, what: Happening }
 
-const COLUMNS: str = "seq, kind, user_id, login, name, color, text, notice, sent_ms, deleted, badges, emotes, reply"
+const COLUMNS: str = "seq, kind, user_id, login, name, color, text, notice, sent_ms, deleted, badges, emotes, reply, tags, instr(';' || tags, ';historical=1') > 0 AS fetched"
 
 @derive(sql.Row)
 struct Stored {
-    seq: i64, kind: i64, user_id: str, login: str, name: str, color: str, text: str, notice: str, sent_ms: i64, deleted: bool, badges: str, emotes: str, reply: str
+    seq: i64, kind: i64, user_id: str, login: str, name: str, color: str, text: str, notice: str, sent_ms: i64, deleted: bool, badges: str, emotes: str, reply: str, tags: str, fetched: bool
 }
 
 fn kind_number(k: protocol.Kind) -> i64 { match k { .Chat => 0, .Action => 1, .Notice => 2, .System => 3 } }
@@ -45,7 +45,8 @@ fn to_message(s: Stored) -> protocol.Message {
     protocol.Message {
         seq: s.seq, kind, user_id: s.user_id.clone(), login: s.login.clone(), name: s.name.clone(), color: s.color.clone()
         text: s.text.clone(), notice: s.notice.clone(), sent_ms: s.sent_ms, deleted: s.deleted, badges: unpack<protocol.Badge>(s.badges), emotes: unpack<protocol.Emote>(s.emotes)
-        reply: if s.reply.is_empty() { .None } else { try std.json.decode<protocol.Reply>(s.reply) }
+        reply: if s.reply.is_empty() { .None } else { try std.json.decode<protocol.Reply>(s.reply) }, fetched: s.fetched
+        facts: facts_of(s.tags)
     }
 }
 
@@ -63,12 +64,11 @@ pub fn record(batch: Vec<Incoming>, now_ms: i64) -> Vec<protocol.Event> needs { 
                 if i.channel != channel { continue }
                 match i.what {
                     .Said { platform_id, tags, message: m } => {
-                        let id: Option<str> = if platform_id.is_empty() { .None } else { .Some(platform_id.clone()) }
-                        let n = tx.exec(sql"INSERT INTO messages(seq, rev, channel_id, platform_id, kind, user_id, login, name, color, text, notice, tags, sent_ms, badges, emotes, reply) VALUES(${rev + 1}, ${rev + 1}, $channel, $id, ${kind_number(m.kind)}, ${m.user_id}, ${m.login}, ${m.name}, ${m.color}, ${m.text}, ${m.notice}, $tags, ${m.sent_ms}, ${pack(m.badges)}, ${pack(m.emotes)}, ${if m.reply is .Some(r) { std.json.encode(r) } else { "" }}) ON CONFLICT(channel_id, platform_id) DO NOTHING")?
-                        if n > 0 {
+                        if insert_message(tx, rev + 1, rev + 1, channel, platform_id, tags, m)? {
                             rev += 1
                             let stored = m.clone()
                             stored.seq = rev
+                            stored.facts = facts_of(tags)
                             news.push(move stored)
                         }
                     }
@@ -162,11 +162,18 @@ pub fn expire(now_ms: i64, keep: Option<i64>) -> i64 needs { sql.Db } fails { sq
         }
     }
     drop_parts()?
+    expire_whispers(before)?
     gone
 }
 
 @derive(sql.Row) struct Keep { id: i64 }
 @derive(sql.Row) struct Place { seq: i64, sent_ms: i64, kind: i64, deleted: bool }
+
+/// Stores a message unless the channel has it already; false when it has.
+fn insert_message(tx: sql.Tx, seq: i64, rev: i64, channel: i64, platform_id: str, tags: str, m: protocol.Message) -> bool needs { sql.Db } fails { sql.Error } {
+    let id: Option<str> = if platform_id.is_empty() { .None } else { .Some(platform_id.clone()) }
+    tx.exec(sql"INSERT INTO messages(seq, rev, channel_id, platform_id, kind, user_id, login, name, color, text, notice, tags, sent_ms, deleted, badges, emotes, reply) VALUES($seq, $rev, $channel, $id, ${kind_number(m.kind)}, ${m.user_id}, ${m.login}, ${m.name}, ${m.color}, ${m.text}, ${m.notice}, $tags, ${m.sent_ms}, ${m.deleted}, ${pack(m.badges)}, ${pack(m.emotes)}, ${if m.reply is .Some(r) { std.json.encode(r) } else { "" }}) ON CONFLICT(channel_id, platform_id) DO NOTHING")? > 0
+}
 
 fn mark_deleted(tx: sql.Tx, seq: i64, rev: i64) needs { sql.Db } fails { sql.Error } {
     let _ = tx.exec(sql"UPDATE messages SET deleted = 1, rev = $rev WHERE seq = $seq")?

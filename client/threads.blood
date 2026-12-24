@@ -1,0 +1,22 @@
+/// Threads of answers that the user takes part in, for highlights.
+namespace coven
+
+/// The most threads remembered for a channel, the oldest going first.
+const THREADS: u64 = 200
+
+/// Whether a message is from a thread the user was already in.
+fn Room.talks(r: Room, x: protocol.Message) -> bool {
+    let to = match x.reply { .Some(to) if to.thread != 0 => to.thread, _ => return false }
+    for (thread, since) in r.threads { if thread == to { return x.seq > since } }
+    false
+}
+
+/// Notes that the user takes part in a thread, by answering there or by being answered.
+fn Model.join_thread(mut m: Model, i: u64, x: protocol.Message) {
+    let to = match x.reply { .Some(to) if to.thread != 0 => to.thread, _ => return }
+    let platform = m.rooms[i].info.platform.clone()
+    if !m.sieve.own(platform, std.text.lower(x.login)) && !m.sieve.answers_me(platform, x) { return }
+    for (thread, _) in m.rooms[i].threads { if thread == to { return } }
+    if m.rooms[i].threads.len() >= THREADS { let _ = try m.rooms[i].threads.remove(0) }
+    m.rooms[i].threads.push((to, x.seq))
+}

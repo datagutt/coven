@@ -7,7 +7,7 @@
 /// `Open` after a reconnect, so it gets what it missed, later deletions included.
 namespace protocol
 
-pub const VERSION: u64 = 7
+pub const VERSION: u64 = 8
 /// Where the server accepts WebSockets.
 pub const PATH: str = "/v1/socket"
 /// Messages the server sends for a channel opened fresh, and at most in one `Older`.
@@ -42,11 +42,43 @@ pub struct Emote {
 }
 
 @derive(std.Json, std.Eq, std.Show)
-pub struct Badge { image: str, title: str }
+pub struct Badge {
+    image: str
+    title: str
+}
 
 /// What a message answers.
 @derive(std.Json, std.Eq, std.Show)
-pub struct Reply { name: str, text: str }
+pub struct Reply {
+    name: str
+    text: str
+    /// The same number for all answers in one thread, or 0 when the platform doesn't say.
+    thread: i64 = 0
+}
+
+/// What else a platform says of a message, in Twitch's words on every platform.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Facts {
+    /// What the badges are, like "moderator", with Twitch's version where there is one, like "subscriber/12".
+    badges: Vec<str> = []
+    /// For how many months the author subscribed.
+    months: u64 = 0
+    /// Bits, or Kicks.
+    bits: u64 = 0
+    /// The id of the reward it redeems.
+    reward: str = ""
+    /// What a special message is, like "resub", "announcement" and "highlighted-message".
+    what: str = ""
+    /// Twitch's word for the colour of an announcement, like "BLUE", or "".
+    color: str = ""
+    /// The author's first message in the channel.
+    first: bool = false
+    /// It was written in another channel of a shared chat.
+    shared: bool = false
+}
+
+/// The names of the badges, without versions.
+pub fn Facts.badge_names(f: Facts) -> Vec<str> { [b[0..b.find("/") ?? b.len()].clone() for b in f.badges] }
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct Message {
@@ -65,6 +97,11 @@ pub struct Message {
     badges: Vec<Badge> = []
     emotes: Vec<Emote> = []
     reply: Option<Reply> = .None
+    facts: Option<Facts> = .None
+    /// Whom a whisper is to.
+    to: Option<Peer> = .None
+    /// It was sent while the server wasn't reading, and came from elsewhere later: nobody is told of it.
+    fetched: bool = false
 }
 
 /// A message a search found.
@@ -110,6 +147,10 @@ pub struct Account {
 @derive(std.Json, std.Eq, std.Show)
 pub struct Held { channel: i64, id: str, login: str, name: str, text: str, why: str }
 
+/// A channel that streams now. `login` is its name on the platform, as in `Channel.name`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Stream { platform: str, login: str, name: str, title: str = "", game: str = "", viewers: i64 = 0, since_ms: i64 = 0 }
+
 /// Something a moderator does.
 @derive(std.Json, std.Eq, std.Show)
 pub enum Act {
@@ -137,26 +178,47 @@ pub struct Card {
 @derive(std.Json, std.Eq, std.Show, Copy)
 pub enum Follow { Unknown, Never, Since { ms: i64 } }
 
+/// Splits that aren't one channel's chat, by the number they have where others have their channel's:
+/// what mentions the user, who streams now, and what AutoMod holds. `WHISPERS` is another. The server
+/// numbers channels from 1.
+pub const MENTIONS: i64 = -1
+pub const STREAMS: i64 = -3
+pub const AUTOMOD: i64 = -4
+
 /// A tab holds columns side by side, and a column holds chats on top of each other. A `share` is a
-/// size relative to its neighbours'.
+/// size relative to its neighbours'. `name` is what the user calls the tab, or "" when it goes by its
+/// channels, and a `quiet` one doesn't light for messages that aren't highlighted.
 @derive(std.Json, std.Eq, std.Show)
-pub struct Tab { id: i64, columns: Vec<Column> }
+pub struct Tab { id: i64, columns: Vec<Column>, name: str = "", quiet: bool = false }
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct Column { share: u64 = 100, splits: Vec<Split> }
 
-/// `also` has the other channels of a merged split.
+/// `also` has the other channels of a merged split, and `filters` the ids of the user's filters that must
+/// all let a message through. With an `inner` it isn't a chat but holds columns again, and its `channel`
+/// is 0.
 @derive(std.Json, std.Eq, std.Show)
-pub struct Split { share: u64 = 100, channel: i64, also: Vec<i64> = [] }
+pub struct Split { share: u64 = 100, channel: i64, also: Vec<i64> = [], inner: Vec<Column> = [], filters: Vec<i64> = [] }
 
-/// The most rules a user may have, and the most characters in one.
-pub const MAX_RULES: u64 = 150
-pub const MAX_RULE: u64 = 60
+/// How a text is looked for: as a whole word or phrase, anywhere, or as a pattern (regex). The package
+/// `finder` does the looking.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum How { Word, Within, Regex }
 
-/// What a user wants done with some messages: highlighted or, with `hide`, not shown.
+/// The most rules a user may have besides Coven's own, the most characters in one, and the most bytes in
+/// all together, which leaves room for the rest of a request.
+pub const MAX_RULES: u64 = 250
+pub const MAX_RULE: u64 = 500
+pub const MAX_RULES_BYTES: u64 = 64000
+/// The most characters in the name of a rule's sound.
+pub const MAX_SOUND: u64 = 60
+
+/// What a user wants done with some messages. With `hide` they were not shown, which only old ones say:
+/// the server makes an `Ignore` of those when it starts.
 @derive(std.Json, std.Eq, std.Show)
 pub struct Rule {
-    /// A word or phrase, or with `chatter` the name of who wrote it.
+    /// A word, phrase or pattern. With `chatter` it is for the name of who wrote it, and with `badge` it is
+    /// a badge they have, by its name in `Badge`.
     text: str
     chatter: bool = false
     hide: bool = false
@@ -164,6 +226,24 @@ pub struct Rule {
     channel: i64 = 0
     /// Also tell the user when they look elsewhere.
     notify: bool = true
+    // The rest is for highlights. The first rule that fits and has a colour gives the message that, and so
+    // on for the sound.
+    /// One of Coven's own, without a `text`.
+    special: Option<Special> = .None
+    badge: bool = false
+    /// Never highlights messages from this chatter, whatever other rules say.
+    never: bool = false
+    how: How = .Word
+    /// Tells capital letters from small ones.
+    exact: bool = false
+    on: bool = true
+    /// Shows the message among the mentions, and its tab as having one.
+    mention: bool = true
+    sound: Sound = .Auto
+    /// `#rrggbb` or `#rrggbbaa`, "" for the theme's, or `none`.
+    color: str = ""
+    /// This colour, also for announcements that come with their own.
+    over: bool = false
 }
 
 /// Client to server.
@@ -183,6 +263,13 @@ pub enum Request {
     Arrange { tabs: Vec<Tab> }
     /// Changes the rules all this user's devices follow.
     SetRules { rules: Vec<Rule> }
+    /// Changes the filters all this user's devices have.
+    SetFilters { filters: Filters }
+    /// Changes what this user ignores and what they call people, on all their devices.
+    SetIgnores { ignores: Ignores }
+    SetNicknames { nicknames: Vec<Nickname> }
+    /// Blocks someone on Twitch or, without `on`, ends that. `Blocks` answers.
+    Block { account: i64, user_id: str, login: str, on: bool }
     /// Changes the themes all this user's devices have, and which one they use.
     SetThemes { themes: Themes }
     /// Changes the commands this user made, on all their devices.
@@ -213,6 +300,13 @@ pub enum Request {
     /// words, "phrases" and `from:name`; "" stops the search. `before` is 0, or where the last
     /// `Hits` stopped. `id` is the client's own number for it. A new search ends the one before.
     Search { id: u64, text: str, channels: Vec<i64>, before: i64 }
+    /// Asks for what was said in any of the user's channels that may belong with their mentions, before
+    /// `before`, or 0 for the newest. `Mentions` answers. `id` is the client's own number for it, and a
+    /// new one ends the one before. `Read` with `MENTIONS` for a channel says how far the user saw them.
+    Mentions { id: u64, before: i64 }
+    /// Asks who streams now, of the user's channels and those they follow. `Streams` answers for each
+    /// platform that the user has a login on and that has an answer.
+    Streams
     /// Asks for a channel's messages around `seq`, which needn't be one of its own. `Around` answers.
     Around { channel: i64, seq: i64 }
     /// Asks for what follows `after`, a `seq`. `Newer` answers.
@@ -263,6 +357,14 @@ pub enum Event {
     Arranged { tabs: Vec<Tab> }
     /// The user's rules: after `Welcome`, and when another of their devices changed them.
     Rules { rules: Vec<Rule> }
+    /// The user's filters: after `Welcome`, and when another of their devices changed them.
+    Filters { filters: Filters }
+    /// What the user ignores and what they call people: after `Welcome`, and when another of their
+    /// devices changed it.
+    Ignores { ignores: Ignores }
+    Nicknames { nicknames: Vec<Nickname> }
+    /// Everybody the user's accounts have blocked on Twitch: after `Welcome`, and when that changed.
+    Blocks { blocked: Vec<Blocked> }
     /// The user's themes: after `Welcome`, and when they changed on another device.
     Themes { themes: Themes }
     /// The commands the user made: after `Welcome`, and when they changed on another device. The app
@@ -275,19 +377,26 @@ pub enum Event {
     /// Replaces the list from the same place.
     Emotes { list: EmoteList }
     /// New and changed messages, oldest first; one with a known `seq` replaces it. `fresh` means
-    /// drop what you had.
+    /// drop what you had. `fetched` ones may belong between others.
     Messages { channel: i64, rev: i64, fresh: bool, messages: Vec<Message> }
     Older { channel: i64, messages: Vec<Message>, more: bool }
     /// What a search found, newest first. `before` is where to go on, or 0 when that was all.
     /// `note` says in words for the user why there may be more, or is "".
     Hits { id: u64, hits: Vec<Hit>, before: i64, note: str }
+    /// Newest first. The server only finds what the user's rules and names may be about, and the app
+    /// judges it. `before` is where to go on, or 0 when nothing older is left, and `read` is the newest
+    /// that the user saw.
+    Mentions { id: u64, hits: Vec<Hit>, before: i64, read: i64 }
+    /// All that stream now on one platform. Not sent for YouTube, where `Live` says so.
+    Streams { platform: str, all: Vec<Stream> }
     /// The messages around `seq`, or none when it is gone. `more` and `newer` say whether there are
     /// others before and after them.
     Around { channel: i64, seq: i64, messages: Vec<Message>, more: bool, newer: bool }
     /// The messages that follow the last ones; with `more` false they reach the newest.
     Newer { channel: i64, messages: Vec<Message>, more: bool }
-    /// A moderator removed what `user_id` said from `since_ms` on; "" means everybody.
-    Cleared { channel: i64, rev: i64, user_id: str, since_ms: i64 }
+    /// A moderator removed what `user_id` said from `since_ms` on, up to `until_ms` unless that is 0; ""
+    /// means everybody.
+    Cleared { channel: i64, rev: i64, user_id: str, since_ms: i64, until_ms: i64 = 0 }
     Live { channel: i64, live: bool }
     /// There is no chat to receive until the channel streams again, which `Live` tells.
     Offline { channel: i64 }

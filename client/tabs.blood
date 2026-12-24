@@ -1,16 +1,70 @@
 /// Tabs and the splits in them. Every function leaves tabs in which each channel appears at most
 /// once per tab, and no tab or column is empty.
+///
+/// A split can hold columns again, to any depth. One that shows a chat is a leaf here.
 namespace coven
 
-/// Where a channel goes when it is added.
-@derive(std.Eq, std.Show, Copy) pub enum Place { Tab, Beside, Below, Merge }
+/// Where a channel goes when it is added; `Instead` is in the place of the split at hand.
+@derive(std.Eq, std.Show, Copy) pub enum Place { Tab, Beside, Below, Merge, Instead }
+
+/// A side of a split, or of everything in a tab.
+@derive(std.Eq, std.Show, Copy) pub enum Edge { Left, Right, Above, Below }
 
 /// The narrowest a split can be made, as a part of all its neighbours together.
 const LEAST: f32 = 0.12
 
+/// The leaves from left to right, and in a column from the top.
+fn leaves(columns: Vec<protocol.Column>) -> Vec<protocol.Split> {
+    let out: Vec<protocol.Split> = []
+    for c in columns { for s in c.splits { if s.inner.is_empty() { out.push(s.clone()) } else { for x in leaves(s.inner) { out.push(x.clone()) } } } }
+    out
+}
+
+/// The same columns with `next` in the place of their leaves, in that order; where it has none there is
+/// nothing. Whatever then holds a single thing gives its place to that, so nothing is nested without need.
+fn remade(columns: Vec<protocol.Column>, next: Vec<Option<protocol.Split>>, mut at: u64) -> Vec<protocol.Column> {
+    let out: Vec<(f32, protocol.Column)> = []
+    let lifted = false
+    let wide = parts([c.share for c in columns])
+    for c in 0..columns.len() {
+        let splits: Vec<(f32, protocol.Split)> = []
+        let mixed = false
+        let tall = parts([s.share for s in columns[c].splits])
+        for s in 0..tall.len() {
+            let old = columns[c].splits[s]
+            if old.inner.is_empty() { if next[at] is .Some(x) { splits.push((tall[s], x.clone())) }; at += 1; continue }
+            let inner = remade(old.inner, next, mut at)
+            if inner.len() == 1 {
+                mixed = true
+                let own = parts([x.share for x in inner[0].splits])
+                for k in 0..own.len() { splits.push((own[k] * tall[s], inner[0].splits[k].clone())) }
+            } else if !inner.is_empty() { splits.push((tall[s], protocol.Split { inner, ..old.clone() })) }
+        }
+        if splits.is_empty() { continue }
+        if splits.len() == 1 && !splits[0].1.inner.is_empty() {
+            lifted = true
+            let own = parts([x.share for x in splits[0].1.inner])
+            for k in 0..own.len() { out.push((own[k] * wide[c], splits[0].1.inner[k].clone())) }
+        } else { out.push((wide[c], protocol.Column { share: columns[c].share, splits: [if mixed { protocol.Split { share: whole_share(part), ..x.clone() } } else { x.clone() } for (part, x) in splits] })) }
+    }
+    [if lifted { protocol.Column { share: whole_share(part), splits: c.splits.clone() } } else { c.clone() } for (part, c) in out]
+}
+
+/// A tab with other leaves in the place of its own, or none when nothing is left.
+fn with_leaves(t: protocol.Tab, next: Vec<Option<protocol.Split>>) -> Option<protocol.Tab> {
+    let at: u64 = 0
+    let columns = remade(t.columns, next, mut at)
+    if columns.is_empty() { .None } else { .Some(protocol.Tab { columns, ..t.clone() }) }
+}
+
+/// The tab with other filters on its splits.
+fn each_leaf(t: protocol.Tab, filters: |protocol.Split| -> Vec<i64>) -> protocol.Tab {
+    with_leaves(t, [.Some(protocol.Split { filters: filters(s), ..s.clone() }) for s in leaves(t.columns)]) ?? t.clone()
+}
+
 pub fn channels_in(t: protocol.Tab) -> Vec<i64> {
     let out: Vec<i64> = []
-    for c in t.columns { for s in c.splits { for id in channels_of(s) { out.push(id) } } }
+    for s in leaves(t.columns) { for id in channels_of(s) { out.push(id) } }
     out
 }
 
@@ -21,73 +75,98 @@ pub fn tab_at(tabs: Vec<protocol.Tab>, id: i64) -> Option<u64> {
 
 fn one(channel: i64) -> protocol.Column { protocol.Column { splits: [protocol.Split { channel }] } }
 
-fn new_tab(mut tabs: Vec<protocol.Tab>, channel: i64) -> i64 {
+/// A number that no tab has.
+fn next_id(tabs: Vec<protocol.Tab>) -> i64 {
     let id: i64 = 1
     for t in tabs { if t.id >= id { id = t.id + 1 } }
+    id
+}
+
+fn new_tab(mut tabs: Vec<protocol.Tab>, channel: i64) -> i64 {
+    let id = next_id(tabs)
     tabs.push(protocol.Tab { id, columns: [one(channel)] })
     id
 }
 
-/// Makes tabs fit the channels there are: gone ones leave, and one that is in no tab gets its own.
+/// Makes tabs fit the channels there are: gone ones leave, and one that is in no tab gets its own, unless
+/// it is one like `protocol.WHISPERS`.
 pub fn fit(tabs: Vec<protocol.Tab>, channels: Vec<i64>) -> Vec<protocol.Tab> {
     let out: Vec<protocol.Tab> = []
     let shown: Vec<i64> = []
     for t in tabs {
         let here: Vec<i64> = []
-        let columns: Vec<protocol.Column> = []
-        for c in t.columns {
-            let splits: Vec<protocol.Split> = []
-            for s in c.splits { if sift(s, channels, mut here) is .Some(left) { splits.push(left) } }
-            if !splits.is_empty() { columns.push(protocol.Column { share: c.share, splits }) }
-        }
-        if columns.is_empty() || tab_at(out, t.id).is_some() { continue }
+        let next: Vec<Option<protocol.Split>> = []
+        for s in leaves(t.columns) { next.push(sift(s, channels, mut here)) }
+        let left = with_leaves(t, next) ?? continue
+        if tab_at(out, t.id).is_some() { continue }
         for id in here { shown.push(id) }
-        out.push(protocol.Tab { id: t.id, columns })
+        out.push(left)
     }
-    for id in channels { if !shown.contains(id) { let _ = new_tab(mut out, id) } }
+    for id in channels { if id > 0 && !shown.contains(id) { let _ = new_tab(mut out, id) } }
     out
+}
+
+/// Puts a split beside the column, or above or below the split, that shows `by`; false when none here does.
+fn insert(mut columns: Vec<protocol.Column>, by: i64, what: protocol.Split, edge: Edge) -> bool {
+    for c in 0..columns.len() { for s in 0..columns[c].splits.len() {
+        if !columns[c].splits[s].inner.is_empty() { if insert(mut columns[c].splits[s].inner, by, what, edge) { return true }; continue }
+        if !channels_of(columns[c].splits[s]).contains(by) { continue }
+        // The new one takes as much room as the one it was put next to.
+        if edge == .Left || edge == .Right { let share = columns[c].share; let _ = try columns.insert(if edge == .Left { c } else { c + 1 }, protocol.Column { share, splits: [protocol.Split { share: 100, ..what.clone() }] }) }
+        else { let share = columns[c].splits[s].share; let _ = try columns[c].splits.insert(if edge == .Above { s } else { s + 1 }, protocol.Split { share, ..what.clone() }) }
+        return true
+    } }
+    false
+}
+
+/// Like `insert`, but shares only the room of the split itself, not of its column.
+fn insert_at(mut columns: Vec<protocol.Column>, by: i64, what: protocol.Split, edge: Edge) -> bool {
+    for c in 0..columns.len() { for s in 0..columns[c].splits.len() {
+        if !columns[c].splits[s].inner.is_empty() { if insert_at(mut columns[c].splits[s].inner, by, what, edge) { return true }; continue }
+        if !channels_of(columns[c].splits[s]).contains(by) { continue }
+        if columns[c].splits.len() == 1 || edge == .Above || edge == .Below { return insert(mut columns, by, what, edge) }
+        let old = columns[c].splits[s].clone()
+        let pair: Vec<protocol.Column> = [protocol.Column { splits: [protocol.Split { share: 100, ..old.clone() }] }, protocol.Column { splits: [protocol.Split { share: 100, ..what.clone() }] }]
+        if edge == .Left { pair.reverse() }
+        columns[c].splits[s] = protocol.Split { share: old.share, channel: 0, inner: pair }
+        return true
+    } }
+    false
+}
+
+/// Puts a split along a whole side of the others.
+fn insert_along(mut columns: Vec<protocol.Column>, what: protocol.Split, edge: Edge) {
+    let split = protocol.Split { share: 100, ..what.clone() }
+    if edge == .Left || edge == .Right {
+        let sum: u64 = 0
+        for c in columns { sum += c.share }
+        let _ = try columns.insert(if edge == .Left { 0 } else { columns.len() }, protocol.Column { share: std.num.max<u64>(sum / std.num.max<u64>(columns.len(), 1), 1), splits: [split] })
+        return
+    }
+    let rest = protocol.Split { share: 200, channel: 0, inner: columns.clone() }
+    columns = [protocol.Column { splits: if edge == .Above { [split, rest] } else { [rest, split] } }]
 }
 
 /// Puts `channel` in tab `id`, next to the split that shows `by`; false when it is there already.
 pub fn put(mut tabs: Vec<protocol.Tab>, id: i64, by: i64, channel: i64, below: bool) -> bool {
     let t = tab_at(tabs, id) ?? return false
     if channels_in(tabs[t]).contains(channel) { return false }
-    let column = tabs[t].columns.len() - 1
-    let row = tabs[t].columns[column].splits.len() - 1
-    for c in 0..tabs[t].columns.len() { for s in 0..tabs[t].columns[c].splits.len() { if channels_of(tabs[t].columns[c].splits[s]).contains(by) { column = c; row = s } } }
-    if below {
-        let splits: Vec<protocol.Split> = []
-        for s in 0..tabs[t].columns[column].splits.len() {
-            splits.push(tabs[t].columns[column].splits[s].clone())
-            // The new one takes as much room as the one it was put under.
-            if s == row { splits.push(protocol.Split { channel, share: tabs[t].columns[column].splits[s].share }) }
-        }
-        tabs[t].columns[column].splits = splits
-    } else {
-        let columns: Vec<protocol.Column> = []
-        for c in 0..tabs[t].columns.len() {
-            columns.push(tabs[t].columns[c].clone())
-            if c == column { let next = one(channel); next.share = tabs[t].columns[c].share; columns.push(move next) }
-        }
-        tabs[t].columns = columns
+    let what = protocol.Split { channel }
+    let edge: Edge = if below { .Below } else { .Right }
+    if !insert(mut tabs[t].columns, by, what, edge) {
+        let all = leaves(tabs[t].columns)
+        let _ = insert(mut tabs[t].columns, all[all.len() - 1].channel, what, edge)
     }
     true
 }
 
 /// Takes `channel` out of tab `id`, and the tab away when that was its last split.
 pub fn take(mut tabs: Vec<protocol.Tab>, id: i64, channel: i64) {
-    let out: Vec<protocol.Tab> = []
-    for t in tabs {
-        if t.id != id { out.push(t.clone()); continue }
-        let columns: Vec<protocol.Column> = []
-        for c in t.columns {
-            let splits: Vec<protocol.Split> = []
-            for s in c.splits { if split_of(s.share, [x for x in channels_of(s) if x != channel]) is .Some(left) { splits.push(left) } }
-            if !splits.is_empty() { columns.push(protocol.Column { share: c.share, splits }) }
-        }
-        if !columns.is_empty() { out.push(protocol.Tab { id, columns }) }
+    let i = tab_at(tabs, id) ?? return
+    match with_leaves(tabs[i], [split_of(s, [x for x in channels_of(s) if x != channel]) for s in leaves(tabs[i].columns)]) {
+        .Some(t) => tabs[i] = t
+        .None => { let _ = try tabs.remove(i) }
     }
-    tabs = move out
 }
 
 /// How much of the room each of these shares gets; the parts add up to 1.
@@ -114,29 +193,66 @@ pub fn drag(shares: Vec<u64>, n: u64, at: f32) -> Vec<u64> {
     out
 }
 
-/// A split's place on screen, in points. `column` and `row` say which one it is.
-@derive(Copy) pub struct Frame { channel: i64, column: u64, row: u64, x: f32, y: f32, w: f32, h: f32 }
+/// A split's place on screen, in points.
+@derive(Copy) pub struct Frame { channel: i64, x: f32, y: f32, w: f32, h: f32 }
+
+/// The line after the `n`th of some columns or, `across`, of the splits in one. `path` leads to them: by
+/// turns the number of a column and of a split in it. They take `size` points from `from` on.
+pub struct Grip { path: Vec<u64>, n: u64, across: bool, frame: Frame, from: f32, size: f32 }
 
 /// Divides `w` by `h` points among a tab's splits, with `grip` points between them, on whole
 /// points so nothing is blurred.
-pub fn frames(t: protocol.Tab, w: f32, h: f32, grip: f32) -> Vec<Frame> {
+pub fn frames(t: protocol.Tab, w: f32, h: f32, grip: f32) -> (Vec<Frame>, Vec<Grip>) {
     let out: Vec<Frame> = []
-    let wide = parts([c.share for c in t.columns])
-    let x: f32 = 0.0
-    let across: f32 = 0.0
-    for c in 0..t.columns.len() {
-        across += wide[c]
-        let right = if c + 1 == t.columns.len() { w } else { std.f32.round(w * across) }
-        let tall = parts([s.share for s in t.columns[c].splits])
-        let y: f32 = 0.0
-        let down: f32 = 0.0
-        for s in 0..tall.len() {
-            down += tall[s]
-            let bottom = if s + 1 == tall.len() { h } else { std.f32.round(h * down) }
-            out.push(Frame { channel: t.columns[c].splits[s].channel, column: c, row: s, x, y, w: right - x - (if c + 1 == t.columns.len() { 0.0 } else { grip }), h: bottom - y - (if s + 1 == tall.len() { 0.0 } else { grip }) })
-            y = bottom
-        }
-        x = right
-    }
+    let grips: Vec<Grip> = []
+    divide(t.columns, Frame { channel: 0, x: 0.0, y: 0.0, w, h }, grip, [], mut out, mut grips)
+    (out, grips)
+}
+
+/// Where the parts end.
+fn ends(shares: Vec<u64>, whole: f32) -> Vec<f32> {
+    let sum: f32 = 0.0
+    let all = parts(shares)
+    let out: Vec<f32> = []
+    for i in 0..all.len() { sum += all[i]; out.push(if i + 1 == all.len() { whole } else { std.f32.round(whole * sum) }) }
     out
+}
+
+fn divide(columns: Vec<protocol.Column>, f: Frame, grip: f32, path: Vec<u64>, mut out: Vec<Frame>, mut grips: Vec<Grip>) {
+    let rights = ends([c.share for c in columns], f.w)
+    let x: f32 = 0.0
+    for c in 0..columns.len() {
+        let last = c + 1 == columns.len()
+        let w = rights[c] - x - (if last { 0.0 } else { grip })
+        let inside = path.clone()
+        inside.push(c)
+        let bottoms = ends([s.share for s in columns[c].splits], f.h)
+        let y: f32 = 0.0
+        for s in 0..bottoms.len() {
+            let lowest = s + 1 == bottoms.len()
+            let split = columns[c].splits[s]
+            let g = Frame { channel: split.channel, x: f.x + x, y: f.y + y, w, h: bottoms[s] - y - (if lowest { 0.0 } else { grip }) }
+            if split.inner.is_empty() { out.push(g) } else { let deeper = inside.clone(); deeper.push(s); divide(split.inner, g, grip, deeper, mut out, mut grips) }
+            if !lowest { grips.push(Grip { path: inside.clone(), n: s, across: true, frame: Frame { channel: 0, x: g.x, y: g.y + g.h, w, h: grip }, from: f.y, size: f.h }) }
+            y = bottoms[s]
+        }
+        if !last { grips.push(Grip { path: path.clone(), n: c, across: false, frame: Frame { channel: 0, x: f.x + x + w, y: f.y, w: grip, h: f.h }, from: f.x, size: f.w }) }
+        x = rights[c]
+    }
+}
+
+/// Moves a `Grip` to `at`, a part of what it divides.
+fn resize(mut columns: Vec<protocol.Column>, path: Vec<u64>, deep: u64, n: u64, at: f32) {
+    if deep == path.len() {
+        let s = drag([c.share for c in columns], n, at)
+        for i in 0..s.len() { columns[i].share = s[i] }
+        return
+    }
+    let c = path[deep]
+    // Another device may have changed the tab meanwhile.
+    if c >= columns.len() { return }
+    if deep + 1 == path.len() {
+        let s = drag([x.share for x in columns[c].splits], n, at)
+        for i in 0..s.len() { columns[c].splits[i].share = s[i] }
+    } else if path[deep + 1] < columns[c].splits.len() { let s = path[deep + 1]; resize(mut columns[c].splits[s].inner, path, deep + 2, n, at) }
 }

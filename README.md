@@ -52,6 +52,10 @@ On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Translation
 |---|---|
 | ⌘T, ⌘D, ⇧⌘D | Add a channel in a new tab, beside or below |
 | ⌘W, ⇧⌘W | Close the split, or the window |
+| ⇧⌘T | Open the last tab or split you closed again, where it was |
+| ⌘L | Show another channel in this split |
+| ⇧⌘Enter | Show only this split, and all of them again |
+| ⌥⌘ and an arrow, elsewhere Alt and an arrow | Go to the split on that side |
 | ⌘1 to ⌘9, ⌃Tab | Go to a tab |
 | ⌘F, ⇧⌘F | Search this channel, or all your channels |
 | ⌘E | Find an emote or emoji to write |
@@ -64,13 +68,38 @@ On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Translation
 | ↑, ↓ in the message box | What you sent before in this channel, and back to what you were writing |
 | ⌘R | Answer the last one who mentioned you; again for the one before |
 
-A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merged channels it looks through all of them. Click a message to see it in its chat.
+A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merged channels it looks through all of them. Click a message to see it in its chat. More can be asked as in Chatterino: `has:link`, `in:CHANNEL`, `badge:mod`, `regex:PATTERN`, and `is:` with `sub`, `reply`, `deleted`, `system`, `first-msg`, `cheer-msg`, `redemption`, `shared`, `watch-streak` or `announcement`. A `!` or `-` in front asks for the opposite, and commas mean "or".
+
+## Filters
+
+A filter says which messages a split shows, such as only those from mods. Make one in Settings, under *Filters for splits*, by clicking what you want or by writing it; the app says what is wrong and how many messages would pass. Then right-click a split's title, or click *Filter* there, to put it on. With several, a message must pass them all. The language is Chatterino's, so filters made for it work here. *Help* beside the form lists what they can ask for, with examples.
+
+## Tabs and splits
+
+Drag a split by its name to a side of another one, to an edge of the window or to another tab, or beside the tabs to give it one of its own. Dropped in the middle of a split, the two change places. Drag a tab to move it. Right-click either for a menu, and double-click a tab to give it a name of your own. A tab can also be set to light up for highlights only. Tabs are the same on all your devices.
+
+While you add a channel, *Or show* has splits that aren't one channel's chat:
+
+- *Mentions* has the messages from all your channels that mention you or that a highlight shows there, also from while the app was closed.
+- *Live* says which of your channels are live, and which others that you follow on Twitch. If you logged in to Twitch before Coven had this, log in again to see those you follow.
+- *AutoMod* has what Twitch holds back in all channels where you are a moderator.
+- *Whispers* has the whispers of your Twitch accounts.
 
 ## Coming from Chatterino
 
-In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their splits, highlights, ignored phrases and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
 
-What Coven can't do the same way stays behind, and the page says what and why. That goes for names of tabs, patterns (regex) and filters. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
+What Coven can't do the same way stays behind, and the page says what and why. That goes for the split that follows what you watch in the browser. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
+
+## Highlights
+
+Settings, *Highlights* takes a word and Enter. *More* finds parts of words, patterns (regex), chatters and badges too, and gives each its own colour and sound. Your name, answers to you, subs, first messages and the rest that Coven highlights by itself are in the same list, to change or turn off. The list is on all your devices. Sound files stay on the device where you chose them; others play their usual sound.
+
+## Hide, replace and rename
+
+Settings, *Ignores* takes a word and Enter, and messages with it are hidden from then on. *More* finds parts of words and patterns (regex) too, or puts other text in place of what it finds: with `(\w+)ing` and `\1in`, "chatting" becomes "chattin". People you blocked on Twitch are hidden while you are logged in there, and you can block somebody from their user card. The server keeps everything as it was, and a search finds it.
+
+Settings, *Nicknames* shows somebody under another name wherever Coven names them. You still mention them by their real one.
 
 ## Themes
 
@@ -86,6 +115,12 @@ They are in a file called `coven.toml`. Copy [the example](config/coven.example.
 - Without: copy it to the folder you start the server in, or anywhere and say where with `COVEN_CONFIG`.
 
 Messages are kept for 90 days. `keep_days = 0` keeps everything anyone said; then watch the disk, because the database only grows. Every setting can also be an environment variable, such as `COVEN_KEEP_DAYS` or `COVEN_TWITCH_ID`, and then that wins.
+
+### Messages from before Coven was reading
+
+Coven has what was sent while it was reading a channel. For Twitch it can also fetch what was sent before you added the channel, and while the server was off or cut off. Those messages come from [recent-messages.robotty.de](https://recent-messages.robotty.de/), which isn't part of Coven or Twitch, and which then learns which Twitch channels your server reads. So this is off, and nothing is sent there until you turn it on: with `recent_messages = true` under `[twitch]`, with `COVEN_TWITCH_RECENT_MESSAGES=true`, or, for Coven on your own computer, under Settings, **This computer**.
+
+The service has at most 800 messages of a channel, from the last 24 hours. It starts collecting a channel when somebody first asks for it, so for a small one there may be nothing the first time. The line that tells of a gap says whether it was filled. Fetched messages are kept as long as the others, and your highlights and ignores work on them, but they give no notifications and light no tab as a mention.
 
 ## Kick and YouTube
 
@@ -145,7 +180,15 @@ On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and com
 
 On YouTube, a message is at most 200 characters, and there are no answers, no `/me` and no reasons. A timeout lasts up to a day and can't be ended early, and Coven can only lift bans that it made. If your Google account has several channels, Google asks which one to log in as. Add each one you want, and the message box says which it writes as. YouTube doesn't say where you are a moderator, so a chat has the buttons until something you wrote there shows that you aren't one.
 
-Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, Shield Mode, announcements, shoutouts, clearing the chat, unban requests and blocked terms. In your own channel it also has polls, predictions, raids, ad breaks, moderators and VIPs. Twitch's commands for these work too, such as `/slow 30`, `/followers 10m`, `/shield`, `/announce TEXT`, `/warn NAME REASON` and `/raid NAME`. Polls and predictions are written `/poll 2m | Question | yes | no`. Someone who logged in before Coven had these tools, or `/block`, `/color` and `/marker`, has to log in again in Settings.
+Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, Shield Mode, announcements, shoutouts, clearing the chat, unban requests and blocked terms. In your own channel it also has polls, predictions, raids, ad breaks, moderators and VIPs. Twitch's commands for these work too, such as `/slow 30`, `/followers 10m`, `/shield`, `/announce TEXT`, `/warn NAME REASON` and `/raid NAME`. Polls and predictions are written `/poll 2m | Question | yes | no`. Someone who logged in before Coven had these tools, whispers, or `/block`, `/color` and `/marker`, has to log in again in Settings.
+
+### Whispers
+
+Whispers are Twitch's private messages. `/w NAME TEXT` in any Twitch chat sends one, `/r TEXT` answers the last one you got, and the user card has a button for it. The envelope beside the tabs opens all of them, and has a dot when there are new ones. Click a name there to answer. To have them beside a chat, add the channel `/whispers`. Under Settings you can have them shown in every Twitch chat too, and turn off their notifications.
+
+Only you see them: no other user of the server, no search but the one in their own split, and no plugin. Those from people you ignore or have blocked on Twitch are hidden. The server gets them while the app is closed, keeps them as long as messages, and erases them when you log out of that account. Like all it keeps, its host could read them in the database.
+
+Twitch lets only accounts with a verified phone number send whispers, to at most 40 different people a day. It doesn't say when it drops one without sending it. What you whisper on Twitch's own site doesn't show in Coven, because Twitch tells apps only of whispers you get. Kick and YouTube have none that apps can use.
 
 ### More mod tools
 

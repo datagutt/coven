@@ -1,0 +1,50 @@
+namespace finder
+
+fn finds(what: str, how: protocol.How, text: str, exact: bool = false) -> bool { match Finder.of(what, how, exact) { .Ok(f) => f.found_in(text), .Err(_) => false } }
+
+test "words are found whole, and parts anywhere" {
+    assert finds("Cat", .Word, "a CAT!") && !finds("cat", .Word, "cats") && !finds("cat", .Word, "concat") && finds("cat", .Word, "cats cat")
+    assert finds("cat", .Within, "concats") && !finds("Cat", .Within, "cat", true) && finds("Cat", .Within, "Cats", true)
+    assert finds("c++", .Word, "I like C++.") && finds("(a.b)*", .Within, "x(a.b)*y") && !finds("a.b", .Within, "axb")
+    assert finds("ÆGIR", .Word, "hei ægir") && finds("猫", .Word, "黒猫だ") && finds("@ada", .Word, "hi @ada")
+}
+
+test "patterns are Perl's, and a bad one says why" {
+    assert finds("^!\\w+", .Regex, "!so ada") && finds("(?<!not )good", .Regex, "so good") && !finds("(?<!not )good", .Regex, "not good") && finds("(\\w)\\1\\1", .Regex, "yesss")
+    assert finds("gg", .Regex, "GG") && !finds("gg", .Regex, "GG", true) && finds("(?i)gg", .Regex, "GG", true)
+    assert Finder.of("(a", .Regex, false) is .Err(why) && why.starts_with("This pattern doesn't work")
+    assert Finder.of("", .Word, false).is_err() && Finder.of("a".repeat(1001), .Word, false).is_err()
+}
+
+test "places and groups are bytes in the text" {
+    match Finder.of("(\\w+)=(\\w+)?", .Regex, false) {
+        .Ok(f) => {
+            assert f.next("æ a=b c=", 0) == .Some((3, 6)) && f.next("æ a=b c=", 6) == .Some((7, 9))
+            assert f.groups("æ a=b c=", 6) == .Some([.Some((7, 9)), .Some((7, 8)), .None])
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "a pattern that never ends gives up" {
+    match Finder.of("(a+)+(b+)+\\1c", .Regex, false) {
+        .Ok(f) => { let text = "a".repeat(400); assert f.slow(text) && !f.found_in(text) && !f.slow("ab") }
+        .Err(_) => assert false
+    }
+}
+
+test "groups are filled in" {
+    let g: Vec<Option<(u64, u64)>> = [.Some((0, 3)), .Some((1, 3)), .None]
+    assert filled("baz[\\0][\\1][\\2][\\3]", "foo", g) == "baz[\\0][oo][][\\3]"
+    assert filled("\\12 \\\\1 \\", "foo", g) == "oo2 \\oo \\" && filled("\\1", "foo", [.Some((0, 3))]) == "\\1"
+    let many: Vec<Option<(u64, u64)>> = [.Some((n, n + 1)) for n in 0..13u64]
+    assert filled("\\12\\1", "abcdefghijklm", many) == "mb"
+}
+
+test "patterns that can hold up a chat are known before they are used" {
+    provide { std.sys.Clock.Live } {
+        for (source, heavy) in [("(x+x+)+\\1y", true), ("^!\\w+", false), ("(?<!not )good", false), ("(\\w)\\1\\1", false), ("\\b(buy|cheap|free) (viewers|followers)\\b", false)] {
+            match Finder.of(source, .Regex, false) { .Ok(f) => assert f.heavy(source) == heavy, .Err(_) => assert false }
+        }
+    }
+}

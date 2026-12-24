@@ -1,0 +1,121 @@
+/// What a filter can ask about a message. The names are Chatterino's, and `channel.platform` is ours.
+namespace filter
+
+/// What a value is.
+@derive(std.Eq, std.Show, Copy) pub enum Type { Text, Number, YesNo, Color, Pattern, Texts, List, Group }
+
+@derive(std.Eq, std.Show, Copy) pub enum Name {
+    Badges, OtherBadges, NameColor, Author, UserId, NoColor, Subbed, Months
+    Bits
+    Channel, Watching, Live, Platform
+    Action, Highlighted, PointsHighlight, Sub, System, Reward, First, Elevated, HypeChat, Cheer, Whisper, Reply, AutoMod, Restricted, Monitored, Shared, Similar, Streak, Announcement
+    Content, Length
+    RewardTitle, RewardCost, RewardId
+}
+
+/// `what` is for people. With `never` it is there for Chatterino's filters, but Coven can't know it.
+pub struct Known { name: Name, word: str, type: Type, what: str, never: bool = false }
+
+pub fn names() -> Vec<Known> {
+    [
+        Known { name: .Content, word: "message.content", type: .Text, what: "what the message says" }
+        Known { name: .Length, word: "message.length", type: .Number, what: "how long the message is" }
+        Known { name: .Author, word: "author.name", type: .Text, what: "who wrote it" }
+        Known { name: .UserId, word: "author.user_id", type: .Text, what: "their number on the platform" }
+        Known { name: .Badges, word: "author.badges", type: .Texts, what: "their badges, like \"moderator\", \"vip\" and \"broadcaster\"" }
+        Known { name: .OtherBadges, word: "author.external_badges", type: .Texts, what: "their badges from 7TV, like \"7tv:NNYS 2024\"" }
+        Known { name: .Subbed, word: "author.subbed", type: .YesNo, what: "they subscribe" }
+        Known { name: .Months, word: "author.sub_length", type: .Number, what: "for how many months" }
+        Known { name: .NameColor, word: "author.color", type: .Color, what: "the color of their name, like \"#ff0000\"" }
+        Known { name: .NoColor, word: "author.no_color", type: .YesNo, what: "they never chose a color" }
+        Known { name: .Channel, word: "channel.name", type: .Text, what: "the channel" }
+        Known { name: .Platform, word: "channel.platform", type: .Text, what: "\"twitch\", \"kick\" or \"youtube\"" }
+        Known { name: .Live, word: "channel.live", type: .YesNo, what: "the channel is streaming; only known for YouTube" }
+        Known { name: .Highlighted, word: "flags.highlighted", type: .YesNo, what: "one of your highlights" }
+        Known { name: .Reply, word: "flags.reply", type: .YesNo, what: "answers another message" }
+        Known { name: .Action, word: "flags.action", type: .YesNo, what: "written with /me" }
+        Known { name: .First, word: "flags.first_message", type: .YesNo, what: "their first message in the channel" }
+        Known { name: .Sub, word: "flags.sub_message", type: .YesNo, what: "a sub, or a gift of subs" }
+        Known { name: .System, word: "flags.system_message", type: .YesNo, what: "nobody wrote it" }
+        Known { name: .Announcement, word: "flags.announcement", type: .YesNo, what: "an announcement" }
+        Known { name: .Streak, word: "flags.watch_streak", type: .YesNo, what: "a watch streak" }
+        Known { name: .Shared, word: "flags.shared", type: .YesNo, what: "from another channel in a shared chat" }
+        Known { name: .Cheer, word: "flags.cheer_message", type: .YesNo, what: "has bits, Kicks or a Super Chat" }
+        Known { name: .Bits, word: "bits.amount", type: .Number, what: "how many bits or Kicks" }
+        Known { name: .PointsHighlight, word: "flags.points_redeemed", type: .YesNo, what: "highlighted with channel points" }
+        Known { name: .Reward, word: "flags.reward_message", type: .YesNo, what: "redeems a reward" }
+        Known { name: .RewardId, word: "reward.id", type: .Text, what: "the reward's id" }
+        Known { name: .Whisper, word: "flags.whisper", type: .YesNo, what: "a whisper" }
+        Known { name: .RewardTitle, word: "reward.title", type: .Text, what: "the reward's name", never: true }
+        Known { name: .RewardCost, word: "reward.cost", type: .Number, what: "what the reward costs", never: true }
+        Known { name: .Watching, word: "channel.watching", type: .YesNo, what: "you watch it in your browser", never: true }
+        Known { name: .AutoMod, word: "flags.automod", type: .YesNo, what: "from AutoMod", never: true }
+        Known { name: .Restricted, word: "flags.restricted", type: .YesNo, what: "from a restricted user", never: true }
+        Known { name: .Monitored, word: "flags.monitored", type: .YesNo, what: "from a monitored user", never: true }
+        Known { name: .Similar, word: "flags.similar", type: .YesNo, what: "like an earlier message", never: true }
+        Known { name: .Elevated, word: "flags.elevated_message", type: .YesNo, what: "Twitch no longer has these", never: true }
+        Known { name: .HypeChat, word: "flags.hype_chat", type: .YesNo, what: "Twitch no longer has these", never: true }
+    ]
+}
+
+/// What a filter is asked about.
+pub struct About {
+    message: view protocol.Message
+    channel: view protocol.Channel
+    /// One of the user's highlights.
+    highlighted: bool = false
+    /// The channel is streaming.
+    live: bool = false
+}
+
+fn About.value(a: About, name: Name) -> Value {
+    let m = a.message
+    let none = protocol.Facts {}
+    let facts = if m.facts is .Some(f) { f } else { none }
+    match name {
+        .Badges => .Texts { of: facts.badge_names() }
+        .OtherBadges => .Texts { of: ["7tv:${b.title}" for b in m.badges if b.image.starts_with("7tv-badge/")] }
+        .NameColor => .Color { rgb: color_of(m.color) }
+        .NoColor => .YesNo { yes: color_of(m.color).is_none() }
+        .Author => .Text { of: m.name.clone() }
+        .UserId => .Text { of: m.user_id.clone() }
+        .Subbed => .YesNo { yes: facts.badge_names().any({ b => b == "subscriber" || b == "founder" }) }
+        .Months => .Number { n: facts.months.to_i64() }
+        .Bits => .Number { n: facts.bits.to_i64() }
+        .Cheer => .YesNo { yes: facts.bits > 0 || facts.what == "superchat" }
+        .Channel => .Text { of: a.channel.name.clone() }
+        .Platform => .Text { of: a.channel.platform.clone() }
+        .Live => .YesNo { yes: a.live }
+        .Action => .YesNo { yes: m.kind == .Action }
+        .Highlighted => .YesNo { yes: a.highlighted }
+        .PointsHighlight => .YesNo { yes: facts.what == "highlighted-message" }
+        .Sub => .YesNo { yes: facts.what == "sub" || facts.what == "resub" || facts.what == "subgift" || facts.what == "submysterygift" }
+        .System => .YesNo { yes: m.kind == .System || (m.kind == .Notice && m.text.is_empty()) }
+        .Reward => .YesNo { yes: !facts.reward.is_empty() }
+        .First => .YesNo { yes: facts.first }
+        .Reply => .YesNo { yes: m.reply.is_some() }
+        .Whisper => .YesNo { yes: m.to.is_some() }
+        .Shared => .YesNo { yes: facts.shared }
+        .Streak => .YesNo { yes: facts.what == "viewermilestone" || facts.what == "modiversary" }
+        .Announcement => .YesNo { yes: facts.what == "announcement" }
+        .Content => .Text { of: a.content().to_owned() }
+        .Length => .Number { n: length(a.content()) }
+        .RewardTitle => .Text { of: "" }
+        .RewardCost => .Number { n: -1 }
+        .RewardId => .Text { of: facts.reward.clone() }
+        .Watching | .Elevated | .HypeChat | .AutoMod | .Restricted | .Monitored | .Similar => .YesNo { yes: false }
+    }
+}
+
+/// What was written or, when nobody wrote anything, what the platform says.
+fn About.content(a: About) -> view str { if a.message.text.is_empty() { a.message.notice } else { a.message.text } }
+
+/// Chatterino counts what takes two in UTF-16, such as most emoji, as two.
+fn length(text: str) -> i64 {
+    let n: i64 = 0
+    for c in text.chars() { n += if c >= 0x10000 { 2 } else { 1 } }
+    n
+}
+
+/// Whether there is a link in the message, for whoever makes filters.
+pub const HAS_LINK: str = r#"message.content match ri"(https?://|www\.)\S|\b[\w-]+\.(com|net|org|tv|gg|io|be|me|ly)\b""#

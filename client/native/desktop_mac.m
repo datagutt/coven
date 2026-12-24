@@ -25,8 +25,8 @@ void coven_desktop_badge(uint64_t number) {
 void coven_file_pick(uint32_t what) {
     @autoreleasepool {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
-        UTType *type = [UTType typeWithFilenameExtension:what == 1 ? @"json" : @"js"];
-        panel.prompt = what == 1 ? @"Choose" : @"Add";
+        UTType *type = what == 2 ? UTTypeAudio : [UTType typeWithFilenameExtension:what == 1 ? @"json" : @"js"];
+        panel.prompt = what == 0 ? @"Add" : @"Choose";
         if (type != nil) panel.allowedContentTypes = @[type];
         picked = [panel runModal] == NSModalResponseOK ? panel.URL.path : nil;
     }

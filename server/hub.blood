@@ -71,12 +71,15 @@ pub struct Hub {
     searches: Vec<Search> = []
     indexing: bool = false
     indexed_ms: i64 = 0
+    lookouts: Vec<Lookout> = []
     misses: u64 = 0
     misses_since: i64 = 0
     plugs: Plugs = Plugs {}
     /// Who may write where: the channels' modes, and accounts that may not.
     modes: Map<i64, protocol.Modes> = Map.new()
     silences: Vec<Silence> = []
+    /// What was said before the server read a channel, from elsewhere.
+    earlier: Earlier = Earlier {}
 }
 
 /// Starts from the stored channels. Anything sent since the last `mark_alive` was missed.
@@ -90,6 +93,7 @@ pub fn Hub.new() -> Hub needs { sql.Db } fails { sql.Error } {
     h.keys = stored_keys()?
     h.ready_extras()
     h.googles = stored_googles()?
+    move_hiding()?
     h.plugs = stored_plugins()?
     h.tune_plugins()?
     h
@@ -144,6 +148,10 @@ fn Hub.welcome(mut h: Hub, at: u64, token: str, now_ms: i64) needs { sql.Db } fa
             h.seats[at].out.push(.Accounts { accounts: h.accounts_of(s.user_id)? })
             h.seats[at].out.push(h.google_event(s.user_id))
             h.seats[at].out.push(.Rules { rules: rules_of(s.user_id)? })
+            h.seats[at].out.push(.Filters { filters: filters_of(s.user_id)? })
+            h.seats[at].out.push(.Ignores { ignores: ignores_of(s.user_id)? })
+            h.seats[at].out.push(.Nicknames { nicknames: nicknames_of(s.user_id)? })
+            h.seats[at].out.push(.Blocks { blocked: h.blocks_of(s.user_id)? })
             h.seats[at].out.push(.Themes { themes: themes_of(s.user_id)? })
             h.seats[at].out.push(.Picks { picks: picks_of(s.user_id)? })
             h.seats[at].out.push(.Commands { commands: commands_of(s.user_id)? })
@@ -168,6 +176,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .None => { h.greet(at, move r, now_ms)?; return }
     }
     let user = me.user_id
+    if h.ask_whispers(at, user, r, now_ms)? { return }
     match move r {
         .Hello { .. } | .Claim { .. } => h.refuse(at, .BadToken)
         .Open { channel, after } => if has_channel(user, channel)? {
@@ -199,12 +208,16 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
             h.tell_user(user, .Channels { channels: channels_of(user, h.live, h.off)? })
             if h.key_users().contains(user) { h.tell_accounts(user)? }
         }
-        .Read { channel, seq } => if mark_read(user, channel, seq)? { h.tell_user(user, .Read { channel, seq }) }
+        .Read { channel, seq } => if channel == protocol.MENTIONS { h.saw_mentions(at, user, seq)? } else if mark_read(user, channel, seq)? { h.tell_user(user, .Read { channel, seq }) }
         .Arrange { tabs } => {
             store_tabs(user, tabs)?
             for i in 0..h.seats.len() { if i != at && h.seats[i].session is .Some(s) && s.user_id == user { h.seats[i].out.push(.Arranged { tabs: tabs.clone() }) } }
         }
         .SetRules { rules } => h.set_rules(at, user, rules)?
+        .SetFilters { filters } => h.set_filters(at, user, filters)?
+        .SetIgnores { ignores } => h.set_ignores(at, user, ignores)?
+        .SetNicknames { nicknames } => h.set_nicknames(at, user, nicknames)?
+        .Block { account, user_id, login, on } => h.block(at, user, account, user_id, login, on, now_ms)?
         .SetThemes { themes } => h.set_themes(at, user, themes)?
         .SetCommands { commands } => h.set_commands(at, user, commands)?
         .AddDevice => {
@@ -236,6 +249,8 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .Wish { channel, account, wish } => h.wish(at, user, channel, account, wish, now_ms)?
         .Inspect { channel, account, part, after } => h.inspect(at, user, channel, account, part, after, now_ms)?
         .Search { id, text, channels, before } => h.search(at, user, id, text, channels, before)?
+        .Mentions { id, before } => h.look_out(at, user, id, before)?
+        .Streams => h.streams(at, user, now_ms)?
         .Around { channel, seq } => if has_channel(user, channel)? { h.seats[at].out.push(around(channel, seq)?) }
         .Newer { channel, after } => if has_channel(user, channel)? {
             let (messages, more) = page_after(channel, after)?
@@ -343,7 +358,7 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
     let batch: Vec<Incoming> = []
     match move n {
         .Lines { lines } => for l in lines {
-            if h.names.lookup("twitch ${l.channel()}") is .Some(id) { h.heed(id, l, now_ms) }
+            if h.names.lookup("twitch ${l.channel()}") is .Some(id) { h.heed(id, l, now_ms); h.note_removal(id, l) }
             if h.names.lookup("twitch ${l.channel()}") is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.pin("twitch", h.dress(id, l, move what)) }) }
         }
         .Heard { platform, heard } => for (name, what) in move heard { if h.names.lookup("$platform $name") is .Some(id) { batch.push(Incoming { channel: id, what: if platform == "kick" { h.pin(platform, h.dress_kick(id, move what)) } else { h.pin(platform, move what) } }) } }
@@ -352,7 +367,7 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
             if platform == "youtube" { h.tubes.insert(id, number.clone()) }
             let r = Listed { channel: id, id: number, login: name, platform: platform.clone() }
             // Others have no lists.
-            if (platform == "twitch" || platform == "kick") && !h.listed.contains(r) && made_of(r.id, 1, 20, { b => is_digit(b) }) { h.listed.push(move r); h.relist = true }
+            if (platform == "twitch" || platform == "kick") && !h.listed.contains(r) && made_of(r.id, 1, 20, { b => is_digit(b) }) { h.listed.push(r.clone()); h.relist = true }
             // Now we know the channel's number, and so who can moderate it.
             for u in h.key_users() { if has_channel(u, id)? { h.tell_accounts(u)? } }
             // A stream that starts now had no chat to miss.
@@ -361,7 +376,8 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
                 h.tell_channel(id, .Live { channel: id, live: true })
                 // Someone may have brought back a channel nobody was reading.
                 let since = h.lost.remove(id) ?? sql"SELECT sent_ms FROM messages WHERE channel_id = $id ORDER BY seq DESC LIMIT 1".scalar_opt<i64>()? ?? 0
-                if since > 0 && !complete { batch.push(Incoming { channel: id, what: system_message("The server wasn't getting this chat from ${protocol.platform_name(platform)} for ${duration(now_ms - since)}. ${if platform == "youtube" { "Of the messages sent then, only the newest follow." } else { "Messages sent then are missing." }}", now_ms) }) }
+                if platform == "twitch" && h.earlier.on { h.open_gap(id, r.login, since, now_ms)? }
+                else if since > 0 && !complete { batch.push(Incoming { channel: id, what: system_message("The server wasn't getting this chat from ${protocol.platform_name(platform)} for ${duration(now_ms - since)}. ${if platform == "youtube" { "Of the messages sent then, only the newest follow." } else { "Messages sent then are missing." }}", now_ms) }) }
             }
         }
         .Off { platform, name } => if h.names.lookup("$platform $name") is .Some(id) {

@@ -10,6 +10,8 @@ const LIGHTS: f32 = 78.0
 const HEAD: f32 = 26.0
 const BANNER: f32 = 30.0
 const ADD_BAR: f32 = 44.0
+/// Pages of older messages a split loads by itself when nearly all in them are hidden. Then it waits until the user scrolls up again.
+const MOST_LOOKS: u64 = 10
 /// The line between two splits, which can be dragged.
 const GRIP: f32 = 4.0
 const TAB_PAD: f32 = 12.0
@@ -46,8 +48,10 @@ pub struct App {
     brushes: Map<str, Vec<ui.Color>> = Map.new()
     /// The splits on screen, with their rows.
     panes: Vec<Pane> = []
+    grips: Vec<Grip> = []
     /// The tabs, by line, as they fit the window's width.
     strip: Vec<Vec<i64>> = []
+    strip_w: Vec<Vec<f32>> = []
     /// How wide the tabs are at the left or right, how high the bars above the chats, and whether one of these is only for the corner.
     side: f32 = 0.0
     bars: f32 = 0.0
@@ -97,7 +101,14 @@ pub struct App {
     ime_on: bool = false
     /// Where a merged split's message box writes to, by the channel the split goes by.
     aims: Map<i64, i64> = Map.new()
-    ruling: Option<RuleForm> = .None
+    lights: Lights = Lights {}
+    /// The user asked for a file with a sound, and whether it is for the rule being edited.
+    pick_sound: bool = false
+    sound_pick: Option<bool> = .None
+    /// The account that whispers in their own split, or 0 for the one that writes on Twitch.
+    whisper_as: i64 = 0
+    ignoring: IgnorePage = IgnorePage {}
+    nicking: NickForm = NickForm {}
     pages: Pages = Pages {}
     google: Option<GoogleForm> = .None
     plugging: Option<PlugForm> = .None
@@ -106,6 +117,7 @@ pub struct App {
     picker: Picker = Picker {}
     suggest: Suggesting = Suggesting {}
     owning: Option<OwnForm> = .None
+    filtering: Option<FilterForm> = .None
     /// The user asked to add the plugin on the clipboard, or one from a file.
     paste_plugin: bool = false
     pick_plugin: bool = false
@@ -131,6 +143,9 @@ pub struct App {
     /// What a search found, in words.
     lines: Vec<Line> = []
     menu: Option<Menu> = .None
+    /// A tab or split being dragged, and a tab being named.
+    moving: Option<Moving> = .None
+    naming: Option<Naming> = .None
     slide: Slide = Slide {}
     /// What AutoMod holds back, by split, and the channel whose strip the pointer is on.
     strips: Vec<Strip> = []
@@ -161,10 +176,10 @@ pub struct App {
 /// What this device remembers about how it looks.
 /// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
 
-/// `also` has the other channels of a merged split.
-pub struct Pane { frame: Frame, also: Vec<i64> = [], rows: Rows = Rows {} }
+/// `also` has the other channels of a merged split, and `inline` says that whispers are among the messages.
+pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, rows: Rows = Rows {} }
 
 fn Pane.all(p: Pane) -> Vec<i64> { channels_of(protocol.Split { channel: p.frame.channel, also: p.also.clone() }) }
 
@@ -182,8 +197,8 @@ pub enum Msg {
     ChooseTab { id: i64 }
     ChooseNth { n: u64 }
     Turn { by: i64 }
-    /// Moves the line after a column or, with `column`, after a split in it.
-    Size { column: Option<u64>, n: u64, at: f32 }
+    /// Moves a line between splits, see `Grip`.
+    Size { path: Vec<u64>, n: u64, at: f32 }
     Sized
     Close { channel: i64 }
     StartAdding { place: Place }
@@ -256,7 +271,11 @@ pub enum Msg {
     Follow { url: str }
     Alerts { on: bool }
     AlertSound { on: bool }
-    Rules { what: Ruling }
+    Lights { what: Lighting }
+    Sounds { what: Sounding }
+    Filters { what: Filtering }
+    Ignore { what: Ignoring }
+    Nick { what: Nicking }
     Pages { what: Paging }
     Google { what: Googling }
     Plugin { what: Plugging }
@@ -267,9 +286,11 @@ pub enum Msg {
     Theme { what: Theming }
     Translate { what: Translating }
     Local { what: Locally }
+    Lay { what: Laying }
+    Whisper { what: Whispering }
 }
 
-@derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Rule, Find }
+@derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Find }
 
 pub fn refusal(why: protocol.Refusal) -> str {
     match why {
@@ -289,9 +310,10 @@ pub fn App.hear(mut a: App, n: FromNet) -> bool {
     if n is .Heard { event } && event is .Paints { .. } { a.m.hear(event.clone()); return false }
     if n is .Heard { event } && a.m.unseen(event) { a.m.hear(event.clone()); return false }
     if n is .Heard { event } && a.m.lit_by(event) is .Some(was) {
+        let waited = a.m.mentions_wait()
         a.m.hear(event.clone())
         a.alerts.append_move(std.mem.replace(mut a.m.alerts, []))
-        return a.m.lit_by(event) != .Some(was)
+        return a.m.lit_by(event) != .Some(was) || a.m.mentions_wait() != waited
     }
     match n {
         .Joining => {}
@@ -359,7 +381,7 @@ fn App.sign_in(mut a: App) {
 
 fn App.pane(a: App, channel: i64) -> Option<u64> {
     for i in 0..a.panes.len() { if a.panes[i].frame.channel == channel || a.panes[i].also.contains(channel) { return .Some(i) } }
-    .None
+    if channel == protocol.WHISPERS { a.woven_in() } else { .None }
 }
 
 pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -385,6 +407,8 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             // Escape first puts away what is open. Whatever that was, the next words are for the chat.
             if channel == 0 && a.speaks() { a.to_box = a.m.current }
             if channel == 0 && (had_menu || had_slide) { return move cmds }
+            if channel == 0 && a.moving.is_some() { a.let_down(); return move cmds }
+            if channel == 0 && a.naming.is_some() { a.naming = .None; return move cmds }
             if channel == 0 && a.picker.channel != 0 { a.close_picker(mut cmds); return move cmds }
             if channel == 0 && a.adding.is_some() { a.adding = .None; return move cmds }
             if channel == 0 && a.m.person.is_some() { a.m.person = .None; return move cmds }
@@ -398,7 +422,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .ChooseTab { id } => { a.m.choose_tab(id); a.screen = .Chat }
         .ChooseNth { n } => { a.m.choose_nth(n); a.screen = .Chat }
         .Turn { by } => { a.m.turn(by); a.screen = .Chat }
-        .Size { column, n, at } => a.m.size(column, n, at)
+        .Size { path, n, at } => a.m.size(path, n, at)
         .Sized => a.m.sized()
         .Close { channel } => a.m.close(if channel == 0 { a.m.current } else { channel })
         .StartAdding { place } => {
@@ -416,7 +440,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .TabsAt { side } => { a.prefs.tabs = side; a.prefs.hide_tabs = false; a.strip_tab = 0; a.save_prefs = true }
         .TabsSwitch => { a.prefs.hide_tabs = !a.prefs.hide_tabs; a.save_prefs = true }
         .Icons { on } => { a.prefs.icons = on; a.save_prefs = true }
-        .Type { field, text } => match field { .Link => a.link = text.clone(), .Name => a.name = text.clone(), .Add => a.add = text.clone(), .Find => a.m.find.typed = text.clone(), .Rule => if a.ruling is .Some(f) { a.ruling = .Some(RuleForm { rule: protocol.Rule { text, ..f.rule.clone() }, old: f.old.clone() }) } }
+        .Type { field, text } => match field { .Link => a.link = text.clone(), .Name => a.name = text.clone(), .Add => a.add = text.clone(), .Find => a.m.find.typed = text.clone() }
         .AddChannel => {
             if a.add.trim().is_empty() { return move cmds }
             a.m.add(a.add, a.adding ?? .Tab)
@@ -429,15 +453,17 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .AddDevice => { a.copied = false; a.m.ask(.AddDevice) }
         .Invite => { a.copied = false; a.m.ask(.Invite { user: "" }) }
         .Copy { text } => a.copy = text.clone()
-        .OpenMenu { menu } => { a.m.choose(menu.channel); a.menu = .Some(menu.clone()) }
+        .OpenMenu { menu } => { if a.pane(menu.channel) is .Some(i) { a.m.choose(a.panes[i].frame.channel) }; a.menu = .Some(menu.clone()) }
         .CloseMenu => if a.speaks() { a.to_box = a.m.current }
         .CopyCode => { a.copy = a.code_link(); a.copied = true }
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
         .Box { channel, stroke, ns } => a.stroke(channel, stroke, ns)
         .Suggest { what } => a.on_suggest(what, mut cmds)
         .Own { what } => a.on_own(what)
+        .Filters { what } => a.on_filters(what)
         .Emotes { what } => a.pick(what, mut cmds)
-        .ReplyTo { channel, seq } => { a.aim_at(channel); a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
+        .ReplyTo { channel, seq } if channel == protocol.WHISPERS => a.mention(channel, seq)
+        .ReplyTo { channel, seq } => { a.m.choose(channel); a.aim_at(channel); a.quote(channel, seq); cmds.focus(a.box_id(channel)) }
         .StopReply { channel } => { let _ = a.quotes.remove(channel) }
         .AnswerLast => a.answer_last()
         .Mention { channel, seq } => a.mention(channel, seq)
@@ -471,7 +497,10 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Follow { url } => a.follow = url.clone()
         .Alerts { on } => a.set_alerts(on)
         .AlertSound { on } => { a.prefs.alert_sound = on; a.save_prefs = true }
-        .Rules { what } => a.rule(what)
+        .Lights { what } => a.on_lights(what)
+        .Sounds { what } => a.on_sounds(what)
+        .Ignore { what } => a.on_ignore(what)
+        .Nick { what } => a.on_nick(what)
         .Pages { what } => a.on_pages(what, mut cmds)
         .Google { what } => a.googling(what)
         .Plugin { what } => a.plugin(what)
@@ -482,16 +511,20 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Theme { what } => a.theming(what)
         .Translate { what } => a.translate(what)
         .Local { what } => a.on_local(what)
+        .Lay { what } => a.lay(what, mut cmds)
+        .Whisper { what } => a.on_whisper(what)
     }
     move cmds
 }
 
-/// What a tab is called: its channels.
+/// What a tab is called: the name the user gave it, or its channels.
 fn App.title(a: App, t: protocol.Tab) -> str {
+    if !t.name.is_empty() { return t.name.clone() }
     // A streamer's channels on several platforms often have one name.
     let names: Vec<str> = []
     let ids = channels_in(t)
     for id in ids {
+        if is_special(id) { names.push(special_name(id)); continue }
         let i = a.m.at(id) ?? continue
         let c = a.m.rooms[i].info
         let shared = false
@@ -505,9 +538,8 @@ fn App.title(a: App, t: protocol.Tab) -> str {
 fn App.lit(a: App, t: protocol.Tab) -> Lit {
     let most: Lit = .Quiet
     for id in channels_in(t) {
-        let i = a.m.at(id) ?? continue
         if a.pane(id).is_some() { continue }
-        match a.m.rooms[i].lit() { .Highlighted => return .Highlighted, .Unread => most = .Unread, .Quiet => {} }
+        match if a.m.at(id) is .Some(i) { a.m.rooms[i].lit() } else { a.m.special_lit(id) } { .Highlighted => return .Highlighted, .Unread => if !t.quiet { most = .Unread }, .Quiet => {} }
     }
     most
 }
@@ -515,13 +547,19 @@ fn App.lit(a: App, t: protocol.Tab) -> Lit {
 /// Finds a place for everything in a window `w` by `h` points large, and fills the splits; false
 /// when nothing changed.
 pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
-    let resized = a.window_w != w
+    let tried = a.m.try_patterns()
+    if a.tend_filters() { tried = true }
+    if a.tend_lights() { tried = true }
+    if a.m.tend_sifting() { tried = true }
+    let resized = a.m.tend_veil() || tried || a.window_w != w
     a.window_w = w
     a.window_h = h
     if !(a.screen is .Chat) { return resized }
     a.lay_tabs(sh, w, h)
-    let here: Vec<Frame> = if tab_at(a.m.tabs, a.m.tab) is .Some(t) { frames(a.m.tabs[t], a.wide, a.tall, GRIP) } else { [] }
-    let changed = a.wait()
+    let (here, grips) = a.frames_now(a.wide, a.tall)
+    a.grips = grips
+    let changed = a.wait() || tried
+    a.dress_whispers(a.now)
     if a.tell_person() { changed = true }
     if a.tell_more() { changed = true }
     if a.tell_found() { changed = true }
@@ -533,15 +571,18 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         let known = false
         let all = a.m.mates(f.channel)
         let also = all.slice(1, all.len())
-        for i in 0..old.len() { if old[i].frame.channel == f.channel && old[i].also == also { rows = std.mem.replace(mut old[i].rows, Rows {}); known = true } }
+        let inline = a.weaves(all)
+        for i in 0..old.len() { if old[i].frame.channel == f.channel && old[i].also == also && old[i].inline == inline { rows = std.mem.replace(mut old[i].rows, Rows {}); known = true } }
         if !known { changed = true; a.m.held_rev += 1; for id in all { if a.m.at(id) is .Some(i) { a.m.rooms[i].change = Change { reset: true } } } }
-        a.panes.push(Pane { frame: f, also: move also, rows: move rows })
+        a.m.strain_rows(mut rows, all)
+        a.panes.push(Pane { frame: f, also: move also, inline, rows: move rows })
         let n = a.panes.len() - 1
+        if is_special(f.channel) { if a.fill_special(sh, n) { changed = true }; continue }
         if known && a.slide.holds_any(all) { continue }
         if a.update_strip(sh, f) { changed = true }
         if a.lay_box(sh, f) { changed = true }
         let h = f.h - HEAD - a.foot(f.channel)
-        if if all.len() > 1 { a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, h) } else { a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, h) } { changed = true }
+        if if all.len() > 1 || inline { a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, h, inline) } else { a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, h) } { changed = true }
         if a.settle_past(n, !known) { changed = true }
     }
     if a.tend_panel() { changed = true }
@@ -557,13 +598,17 @@ fn App.tab_width(mut a: App, sh: ui.Window, n: u64) -> f32 needs { ui.WindowHost
 /// Asks for older messages where the user is near the top, and notes what they have seen.
 pub fn App.attend(mut a: App, looking: bool) {
     if !(a.screen is .Chat) { return }
+    a.m.tend_mentions()
+    a.m.tend_streams(a.now)
     for i in 0..a.panes.len() {
+        if is_special(a.panes[i].frame.channel) { a.attend_special(i, looking); continue }
         let all = a.panes[i].all()
         let few = true
         for id in all { if !a.m.few(id) { few = false } }
-        if a.panes[i].rows.near_top() || (a.panes[i].rows.short() && few) { a.m.older_of(all) }
+        if !a.panes[i].rows.near_top() && !a.panes[i].rows.short() { a.panes[i].rows.looked = 0 }
+        if (a.panes[i].rows.near_top() && a.panes[i].rows.looked < MOST_LOOKS) || (a.panes[i].rows.short() && few) { let n = a.m.out.len(); a.m.older_of(all); if a.m.out.len() > n { a.panes[i].rows.looked += 1 } }
         if a.panes[i].rows.past && a.panes[i].rows.near_end() { a.m.newer_of(all) }
-        if looking && a.panes[i].rows.follow && !a.finds_in(all[0]) { for id in all { a.m.seen(id) } }
+        if looking && a.panes[i].rows.follow && !a.finds_in(all[0]) { for id in all { a.m.seen(id) }; if a.panes[i].inline { a.m.seen(protocol.WHISPERS) } }
     }
 }
 

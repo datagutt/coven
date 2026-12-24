@@ -1,0 +1,191 @@
+/// Finds, in the stored history, what may belong with a user's mentions, for what was said while
+/// their app was closed. It goes back from the newest message with chat handled in between, and only
+/// when an app asks: judging every message for every user as it comes would cost more, and would have
+/// to be done again whenever a rule changes.
+///
+/// The app has the last word, with what the user ignores and what plugins did. A new kind of rule must be
+/// taught here too: one left out has its older mentions missing, and one that fits too much fills pages
+/// with messages that the app drops.
+namespace coven_server
+
+const LOOKED: str = "CREATE TABLE looked(user_id INTEGER PRIMARY KEY, mentions INTEGER NOT NULL);"
+
+/// Messages looked at before an answer goes out, even without a hit, and fewer with many words. The app asks for more when
+/// the user goes further back.
+const LOOK_BACK: u64 = 100000
+const LOOK_STEP: i64 = 200
+
+/// What a user's rules and names are about, ready to be compared. Only rules whose messages belong with the
+/// mentions are here, and those that keep a chatter from being highlighted.
+pub struct Wants {
+    names: Vec<WantedName> = []
+    words: Vec<WantedWord> = []
+    chatters: Vec<WantedChatter> = []
+    /// Badges as `Facts.has_badge` takes them, and Coven's own highlights, with the channel each is for or 0.
+    badges: Vec<(i64, str)> = []
+    own: Vec<(i64, protocol.Special)> = []
+}
+
+struct WantedName { platform: str, name: str, finder: finder.Finder }
+/// A pattern only looks at what the chatter wrote. One that took too many steps isn't used any more, as in
+/// the app.
+struct WantedWord { channel: i64, finder: finder.Finder, pattern: bool, slow: std.cell.Cell<bool> = std.cell.Cell.new(false) }
+/// Without a finder it is for the one with just that name, in small letters.
+struct WantedChatter { channel: i64, name: str, finder: Option<finder.Finder>, never: bool }
+
+/// One user's mentions being looked for. A seat has one at most.
+pub struct Lookout {
+    seat: u64
+    user: i64
+    id: u64
+    /// The user's channels and their platforms.
+    channels: Map<i64, str>
+    wants: Wants
+    /// Everything from here on has been looked at.
+    before: i64
+    looked: u64 = 0
+    hits: Vec<protocol.Hit> = []
+}
+
+@derive(sql.Row) struct Overlooked { seq: i64, channel_id: i64, kind: i64, login: str, name: str, text: str, notice: str, reply: str, tags: str }
+
+pub fn Wants.of(rules: Vec<protocol.Rule>, names: Vec<(str, str)>) -> Wants {
+    let w = Wants {}
+    for (platform, name) in names {
+        if name.is_empty() { continue }
+        if finder.Finder.of(name, .Word, false) is .Ok(f) { w.names.push(WantedName { platform: platform.clone(), name: std.text.lower(name), finder: move f }) }
+    }
+    for r in protocol.whole_rules(rules) {
+        if !r.on || r.hide || !(r.mention || r.never) { continue }
+        if r.special is .Some(what) { w.own.push((r.channel, what)) }
+        else if r.badge { w.badges.push((r.channel, std.text.lower(r.text.trim()))) }
+        else {
+            let f: Option<finder.Finder> = .None
+            // One that doesn't work finds nothing in the app either.
+            if !r.chatter || r.how != .Word { match finder.Finder.of(r.text, r.how, r.exact) { .Ok(made) => f = .Some(move made), .Err(_) => continue } }
+            if r.chatter { w.chatters.push(WantedChatter { channel: r.channel, name: std.text.lower(r.text.trim()), finder: move f, never: r.never }) }
+            else if move f is .Some(made) { w.words.push(WantedWord { channel: r.channel, finder: move made, pattern: r.how == .Regex }) }
+        }
+    }
+    w
+}
+
+fn Wants.is_empty(w: Wants) -> bool { w.names.is_empty() && w.words.is_empty() && w.badges.is_empty() && !w.reads_tags() && !w.chatters.any({ c => !c.never }) }
+
+/// Whether anything depends on what the platform says besides the words.
+fn Wants.reads_tags(w: Wants) -> bool { !w.badges.is_empty() || w.own.any({ o => !(o.1 is .Name | .Thread | .Whisper | .AutoMod | .Own) }) }
+
+/// How many messages one turn takes and one answer looks through, as many words and patterns take long.
+fn Wants.step(w: Wants) -> i64 { std.num.max<i64>(LOOK_STEP / (1 + w.words.len().to_i64() / 25), 20) }
+
+fn Wants.has(w: Wants, what: protocol.Special, channel: i64) -> bool { w.own.any({ o => o.1 == what && (o.0 == 0 || o.0 == channel) }) }
+
+fn WantedChatter.is(c: WantedChatter, x: Overlooked) -> bool {
+    if c.channel != 0 && c.channel != x.channel_id { return false }
+    if c.finder is .Some(f) { (f.check(x.login) ?? false) || (f.check(x.name) ?? false) } else { same_name(x.login, c.name) || same_name(x.name, c.name) }
+}
+
+fn WantedWord.is_in(r: WantedWord, x: Overlooked, said: str) -> bool {
+    if r.channel != 0 && r.channel != x.channel_id { return false }
+    if !r.pattern { return r.finder.found_in(said) || (!x.notice.is_empty() && r.finder.found_in(x.notice)) }
+    if r.slow.get() { return false }
+    match r.finder.check(said) { .Some(yes) => yes, .None => { r.slow.set(true); false } }
+}
+
+/// Whether a message may belong with the mentions, by the same rules as `Sieve.judge` in the app.
+fn Wants.fits(w: Wants, platform: str, x: Overlooked) -> bool {
+    // What Coven itself says is nobody's.
+    if x.kind == 3 { return false }
+    let mine = w.names.any({ n => n.platform == platform && same_name(x.login, n.name) })
+    let chatter = false
+    for c in w.chatters { if c.is(x) { if !c.never { chatter = true } else if !mine { return false } } }
+    if chatter || (mine && w.has(.Own, x.channel_id)) { return true }
+    if w.reads_tags() {
+        let none = protocol.Facts {}
+        let facts = facts_of(x.tags) ?? none
+        for (channel, badge) in w.badges { if (channel == 0 || channel == x.channel_id) && facts.has_badge(badge) { return true } }
+        if facts.first && !x.text.is_empty() && w.has(.First, x.channel_id) { return true }
+        if facts.sort() is .Some(what) { if w.has(what, x.channel_id) { return true } } else if x.kind == 2 && w.has(.Notice, x.channel_id) { return true }
+    }
+    if mine { return false }
+    if x.channel_id == protocol.WHISPERS && w.has(.Whisper, x.channel_id) { return true }
+    let reply: Option<protocol.Reply> = if x.reply.is_empty() { .None } else { try std.json.decode<protocol.Reply>(x.reply) }
+    // The app also highlights the rest of a thread the user takes part in, but only knows of those it saw.
+    if reply is .Some(r) && w.has(.Thread, x.channel_id) && w.names.any({ n => n.platform == platform && same_name(r.name, n.name) }) { return true }
+    let said = protocol.Message { seq: x.seq, kind: .Chat, text: x.text.clone(), sent_ms: 0, reply: move reply }.said()
+    if w.has(.Name, x.channel_id) { for n in w.names { if n.platform == platform && (n.finder.found_in(said) || (!x.notice.is_empty() && n.finder.found_in(x.notice))) { return true } } }
+    for k in 0..w.words.len() { if w.words[k].is_in(x, said) { return true } }
+    false
+}
+
+fn same_name(name: str, lower: str) -> bool { name.len() == lower.len() && std.text.lower(name) == lower }
+
+@derive(sql.Row) struct Called { platform: str, login: str, name: str }
+
+/// Starts looking for the device in seat `at`, in place of what it asked before.
+fn Hub.look_out(mut h: Hub, at: u64, user: i64, id: u64, before: i64) needs { sql.Db } fails { sql.Error } {
+    let seat = h.seats[at].id
+    h.lookouts.retain { l => l.seat != seat }
+    let names: Vec<(str, str)> = []
+    for c in sql"SELECT platform, login, name FROM accounts WHERE user_id = $user".query_as<Called>()? {
+        names.push((c.platform.clone(), c.login.clone()))
+        if std.text.lower(c.name) != std.text.lower(c.login) { names.push((c.platform.clone(), c.name.clone())) }
+    }
+    let channels: Map<i64, str> = Map.new()
+    for c in channels_of(user, h.live)? { channels.insert(c.id, c.platform.clone()) }
+    h.lookouts.push(Lookout { seat, user, id, channels: move channels, wants: Wants.of(rules_of(user)?, names), before: if before == 0 { std.i64.MAX } else { before } })
+}
+
+/// Looks through the next few messages, and the user's whispers from the same time; false when there is
+/// more to do.
+fn Lookout.step(mut l: Lookout) -> bool needs { sql.Db } fails { sql.Error } {
+    if l.wants.is_empty() || l.channels.is_empty() { l.before = 0; return true }
+    let from = l.before
+    let over = l.look()?
+    for r in sql"SELECT seq, message FROM whispers WHERE user_id = ${l.user} AND seq >= ${l.before} AND seq < $from".query_as<WhisperRow>()? {
+        let x = whisper_of(r) ?? continue
+        if l.wants.fits("twitch", Overlooked { seq: x.seq, channel_id: protocol.WHISPERS, kind: 0, login: x.login.clone(), name: x.name.clone(), text: x.text.clone(), notice: "", reply: "", tags: "" }) {
+            let at = std.slice.partition_point(l.hits.view_of()) { h => h.message.seq > x.seq }
+            let _ = try l.hits.insert(at, protocol.Hit { channel: protocol.WHISPERS, message: x })
+        }
+    }
+    over
+}
+
+fn Lookout.look(mut l: Lookout) -> bool needs { sql.Db } fails { sql.Error } {
+    let step = l.wants.step()
+    let some = sql"SELECT seq, channel_id, kind, login, name, text, notice, reply, ${sql.frag(if l.wants.reads_tags() { "tags" } else { "'' AS tags" })} FROM messages WHERE seq < ${l.before} ORDER BY seq DESC LIMIT $step".query_as<Overlooked>()?
+    for x in some {
+        l.before = x.seq
+        let platform = l.channels.lookup(x.channel_id) ?? continue
+        if !l.wants.fits(platform, x) { continue }
+        if sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = ${x.seq}".query_opt<Stored>()? is .Some(s) { l.hits.push(protocol.Hit { channel: x.channel_id, message: to_message(s) }) }
+        if l.hits.len() >= protocol.HITS { return true }
+    }
+    l.looked += (some.len().to_i64() * LOOK_STEP / step).to_u64()
+    if some.len().to_i64() < step { l.before = 0; return true }
+    l.looked >= LOOK_BACK
+}
+
+/// Gives those that look a turn. Returns how many nanoseconds the hub may sleep.
+pub fn Hub.tend_lookouts(mut h: Hub) -> u64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let started = std.sys.Clock.now()
+    while !h.lookouts.is_empty() && std.sys.Clock.now() - started < TURN_NS {
+        let .Ok(l) = (try h.lookouts.remove(0)) else { break }
+        let at = h.seat(l.seat) ?? continue
+        if !l.step()? { h.lookouts.push(move l); continue }
+        let read = saw(l.user)?
+        let Lookout { id, hits, before, .. } = move l
+        h.seats[at].out.push(.Mentions { id, hits, before, read })
+    }
+    if h.lookouts.is_empty() { 1000000000 } else { 0 }
+}
+
+fn saw(user: i64) -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT mentions FROM looked WHERE user_id = $user".scalar_opt<i64>()? ?? 0 }
+
+/// Notes how far a user saw their mentions, and tells their other devices.
+fn Hub.saw_mentions(mut h: Hub, at: u64, user: i64, seq: i64) needs { sql.Db } fails { sql.Error } {
+    if seq <= saw(user)? { return }
+    let _ = sql"INSERT INTO looked(user_id, mentions) VALUES($user, $seq) ON CONFLICT(user_id) DO UPDATE SET mentions = excluded.mentions".exec()?
+    for i in 0..h.seats.len() { if i != at && h.seats[i].session is .Some(s) && s.user_id == user { h.seats[i].out.push(.Read { channel: protocol.MENTIONS, seq }) } }
+}

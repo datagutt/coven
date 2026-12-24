@@ -36,15 +36,15 @@ static void take(IFileOpenDialog *d) {
 
 // Returns once the user has chosen, or closed the dialog.
 void coven_file_pick(uint32_t what) {
-    static const COMDLG_FILTERSPEC kinds[] = { { L"JavaScript", L"*.js" }, { L"JSON", L"*.json" } };
+    static const COMDLG_FILTERSPEC kinds[] = { { L"JavaScript", L"*.js" }, { L"JSON", L"*.json" }, { L"Sounds", L"*.wav;*.mp3;*.wma;*.m4a;*.flac" } };
     HRESULT ready = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     IFileOpenDialog *d = NULL;
     if (SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d))) {
         FILEOPENDIALOGOPTIONS how = 0;
         (void)IFileOpenDialog_GetOptions(d, &how);
         (void)IFileOpenDialog_SetOptions(d, how | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_FILEMUSTEXIST);
-        (void)IFileOpenDialog_SetFileTypes(d, 1, &kinds[what == 1]);
-        (void)IFileOpenDialog_SetOkButtonLabel(d, what == 1 ? L"Choose" : L"Add");
+        (void)IFileOpenDialog_SetFileTypes(d, 1, &kinds[what < 3 ? what : 0]);
+        (void)IFileOpenDialog_SetOkButtonLabel(d, what == 0 ? L"Add" : L"Choose");
         if (SUCCEEDED(IFileOpenDialog_Show(d, coven_window()))) take(d);
         IFileOpenDialog_Release(d);
     }

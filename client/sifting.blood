@@ -1,0 +1,65 @@
+/// Judging again all that isn't read, for the tabs, after the user's lists changed. With long lists and
+/// many busy channels that takes seconds, so most of it is done a little at a time between frames.
+/// Until a channel is done, its tab stays as it was.
+namespace coven
+
+/// Messages judged at once, and how long each go after that may take.
+const SIFT_NOW: u64 = 500
+const SIFT_NS: u64 = 5000000
+
+/// A channel whose tab isn't sure yet. Everything after `at` was looked at, down from `top`; what is
+/// newer than that was judged as it came. `shown` is the newest found that isn't hidden, or 0.
+@derive(Copy) pub struct Sifting { channel: i64, top: i64, at: i64, shown: i64 = 0 }
+
+/// Starts on the room `only`, or on all.
+fn Model.resift(mut m: Model, only: Option<u64> = .None) {
+    for i in 0..m.rooms.len() {
+        if only is .Some(one) && one != i { continue }
+        // Without its messages all we have is the server's word that there are new ones.
+        if m.rooms[i].messages.is_empty() { continue }
+        let id = m.rooms[i].info.id
+        if m.shows(id) { m.rooms[i].change.sifted = true }
+        // Those that are new aren't here while the user looks at old ones.
+        if m.rooms[i].past.newer { continue }
+        let top = m.rooms[i].messages[m.rooms[i].messages.len() - 1].seq
+        m.sifting.retain { s => s.channel != id }
+        m.sifting.push(Sifting { channel: id, top, at: top + 1 })
+    }
+    let left = SIFT_NOW
+    while !m.sifting.is_empty() && left > 0 { left -= m.sift_some(left) }
+}
+
+/// Goes on with the first channel, for `most` messages at most. Returns how many that were, or 1 when it
+/// was done with none.
+fn Model.sift_some(mut m: Model, most: u64) -> u64 {
+    let s = m.sifting[0]
+    let i = m.at(s.channel) ?? { let _ = try m.sifting.remove(0); return 1 }
+    // Its messages went, and with them come new ones that are judged as they do.
+    if m.rooms[i].messages.is_empty() || m.rooms[i].past.newer { let _ = try m.sifting.remove(0); return 1 }
+    let n = place(m.rooms[i].messages, s.at).0
+    let done: u64 = 0
+    let marked: i64 = 0
+    while marked == 0 && n > 0 && done < most && m.rooms[i].messages[n - 1].seq > m.rooms[i].info.read {
+        n -= 1
+        done += 1
+        let x = m.rooms[i].messages[n]
+        s.at = x.seq
+        let v = m.judge(i, x)
+        if !v.hidden && s.shown == 0 { s.shown = x.seq }
+        if v.mention { marked = x.seq }
+    }
+    if marked == 0 && n > 0 && m.rooms[i].messages[n - 1].seq > m.rooms[i].info.read { m.sifting[0] = s; return done }
+    if m.rooms[i].shown <= s.top { m.rooms[i].shown = s.shown }
+    if m.rooms[i].marked <= s.top { m.rooms[i].marked = marked }
+    let _ = try m.sifting.remove(0)
+    std.num.max<u64>(done, 1)
+}
+
+/// Goes on for a moment. True when a tab may have changed.
+fn Model.tend_sifting(mut m: Model) -> bool needs { std.sys.Clock } {
+    let before = m.sifting.len()
+    if before == 0 { return false }
+    let from = std.sys.Clock.now()
+    while !m.sifting.is_empty() && std.sys.Clock.now() - from < SIFT_NS { let _ = m.sift_some(20) }
+    m.sifting.len() != before
+}

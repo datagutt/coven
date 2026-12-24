@@ -169,6 +169,23 @@ Run on 24 December 2026 with the app driven by a script, at 1000 by 720 points a
 
 Not covered: a real account, a second real device (a script stood in for it), and notifications: highlighted messages are only queued for them, and only tests have checked that.
 
+### Everything Chatterino highlights
+
+Run later on 24 December 2026 in the same way, with what the app would play and notify written to a log.
+
+- Highlighted by a word, a phrase, a pattern, a chatter and a badge, on Twitch and by a badge on Kick, each in its own colour, in the dark and the light theme. A chatter who is never highlighted wasn't. Highlights that aren't mentions had no edge.
+- First messages, subs, watch streaks, raids, announcements in their own colour, messages for channel points, the user's name, what the user writes, and a thread they had written in.
+- Typed a pattern that is missing a `)`: the form said so at once. `(a+)+$` was turned off with a message, and the other highlights went on.
+- Imported 159 highlights from a made-up Chatterino, with their colours, a sound file and the names never to be highlighted. A pattern that doesn't work, a sound from the web and a filter were named among what stays behind.
+- The sound that belongs to a highlight was asked for, also for the chat in view when that is chosen. A channel without sounds still had its notification. A message that AutoMod held was told about.
+- The list, the form and the page about notifications fitted a window of 340 by 400.
+- With 159 highlights, 101 of them patterns, and 40 channels with 200 messages a second together, the app used 3.3% of a core, and 1.5% without the highlights: about 0.09 ms for each message. 300 turns of the wheel took 220 ms of processor time, and 250 ms without. The server used 2.8% and 2.7%.
+- After whispers, filters and mentions were merged in, the same 159 highlights cost about 0.5 million instructions for each message, measured twice with and without them in the same run. 300 turns of the wheel took 270 ms, and 180 ms without. Typing was as quick.
+- The highlight for whispers: turned off there was no notification, and with a colour a whisper shown in a chat had that. In the whispers' own split none has a colour.
+- The split with mentions had what a pattern finds, also from before the app had them. With 160 highlights and 23,000 stored messages it found the only three there were, for about 0.9 seconds of the server's processor time.
+
+Not covered: hearing any sound, on any system; the sounds and the file picker on Windows and Linux, whose code was only compiled; first messages, watch streaks and channel points from the real Twitch.
+
 ## Logging in to Kick, sending and moderating: passed against a made-up Kick
 
 Run on 24 December 2026 with the app driven by a script, and a small program that answers like Kick's login and API. Nothing was tried with the real Kick. The Kick channels and their messages were put in the database by hand, because this version can't read Kick yet.
@@ -722,3 +739,86 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, where the address is writ
 - Tests: names of other pages before an @, letters that look like others, signs that turn the writing around, and other kinds of addresses are no links.
 
 Not covered: the browser itself, on any system, with this kind of link.
+
+## Ignores and nicknames: passed, against a made-up Twitch
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 in Dark and Light and at 340x400. No window was opened.
+
+- A word and Enter hid the messages with it. A pattern without its `)` was refused with the reason while it was typed, and the form stayed. `(\w+)ing` with `\1in` made "chatting" "chattin".
+- Two emotes stayed in their places in a message where three things around them were replaced. An answer to a hidden message said "Replying to a hidden message", and what was replaced was also replaced in the line above an answer.
+- Somebody blocked on Twitch before the login was hidden after it, also after the server was started again. *Block* in a user card asked once more, then hid them. The list in Settings had both. With *Where I am a moderator* they showed in that channel.
+- A login without the new permission said so under *Accounts* and *Ignores*, and blocking said to log in again.
+- A nickname stood before messages, in mentions with that chatter's colour, in answers, in search and at the top of the user card, with the real name under it. `@Bert` and Tab wrote the real name.
+- A search found a hidden message as it was written.
+- The import brought over 4 ignored phrases, 2 nicknames and what happens to blocked people from a made-up Chatterino, and left out a pattern that doesn't work.
+- With 50 words, 50 parts of words, 50 patterns and 150 nicknames, and 200 messages a second in three splits, a letter took 4 to 5 ms from the key to the picture, as without them. 300 phrases, 100 of them patterns, and 170 nicknames cost 36 µs for each new message in a release build.
+- Tests: Chatterino's own examples of replacing, the old rules that hid messages, broken and slow patterns, the order of the lists, several devices, block lists of more than one page, and notifications.
+
+Not covered: a real Twitch account and its block list; a block made on Twitch's site while Coven runs; notifications on the screen; 40 busy channels at once, where changing a list looks through all unread messages again; Linux and Windows.
+
+## Whispers: passed in the scripted app, with a made-up Twitch
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, mostly at 1000x720, with some pictures at 340x400 and in Light. No whisper was sent to the real Twitch. `twitch '/try/whisper?who=ada&text=hi'` makes one come in; the top of `tools.mjs` says which texts are refused.
+
+- Whispers came in twice each, as Twitch may send them, and showed once, with one notification. The envelope got its dot. With notifications for whispers off there was none, but still the dot. Of 60 at once there were two notifications.
+- `/w`, `/r `, the user card, a click on a name and an own command (`/dm` with `/w {1} hi`) each sent to the right person. From a chat the app says "Whispered to Ada."
+- Refused, each in plain words and with the text left in the box: no verified phone, the recipient's settings, a suspended sender, a recipient who is gone, too many, a text Twitch blocks, a name nobody has, oneself, and text without `/w`.
+- Two whispers that came while the app was closed were there when it started, with the dot.
+- They were looked at in a tab, beside chats, in a merged split and in every chat, with Twitch's emotes as pictures, and with the tabs at the left.
+- A second user of the server asked for everything a client can about the whispers: opening, older, newer, around each of 199 numbers, searching here and everywhere, and sending with the first user's account. They got no whisper. A plugin that logs all it sees, on in every channel, logged the chat and no whisper, neither one that came nor one that was sent from that chat.
+- The whispers' text was in no log of the server or its table of messages or search index. Logging out emptied the table, and took the split and the envelope away. SQLite's journal beside the database still had the words until it is written over, as with messages.
+- A login from before could read chat, and was told to log in again for whispers, in Settings, in the split and on sending. After that they came.
+- The import from a made-up Chatterino brought the split with whispers and `/dm`.
+- After ignores and nicknames were merged in: whispers from somebody blocked on Twitch, and from somebody hidden with the menu of a whisper, didn't show, gave no notification and no dot. A nickname stood on either side of the arrow. A database without the whispers' table got it when the server started, and kept its messages and ignores.
+- With 100 messages a second in two chats and 60 whispers, the app used 227 to 229 million instructions a second with whispers off in the chats, and 229 to 230 with them on.
+
+Not covered: the real Twitch, so its real refusals, their words, and how soon whispers come; two logins at once in the app; a notification on screen; searching a merged split that has whispers; Linux and Windows.
+
+## Earlier messages from recent-messages.robotty.de: passed
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, which has a pretend service that logs every question, and with five questions to the real one. No window was opened.
+
+- Off, as it is from the start: channels were added and the server was restarted, and the pretend service was asked nothing. The same with the app's own server, before the switch under *This computer* was turned on and after it was turned off again.
+- On: one question for each Twitch channel, about a second apart, and none for Kick. The messages from before came above the live ones, with a sub and a removed message marked as such.
+- The server was stopped for 10 to 13 seconds. The messages sent then came in between, in order and none twice, and the line about the gap says where they are from. For Kick it still says that they are missing.
+- With a highlight that notifies, messages sent while the server was stopped were highlighted and gave no notification. The next live ones did. A highlighted message from before the channel was added didn't colour its tab.
+- Together with ignores: of two messages with a highlighted word sent while the server was stopped, the one with an ignored word was hidden and the other coloured. The tab showed that there was something new but no mention, also after the app was started again. The same word said live gave both a mention and a notification.
+- With the service down there was one question and one line in the log for each channel, and chat went on. With a slow one, what the user was reading higher up stayed where it was when the messages came.
+- 20 channels with 800 recorded messages each and 50 live messages a second: a live message took 56 to 60 ms to reach a client in the middle and 202 ms at most, against 53 to 59 and 187 without fetching. The server used 64 MB of memory instead of 41 to 44, and about 0.05 seconds of a core for each channel. 40 channels were asked for in about 42 seconds, and the server used 74 MB.
+- The real service: a channel that was off the air gave 800 messages. A live one gave 788, and after the server had been stopped for 26 seconds it gave the 5 that were missing. All were in order and none came twice.
+- The settings were looked at in Dark and Light, at 1000x720 and 340x400.
+- Tests, with recorded messages whose names were changed: bans and removed messages from the gap, answers that are cut, too long or not what was asked for, a channel lost again before the answer, `keep_days`, and finding the messages with search.
+
+Not covered: how long the real service puts up with many channels, as it names no limit; a real channel whose owner doesn't want to be there; a ban of the user's own account during a gap, after which Coven only learns at the next message that it can't write; the server in Docker with this turned on. That plugins don't run for these messages follows from how they are stored, and wasn't tried with one. In a merged split of several Twitch channels, the messages from before come channel by channel and not mixed by time.
+
+## Filters for splits, and search terms: passed, against a made-up Twitch
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x400, in Dark and Light. No window was opened. `twitch '/say?…&badges=moderator/1&tags=first-msg=1'` gives a message badges and more.
+
+- A filter made by clicking *Mods and the streamer* said "Shows 1 of the last 302 messages in modded." while it was made. A misspelled `contains` was refused with the reason and its place in colour. A click on an example or a name in the help put it in the filter.
+- Put on with a right-click on a split's title or with *Filter* in it, that split showed the mod's message only, and the split beside it all. The title said *Filtered*, or had a funnel where there was little room. *Show everything* took it off. A merged split could be filtered too, and so could one with whispers.
+- The app was started again: the filter was still on, and the split went back through 300 messages by itself to the mod's.
+- With 2,500 messages after that one, it stopped by itself after 10 pages and said to scroll up. One turn of the wheel found the message. A new one from a mod came below it.
+- `badge:mod` and `has:link` found what they should, also among whispers, and `is:highlighted` was refused in words. A click on a hit that the filter hides said so.
+- The import from a made-up Chatterino brought one filter, left out one with a mistake and named it, and put the first on the split that had it there.
+- With 100 messages a second in one chat, the app used 124 to 126 million instructions a second without a filter, 123 to 128 with a pattern that all of them passed, and 10 to 19 with a filter that none of them passed.
+- Asked of 20,000 messages in 2 channels, a pattern took 170 ms in all, `is:sub` 149 and `has:link` 155. No turn was over 14 ms, and a word alone took 1.4.
+- Tests: the language as Chatterino has it, slow patterns, filters that are broken or gone, two filters at once, whispers among the messages of a filtered chat, ignoring before filtering, one user's filters kept from another.
+
+Not covered: a real account; two real devices at once; what real Twitch, Kick and YouTube messages say of subs, rewards and shared chats, beyond examples in tests; filters that others made for Chatterino, beyond those in its help; Linux and Windows.
+
+## Mentions, live channels, AutoMod, and tabs and splits as in Chatterino: passed, against made-up platforms
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, mostly at 1000x720 in Dark, with some pictures in Light and at 340x400. No window was opened.
+
+- *Mentions* had what named the user in every channel, with the channel's name before it. A message that came while the app was closed was there when it started, and lit the tab until it was looked at. A whisper that named the user was there too, and one that didn't wasn't. A filter on it showed only what a mod had said, and *Show everything* the rest.
+- *Live* listed who streams, also somebody the user follows but hasn't added. *AutoMod* had what was held in all channels.
+- Splits were dragged beside, above and below one other split, along a whole edge, to another tab, and to the room beside the tabs, each with a tint where they would go. Dropped in the middle of another they changed places. A line between splits in a split could be dragged. Tabs were dragged with the tabs at the top, left, right and bottom.
+- A tab got a name with a double-click, and one without a name goes by its channels. Escape and a click elsewhere left it as it was. Tabs were copied, and set to light up for highlights only.
+- ⌘W and then ⇧⌘T put a split back where it was with its size, also one of a channel that nobody else had, with its history. ⌘L put another channel in a split. ⇧⌘Enter showed one split alone, and all again. ⌥⌘ and the arrows went from split to split.
+- The import from a made-up Chatterino brought names of tabs, a tab that stays dark, a row in a column, and splits with mentions, whispers, live channels and AutoMod, with a filter on the mentions. It left out the split that follows the browser, and said so.
+- With 100 messages a second, 41 channels and 150 highlights, the app used 148 and 151 million instructions a second, and 143 and 145 before this; with 3 channels and no highlights 117 to 118, and 116 before. The server used as much as before, 150 to 154 million. With *Mentions* beside a chat the app used 136 to 139.
+- Looking for mentions through 50,000 stored messages took 26 ms without highlights, 45 with 10 and 299 with 150, in turns with chat between them.
+- Tests: tabs stored by older versions, splits in splits, channels that go while they are shown or closed, what is ignored, messages from before joining, filters on splits that move, and two devices.
+
+Not covered: real accounts, so real lists of whom somebody follows and what AutoMod really holds; two real devices at once; 40 busy channels; a real person's Chatterino files; Linux and Windows. A mention that is one only because an ignored phrase was replaced, or because a plugin highlighted it, is found as it comes but not in what was said while the app was closed.
