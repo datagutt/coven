@@ -1,9 +1,8 @@
 /// Starting the server on this computer when its user logs in to it.
 ///
-/// Only macOS so far. The others have a plain way too, with the same program and arguments: a
-/// `.desktop` file in `~/.config/autostart` on Linux, and a value under
-/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows. Once Coven is signed by an Apple
-/// developer account, `SMAppService` can take the place of the file here.
+/// macOS and Linux so far. Windows has a plain way too, with the same program and arguments: a value
+/// under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Once Coven is signed by an Apple
+/// developer account, `SMAppService` can take the place of the file for macOS.
 namespace coven_server
 
 const AGENT: str = "im.coven.server"
@@ -31,24 +30,62 @@ fn agent(program: str, folder: str) -> str {
 
 fn xml(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
 
-/// Has the system start the server at login, or not, and returns whether it will. Only macOS has it
-/// for now.
+/// The command in the file that Linux desktops read when somebody logs in.
+fn at_login_command(program: str, folder: str) -> str { "Exec=env BLOOD_THREADS=${protocol.LOCAL_THREADS} ${exec_word(program)} local ${exec_word(folder)} login" }
+
+/// An argument as `Exec` takes it. Such a file has escapes of its own around those of the command.
+fn exec_word(s: str) -> str {
+    let out = s.replace("%", "%%").replace("\\", "\\\\\\\\")
+    for c in ["\"", "`", "$$"] { out = out.replace(c, "\\\\$c") }
+    "\"$out\""
+}
+
+fn desktop_entry(program: str, folder: str) -> str {
+    """
+    [Desktop Entry]
+    Type=Application
+    Name=Coven
+    Comment=Reads your chats while Coven is closed
+    ${at_login_command(program, folder)}
+    Icon=coven
+    Terminal=false
+
+    """
+}
+
+/// Whether the user turned it off in the settings of KDE or GNOME, which note that in the file.
+fn is_off(entry: str) -> bool { entry.contains("\nHidden=true") || entry.contains("\nX-GNOME-Autostart-enabled=false") }
+
+/// Has the system start the server at login, or not, and returns whether it will.
 fn start_at_login(yes: bool, program: str, folder: str) -> bool needs { std.sys.Fs, std.sys.Env } {
-    if !(std.os.target() is .MacOs) { return false }
     let home = std.sys.Env.var("HOME") ?? return false
-    let path = "$home/Library/LaunchAgents/$AGENT.plist"
-    // macOS runs an app that was opened where it was downloaded from a place that won't be there
-    // again.
-    let wanted = yes && !program.contains("/AppTranslocation/")
+    match std.os.target() {
+        // macOS runs an app that was opened where it was downloaded from a place that won't be there
+        // again.
+        .MacOs => keep_login_file("$home/Library/LaunchAgents", "$AGENT.plist", yes && !program.contains("/AppTranslocation/"), agent(program, folder), xml(program))
+        .Linux => {
+            let set = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+            let dir = "${if set.starts_with("/") { set } else { "$home/.config" }}/autostart"
+            let old: Option<str> = try std.sys.Fs.read_text("$dir/$AGENT.desktop")
+            if yes && is_off(old ?? "") { return false }
+            keep_login_file(dir, "$AGENT.desktop", yes && !"$program$folder".contains("\n"), desktop_entry(program, folder), exec_word(program))
+        }
+        _ => false
+    }
+}
+
+/// Writes the file or takes it away. One that doesn't have `ours` in it is another Coven's.
+fn keep_login_file(dir: str, name: str, wanted: bool, text: str, ours: str) -> bool needs { std.sys.Fs } {
+    let path = "$dir/$name"
     let old: Option<str> = try std.sys.Fs.read_text(path)
     let r = try {
         if wanted {
             // Written only when it differs, since macOS tells the user each time.
-            if old != .Some(agent(program, folder)) {
-                std.sys.Fs.make_dir_all("$home/Library/LaunchAgents")?
-                std.sys.Fs.write(path, std.bytes.of_str(agent(program, folder)))?
+            if (old ?? "") != text {
+                std.sys.Fs.make_dir_all(dir)?
+                std.sys.Fs.write(path, std.bytes.of_str(text))?
             }
-        } else if old is .Some(text) && text.contains(xml(program)) { std.sys.Fs.remove(path)? }
+        } else if old is .Some(there) && there.contains(ours) { std.sys.Fs.remove(path)? }
     }
     wanted && r.is_ok()
 }
