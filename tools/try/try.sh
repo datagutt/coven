@@ -34,6 +34,7 @@
 # kick_chat.mjs says how to make things happen there.
 # CHANNELS='modded coventester' up shows those channels instead; the user owns `coventester`.
 # MERGE=1 up shows them in one merged split.
+# TABS=1 up gives each a tab of its own. One the pretend Twitch doesn't know stays at "joining".
 # tools.mjs has the mod tools. The pretend YouTube has `@streaming` and `@resting`, which the app can
 # add; youtube.mjs says how to give it trouble, and google.mjs has its login and official API.
 # tools.mjs has the mod tools, and private.mjs what needs the second login: `twitch '/tv/predict?room=other'`

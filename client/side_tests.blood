@@ -1,0 +1,131 @@
+namespace coven
+
+/// An app with `n` channels in tabs of their own, and one that has a very long title.
+fn tabbed(n: i64, side: Side) -> App {
+    let a = App { device: "test", prefs: Prefs { tabs: side } }
+    let all: Vec<protocol.Channel> = [channel(id, "streamer$id", 0) for id in 1..n + 1]
+    a.m.hear(.Welcome { user: "me", host: true, channels: all, tabs: [], images: "" })
+    a.m.online = true
+    a.screen = .Chat
+    a
+}
+
+/// Lays out and draws a window, and gives back what is where.
+fn shown_at(mut a: App, sh: ui.Window, w: f32, h: f32) -> ui.Scene<Msg> needs { ui.WindowHost, std.sys.Clock } {
+    let s = ui.Scene.open<Msg>(4096, w, h)
+    let _ = a.arrange(sh, w, h)
+    let own = ui.Window.headless(.Dark)
+    let _ = s.step_with(a, mut own, ui.OutlineText {}, draw)
+    s
+}
+
+fn place_of(s: ui.Scene<Msg>, id: ui.Id) -> ui.Rect { s.rect_of(id) ?? ui.Rect.zero() }
+
+test "whoever had the list of channels open gets the tabs at the left, once" {
+    let old: Option<Prefs> = try std.json.decode<Prefs>("{\"size\":16,\"channels\":true}")
+    let p = moved_in(old ?? Prefs {})
+    assert p.tabs == .Left && !p.channels && p.size == 16.0
+    p.tabs = .Bottom
+    let kept: Option<Prefs> = try std.json.decode<Prefs>(std.json.encode(p))
+    assert moved_in(kept ?? Prefs {}).tabs == .Bottom
+    let closed: Option<Prefs> = try std.json.decode<Prefs>("{\"size\":16,\"channels\":false}")
+    assert moved_in(closed ?? Prefs {}).tabs == .Top
+}
+
+test "the chats have what the tabs leave, wherever those are" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(700.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        for side in [Side.Top, .Left, .Right, .Bottom] { for hidden in [false, true] { for bars in [false, true] {
+            let a = tabbed(3, side)
+            a.prefs.hide_tabs = hidden
+            if bars { a.adding = .Some(.Tab); a.m.failed = "No."; a.m.online = false }
+            let s = shown_at(mut a, sh, 700.0, 400.0)
+            let chats = chats_id()
+            if !hidden && (side == .Left || side == .Right) {
+                let own = ui.Id.root().child("window").child("root").child("body").child("main").child("side")
+                assert s.a11y.speak(own.child("tabs").child("rows").index(2)) == "streamer2, button" && s.a11y.speak(own.child("ends").child("gear").child("settings")) == "Settings, button"
+            }
+            let split = place_of(s, chats.child("splits").index(0).child("split").index(1))
+            assert split.x == a.left && split.y == a.top && split.w == a.wide && split.h == a.tall
+            // Everything together fills the window.
+            let across = if hidden || side == .Left || side == .Right { 0.0f32 } else { STRIP }
+            assert a.side == (if hidden || side == .Top || side == .Bottom { 0.0f32 } else { 700.0 - a.wide }) && a.tall + a.bars + across == 400.0
+        } } }
+    }
+}
+
+test "many tabs at the left scroll under each other, and the chosen one comes into view" {
+    let a = tabbed(40, .Left)
+    a.full = true
+    a.strip = [[t.id] for t in a.m.tabs]
+    a.fit_strip(400.0)
+    // Without an account there is the line with "Log in" too.
+    let fit = std.f32.floor((400.0 - STRIP - TAB_ROW) / TAB_ROW).to_u64()
+    assert lines(a) == [n for n in 0..fit]
+    a.strip_y = 100000.0
+    a.fit_strip(400.0)
+    assert lines(a) == [n for n in 40 - fit..40]
+    a.m.turn(1)
+    a.fit_strip(400.0)
+    assert lines(a)[0] == 1
+    a.m.turn(-1)
+    a.fit_strip(400.0)
+    assert lines(a)[0] == 0
+}
+
+test "while the tabs are hidden a button brings them back, and Settings" {
+    let a = tabbed(2, .Right)
+    let _ = on(mut a, .TabsSwitch, ui.Cmds.new<Msg>())
+    assert a.tabs_at() is .None && a.save_prefs && a.corner("head") > 0.0
+    let sh = ui.Window.headless(.Dark)
+    a.window_w = 700.0
+    a.panes = [Pane { frame: frames(a.m.tabs[0], 700.0, 400.0, GRIP)[0] }]
+    let w = ui.Scene.open<Msg>(4096, 700.0, 400.0)
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+    assert w.a11y.speak(chats_id().child("splits").index(0).child("split").index(1).child("head").child("ours").child("gear").child("settings")) == "Settings, button"
+    let head = chats_id().child("splits").index(0).child("split").index(1).child("head").child("ours")
+    for (id, settings) in [(head.child("gear").child("settings"), true), (head.child("tabs"), false)] {
+        let r = w.rect_of(id) ?? ui.Rect.zero()
+        act(mut a, mut w, mut sh, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+        act(mut a, mut w, mut sh, .Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+        assert (a.screen is .Settings) == settings && a.tabs_at().is_none() == settings
+        a.screen = .Chat
+        act(mut a, mut w, mut sh, .Tick { now_ns: 2 })
+    }
+    // Choosing a side shows them there.
+    let _ = on(mut a, .TabsAt { side: .Bottom }, ui.Cmds.new<Msg>())
+    assert a.tabs_at() == .Some(.Bottom)
+    // With no tab there is nothing to hide.
+    let empty = tabbed(0, .Left)
+    empty.prefs.hide_tabs = true
+    assert empty.tabs_at() == .Some(.Left)
+}
+
+test "the window's buttons lie on nothing" {
+    if !on_mac() { return }
+    let a = tabbed(2, .Left)
+    assert a.under_lights().is_empty() && a.side_head() == STRIP
+    a.prefs.tabs = .Bottom
+    assert a.under_lights() == "head"
+    a.m.online = false
+    assert a.under_lights() == "banner" && a.corner("head") == 0.0
+    a.adding = .Some(.Tab)
+    assert a.under_lights() == "adding"
+    a.full = true
+    assert a.under_lights().is_empty()
+}
+
+test "an import puts the tabs where Chatterino had them, for somebody new" {
+    for (before, own, side, want) in [(0i64, Side.Top, "left", Side.Left), (0, .Top, "right", .Right), (0, .Top, "bottom", .Bottom), (0, .Top, "top", .Top), (0, .Top, "", .Top), (0, .Right, "left", .Right), (2, .Top, "left", .Top)] {
+        let a = tabbed(before, own)
+        let had = [t.id for t in a.m.tabs]
+        a.save_prefs = false
+        a.finish_import(ImportRun { want: Brought { tabs: [[]], side: side.clone() }, before: had, done: true })
+        assert a.prefs.tabs == want && a.save_prefs == (want != own)
+    }
+    // One that was stopped isn't over.
+    let a = tabbed(0, .Top)
+    a.finish_import(ImportRun { want: Brought { tabs: [[]], side: "left" }, before: [] })
+    assert a.prefs.tabs == .Top
+}

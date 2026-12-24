@@ -695,3 +695,16 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, in Dark and Light and at 
 - The tests passed on the Mac and in a Debian 12 container on arm64, where the app was built too. `files_windows.c` compiled with mingw.
 
 Not covered: real settings; the system's dialogs for choosing one of the files, on any system; Windows and Linux beyond building and the tests; real channels, and so how long Twitch takes to let the server into 100 of them. The server can't tell that a channel's name is gone, so such a channel is added and stays empty.
+
+## Tabs at any side: passed, in pictures and without a real window
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720, 700x420 and 340x400, mostly in Dark and in part in Light. No window was opened: where macOS puts its buttons was drawn into the pictures afterwards.
+
+- Top, Left, Right, Bottom and hidden were looked at with 1, 4 or 5, and 40 channels, five splits side by side, a merged split of four, text at 20 and 22, and a wide font in a see-through theme. Nothing lay under the window's buttons, and names that were too long ended in "…".
+- Choosing a side in Settings moved the tabs at once. ⌘B hid and showed them, a click on *Tabs* brought them back, and the gear opened Settings.
+- At the sides, clicks, ⌘1, ⌘9, ⌃⇧Tab and the wheel chose and scrolled among 40 tabs. A line between two splits followed the pointer with the tabs at the left.
+- The bar for adding a channel, a failure, a lost server, search, the list of emotes, suggestions, the menu of a message, the user card and the mod tools were each seen at one side or more, most of them at 340x400 too. In full screen no room was kept for the window's buttons.
+- A `look.json` from before, with the channel list open, gave tabs at the left.
+- Someone without channels imported from a made-up Chatterino with its tabs at the left, and Coven's went there. The offer to import fitted at all four sides, also at 340x400.
+
+Not covered: a real window, and so moving it by the strip at its top, where the tabs or a split's title now are; Linux and Windows, with and without Coven's own title bar; a screen reader, but for the names in the tests; *Log in again* at the sides; the user card at 340x400.

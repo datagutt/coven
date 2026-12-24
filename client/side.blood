@@ -1,0 +1,207 @@
+/// Where the tabs are: at the side of the window that the user chose, or hidden.
+///
+/// At the top and the bottom they stand in lines, at the left and right under each other. Then every
+/// tab is a line of its own in `App.strip`.
+namespace coven
+
+@derive(std.Json, std.Eq, std.Show, Copy) pub enum Side { Top, Left, Right, Bottom }
+
+/// A tab at the left or right.
+const TAB_ROW: f32 = 28.0
+/// Room for the buttons under the tabs, and at the left for the window's own above them.
+const SIDE_LEAST: f32 = 104.0
+/// They get no wider than this, or than this part of the window. What is longer ends in "…".
+const SIDE_MOST: f32 = 240.0
+const SIDE_PART: f32 = 0.4
+/// The button that is there while the tabs are hidden.
+const TABS_BUTTON: f32 = 46.0
+/// What a split's title needs beside the corner, with a short name, "joining" or "Mod" and its other buttons.
+const TITLE_LEAST: f32 = 180.0
+/// The gear is small, but as easy to hit as a word.
+const GEAR: f32 = 46.0
+/// With less room the form for adding a channel takes more lines.
+const ADD_NARROW: f32 = 330.0
+
+/// Before tabs could be at the left there was a list of channels, and whoever had it open has them there now.
+fn moved_in(move p: Prefs) -> Prefs { if p.channels { p.channels = false; p.tabs = .Left }; p }
+
+/// Where tabs are on screen, or none. Without any there is only the way to add one, which stays.
+fn App.tabs_at(a: App) -> Option<Side> { if a.prefs.hide_tabs && !a.m.tabs.is_empty() { .None } else { .Some(a.prefs.tabs) } }
+
+/// The tabs stand under each other.
+fn App.upright(a: App) -> bool { a.prefs.tabs == .Left || a.prefs.tabs == .Right }
+
+fn App.asks_login(a: App) -> bool { a.m.online && (a.m.accounts.is_empty() || a.must_log_in()) }
+
+/// The window's own buttons lie over the tabs at the left, too.
+fn App.side_head(a: App) -> f32 { if a.prefs.tabs == .Left && a.lights() > 0.0 { STRIP } else { 0.0 } }
+
+fn App.side_foot(a: App) -> f32 { STRIP + (if a.asks_login() { TAB_ROW } else { 0.0 }) }
+
+/// Finds a place for the tabs in a window `w` by `h` points large, and for the chats in what is left.
+fn App.lay_tabs(mut a: App, sh: ui.Window, w: f32, h: f32) needs { ui.WindowHost } {
+    let at = a.tabs_at()
+    let upright = a.upright()
+    let least = SIDE_LEAST * a.widen
+    let most = if upright { std.f32.max(least, std.f32.min(SIDE_MOST, std.f32.round(w * SIDE_PART))) } else { w - BAR }
+    let first_line = w - (if a.prefs.tabs == .Top { a.lights() } else { 0.0 }) - STRIP_ENDS * a.widen - (if a.must_log_in() { 40.0 * a.widen } else { 0.0 })
+    a.strip = [[]]
+    a.cut = []
+    let used: f32 = 0.0
+    let widest = least
+    for n in 0..a.m.tabs.len() {
+        let wide = a.tab_width(sh, n)
+        if wide > most { a.cut.push(a.m.tabs[n].id); wide = most }
+        widest = std.f32.max(widest, wide)
+        let first = a.strip.len() == 1
+        if if upright { n > 0 } else { (first || used > 0.0) && used + wide > (if first { first_line } else { w - BAR }) } { a.strip.push([]); used = 0.0 }
+        used += wide
+        let line = a.strip.len() - 1
+        a.strip[line].push(a.m.tabs[n].id)
+    }
+    a.fit_strip(h)
+    let lines = STRIP * (1 + a.strip_most).to_f32()
+    a.side = if upright && at.is_some() { std.f32.ceil(widest) } else { 0.0 }
+    a.left = if at == .Some(.Left) { a.side } else { 0.0 }
+    a.wide = std.num.max<f32>(w - a.side, 1.0)
+    a.lid = false
+    let corner = a.over_chats() + (if at.is_none() { TABS_BUTTON * a.widen + GEAR } else { 0.0 })
+    if corner > 0.0 && tab_at(a.m.tabs, a.m.tab) is .Some(t) {
+        a.lid = frames(a.m.tabs[t], a.wide, 1.0, GRIP)[0].w < corner + TITLE_LEAST * a.widen
+    }
+    a.bars = (if a.lid { STRIP } else { 0.0 }) + (if a.adding.is_some() { a.add_h() } else { 0.0 }) + (if a.m.online { 0.0 } else { a.say_h() }) + (if a.m.failed.is_empty() { 0.0 } else { a.say_h() })
+    a.top = a.title + (if at == .Some(.Top) { lines } else { 0.0 }) + a.bars
+    a.tall = std.num.max<f32>(h - a.top - (if at == .Some(.Bottom) { lines } else { 0.0 }), 1.0)
+}
+
+// ---- The corner under the window's buttons
+
+/// How high a bar with words is. Beside tabs in a narrow window they take three lines.
+fn App.say_h(a: App) -> f32 { if a.screen is .Chat && a.wide < 260.0 * a.widen { BANNER + 15.0 } else { BANNER } }
+
+/// How much room the window's own buttons take from the chats, where no tabs keep it free.
+fn App.over_chats(a: App) -> f32 { if a.lights() == 0.0 || a.tabs_at() == .Some(.Top) || a.tabs_at() == .Some(.Left) { 0.0 } else { a.lights() - PAD_X } }
+
+/// What lies there, or "".
+fn App.under_lights(a: App) -> str {
+    if a.over_chats() == 0.0 { "" } else if a.lid { "lid" } else if a.adding.is_some() { "adding" } else if !a.m.failed.is_empty() { "failed" } else if !a.m.online { "banner" } else { "head" }
+}
+
+/// How much `what` keeps free at its left: for the window's buttons, and for ours while the tabs are hidden.
+fn App.corner(a: App, what: str) -> f32 {
+    let ours = a.tabs_at().is_none() && what == (if a.lid { "lid" } else { "head" })
+    (if a.under_lights() == what { a.over_chats() } else { 0.0 }) + (if ours { TABS_BUTTON * a.widen + GEAR } else { 0.0 })
+}
+
+/// How wide the title of the `i`th split is without that.
+fn App.title_room(a: App, i: u64) -> f32 { a.panes[i].frame.w - (if i == 0 { a.corner("head") } else { 0.0 }) }
+
+fn draw_corner(a: App, mut v: ui.View<Msg>, what: str) {
+    let lights = if a.under_lights() == what { a.over_chats() } else { 0.0 }
+    if lights > 0.0 { v.spacer("lights", .Fixed(lights), .Fixed(1.0)) }
+    if !a.tabs_at().is_none() || what != (if a.lid { "lid" } else { "head" }) { return }
+    // Its words are brighter when there is something to read elsewhere.
+    let news = false
+    for t in a.m.tabs { if a.lit(t) != .Quiet { news = true } }
+    v.row("ours", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+        small(a, mut v, "tabs", "Tabs", news, 12.0, .TabsSwitch)
+        draw_gear(a, mut v)
+    }
+}
+
+/// A bar for the corner, where the first split is too narrow to have it in its title.
+fn draw_lid(a: App, mut v: ui.View<Msg>) {
+    if !a.lid { return }
+    v.row("lid", ui.Box { h: .Fixed(STRIP), align: .Center, pad: ui.Insets.xy(PAD_X, 0.0), style: v.style(ui.Style { bg: .Some(a.look.sheet(a.look.bar)) }) }) { mut v => draw_corner(a, mut v, "lid") }
+}
+
+fn tabs_key() -> str { if on_mac() { "⌘B" } else { "Ctrl+B" } }
+
+// ---- Drawing
+
+/// A tab, `wide` where it fills its line.
+fn draw_tab(a: App, mut v: ui.View<Msg>, id: i64, wide: bool) {
+    // It may have been closed since the strip was laid out.
+    let t = tab_at(a.m.tabs, id) ?? return
+    let l = a.look
+    let here = id == a.m.tab
+    let lit: Lit = if here { .Quiet } else { a.lit(a.m.tabs[t]) }
+    let unread = lit != .Quiet
+    let back = if here { l.accent } else { l.tile(if lit == .Highlighted { ui.Color.mix_srgb(l.bar, l.highlight, 0.35) } else { l.bar }, l, l.bar) }
+    let st = v.style(ui.Style { pad: ui.Insets.xy(TAB_PAD, 0.0), bg: .Some(back), hover_bg: .Some(if here { l.accent } else { l.raised }), clip_children: true })
+    v.row_ix(id.to_u64(), ui.Box { w: if wide { .Fill } else { .Hug }, h: if wide { .Fixed(TAB_ROW) } else { .Fill }, max_w: a.window_w - BAR, align: .Center, style: st }) { mut v =>
+        v.on_click(.ChooseTab { id })
+        let name = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.on_accent } else if unread { l.text } else { l.muted }) })
+        // Several icons with a bit of a name each say less than the words up to "…".
+        if a.cut.contains(id) && channels_in(a.m.tabs[t]).len() > 1 { v.text("title", a.title(a.m.tabs[t]), name) } else { draw_title(a, mut v, a.m.tabs[t], name) }
+        if wide { v.space() }
+        // The dot's room is always there, so nothing moves when it lights up.
+        let dot = v.style(ui.Style { bg: .Some(if lit == .Highlighted { l.highlight } else if unread { l.accent } else { ui.Color.clear() }), corners: .Circle })
+        v.spacer("gap", .Fixed(TAB_DOT - 7.0), .Fixed(1.0))
+        v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
+    }
+}
+
+fn draw_login_button(a: App, mut v: ui.View<Msg>) {
+    if a.m.accounts.is_empty() && a.m.online { small(a, mut v, "login", "Log in", false, 12.0, paging(.Open { page: ACCOUNTS })) }
+    if a.m.online && a.must_log_in() { small(a, mut v, "again", "Log in again", true, 12.0, paging(.Open { page: ACCOUNTS })) }
+}
+
+fn draw_add_button(a: App, mut v: ui.View<Msg>) { small(a, mut v, "plus", "+", a.adding.is_some(), 17.0, if a.adding.is_some() { .StopAdding } else { .StartAdding { place: .Tab } }) }
+
+/// Opens Settings. The word is still there for screen readers, under the drawing and without a colour.
+fn draw_gear(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    v.stack("gear", ui.Box { w: .Fixed(GEAR), h: .Fill }) { mut v =>
+        let id = v.scope_id().child("settings")
+        let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), focus_for: id, bg: .Some(ui.Color.clear()), hover_bg: .Some(l.line), color: .Some(ui.Color.clear()) })
+        v.button_box("settings", "Settings", .Fill, .Fill, st, .Settings)
+        let ink = if v.is_hovered(id) { l.text } else { l.muted }
+        v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.canvas_static("sign", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+                c.arc(ui.canvas.Pt.new(8.0, 8.0), 4.9, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 1.5, ink })
+                c.arc(ui.canvas.Pt.new(8.0, 8.0), 1.8, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 1.3, ink })
+                let d: f32 = 0.7071
+                for (x, y) in [(1.0f32, 0.0f32), (d, d), (0.0, 1.0), (-d, d), (-1.0, 0.0), (-d, -d), (0.0, -1.0), (d, -d)] { line(mut c, 8.0 + 5.3 * x, 8.0 + 5.3 * y, 8.0 + 7.3 * x, 8.0 + 7.3 * y, 2.3, ink) }
+            }
+        }
+    }
+}
+
+/// The tabs at the left or right.
+fn draw_side(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    v.col("side", ui.Box { w: .Fixed(a.side), h: .Fill, style: v.style(ui.Style { bg: .Some(l.sheet(l.bar)), clip_children: true }) }) { mut v =>
+        if a.side_head() > 0.0 { v.spacer("lights", .Fixed(1.0), .Fixed(a.side_head())) }
+        v.stack("tabs", ui.Box { h: .Fill }) { mut v =>
+            v.col("rows", ui.Box { h: .Fill }) { mut v => for n in 0..a.strip.len() { if a.strip_shows(n) { for id in a.strip[n] { draw_tab(a, mut v, id, true) } } } }
+            // In the margin beside the dots.
+            if thumb(TAB_ROW * a.strip.len().to_f32(), TAB_ROW * a.strip_most.to_f32(), TAB_ROW * a.strip_from().to_f32()) is .Some(t) {
+                v.row("bar_place", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                    v.col("bar", ui.Box { w: .Fixed(BAR), h: .Fill, align: .Center }) { mut v =>
+                        v.spacer("above", .Fixed(1.0), .Fixed(std.f32.round(t.top)))
+                        v.rect("thumb", ui.Box { w: .Fixed(THUMB_W), h: .Fixed(std.f32.round(t.tall)), style: v.style(ui.Style { bg: .Some(l.thumb), radius: THUMB_W / 2.0 }) })
+                    }
+                }
+            }
+        }
+        if a.asks_login() { v.row("logins", ui.Box { h: .Fixed(TAB_ROW), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => draw_login_button(a, mut v) } }
+        v.row("ends", ui.Box { h: .Fixed(STRIP), align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            draw_add_button(a, mut v)
+            v.space()
+            draw_gear(a, mut v)
+        }
+    }
+    v.on_input() { move e => if e.kind is .Wheel { dy, .. } { .Send(Msg.WheelTabs { dy }) } else { .Pass } }
+}
+
+/// The part of the settings about where the tabs are.
+fn draw_side_choice(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "tabs", "Tabs", 15.0, ui.FACE_SEMIBOLD, l.text)
+    v.row("sides", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        say(mut v, "what", "Where they are", 13.0, ui.FACE_REGULAR, l.text)
+        for (label, side) in [("Top", Side.Top), ("Left", Side.Left), ("Right", Side.Right), ("Bottom", Side.Bottom)] { small(a, mut v, label, label, a.prefs.tabs == side, 12.0, .TabsAt { side }) }
+    }
+    switch(a, mut v, "tabs_switch", "Show them (${tabs_key()})", !a.prefs.hide_tabs, .TabsSwitch)
+}
