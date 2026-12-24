@@ -1,0 +1,94 @@
+/// Small icons that say which platform a channel is on, for those who choose them under Settings.
+/// Our own drawings, not the platforms' logos.
+namespace coven
+
+const ICON: f32 = 14.0
+const ICON_GAP: f32 = 5.0
+
+/// The colour behind a platform's icon; none when it has no icon and is named instead.
+fn icon_color(platform: str) -> Option<ui.Color> {
+    match platform {
+        "twitch" => .Some(ui.Color.from_rgb(0x8a4bf0, 1.0))
+        "kick" => .Some(ui.Color.from_rgb(0x53fc18, 1.0))
+        "youtube" => .Some(ui.Color.from_rgb(0xf0202c, 1.0))
+        _ => .None
+    }
+}
+
+fn App.has_icon(a: App, platform: str) -> bool { a.prefs.icons && icon_color(platform).is_some() }
+
+fn line(mut c: ui.canvas.Ctx, ax: f32, ay: f32, bx: f32, by: f32, width: f32, ink: ui.Color) {
+    c.line(ui.canvas.Pt.new(ax, ay), ui.canvas.Pt.new(bx, by), ui.canvas.StrokeStyle { width, ink })
+}
+
+fn draw_icon(a: App, mut v: ui.View<Msg>, platform: str) {
+    if !a.has_icon(platform) { return }
+    let back = icon_color(platform) ?? return
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let black = ui.Color.from_rgb(0x101010, 1.0)
+    let tile = v.style(ui.Style { bg: .Some(back), radius: 3.0 })
+    v.stack("icon", ui.Box { w: .Fixed(ICON), h: .Fixed(ICON), style: tile }) { mut v =>
+        v.canvas_static("mark", ui.Size { w: ICON, h: ICON }) { mut c =>
+            match platform {
+                // A speech bubble.
+                "twitch" => {
+                    line(mut c, 3.0, 6.0, 11.0, 6.0, 6.0, white)
+                    c.tri_solid(ui.canvas.Pt.new(4.5, 8.5), ui.canvas.Pt.new(4.5, 11.5), ui.canvas.Pt.new(7.5, 8.5), white, 0)
+                    line(mut c, 5.75, 4.5, 5.75, 7.5, 1.25, back)
+                    line(mut c, 8.25, 4.5, 8.25, 7.5, 1.25, back)
+                }
+                "kick" => {
+                    line(mut c, 4.5, 3.0, 4.5, 11.0, 2.5, black)
+                    line(mut c, 9.75, 3.25, 5.75, 7.0, 2.25, black)
+                    line(mut c, 5.75, 7.0, 9.75, 10.75, 2.25, black)
+                }
+                _ => c.tri_solid(ui.canvas.Pt.new(5.0, 3.75), ui.canvas.Pt.new(5.0, 10.25), ui.canvas.Pt.new(10.75, 7.0), white, 0)
+            }
+        }
+    }
+}
+
+/// A tab's title in pieces: the platform whose icon goes first, or "", and the words after it.
+fn App.title_pieces(a: App, t: protocol.Tab) -> Vec<(str, str)> {
+    if !a.prefs.icons { return [("", a.title(t))] }
+    let out: Vec<(str, str)> = []
+    let ids = channels_in(t)
+    for n in 0..ids.len() {
+        let i = a.m.at(ids[n]) ?? continue
+        let c = a.m.rooms[i].info
+        let icon = a.has_icon(c.platform)
+        let name = if icon { c.name.clone() } else { titled(c) }
+        out.push((if icon { c.platform.clone() } else { "" }, if n + 1 < ids.len() { "$name +" } else { name }))
+    }
+    out
+}
+
+fn App.title_width(a: App, sh: ui.Window, t: protocol.Tab) -> f32 needs { ui.WindowHost } {
+    let wide: f32 = 0.0
+    for (icon, words) in a.title_pieces(t) {
+        if wide > 0.0 { wide += ICON_GAP }
+        wide += std.f32.ceil(sh.measure_text(words, 13.0, ui.FACE_SEMIBOLD, "")) + (if icon.is_empty() { 0.0 } else { ICON + ICON_GAP })
+    }
+    wide
+}
+
+fn draw_title(a: App, mut v: ui.View<Msg>, t: protocol.Tab, st: ui.StyleId) {
+    let pieces = a.title_pieces(t)
+    v.row("title", ui.Box { w: .Hug, gap: ICON_GAP, align: .Center }) { mut v =>
+        for n in 0..pieces.len() {
+            v.row_ix(n, ui.Box { w: .Hug, gap: ICON_GAP, align: .Center }) { mut v =>
+                draw_icon(a, mut v, pieces[n].0)
+                v.text("name", pieces[n].1, st)
+            }
+        }
+    }
+}
+
+fn draw_icon_choice(a: App, mut v: ui.View<Msg>) {
+    v.row("platforms", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(a.look.text) })
+        v.text("what", "Show a channel's platform as", st)
+        small(a, mut v, "names", "Name", !a.prefs.icons, 12.0, .Icons { on: false })
+        small(a, mut v, "icons", "Icon", a.prefs.icons, 12.0, .Icons { on: true })
+    }
+}

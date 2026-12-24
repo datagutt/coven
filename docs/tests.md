@@ -104,6 +104,7 @@ Run on 24 December 2026 against public Kick channels without an account, and aga
 - All 868 different pictures those chats used were fetched, and the app's decoder could read every one.
 - A second recording of 270,000 messages on 64 channels had every kind of event we show: replies, deletions, bans, a cleared chat, subs, gifted subs, Kicks and raids. The tests use recorded events with the names changed.
 - Against the made-up Kick, the app showed all of those, a dropped connection came back with a notice of the gap, and a refused key was logged and tried again after 10 minutes.
+- Under Settings, platforms can be shown as icons instead of names. The app remembered it after a restart, and in a 340 by 400 window the buttons that close a split stayed.
 
 How it behaves:
 

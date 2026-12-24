@@ -25,7 +25,7 @@ The server keeps everything in `coven.db` in the folder you start it from, and u
 
 ## Kick
 
-Add a Kick channel by its link, like `kick.com/NAME`. A name alone means Twitch. Reading needs no account.
+Add a Kick channel by its link, like `kick.com/NAME`. A name alone means Twitch. Reading needs no account. Under Settings you can have each channel's platform shown as an icon instead of its name.
 
 Kick has no official way to read chat without one, so the server listens to the public service Kick's own site used. If Kick moves it, the server's log says that Kick has probably changed its chat service. Update Coven, or put the new address in `COVEN_KICK_CHAT` as `CLUSTER/KEY`.
 
