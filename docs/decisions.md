@@ -26,3 +26,5 @@ Settled on 23 and 24 December 2026.
 | TikTok waits for now | Decided by the owner. TikTok refuses a plain client, and the other ways need a company that sees which channels are read. |
 | The domain is coven.im | Picked and bought by the owner. The Mac app's id is `im.coven.desktop` to match. |
 | The website looks like a blacklight concert poster: the cat fills the page and eats the chat | Picked by the owner from three mockups. |
+| The website is React made into plain files with Bun, in `site/`, and is on Vercel under LEKANGER SOLUTIONS | The owner asked for what anomalyco uses for its sites, and for that Vercel team. |
+| The website shows the Twitch, Kick and YouTube logos | Asked for by the owner. |
