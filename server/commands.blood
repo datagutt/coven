@@ -1,14 +1,16 @@
 /// Reads what a user typed into the message box.
 namespace coven_server
 
-/// Twitch's longest timeout, two weeks.
-const LONGEST_TIMEOUT: u64 = 1209600
+const LONGEST_TIMEOUT: u64 = protocol.MOST_TIMEOUT
 
 @derive(std.Eq, std.Show)
 pub enum Command {
     Say { text: str }
     Timeout { login: str, seconds: u64, reason: str }
-    Ban { login: str, reason: str }
+    /// With an `id` it is whom the platform has that number for.
+    Ban { login: str, reason: str, id: str = "" }
+    /// Our number for a message or the platform's, or "" for the one being answered.
+    Delete { id: str }
     Unban { login: str }
     Use { tool: protocol.Tool }
     Do { chore: Chore }
@@ -17,11 +19,8 @@ pub enum Command {
 
 /// `90`, `10m`, `1h`, `2d` or `1w` as seconds, at most `most`.
 fn seconds_of(s: str, most: u64 = LONGEST_TIMEOUT) -> Option<u64> {
-    if s.is_empty() || s.len() > 9 { return .None }
-    let unit: u64 = match s.byte(s.len() - 1) { 's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400, 'w' => 604800, _ => 0 }
-    let n = std.num.parse_u64(if unit == 0 { s.clone() } else { s[0..s.len() - 1].clone() }) ?? return .None
-    let all = n * (if unit == 0 { 1 } else { unit })
-    if all == 0 || all > most { .None } else { .Some(all) }
+    let all = protocol.seconds_in(s) ?? return .None
+    if all > most { .None } else { .Some(all) }
 }
 
 /// What to do about `typed`, or why it can't be done. A command we don't know is never said aloud.
@@ -41,6 +40,8 @@ pub fn read_command(typed: str, platform: str = "twitch") -> Result<Command, str
     match name {
         "/w" | "/whisper" => if left.is_empty() { .Err("Write it like this: $name name text") } else { .Ok(.Whisper { login: login ?? return .Err("Write it like this: $name name text"), text: left }) }
         "/ban" => .Ok(.Ban { login: login ?? return .Err("Write it like this: /ban name reason"), reason: left })
+        "/banid" => if is_id(who) { .Ok(.Ban { login: who.clone(), reason: left, id: who.clone() }) } else { .Err("Write it like this: /banid number reason") }
+        "/delete" => if who.is_empty() || is_id(who) { .Ok(.Delete { id: who.clone() }) } else { .Err("Reply to the message you want to delete, and write /delete.") }
         "/unban" | "/untimeout" => .Ok(.Unban { login: login ?? return .Err("Write it like this: $name name") })
         "/timeout" => {
             let whom = login ?? return .Err("Write it like this: /timeout name 10m reason")

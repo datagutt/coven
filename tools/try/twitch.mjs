@@ -62,6 +62,9 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(p==='/oauth2/validate') return out(200,{client_id:'x',login:'coventester',scopes:granted,user_id:'1000',expires_in:1000});
  if(p==='/oauth2/revoke') return out(200);
  if(p==='/sub'){const w=users[P.get('who')||'ada'], r=P.get('room')||'modded'; all(r,`@badges=;color=;display-name=${w.display_name};emotes=;id=${crypto.randomUUID()};login=${w.login};${P.get('tags')||'msg-id=resub'};room-id=${rooms[r]};system-msg=${esc(P.get('notice'))};tmi-sent-ts=${Date.now()};user-id=${w.id} :tmi.twitch.tv USERNOTICE #${r}${P.get('text')?` :${P.get('text')}`:''}`); return out(200,{})}
+ if(p==='/try/pin'){const by=users.bertil, id=say('modded',users[P.get('who')||'ada'],P.get('text')); tools.pin('2000',id,msgs.get(id),by,+P.get('seconds')); return out(200,{id})}
+ if(p==='/say'&&(P.get('room')||'modded')==='modded'&&tools.odd[users[P.get('who')||'ada'].id]){ // Of somebody restricted only moderators hear.
+  const w=users[P.get('who')||'ada'], how=tools.odd[w.id], id=how==='restricted'?crypto.randomUUID():say('modded',w,P.get('text')); events.tell('channel.suspicious_user.message',tools.oddly('2000',w,how,{shared_ban_channel_ids:P.has('shared')?['1','2']:null,types:P.has('evader')?['ban_evader']:['manually_added'],ban_evasion_evaluation:P.get('evader')||'unknown',message:{message_id:id,text:P.get('text'),fragments:[]}})); return out(200,{id})}
  if(p==='/say') return out(200,{id:say(P.get('room')||'modded',users[P.get('who')||'ada'],P.get('text'),P.get('answers')||undefined,P.get('emotes')||'',P.get('badges')||'',P.get('tags')?`${P.get('tags')};`:'')});
  if(p==='/flood'){let left=+P.get('each')*many.length; const t=setInterval(()=>{if(!left--) return clearInterval(t); const k=left%23; say(many[left%many.length],users[names[left%6]],words.slice(left%5,left%5+k+2).join(' ')+` ${left}`)},+P.get('every')); return out(200,{})}
  if(p==='/room'){const r=P.get('room')||'modded'; P.delete('room'); all(r,`@${[...P].map(([k,v])=>`${k}=${v};`).join('')}room-id=${rooms[r]} :tmi.twitch.tv ROOMSTATE #${r}`); return out(200,{})}
@@ -76,7 +79,7 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(p.startsWith('/try/')){if(!events.answer(p,P,b,out)) out(404); return}
  if(!a.startsWith('Bearer access')) return out(401,{message:'Invalid OAuth token'});
  if(p==='/helix/chat/settings'&&q.method==='GET'&&!P.get('moderator_id')) return out(200,{data:[{slow_mode:false,slow_mode_wait_time:null,follower_mode:true,follower_mode_duration:10,subscriber_mode:false,emote_mode:false,unique_chat_mode:false}]});
- const tool=tools.answer(p,q.method,P,b.startsWith('{')?JSON.parse(b):{},{all,find,say,me:users.me,granted}); if(tool) return out(...tool);
+ const tool=tools.answer(p,q.method,P,b.startsWith('{')?JSON.parse(b):{},{all,find,say,me:users.me,granted,msgs,tell:events.tell}); if(tool) return out(...tool);
  if(p==='/helix/chat/emotes/global') return out(200,{data:emotes.globals,template:'x'});
  if(p==='/helix/chat/emotes/user'){if(!granted.includes('user:read:emotes')) return out(401,{message:'Missing scope: user:read:emotes'});
   const at=+P.get('after')||0, of=P.get('broadcaster_id'), all=emotes.theirs; return out(200,{data:[...(of&&!at?emotes.followers(of):[]),...all.slice(at,at+100)],template:'x',pagination:at+100<all.length?{cursor:String(at+100)}:{}})}
@@ -92,6 +95,7 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(p==='/helix/streams') return out(200,{data:P.get('user_id')==='2000'?[{viewer_count:1234,started_at:new Date(Date.now()-3600000).toISOString()}]:[],pagination:{}});
  if(p==='/helix/channels/followers') return out(200,{total:9,data:P.get('user_id')==='5001'?[]:[{user_id:P.get('user_id'),followed_at:'2021-03-04T05:06:07Z'}],pagination:{}});
  if(p==='/helix/chat/messages'){const m=JSON.parse(b); if(lastSaid[m.broadcaster_id]===m.message) return out(200,{data:[{message_id:'',is_sent:false,drop_reason:{code:'msg_duplicate',message:'Your message is identical to the previous one you sent.'}}]}); lastSaid[m.broadcaster_id]=m.message;
+  if(m.pin){const id=say(byRoom[m.broadcaster_id],users.me,m.message); tools.pin(m.broadcaster_id,id,msgs.get(id),users.me,1200); return out(200,{data:[{message_id:id,is_sent:true}]})}
   if(m.message.includes('dropme')) return out(200,{data:[{message_id:'',is_sent:false,drop_reason:{code:'msg_rejected',message:'Your message is being checked by mods.'}}]});
   setTimeout(()=>say(byRoom[m.broadcaster_id],users.me,m.message,m.reply_parent_message_id),80); return out(200,{data:[{message_id:'x',is_sent:true}]})}
  if(p==='/helix/moderation/bans'){const r=P.get('broadcaster_id'); if(r!=='2000') return out(403,{message:'The user is not a moderator.'});

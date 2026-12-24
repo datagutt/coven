@@ -26,7 +26,7 @@ export function eventsub({ port, home, find, users, say, allowed }) {
   // What channel.moderate says. The rest of its fields are null.
   const acted = (what, who, by, more = {}) => tell('channel.moderate', { broadcaster_user_id: '2000', broadcaster_user_login: home(), broadcaster_user_name: home(), source_broadcaster_user_id: null, source_broadcaster_user_login: null, source_broadcaster_user_name: null, moderator_user_id: by.id, moderator_user_login: by.login, moderator_user_name: by.display_name, followers: null, slow: null, warn: null, unban: null, ban: null, timeout: null, delete: null, action: what, ...(who ? { [what]: { user_id: who.id, user_login: who.login, user_name: who.display_name, ...more } } : {}) });
   return {
-    hold, acted,
+    hold, acted, tell,
     upgrade(q, sock) {
       const u = new URL(q.url, 'http://x'); const old = socks.get(u.searchParams.get('from'));
       const c = { id: old ? old.id : crypto.randomUUID(), sock, subs: old ? old.subs : [], every: +u.searchParams.get('keepalive_timeout_seconds') || 10, quiet: Date.now(), asked: 0 };

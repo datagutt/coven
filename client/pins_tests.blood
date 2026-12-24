@@ -1,0 +1,71 @@
+namespace coven
+
+fn pinned(id: str, text: str, seq: i64 = 4) -> protocol.Pinned { protocol.Pinned { id: id.clone(), seq, login: "ada", name: "Ada", text: text.clone(), by: "Mo", ends_ms: 0 } }
+
+fn arranged(mut a: App, sh: ui.Window) needs { ui.WindowHost, std.sys.Clock } { let _ = a.arrange(sh, 600.0, 400.0) }
+
+test "a pinned message is a line above the chat until it is opened or closed" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let a = talking()
+        a.screen = .Chat
+        arranged(mut a, sh)
+        let whole = a.panes[0].rows.height
+        assert a.pins_h(1) == 0.0
+        a.m.hear(.Pin { channel: 1, pin: .Some(pinned("p", "The rules: https://example.com/rules and be nice")) })
+        arranged(mut a, sh)
+        assert a.pins_h(1) == PIN_H + 1.0 && a.panes[0].rows.height == whole - PIN_H - 1.0 && a.panes[0].rows.slid
+        mods(mut a, .FoldPin { channel: 1 })
+        arranged(mut a, sh)
+        assert a.pins_h(1) > 2.0 * PIN_H && a.board.splits[0].bars[0].links == ["https://example.com/rules"] && a.board.splits[0].bars[0].about == "Pinned by Mo"
+        // A long one leaves the chat most of the split.
+        a.m.hear(.Pin { channel: 1, pin: .Some(pinned("p", "words ".repeat(300))) })
+        arranged(mut a, sh)
+        assert a.pins_h(1) <= a.panes[0].frame.h * PIN_PART + 1.0
+        mods(mut a, .ClosePin { channel: 1 })
+        arranged(mut a, sh)
+        assert a.pins_h(1) == 0.0 && a.save_prefs && a.panes[0].rows.height == whole
+        let lines: Vec<MenuLine> = []
+        a.closed_pin_choice(1, mut lines)
+        assert lines.len() == 1
+        // The next one shows.
+        a.m.hear(.Pin { channel: 1, pin: .Some(pinned("q", "x")) })
+        arranged(mut a, sh)
+        assert a.pins_h(1) > 0.0
+        a.m.hear(.Pin { channel: 1, pin: .None })
+        arranged(mut a, sh)
+        assert a.pins_h(1) == 0.0
+    }
+}
+
+test "nothing moves for a pin while the pointer is on the chat, but for one's own click" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let a = talking()
+        a.screen = .Chat
+        arranged(mut a, sh)
+        a.pointed = 1
+        a.m.hear(.Pin { channel: 1, pin: .Some(pinned("p", "x")) })
+        arranged(mut a, sh)
+        assert a.pins_h(1) == 0.0
+        a.held = 0
+        a.held_until = 0
+        arranged(mut a, sh)
+        assert a.pins_h(1) > 0.0
+        a.pointed = 1
+        mods(mut a, .FoldPin { channel: 1 })
+        arranged(mut a, sh)
+        assert a.board.splits[0].bars[0].open
+    }
+}
+
+fn pin_lines(a: App, channel: i64) -> str { let out: Vec<MenuLine> = []; a.pin_choices(channel, said(4, "a", "4"), mut out); std.text.join([c.label.clone() for c in out], ", ") }
+
+test "pinning from the menu, on Twitch and by who moderates" {
+    let a = talking()
+    assert pin_lines(a, 1) == "Pin for 20 min, Pin until the stream ends" && pin_lines(a, 2).is_empty()
+    a.m.hear(.Pin { channel: 1, pin: .Some(pinned("p", "4")) })
+    assert pin_lines(a, 1) == "Unpin" && a.m.unseen(.Pin { channel: 2, pin: .None }) && !a.m.unseen(.Pin { channel: 1, pin: .None })
+    a.m.hear(.Welcome { user: "me", host: true, channels: [channel(1, "one", 5)], tabs: [], images: "" })
+    assert a.m.pins.is_empty()
+}

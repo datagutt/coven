@@ -1,0 +1,29 @@
+namespace protocol
+
+test "lengths of time" {
+    assert [seconds_in(s) for s in ["90", "10m", "1h", "2d", "1w", "0", "0m", "", "m", "10x", "1234567890"]] == [.Some(90), .Some(600), .Some(3600), .Some(172800), .Some(604800), .None, .None, .None, .None, .None, .None]
+}
+
+test "a button that only does something to the message or its writer is told from others" {
+    let all: Vec<(str, Does)> = [
+        ("/reply", .Reply), ("/delete {msg.id}", .Delete), ("/delete", .Delete), ("/delete 5", .Other)
+        ("/timeout {user} 10m", .Timeout { seconds: 600, reason: "" }), ("/timeout {user.name} 1w  no ads", .Timeout { seconds: 604800, reason: "no ads" }), ("/timeout {user} soon", .Other), ("/timeout {user} 3w", .Other), ("/timeout zork 1m", .Other)
+        ("/ban {user}", .Ban { reason: "" }), ("/ban {user} being rude", .Ban { reason: "being rude" }), ("/unban {user}", .Unban), ("/warn {user} hi", .Other), ("hello {user}", .Other), ("", .Other)
+    ]
+    for (text, does) in all { assert does_of(text) == does }
+}
+
+test "what a button and a list of times may be" {
+    assert first_modding().wrong().is_empty()
+    for text in ["", " ", "/w {1} hi", "x".repeat(501)] { assert !ModButton { text: text.clone() }.wrong().is_empty() }
+    assert ModButton { text: "Hi {1;chat}" }.wrong().is_empty() && !ModButton { text: "a", label: "x".repeat(13) }.wrong().is_empty()
+    let bad: Vec<Vec<u64>> = [[0], [MOST_TIMEOUT + 1], [1, 2, 3, 4, 5, 6, 7, 8, 9]]
+    for times in bad { assert !Modding { buttons: [], times: times.clone() }.wrong().is_empty() }
+}
+
+test "a command is filled in with the message it is for, and what someone wrote can't change that" {
+    let with = Setting { channel: "coven", me: "Mia", user: "Zørk", login: "zork", user_id: "9", id: "41", message: "{user.id} hi", input: "so", game: "Chess", title: "Hi" }
+    for (text, want) in [("/ban {user}", "/ban zork"), ("Hi {user.name}", "Hi Zørk"), ("/me hugs {user}", "/me hugs Zørk"), ("/banid {user.id}", "/banid 9"), ("/delete {msg-id}", "/delete 41"), ("/pin {msg.id}", "/pin --id 41"), ("/pin 5m {msg.id}", "/pin 5m --id 41"), ("/pin end {msg.id}", "/pin end --id 41"), ("/pin --id {msg.id}", "/pin --id 41"), ("/pin see {msg.id}", "/pin see 41"), ("{input.text} {stream.game}: {stream.title}", "so Chess: Hi"), ("He said {msg.text}", "He said {user.id} hi")] {
+        assert OwnCommand { name: "x", text: text.clone() }.fill("", with) == .Ok(want.clone())
+    }
+}

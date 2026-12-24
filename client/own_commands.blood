@@ -9,6 +9,8 @@ pub enum Owning {
     Edit { form: Option<OwnForm> }
     Name { text: str }
     Says { text: str }
+    /// In the menu of messages, or not.
+    Menu
     Save
     Remove { name: str }
     /// A comma after a name at the start of a message.
@@ -22,11 +24,11 @@ fn App.filled(a: App, channel: i64, typed: str) -> Result<str, str> {
     let first = std.text.split(text, " ")[0].clone()
     for c in a.m.own {
         if first != "/${c.name}" { continue }
-        let i = a.m.at(channel) ?? return .Ok(typed.clone())
+        if a.m.at(channel).is_none() { return .Ok(typed.clone()) }
         let q = a.quotes.lookup(channel) ?? Quote { seq: 0, name: "", text: "" }
-        let s = a.m.airs.lookup(channel) ?? protocol.OnAir { channel }
-        let me = if a.speaker(channel) is .Some(k) { a.m.accounts[k].name.clone() } else { "" }
-        return c.fill(text[first.len()..text.len()], protocol.Setting { channel: a.m.rooms[i].info.name.clone(), me, user: q.name.clone(), message: q.text.clone(), title: s.title.clone(), game: s.game.clone() })
+        let rest = text[first.len()..text.len()].clone()
+        let with = a.setting(channel, q.seq, rest)
+        return c.fill(rest, protocol.Setting { user: q.name.clone(), message: q.text.clone(), ..with })
     }
     .Ok(typed.clone())
 }
@@ -64,6 +66,23 @@ fn App.does(mut a: App, channel: i64, text: str) -> Option<str> {
             }
             .Some("")
         }
+        "copy" => {
+            let rest = after_first(text)
+            if rest.is_empty() { return .Some("Write what to copy: /copy text") }
+            a.copy = rest
+            a.m.done = "Copied."
+            .Some("")
+        }
+        "openurl" => {
+            let rest = after_first(text)
+            // Like a link in a message, so nothing but a web page opens.
+            let url = if rest.contains("://") { rest.clone() } else { "https://$rest" }
+            if !may_follow(url) { return .Some("That isn't the address of a web page. Write it like this: /openurl https://example.com") }
+            a.follow = url
+            .Some("")
+        }
+        "lowtrust" if a.tooled(channel).is_some() => { a.browse = "https://www.twitch.tv/popout/moderator/${info.name}/low-trust-users"; .Some("") }
+        "cancelpoll" | "cancelprediction" | "completeprediction" if info.platform == "twitch" => .Some("Only the broadcaster can do that.")
         // Those that open the mod tools come here when the user has none.
         _ => .Some("This account isn't a moderator here.")
     }
@@ -103,13 +122,14 @@ fn owning(move what: Owning) -> Msg { .Own { what: move what } }
 fn App.on_own(mut a: App, what: Owning) {
     match what {
         .Edit { form } => { a.m.failed = ""; a.owning = form.clone() }
-        .Name { text } => if a.owning is .Some(f) { a.owning = .Some(OwnForm { command: protocol.OwnCommand { name: text.clone(), text: f.command.text.clone() }, old: f.old.clone() }) }
-        .Says { text } => if a.owning is .Some(f) { a.owning = .Some(OwnForm { command: protocol.OwnCommand { name: f.command.name.clone(), text: text.clone() }, old: f.old.clone() }) }
+        .Name { text } => if a.owning is .Some(f) { a.owning = .Some(OwnForm { command: protocol.OwnCommand { name: text.clone(), ..f.command.clone() }, old: f.old.clone() }) }
+        .Says { text } => if a.owning is .Some(f) { a.owning = .Some(OwnForm { command: protocol.OwnCommand { text: text.clone(), ..f.command.clone() }, old: f.old.clone() }) }
+        .Menu => if a.owning is .Some(f) { a.owning = .Some(OwnForm { command: protocol.OwnCommand { menu: !f.command.menu, ..f.command.clone() }, old: f.old.clone() }) }
         .Save => if a.owning is .Some(f) {
             let name = std.text.lower(f.command.name.trim())
             if name.starts_with("/") { name = name[1..name.len()].clone() }
             let old = f.old.clone()
-            let new = protocol.OwnCommand { name, text: f.command.text.trim().clone() }
+            let new = protocol.OwnCommand { name, text: f.command.text.trim().clone(), menu: f.command.menu }
             if a.m.put_own(old, .Some(new)) { a.owning = .None }
         }
         .Remove { name } => { let _ = a.m.put_own(name, .None) }
@@ -153,7 +173,9 @@ fn draw_own_form(a: App, mut v: ui.View<Msg>) {
     v.col("own_form", ui.Box { gap: 10.0, style: card }) { mut v =>
         own_field(a, mut v, "name", "Name, such as /hug", f.command.name) { move text => owning(.Name { text }) }
         own_field(a, mut v, "says", "What it says, such as /me hugs {1}", f.command.text) { move text => owning(.Says { text }) }
-        say(mut v, "how", "{1} is the first word after the command, {2} the second, and {1+} all from the first on. {1;chat} says chat when there is no word. {channel} is the channel, {stream.title} and {stream.game} what is on there, and {me} your name. When you answer a message, {user} is who wrote it and {message} what they wrote.", 12.0, ui.FACE_REGULAR, l.muted)
+        say(mut v, "how", "{1} is the first word after the command, {2} the second, and {1+} all from the first on. {1;chat} says chat when there is no word. {channel} is the channel, {stream.title} and {stream.game} what is on there, and {me} your name. When you answer a message, {user} is who wrote it, {message} what they wrote, and {msg.id} and {user.id} the numbers of both.", 12.0, ui.FACE_REGULAR, l.muted)
+        switch(a, mut v, "menu", "Show it in the menu of messages", f.command.menu, owning(.Menu))
+        if f.command.menu && f.command.takes().0 > 0 { say(mut v, "words", "It needs words after it, and in a menu there are none, so it won't show there.", 12.0, ui.FACE_REGULAR, l.warn) }
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
             button(a, mut v, "save", if f.old.is_empty() { "Add" } else { "Save" }, true, owning(.Save))
             button(a, mut v, "cancel", "Cancel", false, owning(.Edit { form: .None }))
@@ -170,3 +192,6 @@ fn own_field(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, send
     v.field(key, label, value, ui.FieldSpec { style: st }, send)
     v.on_key(.Enter, .{}, owning(.Save))
 }
+
+/// What follows a command.
+fn after_first(text: str) -> str { let said = text.trim(); let at = std.text.find_sub_in(said, 0, said.len(), " ") ?? return ""; said[at..said.len()].trim().clone() }

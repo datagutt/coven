@@ -76,6 +76,11 @@ pub struct Model {
     offered: Vec<protocol.Offered> = []
     /// The commands the user made.
     own: Vec<protocol.OwnCommand> = []
+    /// The buttons beside messages, that they changed, what is pinned by channel, and who is suspicious.
+    modding: protocol.Modding = protocol.first_modding()
+    modding_new: bool = true
+    pins: Map<i64, protocol.Pinned> = Map.new()
+    suspects: Map<str, protocol.Suspect> = Map.new()
     sieve: Sieve = Sieve {}
     filters: Filters = Filters {}
     /// What the user ignores, what they call people and whom they blocked on Twitch, and that ready to be used.
@@ -187,6 +192,7 @@ pub fn Model.lit_by(m: Model, e: protocol.Event) -> Option<Lit> {
 
 /// Whether `e` is about held messages that aren't on screen.
 pub fn Model.unseen(m: Model, e: protocol.Event) -> bool {
+    if e is .Pin { channel, .. } { return !m.shows(channel) }
     if m.has_split(protocol.AUTOMOD) { return false }
     if e is .Held { held } { for x in held { if m.shows(x.channel) { return false } }; return true }
     if e is .Settled { channel, .. } { return !m.shows(channel) }
@@ -482,6 +488,8 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
             m.failed = ""
             m.held = []
             m.held_rev += 1
+            m.pins = Map.new()
+            m.forget_suspects()
             // Before the channels, which make the tabs fit them.
             if !tabs.is_empty() { m.tabs = tabs }
             m.set_channels(move channels, true)
@@ -541,6 +549,9 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Picks { picks } => { m.lists.picks = picks; m.lists.rev += 1 }
         .Emotes { list } => m.lists.take(list)
         .Commands { commands } => m.own = commands
+        .Modding { modding } => { m.modding = modding; m.modding_new = true }
+        .Pin { channel, pin } => if pin is .Some(p) { m.pins.insert(channel, p.clone()) } else { let _ = m.pins.remove(channel) }
+        .Suspects { suspects, wrote } => m.take_suspects(suspects, wrote)
         .Plugins { plugins } => m.take_plugins(plugins)
         .Remarks { channel, fresh, remarks } => m.remark(channel, fresh, remarks)
         .Alerted { channel, seq, by, text } => { if m.at(channel) is .Some(i) { m.alerts.push(Alert { channel, seq, title: "$by in ${m.rooms[i].info.name}", text }) } }

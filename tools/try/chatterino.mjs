@@ -58,7 +58,9 @@ write('settings.json', {
   },
   filtering: { excludeUserMessages: false, filters: [{ name: 'Mods', filter: 'author.badges contains "moderator"', id: '0b8a3c6e-7c1f-4c39-9a53-3f1f8cf2b9aa' }, { name: 'Broken', filter: 'message.content &&', id: '1b8a3c6e-7c1f-4c39-9a53-3f1f8cf2b9aa' }] },
   ignore: { phrases: [ignore('!drop!'), ignore('spoiler'), ignore('(ad)', { isBlock: false }), ignore('(\\w+)ing\\b', { regex: true, isBlock: false, replaceWith: '\\1in', caseSensitive: true }), ignore('(oops', { regex: true })], enableTwitchBlockedUsers: true, showBlockedUsers: 1 },
+  moderation: { actions: [['/timeout {user.name} 300'], ['/ban {user.name}'], ['/timeout {user.name} 7d spam', 'file:///tmp/flag.png'], ['.untimeout {user.name}'], ['/nosuch {user.name}']].map(([pattern, icon = '']) => ({ pattern, icon })) },
+  timeouts: { timeoutButtons: [['s', 30], ['m', 1], ['m', 5], ['h', 1], ['d', 1], ['w', 1]] },
   nicknames: [{ name: 'bertil', replace: 'Bertie', isRegex: false, isCaseSensitive: false }, { name: '^(.+)_tv$', replace: '\\1', isRegex: true, isCaseSensitive: false }],
 });
 write('user-data.json', { users: { 5000: { notes: 'Runs the *book club*' }, 5001: { notes: 'Works on BTTV', color: '#00ff00' }, 'kick:7001': { notes: 'Sings' } } });
-write('commands.json', { commands: [['/hug', '/me hugs {1}'], ['/hi', 'hello from {channel.name}'], ['/re', '@{user.name} {1+}'], ['/dm', '/w {1} hi'], ['/game', 'playing {stream.game}'], ['/id', 'I am {my.id}']].map(([name, func]) => ({ name, func, showInMsgContextMenu: false })) });
+write('commands.json', { commands: [['/hug', '/me hugs {1}'], ['/hi', 'hello from {channel.name}'], ['/re', '@{user.name} {1+}'], ['/dm', '/w {1} hi'], ['/game', 'playing {stream.game}'], ['/id', 'I am {my.id}'], ['/mine', '{my.id}'], ['/quote', '{user.name} said: {msg.text}', true]].map(([name, func, menu = false]) => ({ name, func, showInMsgContextMenu: menu })) });

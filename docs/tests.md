@@ -925,3 +925,21 @@ With 41 channels, against commit 6d6b114, both at the same time. "Busy" is 100 m
 A moving 7TV badge in a quiet chat took the app from 1.0 to 1.5% of a core.
 
 Not covered: real accounts, so real follow dates and making somebody a real moderator or VIP; the YouTube card with a login, which only tests have tried; a rename or another set on the real 7TV, and any change of emotes on the real BetterTTV, none of which came in the 40 minutes; the size of real moving badges, which can have some 280 frames; two real devices with the same notes; Linux and Windows.
+
+
+## Mod buttons, pinned messages, more commands and suspicious users: passed, against made-up platforms
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x400, in Dark and Light. No window was opened. The pretend Twitch now has pins, suspicious users, clips and the number of chatters, and the pretend Kick has pins. `tools.mjs` and `kick_chat.mjs` say how to use them.
+
+- Buttons with words, signs, a command with `{message}`, and something to say did what they should to the message under the pointer. A change from another client showed at once, and all were there after the server and the app were started again. With seven buttons in a narrow split, they covered the message; now those that take too much room go to its menu.
+- A button with `/pin {msg.id}` took the number for a length. Now it pins that message.
+- A pin that another moderator made on Twitch showed within a minute, and one made in Coven, or on Kick, at once or two seconds after the pointer left the chat still. It was opened, closed, pinned with a length and taken down. After a restart Kick's pin was there from its website.
+- `/cancelpoll` and `/completeprediction` asked first. `/lockprediction`, `/clip` with and without a stream, `/banid`, `/copy`, `/restrict` and `/openurl` worked, and `/openurl` refused `javascript:`.
+- Messages from a watched chatter were marked. Those of a restricted one showed below the chat and in *AutoMod*, with *Put away* only. The user card said why Twitch finds somebody suspicious.
+- With a login from before all this, chat, `/timeout` and pins worked. `/clip` and `/monitor` said to log in again, and Settings said what a new login adds.
+- The import from a made-up Chatterino brought three buttons, six timeout lengths and a command for the menu, and named what stayed behind: a picture, and a button with a command Coven doesn't have.
+- A database of 0.2.0 kept its login, messages and commands, and its user got the buttons everybody starts with.
+- With 40 channels, 150 highlights and about 80 messages a second, the app used 261 to 264 million instructions a second, and 262 to 263 in 0.2.0. The server used 49 to 66, and 48 to 66 before.
+- Tests: Kick's pins as recorded from public chats, with names changed; Twitch's as in its documentation.
+
+Not covered: a real account, so what Twitch really answers about pins, suspicious users and clips, and whether a restricted chatter's message comes as its documentation says; two real devices at once; Linux and Windows.

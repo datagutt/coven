@@ -1,0 +1,127 @@
+namespace coven
+
+fn mods(mut a: App, what: Modded) { let _ = on(mut a, modding(what.clone()), ui.Cmds.new<Msg>()) }
+
+fn buttoned(texts: Vec<str>) -> App {
+    let a = talking()
+    a.m.modding.buttons = [protocol.ModButton { text: t.clone() } for t in texts]
+    a
+}
+
+/// What the buttons on message 4 say, and those in its menu.
+fn faces(a: App, channel: i64 = 1, deleted: bool = false) -> (str, str) {
+    let (all, rest) = a.act_buttons(channel, 4, "a", deleted)
+    (std.text.join([if b.msg.is_none() { "(${b.label})" } else { b.label.clone() } for b in all], " "), std.text.join([b.label.clone() for b in rest], " "))
+}
+
+test "one starts with the buttons there always were, and has them only as a moderator" {
+    let a = talking()
+    assert faces(a) == ("Reply Delete 10 min Ban", "") && faces(a, 2) == ("Reply", "")
+    let (all, _) = a.act_buttons(1, 4, "a", false)
+    for n in 0..4u64 {
+        let _ = on(mut a, all[n].msg.clone() ?? Msg.Back, ui.Cmds.new<Msg>())
+        assert n > 0 || a.quotes.lookup(1) is .Some(q) && q.seq == 4
+    }
+    assert asked(mut a) == [.Delete { seq: 4 }, .Timeout { user_id: "a", seconds: 600 }, .Ban { user_id: "a" }]
+    // Deleting takes no button away, or the next one would come under the pointer.
+    assert faces(a, 1, true) == ("Reply (Delete) 10 min Ban", "")
+}
+
+test "buttons a channel has no use for aren't there" {
+    let a = buttoned(["/reply", "/restrict {user}", "/timeout {user} 2w", "/endpoll", "/raider", "Read the rules, {user}", "/hush"])
+    a.m.own = [protocol.OwnCommand { name: "raider", text: "/raid {user}" }, protocol.OwnCommand { name: "hush", text: "/timeout {user} 5m" }]
+    assert faces(a) == ("Reply /restrict {u… 2 w Read the rul… /hush", "")
+    a.m.hear(.Accounts { accounts: [protocol.Account { login: "one", ..account(3, false, [1]) }] })
+    assert faces(a).0.contains("/endpoll /raider")
+    a.m.rooms[0].info.platform = "youtube"
+    a.m.hear(.Accounts { accounts: [protocol.Account { platform: "youtube", ..account(3, false, [1]) }] })
+    assert faces(a) == ("Read the rul… /hush", "")
+}
+
+test "buttons without room go to the menu, in their order" {
+    let a = buttoned(["/ban {user}", "/w {user} hi", "/warn {user} no", "/unban {user}"])
+    a.panes = [Pane { frame: Frame { channel: 1, x: 0.0, y: 0.0, w: 200.0, h: 300.0 } }]
+    let (shown, rest) = faces(a)
+    assert shown == "Ban /w {user} hi" && rest == "/warn {user}… Unban"
+    let lines = [c.label.clone() for c in a.choices(Menu { channel: 1, seq: 4, x: 0.0, y: 0.0 })]
+    assert lines.contains("/warn {user} no") && lines.contains("/unban {user}") && !lines.contains("/w {user} hi")
+}
+
+test "a button does what it says about the message, in the name of who moderates" {
+    let a = talking()
+    let x = protocol.Message { name: "Zörk", login: "zork", ..said(7, "9", "/ban me now") }
+    a.m.hear(.Messages { channel: 1, rev: 7, fresh: false, messages: [x] })
+    a.m.own = [protocol.OwnCommand { name: "hush", text: "/timeout {user} 5m {1+}" }]
+    let all: Vec<(str, protocol.Request)> = [
+        ("/warn {user} no ads", .Send { channel: 1, account: 3, text: "/warn zork no ads", reply: 0 })
+        ("Hi {user}!", .Send { channel: 1, account: 3, text: "Hi Zörk!", reply: 0 })
+        ("/pin 5m", .Send { channel: 1, account: 3, text: "/pin 5m", reply: 7 })
+        ("/ban {user} said {message}", .Moderate { channel: 1, account: 3, act: .Ban { user_id: "9", reason: "said /ban me now" } })
+        ("/hush no {user}", .Moderate { channel: 1, account: 3, act: .Timeout { user_id: "9", seconds: 300, reason: "no zork" } })
+        ("/banid {user.id}", .Send { channel: 1, account: 3, text: "/banid 9", reply: 0 })
+    ]
+    for (text, want) in all {
+        a.m.out = []
+        mods(mut a, .Press { channel: 1, seq: 7, text: text.clone(), reply: false })
+        assert a.m.out == [want.clone()] && a.m.failed.is_empty()
+    }
+    // What somebody wrote never becomes a command.
+    a.m.out = []
+    for text in ["{message}", "/hush"] { mods(mut a, .Press { channel: 1, seq: 99, text: text.clone(), reply: false }); assert a.m.out.is_empty() && !a.m.failed.is_empty() }
+    mods(mut a, .Press { channel: 1, seq: 7, text: "{message}", reply: false })
+    assert a.m.out.is_empty() && !a.m.failed.is_empty()
+    // Clearing the chat still asks first.
+    mods(mut a, .Press { channel: 1, seq: 7, text: "/clear", reply: false })
+    assert a.m.panel is .Some(p) && p.asking == .Some(.Clear) && !a.m.out.any({ r => r is .Send { .. } })
+}
+
+test "own commands in the menu of a message, but none that needs words" {
+    let a = talking()
+    a.m.own = [protocol.OwnCommand { name: "ty", text: "Thanks {user}!", menu: true }, protocol.OwnCommand { name: "hug", text: "hugs {1}", menu: true }, protocol.OwnCommand { name: "so", text: "/shoutout {user}" }]
+    let lines = a.choices(Menu { channel: 1, seq: 4, x: 0.0, y: 0.0 })
+    let labels = [c.label.clone() for c in lines]
+    assert labels.contains("/ty") && !labels.contains("/hug") && !labels.contains("/so")
+    for c in lines { if c.label == "/ty" { let _ = on(mut a, c.msg.clone() ?? Msg.Back, ui.Cmds.new<Msg>()) } }
+    assert a.m.out == [.Send { channel: 1, account: 3, text: "Thanks a!", reply: 4 }]
+}
+
+test "changing buttons and lengths" {
+    let a = talking()
+    mods(mut a, .Edit { form: .Some(ButtonForm { button: protocol.ModButton { text: " /timeout {user} 1h spam " } }) })
+    mods(mut a, .Label { text: " Spam " })
+    mods(mut a, .Sign { sign: .Clock })
+    mods(mut a, .Save)
+    let spam = protocol.ModButton { text: "/timeout {user} 1h spam", label: "Spam", sign: .Clock }
+    assert a.modshop.form.is_none() && a.m.modding.buttons[4] == spam && a.m.out == [.SetModding { modding: a.m.modding.clone() }]
+    for _ in 0..5u64 { mods(mut a, .Up { n: index_of(a.m.modding.buttons, spam) }) }
+    assert a.m.modding.buttons[0] == spam && a.m.modding.buttons.len() == 5
+    // One that can't be kept stays in the form.
+    mods(mut a, .Edit { form: .Some(ButtonForm { button: spam.clone(), old: .Some(spam.clone()) }) })
+    mods(mut a, .Does { text: "" })
+    mods(mut a, .Save)
+    assert a.modshop.form.is_some() && !a.m.failed.is_empty() && a.m.modding.buttons[0] == spam
+    mods(mut a, .Does { text: "/ban {user}" })
+    mods(mut a, .Save)
+    assert a.m.modding.buttons[0].text == "/ban {user}" && a.m.modding.buttons.len() == 5
+    mods(mut a, .Remove { n: 0 })
+    mods(mut a, .First)
+    for (typed, ok) in [("30s", true), ("5 m", true), ("soon", false), ("3w", false)] { mods(mut a, .Length { text: typed.clone() }); mods(mut a, .AddLength); assert a.m.failed.is_empty() == ok }
+    mods(mut a, .DropLength { seconds: 3600 })
+    assert a.m.modding == protocol.Modding { times: [30, 60, 300, 600, 86400], ..protocol.first_modding() }
+    a.m.online = false
+    mods(mut a, .FirstTimes)
+    assert a.m.modding.times.len() == 5 && !a.m.failed.is_empty()
+}
+
+test "copying and opening pages by command, and nothing but pages" {
+    let a = talking()
+    tries(mut a, "/copy  some words ")
+    assert a.copy == "some words" && a.m.out.is_empty() && !a.typed.contains(1)
+    for (typed, url) in [("/openurl example.com/a?b=1", "https://example.com/a?b=1"), ("/openurl http://example.com", "http://example.com"), ("/openurl file:///etc/passwd", ""), ("/openurl javascript:alert(1)", ""), ("/openurl https://a.com b", ""), ("/openurl", "")] {
+        a.follow = ""
+        tries(mut a, typed)
+        assert a.follow == url && a.m.failed.is_empty() == !url.is_empty() && a.m.out.is_empty()
+    }
+    tries(mut a, "/lowtrust")
+    assert a.browse == "https://www.twitch.tv/popout/moderator/one/low-trust-users"
+}

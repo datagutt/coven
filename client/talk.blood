@@ -190,6 +190,8 @@ fn App.tell_person(mut a: App) -> bool needs { std.sys.Clock } {
             .Unknown => {}
         }
         a.lack_login(mut told, p.channel)
+        let watched = if a.hidden(.Held) { "" } else { a.m.watch_fact(p.channel, p.user_id) }
+        if !watched.is_empty() { told.facts.push(watched) }
         told.facts.push(if c.said == 1 { "1 message kept from this channel" } else { "${c.said} messages kept from this channel" })
         let i = a.m.at(p.channel)
         for x in c.messages { let m = if i is .Some(n) { a.m.wording(n, x) } else { x.clone() }; told.lines.push((a.ink.clock(m.sent_ms), if m.text.is_empty() { m.notice.clone() } else { m.text.clone() }, m.deleted)) }
@@ -241,25 +243,6 @@ pub fn short(text: str, most: u64) -> str {
         n += 1
     }
     out
-}
-
-/// The buttons on the message under the pointer.
-fn draw_acts(a: App, mut v: ui.View<Msg>, channel: i64, row: Row) {
-    let l = a.look
-    let mod = a.m.moderator(a.liked(channel), channel).is_some() && !row.deleted
-    let replies = has_replies(a.m.platform(channel))
-    if !mod && !replies { return }
-    v.row("acts", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.xy(BAR, 0.0) }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(l.raised), radius: 4.0, border_w: 1.0, border: .Some(l.line) })
-        v.row("bar", ui.Box { w: .Hug, h: .Fixed(21.0), align: .Center, style: st }) { mut v =>
-            if replies { tiny(a, mut v, "reply", "Reply", l.text, .ReplyTo { channel, seq: row.seq }) }
-            if mod {
-                tiny(a, mut v, "delete", "Delete", l.text, .Act { channel, act: .Delete { seq: row.seq } })
-                tiny(a, mut v, "timeout", "10 min", l.warn, .Act { channel, act: .Timeout { user_id: row.user_id.clone(), seconds: 600 } })
-                tiny(a, mut v, "ban", "Ban", l.warn, .Act { channel, act: .Ban { user_id: row.user_id.clone() } })
-            }
-        }
-    }
 }
 
 fn tiny(a: App, mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, move msg: Msg) {
@@ -322,20 +305,14 @@ fn draw_about(a: App, mut v: ui.View<Msg>, p: Person) {
         for i in 0..a.told.facts.len() { say(mut v, "fact$i", a.told.facts[i], 12.0, ui.FACE_REGULAR, l.muted) }
     }
     if a.m.moderator(a.liked(p.channel), p.channel).is_some() {
-        v.row("time", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            v.text("for", "Time out:", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) }))
-            let spans: [(str, str, u64); 4] = [("m1", "1 min", 60), ("m10", "10 min", 600), ("h1", "1 h", 3600), ("d1", "1 d", 86400)]
-            for (key, label, seconds) in spans {
-                chip(a, mut v, key, label, l.text, .Act { channel: p.channel, act: .Timeout { user_id: p.user_id.clone(), seconds } })
-            }
-            v.space()
-        }
+        draw_times(a, mut v, p, std.f32.min(CARD, a.window_w - 24.0) - 24.0)
         v.row("ban", ui.Box { gap: 4.0, align: .Center }) { mut v =>
             chip(a, mut v, "ban", "Ban", l.warn, .Act { channel: p.channel, act: .Ban { user_id: p.user_id.clone() } })
             if a.tooled(p.channel).is_some() && !a.told.login.is_empty() { chip(a, mut v, "warn", "Warn…", l.text, .Panel { msg: .Warn { channel: p.channel, login: a.told.login.clone() } }) }
             chip(a, mut v, "unban", unban_label(a.m.platform(p.channel)), l.text, .Act { channel: p.channel, act: .Unban { user_id: p.user_id.clone() } })
             v.space()
         }
+        draw_watch(a, mut v, p)
     }
     v.row("links", ui.Box { gap: 4.0 }) { mut v =>
         let platform = a.m.platform(p.channel)

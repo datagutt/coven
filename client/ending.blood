@@ -1,0 +1,46 @@
+/// Ending a poll or a prediction by command. People spent points on both, so the command only opens the
+/// mod tools, which say what runs and ask first.
+namespace coven
+
+@derive(std.Eq, std.Show) pub enum Ending { Poll, CancelPoll, Refund, Won { choice: str } }
+
+fn ending_of(text: str) -> Option<Ending> {
+    match std.text.split(text.trim(), " ")[0] {
+        "/endpoll" => .Some(.Poll)
+        "/cancelpoll" => .Some(.CancelPoll)
+        "/cancelprediction" => .Some(.Refund)
+        "/completeprediction" => .Some(.Won { choice: after_first(text) })
+        _ => .None
+    }
+}
+
+/// Which choice is meant by its number, counted from 1, or by its name or the start of that.
+fn choice_of(all: Vec<protocol.Choice>, typed: str) -> Option<u64> {
+    let want = std.text.lower(typed.trim())
+    if want.is_empty() { return .None }
+    for i in 0..all.len() { if std.text.lower(all[i].title.trim()) == want { return .Some(i) } }
+    let number: Option<u64> = try std.num.parse_u64(want)
+    if number is .Some(n) && n > 0 && n <= all.len() { return .Some(n - 1) }
+    let found: Option<u64> = .None
+    for i in 0..all.len() { if std.text.lower(all[i].title).starts_with(want) { if found.is_some() { return .None }; found = .Some(i) } }
+    found
+}
+
+/// Asks about what a command wants to end, now that it is known what runs, or says why it can't.
+fn Panel.ends(mut p: Panel) {
+    let what = match p.ending { .Some(e) => e.clone(), .None => return }
+    let bets = what is .Refund | .Won { .. }
+    let all = (if bets { p.predictions.clone() } else { p.polls.clone() }) ?? return
+    p.ending = .None
+    if !running(.Some(all.clone())) { p.trouble = if bets { "No prediction is running." } else { "No poll is running." }; return }
+    let id = all[0].id.clone()
+    match what {
+        .Poll => p.asking = .Some(.EndPoll)
+        .CancelPoll => p.asking = .Some(.CancelPoll)
+        .Refund => p.asking = .Some(.Settle { prediction: id, winner: "" })
+        .Won { choice: typed } => match choice_of(all[0].choices, typed) {
+            .Some(i) => p.asking = .Some(.Settle { prediction: id, winner: all[0].choices[i].id.clone() })
+            .None => p.trouble = if typed.is_empty() { "Press Won… beside the choice that won." } else { "No choice, or more than one, goes by \"${short(typed, 40)}\". Press Won… beside the one that won." }
+        }
+    }
+}

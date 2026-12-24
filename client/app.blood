@@ -156,6 +156,9 @@ pub struct App {
     stops: Stops = Stops {}
     /// What AutoMod holds back, by split, and the channel whose strip the pointer is on.
     strips: Vec<Strip> = []
+    /// The bars with pinned messages, and the settings about buttons beside messages.
+    board: Pinboard = Pinboard {}
+    modshop: Modshop = Modshop {}
     on_strip: i64 = 0
     device: str = computer()
     /// For the connection.
@@ -192,7 +195,7 @@ pub struct App {
 /// What this device remembers about how it looks.
 /// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, badges_off: Vec<str> = [], room_badges: bool = true, badges_move: bool = true, emote_lines: bool = true, notes: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], without: Vec<Between> = [], previews: Previews = .Off, look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {}, air: AirPrefs = AirPrefs {}, streamer: StreamerPrefs = StreamerPrefs {}, keys: Vec<OwnKey> = [], display: Display = Display {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, badges_off: Vec<str> = [], room_badges: bool = true, badges_move: bool = true, emote_lines: bool = true, notes: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, closed_pins: Vec<str> = [], language: str = "", translate: Vec<i64> = [], without: Vec<Between> = [], previews: Previews = .Off, look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {}, air: AirPrefs = AirPrefs {}, streamer: StreamerPrefs = StreamerPrefs {}, keys: Vec<OwnKey> = [], display: Display = Display {} }
 
 /// `also` has the other channels of a merged split, and `inline` says that whispers are among the messages.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, rows: Rows = Rows {} }
@@ -319,6 +322,7 @@ pub enum Msg {
     Display { what: Displaying }
     /// Copies a message with its time and its writer's name.
     CopyLine { channel: i64, seq: i64 }
+    Mod { what: Modded }
 }
 
 @derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Find }
@@ -560,6 +564,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Switch { what } => a.on_switch(what, mut cmds)
         .Display { what } => a.on_display(what)
         .CopyLine { channel, seq } => a.copy_line = .Some((channel, seq))
+        .Mod { what } => a.on_mod(what)
     }
     move cmds
 }
@@ -616,6 +621,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     if a.tell_found() { changed = true }
     if a.bars() { changed = true }
     if here.len() != a.panes.len() { changed = true }
+    for f in here { if !is_special(f.channel) && !a.slide.holds_any(a.m.mates(f.channel)) && a.lay_pins(sh, f) { changed = true } }
     if a.tend_talk(sh, here) { changed = true }
     let old = std.mem.replace(mut a.panes, [])
     for f in here {
@@ -633,13 +639,14 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         if known && a.slide.holds_any(all) { continue }
         if a.update_strip(sh, f) { changed = true }
         if a.lay_box(sh, f) { changed = true }
-        let h = f.h - HEAD - a.foot(f.channel)
+        let h = f.h - HEAD - a.foot(f.channel) - a.pins_h(f.channel)
         if if all.len() > 1 || inline { a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, h, inline) } else { a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, h) } { changed = true }
         if a.settle_past(n, !known) { changed = true }
         if a.place_stop(n) { changed = true }
         a.tend_spots(n, changed)
     }
     if a.say_air(sh) { changed = true }
+    if a.tend_buttons(sh) { changed = true }
     if a.tend_panel() { changed = true }
     if a.tend_picker(sh) { changed = true }
     if a.tend_hover(sh) { changed = true }

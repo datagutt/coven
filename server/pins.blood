@@ -1,0 +1,169 @@
+/// The message that is pinned above a chat. On Kick everybody is told. Twitch tells only moderators, and
+/// only when they ask, so one of the logins here that moderates the channel asks about once a minute
+/// while somebody has the chat open. What it hears is shown to everybody who has it open here, as it is
+/// on Twitch's own page. Pins are kept in memory only.
+namespace coven_server
+
+const PINS: str = "moderator:manage:chat_messages"
+const PIN_ROUND_MS: i64 = 60000
+/// After Twitch refused or didn't answer.
+const PIN_REST_MS: i64 = 600000
+/// How many channels are asked about at a time; it is looked at about once a second.
+const PIN_ASKS: u64 = 2
+
+pub struct Pins { now: Map<i64, protocol.Pinned> = Map.new(), due: Map<i64, i64> = Map.new() }
+
+@derive(std.Json) struct PinText { text: str = "" }
+@derive(std.Json) struct PinRow { message_id: str, sender_user_login: str = "", sender_user_name: str = "", pinned_by_user_name: str = "", message: Option<PinText> = .None, starts_at: str = "", ends_at: Option<str> = .None }
+@derive(std.Json) struct PinPage { data: Vec<PinRow> }
+@derive(std.Json) struct PinSay { broadcaster_id: str, sender_id: str, message: str, pin: bool = true }
+@derive(std.Json) struct SaidRow { message_id: str = "", is_sent: bool, drop_reason: Option<Dropped> = .None }
+@derive(std.Json) struct SaidPage { data: Vec<SaidRow> }
+
+/// `/pin`, `/pin 10m`, `/pin end some words`, and as in Chatterino `/pin --id ID`. Who pins a message
+/// that is there answers it.
+fn read_pin(typed: str) -> Result<Chore, str> {
+    let rest = typed.clone()
+    let id = ""
+    let seconds = protocol.USUAL_PIN
+    loop {
+        let (first, more) = cut(rest, " ")
+        if first == "--id" { let (given, left) = cut(more.trim().clone(), " "); if !is_id(given) { return .Err("Write it like this: /pin --id ID") }; id = given; rest = left.trim().clone(); continue }
+        if first == "end" && (more.is_empty() || id.is_empty()) { seconds = 0; rest = more.trim().clone(); if rest.starts_with("--id ") && id.is_empty() { continue }; break }
+        let (time, left) = timed(rest)
+        if time is .Some(t) {
+            seconds = if t == "until-end" || t == "none" { 0 } else {
+                let s = protocol.seconds_in(t) ?? 0
+                if s < protocol.LEAST_PIN || s > protocol.MOST_PIN { return .Err("A message is pinned for 30 seconds to 30 minutes, or with /pin end until the stream ends.") }
+                s
+            }
+            rest = left
+            if rest.starts_with("--id ") && id.is_empty() { continue }
+        }
+        break
+    }
+    if !id.is_empty() && !rest.is_empty() { return .Err("Pin a message that is there, or say something new, but not both.") }
+    .Ok(.Pin { message: id, text: rest, seconds })
+}
+
+/// Pins a message, or says something and pins that.
+fn Desk.pin(mut d: Desk, e: Errand, room: str, message: str, text: str, seconds: u64) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let about = "chat/pins?broadcaster_id=$room&moderator_id=${e.me}&message_id="
+    let time = if seconds == 0 { "" } else { "&duration_seconds=$seconds" }
+    if text.is_empty() {
+        let r = d.helix(e.token, "$about${escaped(message)}$time", "", "PUT")?
+        if r.status == 404 { return .Refused { why: "Twitch no longer has that message, so it can't be pinned." } }
+        if r.status == 409 { return .Refused { why: "That message is pinned already." } }
+        return if r.status == 204 { .Fine } else { no(r) }
+    }
+    let r = d.helix(e.token, "chat/messages", std.json.encode(PinSay { broadcaster_id: room.clone(), sender_id: e.me.clone(), message: text.clone() }), "POST")?
+    if r.status != 200 { return no(r) }
+    let all = std.json.decode<SaidPage>(body_of(r))?.data
+    if all.is_empty() { return .Fine }
+    if !all[0].is_sent {
+        let why = if all[0].drop_reason is .Some(x) { x.message.clone() } else { "" }
+        return .Refused { why: if why.is_empty() { "Twitch didn't let this message through." } else { "Twitch says: $why" } }
+    }
+    // Twitch pins what is said for 20 minutes, whatever one asks.
+    if seconds == protocol.USUAL_PIN || all[0].message_id.is_empty() { return .Fine }
+    let then: Option<fetch.Reply> = try d.helix(e.token, "$about${escaped(all[0].message_id)}$time", "", "PATCH")
+    // It is said, so this mustn't look like a failure that one tries again.
+    if then is .Some(x) && x.status == 204 { .Fine } else { .Told { text: "It is pinned, but for 20 minutes: Twitch didn't take the other length." } }
+}
+
+/// What is pinned now, as Twitch says.
+fn Desk.pins(mut d: Desk, e: Errand, room: str) -> Result<Option<protocol.Pinned>, Answer> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let r = d.helix(e.token, "chat/pins?broadcaster_id=$room&moderator_id=${e.me}", "")?
+    // Nothing is pinned.
+    if r.status == 404 { return .Ok(.None) }
+    if r.status != 200 { return .Err(no(r)) }
+    let all = std.json.decode<PinPage>(body_of(r))?.data
+    if all.is_empty() { return .Ok(.None) }
+    let p = all[0]
+    .Ok(.Some(protocol.Pinned { id: p.message_id.clone(), login: p.sender_user_login.clone(), name: p.sender_user_name.clone(), text: if p.message is .Some(m) { m.text.clone() } else { "" }, by: p.pinned_by_user_name.clone(), sent_ms: millis_of(p.starts_at), ends_ms: if p.ends_at is .Some(at) { millis_of(at) } else { 0 } }))
+}
+
+fn Desk.unpin(mut d: Desk, e: Errand, room: str) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    // Somebody may have pinned another since we last heard.
+    match d.pins(e, room)? {
+        .Ok(.Some(p)) => {
+            let r = d.helix(e.token, "chat/pins?broadcaster_id=$room&moderator_id=${e.me}&message_id=${escaped(p.id)}", "", "DELETE")?
+            if r.status == 204 || r.status == 404 { .Fine } else { no(r) }
+        }
+        .Ok(.None) => .Refused { why: "Nothing is pinned." }
+        .Err(a) => a
+    }
+}
+
+/// Has Twitch asked what is pinned in the channels somebody has open.
+fn Hub.watch_pins(mut h: Hub, now_ms: i64) {
+    let over: Vec<i64> = [c.clone() for c in h.pins.now.keys_view() if h.pins.now.lookup(c) is .Some(p) && p.ends_ms > 0 && p.ends_ms <= now_ms]
+    for c in over { h.pinned(c, .None); h.pins.due.insert(c, now_ms) }
+    let asked: u64 = 0
+    for r in h.listed.clone() {
+        if r.platform != "twitch" || (h.pins.due.lookup(r.channel) ?? 0) > now_ms || !h.seats.any({ s => s.opened.contains(r.channel) }) { continue }
+        let who: Option<u64> = .None
+        for i in 0..h.keys.len() { if h.keys[i].platform == "twitch" && h.keys[i].can_moderate(r.id) && h.keys[i].allows(PINS) { who = .Some(i); break } }
+        // Nobody can say any more what is pinned.
+        let k = who ?? { h.pinned(r.channel, .None); continue }
+        if h.keys[k].token.is_empty() { continue }
+        h.pins.due.insert(r.channel, now_ms + PIN_ROUND_MS)
+        h.run(k, Errand { task: .Pins { room: r.id.clone() }, user: h.keys[k].user, seat: 0, born: now_ms, channel: r.channel })
+        asked += 1
+        if asked == PIN_ASKS { return }
+    }
+}
+
+/// Notes what is pinned in a channel now, and tells those who have it open.
+fn Hub.pinned(mut h: Hub, channel: i64, pin: Option<protocol.Pinned>) {
+    if h.pins.now.lookup(channel) == pin { return }
+    if pin is .Some(p) { h.pins.now.insert(channel, p.clone()) } else { let _ = h.pins.now.remove(channel) }
+    h.tell_channel(channel, .Pin { channel, pin: pin.clone() })
+}
+
+@derive(sql.Row) struct PinnedRow { seq: i64, login: str, name: str, text: str, sent_ms: i64 }
+
+/// The same with what our history knows of the message.
+fn Hub.pin_came(mut h: Hub, channel: i64, pin: Option<protocol.Pinned>) needs { sql.Db } fails { sql.Error } {
+    let p = match pin { .Some(p) => p.clone(), .None => { h.pinned(channel, .None); return } }
+    if sql"SELECT seq, login, name, text, sent_ms FROM messages WHERE channel_id = $channel AND platform_id = ${p.id}".query_opt<PinnedRow>()? is .Some(m) {
+        p.seq = m.seq
+        p.sent_ms = m.sent_ms
+        p.login = m.login.clone()
+        p.name = m.name.clone()
+        if p.text.is_empty() { p.text = m.text.clone() }
+    }
+    h.pinned(channel, .Some(p))
+}
+
+@derive(std.Json) struct KickPinner { username: str = "" }
+@derive(std.Json) struct KickPin { message: KickMessage, duration: i64 = 0, pinnedBy: Option<KickPinner> = .None, pinned_by: Option<KickPinner> = .None }
+@derive(std.Json) struct KickRecent { pinned_message: Option<KickPin> = .None }
+@derive(std.Json) struct KickRecents { data: KickRecent }
+
+fn KickPin.read(k: KickPin, now_ms: i64) -> protocol.Pinned {
+    let by = k.pinnedBy ?? k.pinned_by ?? KickPinner {}
+    let m = k.message
+    protocol.Pinned { id: m.id.clone(), login: m.sender.slug.clone(), name: m.sender.username.clone(), text: kick_text(m.content.replace("\r", " ")).0, by: by.username.clone(), sent_ms: millis_of(m.created_at), ends_ms: if k.duration > 0 { now_ms + k.duration * 1000 } else { 0 } }
+}
+
+/// What an event on one of a Kick channel's feeds says about its pin, or none when it is about
+/// something else.
+fn kick_pin(event: str, data: str, now_ms: i64) -> Option<Option<protocol.Pinned>> fails { std.json.Bad } {
+    if event.ends_with("PinnedMessageDeletedEvent") { return .Some(.None) }
+    if event.ends_with("PinnedMessageCreatedEvent") { return .Some(.Some(std.json.decode<KickPin>(data)?.read(now_ms))) }
+    .None
+}
+
+/// What was pinned before we came, from Kick's website, which says it to everybody. None when it
+/// doesn't say. The website tells no time when it ends, as Kick then says so itself.
+fn kick_pinned(k: KickSite, channel: u64, now_ms: i64) -> Option<Option<protocol.Pinned>> needs { wire.NativeWire, std.sys.Clock } {
+    let site = fetch.Site.new(k.site, k.port, k.tls)
+    defer fetch.Site.close(move site)
+    let r: Option<fetch.Reply> = try site.ask("/api/v2/channels/$channel/messages", "", "", KICK_ANSWER)
+    let a = r ?? return .None
+    if a.status != 200 { return .None }
+    let all: Option<KickRecents> = try std.json.decode<KickRecents>(body_of(a))
+    let found = all ?? return .None
+    if found.data.pinned_message is .Some(p) { .Some(.Some(p.read(now_ms))) } else { .Some(.None) }
+}

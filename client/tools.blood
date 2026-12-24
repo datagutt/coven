@@ -60,6 +60,8 @@ pub struct Panel {
     sent: Vec<str> = []
     seconds: u64 = 120
     asking: Option<protocol.Tool> = .None
+    /// What a command wants to end, once it is known what runs.
+    ending: Option<Ending> = .None
     /// A bet the user is asked about.
     stake: Option<Stake> = .None
     counted: u64 = 0
@@ -100,8 +102,8 @@ fn Model.found(mut m: Model, channel: i64, move found: protocol.Found) {
             .Shield { on } => p.shield = .Some(on)
             .Requests { requests, next } => { p.requests = .Some(requests); if p.sheet is .Requests { p.next = next }; p.days = [] }
             .Terms { terms, next } => { p.terms = .Some(terms); if p.sheet is .Terms { p.next = next } }
-            .Poll { votes } => p.polls = .Some(votes)
-            .Prediction { votes } => p.predictions = .Some(votes)
+            .Poll { votes } => { p.polls = .Some(votes); p.ends() }
+            .Prediction { votes } => { p.predictions = .Some(votes); p.ends() }
             .Gone { id } => p.gone.push(id)
             .Blocked { term } => {
                 let all: Vec<protocol.Term> = [term.clone()]
@@ -109,7 +111,7 @@ fn Model.found(mut m: Model, channel: i64, move found: protocol.Found) {
                 p.gone = [g.clone() for g in p.gone if g != term.id]
                 p.terms = .Some(move all)
             }
-            .Nothing { part, why } => p.whys.push((part, why))
+            .Nothing { part, why } => { p.whys.push((part, why)); p.ending = .None }
         }
     }
     m.panel = .Some(move p)
@@ -171,9 +173,10 @@ fn login_of(typed: str) -> str { protocol.twitch_name(typed) ?? typed.clone() }
 fn App.opens_panel(mut a: App, channel: i64, text: str) -> bool {
     let first = std.text.split(text.trim(), " ")[0].clone()
     let bare = text.trim().len() == first.len()
-    let sheet: Sheet = match first { "/clear" => .Chat, "/requests" => .Requests, "/poll" | "/prediction" => if bare { .Votes } else { return false }, _ => return false }
+    let ending = ending_of(text)
+    let sheet: Sheet = match first { "/clear" => .Chat, "/requests" => .Requests, _ if ending.is_some() => .Votes, "/poll" | "/prediction" => if bare { .Votes } else { return false }, _ => return false }
     if (if sheet is .Votes { a.m.owner(channel) } else { a.tooled(channel) }).is_none() { return false }
-    a.m.panel = .Some(Panel { channel, sheet, asking: if first == "/clear" { .Some(.Clear) } else { .None } })
+    a.m.panel = .Some(Panel { channel, sheet, asking: if first == "/clear" { .Some(.Clear) } else { .None }, ending })
     a.inspect()
     true
 }
@@ -212,6 +215,7 @@ fn App.on_panel(mut a: App, msg: PanelMsg, mut cmds: ui.Cmds<Msg>) {
             p.sheet = sheet
             p.next = ""
             p.asking = .None
+            p.ending = .None
             p.stake = .None
             p.trouble = ""
             a.m.panel = .Some(move p)
@@ -412,7 +416,7 @@ fn draw_vote(a: App, mut v: ui.View<Msg>, key: str, x: protocol.Vote, bets: bool
         }
         if x.stage is .Over { return }
         v.row("acts", ui.Box { gap: 4.0 }) { mut v =>
-            if !bets { chip(a, mut v, "end", "End poll", l.warn, panel_msg(.Use { tool: .EndPoll })) }
+            if !bets { chip(a, mut v, "end", "End poll…", l.warn, panel_msg(.Ask { tool: .EndPoll })) }
             if bets && x.stage is .Open { chip(a, mut v, "lock", "Close betting", l.text, panel_msg(.Use { tool: .Lock { prediction: x.id.clone() } })) }
             if bets { chip(a, mut v, "refund", "Cancel it…", l.warn, panel_msg(.Ask { tool: .Settle { prediction: x.id.clone(), winner: "" } })) }
             v.space()
@@ -479,6 +483,8 @@ fn Panel.question(p: Panel, t: protocol.Tool, name: str) -> (str, str) {
             for x in p.predictions ?? [] { for c in x.choices { if c.id == winner { title = c.title.clone() } } }
             if winner.is_empty() { ("Cancel the prediction? Everybody gets their points back.", "Cancel prediction") } else { ("Did \"$title\" win? The points are paid out at once, and it can't be undone.", "Pay out") }
         }
+        .EndPoll => ("End the poll now? The points people spent on it are gone.", "End poll")
+        .CancelPoll => ("Cancel the poll? Nobody sees its result, and the points people spent on it are gone.", "Cancel poll")
         _ => ("Are you sure?", "Yes")
     }
 }

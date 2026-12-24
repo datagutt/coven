@@ -108,6 +108,8 @@ fn Hub.tell_accounts(mut h: Hub, user: i64) needs { sql.Db } fails { sql.Error }
     h.tell_user(user, .Accounts { accounts })
     let held = h.held_for(user)?
     if !held.is_empty() { h.tell_user(user, .Held { held }) }
+    let suspects = h.suspects_for(user)?
+    if !suspects.is_empty() { h.tell_user(user, .Suspects { suspects }) }
     h.resubscribe = true
 }
 
@@ -170,6 +172,7 @@ fn Hub.undone(mut h: Hub, e: Errand, why: str) {
         .Inspect { part, .. } => h.tell_seat(e.seat, .Found { channel: e.channel, found: .Nothing { part, why: why.clone() } })
         .Review { message, .. } => { if h.waiting(message) is .Some(i) { h.held[i].asked = 0 }; h.tell_seat(e.seat, .Failed { what: why.clone() }) }
         .Extra { wish, .. } => if wish.failed(why) is .Some(extra) { h.tell_seat(e.seat, .Extra { channel: e.channel, extra }) }
+        .Pins { .. } => h.pins.due.insert(e.channel, e.born + PIN_REST_MS)
         .Subscribe { kind, room, .. } => if h.key(e.account) is .Some(k) { h.unsubscribed(k, kind, room, e.born) }
         _ => {}
     }
@@ -213,13 +216,27 @@ fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, te
             if !why.is_empty() { return why }
             .Send { room, text: said, reply: parent }
         }
-        .Ban { login, reason } => .Ban { room, whom: Whom { id: "", login }, seconds: 0, reason }
+        .Ban { login, reason, id } => .Ban { room, whom: Whom { id, login }, seconds: 0, reason }
+        .Delete { id } => {
+            let message = message_meant(channel, id, reply)?
+            if message.is_empty() { return if id.is_empty() { "Reply to the message you want to delete, and write /delete." } else { "Coven doesn't know that message." } }
+            .Delete { room, message }
+        }
         .Timeout { login, seconds, reason } => .Ban { room, whom: Whom { id: "", login }, seconds, reason }
         .Unban { login } => .Unban { room, whom: Whom { id: "", login } }
         .Use { tool } => match h.keys[k].tool(room, tool) { .Ok(task) => task, .Err(why) => return why }
         // The user's own never come here, see `ask_whispers`.
         .Whisper { .. } => return "Only you can whisper, not a plugin."
-        .Do { chore } => if plugin.is_some() { return "Only you can use that command, not a plugin." } else { .Chore { room, chore } }
+        .Do { chore } => {
+            if plugin.is_some() { return "Only you can use that command, not a plugin." }
+            let fit = chore.clone()
+            if chore is .Pin { message, text: said, seconds } && said.is_empty() {
+                let known = message_meant(channel, message, reply)?
+                if known.is_empty() { return "Reply to the message you want to pin, and write /pin. Or write /pin and what to say." }
+                fit = .Pin { message: known, text: "", seconds }
+            }
+            .Chore { room, chore: fit }
+        }
     }
     let who = if protocol.command_of(text) is .Some(c) { c.who } else { protocol.Who.Anyone }
     if who != .Anyone && !mod { return "This account isn't a moderator here." }
@@ -245,18 +262,32 @@ fn Hub.try_moderate(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64
     if platform == "youtube" && room.is_empty() { return h.unjoined(channel) }
     if h.keys[k].platform != platform || !h.keys[k].can_moderate(room) { return "This account isn't a moderator here." }
     let task: Task = match act {
-        .Ban { user_id } => .Ban { room, whom: whom_of(channel, user_id)?, seconds: 0, reason: "" }
-        .Timeout { user_id, seconds } => {
+        .Ban { user_id, reason } => .Ban { room, whom: h.whom(channel, user_id)?, seconds: 0, reason: reason.clone() }
+        .Timeout { user_id, seconds, reason } => {
             if seconds == 0 || seconds > LONGEST_TIMEOUT { return "A timeout lasts from a second to two weeks." }
-            .Ban { room, whom: whom_of(channel, user_id)?, seconds, reason: "" }
+            .Ban { room, whom: h.whom(channel, user_id)?, seconds, reason: reason.clone() }
         }
-        .Unban { user_id } => .Unban { room, whom: whom_of(channel, user_id)? }
+        .Unban { user_id } => .Unban { room, whom: h.whom(channel, user_id)? }
         .Delete { seq } => {
             let message = platform_id_of(channel, seq)?
             if message.is_empty() { return "That message can't be deleted." }
             .Delete { room, message }
         }
+        .Pin { .. } | .Unpin | .Suspect { .. } if platform != "twitch" => return "That only works on Twitch."
+        .Pin { seq, seconds } => {
+            let message = platform_id_of(channel, seq)?
+            if message.is_empty() { return "That message can't be pinned." }
+            if seconds != 0 && (seconds < protocol.LEAST_PIN || seconds > protocol.MOST_PIN) { return "A message is pinned for 30 seconds to 30 minutes." }
+            .Chore { room, chore: .Pin { message, text: "", seconds } }
+        }
+        .Unpin => .Chore { room, chore: .Unpin }
+        .Suspect { user_id, how } => .Chore { room, chore: .Watch { whom: h.whom(channel, user_id)?, how } }
         .Review { id, allow } => {
+            if h.waiting(id) is .Some(i) && h.held[i].held.restricted {
+                if allow { return "They are restricted here, so Twitch lets nobody show this message." }
+                if h.held[i].held.channel == channel && h.keys[k].allows(READ_SUSPECTS) { h.settle(id)? }
+                return ""
+            }
             if !h.keys[k].allows(AUTOMOD) { return "Log in again in Settings to use AutoMod." }
             let i = h.waiting(id) ?? return "It is too late to decide about this message."
             // The strip shows that it was decided, so there is nothing to say.
@@ -265,7 +296,7 @@ fn Hub.try_moderate(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64
             .Review { message: id.clone(), allow }
         }
     }
-    let nobody = match task { .Ban { whom, .. } => whom.id.is_empty(), .Unban { whom, .. } => whom.id.is_empty(), _ => false }
+    let nobody = match task { .Ban { whom, .. } => whom.id.is_empty(), .Unban { whom, .. } => whom.id.is_empty(), .Chore { chore, .. } => chore is .Watch { whom, .. } && whom.id.is_empty(), _ => false }
     if nobody { return "Coven doesn't know this user." }
     if platform == "kick" { task = match kick_task(channel, move task)? { .Ok(t) => t, .Err(why) => return why } }
     if platform == "youtube" { task = match h.youtube_task(k, channel, move task, now_ms)? { .Ok(t) => t, .Err(why) => return why } }
@@ -328,6 +359,7 @@ pub fn Hub.tend(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
         for e in late { h.undone(e, "${protocol.platform_name(e.platform)} can't be reached right now. Nothing was done.") }
     }
     h.expire_held(now_ms)?
+    h.watch_pins(now_ms)
     h.subscribe(now_ms)?
 }
 
@@ -361,6 +393,8 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
     }
     // The user may have logged out meanwhile.
     let k = h.key(e.account) ?? return
+    // Whatever Twitch said to it, what is pinned may be another message now than we know of.
+    if e.task is .Chore { chore, .. } && (chore is .Pin { .. } || chore is .Unpin) { h.pins.due.insert(e.channel, now_ms) }
     match r.answer {
         .Fresh { access, refresh, seconds } => {
             store_refresh(e.account, refresh)?
@@ -418,6 +452,11 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
         .Told { text } => h.tell_seat(e.seat, .Answered { channel: e.channel, by: protocol.platform_name(e.platform), text: [protocol.Bit { text: text.clone() }], asked: true })
         .Whispered { to } => if e.task is .Whisper { text, .. } { h.whisper_sent(k, e, to, text, now_ms)? }
         .Names { names } => h.take_names(names)?
+        .Pins { pin } => h.pin_came(e.channel, pin)?
+        .Suspected { whom, how } => {
+            h.tell_seat(e.seat, .Done { what: watch_done(whom.login, how) })
+            h.suspect(protocol.Suspect { channel: e.channel, user_id: whom.id.clone(), login: whom.login.clone(), name: whom.login.clone(), how })?
+        }
         .Refused { why } => h.undone(e, why)
         .TooLate => if e.task is .Review { message, .. } { h.settle(message)?; h.tell_seat(e.seat, .Failed { what: "It is too late: someone else decided, or Twitch gave up on this message." }) }
         .Unreached => {

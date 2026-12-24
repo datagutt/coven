@@ -1,0 +1,88 @@
+namespace coven_server
+
+/// Twitch's own examples, in forsen's room and with another chatter.
+fn odd(kind: str, status: str, id: str = "", more: str = "\"types\":[\"manually_added\"],\"ban_evasion_evaluation\":\"unknown\",\"shared_ban_channel_ids\":null") -> Overheard {
+    let message = if id.is_empty() { "" } else { ",$more,\"message\":{\"message_id\":\"$id\",\"text\":\"bad stuff\",\"fragments\":[{\"type\":\"text\",\"text\":\"bad stuff\",\"cheermote\":null,\"emote\":null}]}" }
+    .Event { account: 1, kind: kind.clone(), body: "{\"metadata\":{\"message_type\":\"notification\"},\"payload\":{\"subscription\":{\"id\":\"s\"},\"event\":{\"broadcaster_user_id\":\"22484632\",\"broadcaster_user_login\":\"forsen\",\"broadcaster_user_name\":\"Forsen\",\"user_id\":\"33\",\"user_login\":\"odd\",\"user_name\":\"Odd\",\"low_trust_status\":\"$status\"$message}}}" }
+}
+
+const ODD_UPDATE: str = "channel.suspicious_user.update"
+
+/// As `logged_in`, with a login that may hear of suspicious users.
+fn suspecting() -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let h = logged_in(["22484632"])?
+    h.keys[0].scopes = .Some(set_of([READ_SUSPECTS]))
+    h.keys[0].checked = 12000
+    h.tell_accounts(1)?
+    h.tend(12000)?
+    h.overheard(.Ready { account: 1, session: "s1", kept: false }, 12000)?
+    h.tend(12000)?
+    assert [if e.task is .Subscribe { kind, version, .. } { "$kind $version" } else { "" } for e in h.errands] == ["$SUSPECT_MESSAGE 1", "$ODD_UPDATE 1"]
+    h.errands = []
+    for at in 0..2u64 { let _ = heard(mut h, at) }
+    h
+}
+
+test "suspicious chatters are known to those who moderate, as long as they are" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = suspecting()?
+        for _ in 0..2u64 { h.overheard(odd(SUSPECT_MESSAGE, "active_monitoring", "a"), 20000)? }
+        assert heard(mut h, 0) == ["{\"Suspects\":{\"suspects\":[{\"channel\":1,\"user_id\":\"33\",\"login\":\"odd\",\"name\":\"Odd\",\"how\":\"Watched\",\"why\":\"Added by a moderator\"}],\"wrote\":true}}"]
+        assert heard(mut h, 1).is_empty() && h.held.is_empty()
+        // A change says no reason, so the last one stays.
+        h.overheard(odd(ODD_UPDATE, "restricted"), 20000)?
+        assert heard(mut h, 0)[0].contains("\"how\":\"Restricted\",\"why\":\"Added by a moderator\"")
+        h.tell_accounts(1)?
+        assert heard(mut h, 0)[1].starts_with("{\"Suspects\"")
+        for _ in 0..2u64 { h.overheard(odd(ODD_UPDATE, "none"), 20000)? }
+        assert heard(mut h, 0).len() == 1 && h.suspects.is_empty()
+        let why = "\"types\":[\"ban_evader\"],\"ban_evasion_evaluation\":\"likely\",\"shared_ban_channel_ids\":[\"1\",\"2\"]"
+        h.overheard(odd(SUSPECT_MESSAGE, "monitored", "b", why), 20000)?
+        assert h.suspects[0].why == "Probably back after a ban"
+    }
+}
+
+test "what a restricted chatter writes is held for moderators, who can only put it away" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = suspecting()?
+        h.overheard(odd(SUSPECT_MESSAGE, "restricted", "a"), 20000)?
+        let told = heard(mut h, 0)
+        assert told.len() == 2 && told[1].contains("\"id\":\"a\"") && told[1].contains("\"restricted\":true") && heard(mut h, 1).is_empty()
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Review { id: "a", allow: true } }, 21000)?
+        assert heard(mut h, 0)[0].contains("lets nobody") && h.errands.is_empty()
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Review { id: "a", allow: false } }, 21000)?
+        assert heard(mut h, 0) == ["{\"Settled\":{\"channel\":1,\"id\":\"a\"}}"] && h.errands.is_empty()
+        // They wait longer than AutoMod's, but not forever.
+        h.overheard(odd(SUSPECT_MESSAGE, "restricted", "b"), 30000)?
+        h.tend(30000 + HELD_MS)?
+        assert h.held.any({ w => w.held.id == "b" && !w.over })
+        h.tend(30000 + RESTRICTED_MS)?
+        assert h.held.is_empty()
+    }
+}
+
+test "watching and restricting somebody, who may never have been seen in the chat" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = suspecting()?
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Suspect { user_id: "33", how: .Watched } }, 20000)?
+        assert heard(mut h, 0)[0].contains("doesn't know this user")
+        h.overheard(odd(ODD_UPDATE, "restricted"), 20000)?
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Suspect { user_id: "33", how: .Off } }, 20000)?
+        assert h.errands[0].task is .Chore { chore, .. } && chore == .Watch { whom: Whom { id: "33", login: "odd" }, how: .Off }
+        let _ = heard(mut h, 0)
+        done(mut h, .Suspected { whom: Whom { id: "33", login: "odd" }, how: .Off }, 20000)?
+        let told = heard(mut h, 0)
+        assert told.len() == 2 && told[0].contains("no longer watched") && told[1].contains("\"how\":\"Off\"") && h.suspects.is_empty()
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Ban { user_id: "33" } }, 20000)?
+        assert heard(mut h, 0)[0].contains("doesn't know this user")
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let (on, a) = try_task(.Chore { room: "22", chore: .Watch { whom: Whom { id: "", login: "odd" }, how: .Restricted } }, ["200 {\"data\":[{\"id\":\"33\",\"login\":\"odd\",\"display_name\":\"Odd\"}]}", "200 {\"data\":[]}"])?
+        assert a is .Suspected { whom, .. } && whom.id == "33" && on[1].starts_with("POST /helix/moderation/suspicious_users?broadcaster_id=22&moderator_id=7 ") && on[1].ends_with("{\"user_id\":\"33\",\"status\":\"RESTRICTED\"}")
+        let (off, _) = try_task(.Chore { room: "22", chore: .Watch { whom: Whom { id: "33", login: "odd" }, how: .Off } }, ["200 {}"])?
+        assert off[0].starts_with("DELETE /helix/moderation/suspicious_users?broadcaster_id=22&moderator_id=7&user_id=33 ")
+    }
+}

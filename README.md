@@ -87,7 +87,7 @@ While you add a channel, *Or show* has splits that aren't one channel's chat:
 
 - *Mentions* has the messages from all your channels that mention you or that a highlight shows there, also from while the app was closed.
 - *Live* says which of your channels are live on Twitch, Kick and YouTube, and which others you follow on Twitch. Only those you follow need a login on Twitch, and a login from before Coven had this must be made again.
-- *AutoMod* has what Twitch holds back in all channels where you are a moderator.
+- *AutoMod* has what Twitch holds back in all channels where you are a moderator, also from restricted people.
 - *Whispers* has the whispers of your Twitch accounts.
 
 ## What is on
@@ -100,7 +100,7 @@ Coven can tell you when a channel goes live: right-click a split's title, or cho
 
 ## Coming from Chatterino
 
-In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters, notes about people, which badges are shown and your own commands, and on this computer also which channels to tell you of when they go live, what stands in the titles of splits, and streamer mode. Press *Import* and they are added on all your devices, beside what you have. The keys you changed there and how chat looks come too, the keys for this device only. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them, and lines about moderators and marks on the scrollbar that you had turned off there are off here; *Chat* in Settings changes that.
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters, notes about people, which badges are shown, your own commands, moderation buttons and timeout lengths, and on this computer also which channels to tell you of when they go live, what stands in the titles of splits, and streamer mode. Press *Import* and they are added on all your devices, beside what you have. The keys you changed there and how chat looks come too, the keys for this device only. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them, and lines about moderators and marks on the scrollbar that you had turned off there are off here; *Chat* in Settings changes that.
 
 What Coven can't do the same way stays behind, and the page says what and why. That goes for the split that follows what you watch in the browser, and the colours you gave people. Logins don't move, so log in to Twitch in Coven if you haven't. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
 
@@ -206,7 +206,7 @@ While you write, a list above the message box suggests emotes after `:` and two 
 
 Everywhere you have `/user NAME`, `/uptime`, `/popout` and `/clearmessages`, which empties the chat for you alone. Moderators have `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]` and `/unban NAME`. Twitch has more, such as `/me`, `/block NAME`, `/color COLOR` and, in your own channel, `/mods`, `/vips`, `/marker`, `/settitle TITLE` and `/setgame GAME`. The last two also work on Kick if the host allows it, see above. A command Coven doesn't know is refused, never said in chat.
 
-Under Settings, *Commands* you can make your own: `/hug` with the text `/me hugs {1}` says what you would otherwise type. They are on all your devices.
+Under Settings, *Commands* you can make your own: `/hug` with the text `/me hugs {1}` says what you would otherwise type. They are on all your devices, and can be put in the menu of a message.
 
 The face beside the message box, or ⌘E, shows every emote you can write there: the channel's, those of 7TV, BetterTTV and FrankerFaceZ, your own from subscriptions and those that 7TV lets only you use, and emoji. Type to search, choose with a click or with the arrows and Enter, and hold Shift to choose several. Right-click one to make it a favourite; favourites and the last used are on all your devices. Someone who logged in to Twitch before Coven had this has to log in again in Settings to see their own emotes.
 
@@ -216,11 +216,21 @@ On Kick, the emotes for subscribers are shown to everybody, because Kick doesn't
 
 Right-click a name to put it in the message box, or with Shift held to answer that message. Double-click a word to copy it. The message box is edited as any text on a Mac, and grows to six lines. What you hadn't sent is there again when the app starts. It says when you are timed out or banned, and on Twitch when only some may write, or how long slow mode makes you wait. Twitch refuses the same message twice within 30 seconds, so Coven adds something nobody sees to the second. Under Settings, *Chat*, you can turn that off, and have emotes shown as pictures and spelling checked while you write.
 
-On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and commands only find people who have written in that chat while Coven kept it. Kick doesn't say where an account is a moderator, so every Kick chat has the buttons, and Kick refuses where it isn't.
+On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and commands only find people who have written in that chat while Coven kept it. Kick doesn't say where an account is a moderator, so every Kick chat has the buttons, and Kick refuses where it isn't. Coven shows what is pinned on Kick, but Kick lets no app pin.
 
-On YouTube, a message is at most 200 characters, and there are no answers, no `/me` and no reasons. A timeout lasts up to a day and can't be ended early, and Coven can only lift bans that it made. If your Google account has several channels, Google asks which one to log in as. Add each one you want, and the message box says which it writes as. YouTube doesn't say where you are a moderator, so a chat has the buttons until something you wrote there shows that you aren't one.
+On YouTube, a message is at most 200 characters, and there are no answers, no `/me` and no reasons. A timeout lasts up to a day and can't be ended early, and Coven can only lift bans that it made. Nothing can be pinned from Coven there. If your Google account has several channels, Google asks which one to log in as. Add each one you want, and the message box says which it writes as. YouTube doesn't say where you are a moderator, so a chat has the buttons until something you wrote there shows that you aren't one.
 
 Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, Shield Mode, announcements, shoutouts, clearing the chat, unban requests and blocked terms. In your own channel it also has polls, predictions, raids, ad breaks, moderators and VIPs. Twitch's commands for these work too, such as `/slow 30`, `/followers 10m`, `/shield`, `/announce TEXT`, `/warn NAME REASON` and `/raid NAME`. Polls and predictions are written `/poll 2m | Question | yes | no`. Someone who logged in before Coven had these tools, whispers, or `/block`, `/color` and `/marker`, has to log in again in Settings.
+
+### Buttons, pinned messages and suspicious users
+
+Where you may moderate, the message under the pointer has buttons: Reply, Delete, 10 min and Ban to begin with. Under Settings, *Moderation*, you choose your own. Each has a word or a sign and does a command, such as `/timeout {user} 1h spam`, or says something. The lengths of a timeout on the user card are chosen there too. Both are on all your devices.
+
+A pinned message stands above the chat. *More* opens it, and the cross closes it for you alone; right-click the split's title to have it back. On Twitch, moderators pin and unpin from a message's menu, or with `/pin [30s to 30m, or end] [TEXT]` and `/unpin`. Twitch tells only moderators what is pinned, so Coven asks about once a minute, and only where somebody who logged in on your server is a moderator.
+
+On Twitch, moderators can watch or restrict somebody, from the message's menu, the user card or with `/monitor NAME` and `/restrict NAME`. Messages from watched people are marked. What restricted people write shows only to moderators, below the chat and in *AutoMod*. Twitch lets no app send it on to the chat, so *Put away* only hides it. Under *Highlights* you choose the colour and sound for them.
+
+There are also `/clip [30s] [TITLE]`, `/delete`, `/banid ID`, `/copy TEXT`, `/openurl ADDRESS`, `/cancelpoll`, `/lockprediction`, `/completeprediction NUMBER` and `/cancelprediction`. What ends a poll or a prediction asks first. Suspicious users, `/clip` and `/chatters` need a new login if you logged in before Coven had them; everything else works as before.
 
 ### Whispers
 

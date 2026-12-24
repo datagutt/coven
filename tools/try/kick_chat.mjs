@@ -1,6 +1,6 @@
 // A pretend Kick on KICK_PORT: what its website says about a channel, and its chat service.
 // The channel is `kicker`. `curl localhost:KICK_PORT/do/WHAT` makes something happen there:
-// delete, ban, timeout, unban, reward, clear, sub, gift, raid, kicks, drop (cuts every connection), refuse (as after a change of key).
+// pin, unpin, delete, ban, timeout, unban, reward, clear, sub, gift, raid, kicks, drop (cuts every connection), refuse (as after a change of key).
 import http from 'http'; import crypto from 'crypto';
 const names=['Ada','Bertil_K','Cleo','Dorthe'], conns=new Set(), said=[]; let n=0, refuse=false;
 const user=i=>({id:7000+i,username:names[i],slug:names[i].toLowerCase().replace('_','-')});
@@ -14,7 +14,8 @@ function say(){const i=n%4, u=user(i), id=crypto.randomUUID(), prev=said.at(-1);
  tell(v2,app+'ChatMessageEvent',{id,chatroom_id:11,content:text,type:reply?'reply':'message',created_at:new Date().toISOString().replace(/\.\d+Z/,'+00:00'),sender:{...u,identity:{color:['#FF55B3','#6F87FF','#BDFF28','#FFA600'][i],badges,badges_v2:[]}},metadata:reply?{original_sender:{id:prev.u.id,username:prev.u.username},original_message:{id:prev.id,content:prev.text}}:{message_ref:'x'},thread_parent_id:root})}
 const rate=+(process.env.RATE??900); if(rate) setInterval(say,rate);
 const last=()=>said.at(-1)||{id:'x',u:user(0)};
-const acts={delete:()=>tell(v2,app+'MessageDeletedEvent',{id:'x',message:{id:last().id}}), ban:()=>tell(v2,app+'UserBannedEvent',{id:'x',user:last().u,banned_by:{id:0,username:'Cleo',slug:'cleo'},permanent:true}), timeout:()=>tell(v2,app+'UserBannedEvent',{id:'x',user:last().u,banned_by:{id:0,username:'Cleo',slug:'cleo'},permanent:false,duration:5,expires_at:new Date(Date.now()+3e5).toISOString()}),
+const pinned=()=>{if(!said.length) say(); const m=said.at(-1); return {message:{id:m.id,chatroom_id:11,content:m.text,type:'message',created_at:new Date().toISOString(),sender:{...m.u,identity:{color:'#FF55B3',badges:[]}},metadata:null},duration:1200,pinnedBy:{...user(1),identity:{color:'#6F87FF',badges:[]}}}}; let pin=null;
+const acts={pin:()=>{pin=pinned(); tell(v2,app+'PinnedMessageCreatedEvent',pin)}, unpin:()=>{pin=null; tell(v2,app+'PinnedMessageDeletedEvent',{})}, delete:()=>tell(v2,app+'MessageDeletedEvent',{id:'x',message:{id:last().id}}), ban:()=>tell(v2,app+'UserBannedEvent',{id:'x',user:last().u,banned_by:{id:0,username:'Cleo',slug:'cleo'},permanent:true}), timeout:()=>tell(v2,app+'UserBannedEvent',{id:'x',user:last().u,banned_by:{id:0,username:'Cleo',slug:'cleo'},permanent:false,duration:5,expires_at:new Date(Date.now()+3e5).toISOString()}),
  unban:()=>tell(v2,app+'UserUnbannedEvent',{id:'x',user:last().u,unbanned_by:{id:0,username:'Cleo',slug:'cleo'},permanent:true}), reward:()=>tell('chatroom_11','RewardRedeemedEvent',{reward_title:'Hydrate',user_id:7000,channel_id:12,username:'Ada',user_input:'a big glass',reward_background_color:'#75FD46'}), clear:()=>tell(v2,app+'ChatroomClearEvent',{id:'x'}),
  sub:()=>tell(v2,app+'SubscriptionEvent',{chatroom_id:11,username:'Cleo',months:8}), gift:()=>tell('chatroom_11','GiftedSubscriptionsEvent',{chatroom_id:11,gifted_usernames:['Cleo','Dorthe'],gifter_username:'Ada',gifted_total:2,chunk_details:null}),
  raid:()=>tell(v2,app+'StreamHostEvent',{chatroom_id:11,number_viewers:87,host_username:'Dorthe'}), kicks:()=>tell('channel_12','KicksGifted',{gift_transaction_id:crypto.randomUUID(),message:'for you',sender:{...user(0),username_color:'#FF9D00'},gift:{name:'Rage Quit',amount:500}}),
@@ -26,6 +27,7 @@ http.createServer((q,s)=>{console.log(q.method,q.url); const [,first,what]=q.url
  const [,,,,where,,who]=q.url.split('/'), at=names.findIndex((x,i)=>user(i).slug===(who||where));
  if(who&&at>=0) return out(200,{...user(at),profile_pic:at===3?null:`https://files.kick.com/images/user/${user(at).id}/profile_image/conversion/87a305ea-3bc8-4e65-8772-9a453e8b9f3${at}-medium.webp`,following_since:at===1?null:'2024-02-03T10:00:00.000000Z',created_at:'2023-01-05T10:00:00.000000Z',subscribed_for:3});
  if(at>=0) return out(200,{id:900+at,slug:where,followers_count:1234*(at+1)});
+ if(q.url==='/api/v2/channels/12/messages') return out(200,{status:{error:false,code:200,message:'SUCCESS'},data:{messages:[],cursor:'',pinned_message:pin}});
  out(404,{message:'Channel not found.'})})
 .on('upgrade',(q,sock)=>{console.log('UPGRADE',q.url); const c={sock,feeds:new Set()}; let buf=Buffer.alloc(0); sock.on('error',()=>{}); sock.on('close',()=>conns.delete(c));
  sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+crypto.createHash('sha1').update(q.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')+'\r\n\r\n');
