@@ -180,6 +180,9 @@ Run later on 24 December 2026 in the same way, with what the app would play and 
 - The sound that belongs to a highlight was asked for, also for the chat in view when that is chosen. A channel without sounds still had its notification. A message that AutoMod held was told about.
 - The list, the form and the page about notifications fitted a window of 340 by 400.
 - With 159 highlights, 101 of them patterns, and 40 channels with 200 messages a second together, the app used 3.3% of a core, and 1.5% without the highlights: about 0.09 ms for each message. 300 turns of the wheel took 220 ms of processor time, and 250 ms without. The server used 2.8% and 2.7%.
+- After whispers, filters and mentions were merged in, the same 159 highlights cost about 0.5 million instructions for each message, measured twice with and without them in the same run. 300 turns of the wheel took 270 ms, and 180 ms without. Typing was as quick.
+- The highlight for whispers: turned off there was no notification, and with a colour a whisper shown in a chat had that. In the whispers' own split none has a colour.
+- The split with mentions had what a pattern finds, also from before the app had them. With 160 highlights and 23,000 stored messages it found the only three there were, for about 0.9 seconds of the server's processor time.
 
 Not covered: hearing any sound, on any system; the sounds and the file picker on Windows and Linux, whose code was only compiled; first messages, watch streaks and channel points from the real Twitch.
 
