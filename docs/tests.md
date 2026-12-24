@@ -738,3 +738,21 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 in Dark and L
 - Tests: Chatterino's own examples of replacing, the old rules that hid messages, broken and slow patterns, the order of the lists, several devices, block lists of more than one page, and notifications.
 
 Not covered: a real Twitch account and its block list; a block made on Twitch's site while Coven runs; notifications on the screen; 40 busy channels at once, where changing a list looks through all unread messages again; Linux and Windows.
+
+## Whispers: passed in the scripted app, with a made-up Twitch
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, mostly at 1000x720, with some pictures at 340x400 and in Light. No whisper was sent to the real Twitch. `twitch '/try/whisper?who=ada&text=hi'` makes one come in; the top of `tools.mjs` says which texts are refused.
+
+- Whispers came in twice each, as Twitch may send them, and showed once, with one notification. The envelope got its dot. With notifications for whispers off there was none, but still the dot. Of 60 at once there were two notifications.
+- `/w`, `/r `, the user card, a click on a name and an own command (`/dm` with `/w {1} hi`) each sent to the right person. From a chat the app says "Whispered to Ada."
+- Refused, each in plain words and with the text left in the box: no verified phone, the recipient's settings, a suspended sender, a recipient who is gone, too many, a text Twitch blocks, a name nobody has, oneself, and text without `/w`.
+- Two whispers that came while the app was closed were there when it started, with the dot.
+- They were looked at in a tab, beside chats, in a merged split and in every chat, with Twitch's emotes as pictures, and with the tabs at the left.
+- A second user of the server asked for everything a client can about the whispers: opening, older, newer, around each of 199 numbers, searching here and everywhere, and sending with the first user's account. They got no whisper. A plugin that logs all it sees, on in every channel, logged the chat and no whisper, neither one that came nor one that was sent from that chat.
+- The whispers' text was in no log of the server or its table of messages or search index. Logging out emptied the table, and took the split and the envelope away. SQLite's journal beside the database still had the words until it is written over, as with messages.
+- A login from before could read chat, and was told to log in again for whispers, in Settings, in the split and on sending. After that they came.
+- The import from a made-up Chatterino brought the split with whispers and `/dm`.
+- After ignores and nicknames were merged in: whispers from somebody blocked on Twitch, and from somebody hidden with the menu of a whisper, didn't show, gave no notification and no dot. A nickname stood on either side of the arrow. A database without the whispers' table got it when the server started, and kept its messages and ignores.
+- With 100 messages a second in two chats and 60 whispers, the app used 227 to 229 million instructions a second with whispers off in the chats, and 229 to 230 with them on.
+
+Not covered: the real Twitch, so its real refusals, their words, and how soon whispers come; two logins at once in the app; a notification on screen; searching a merged split that has whispers; Linux and Windows.
