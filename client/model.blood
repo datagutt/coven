@@ -114,6 +114,7 @@ pub struct Model {
     held: Vec<protocol.Held> = []
     held_rev: u64 = 0
     feed: Feed = Feed {}
+    streams: Streams = Streams {}
     /// Requests to send.
     out: Vec<protocol.Request> = []
     /// A channel being added, to show once it is there.
@@ -150,6 +151,7 @@ pub fn Model.lit_by(m: Model, e: protocol.Event) -> Option<Lit> {
 
 /// Whether `e` is about held messages that aren't on screen.
 pub fn Model.unseen(m: Model, e: protocol.Event) -> bool {
+    if m.has_split(protocol.AUTOMOD) { return false }
     if e is .Held { held } { for x in held { if m.shows(x.channel) { return false } }; return true }
     if e is .Settled { channel, .. } { return !m.shows(channel) }
     false
@@ -250,15 +252,17 @@ pub fn Model.add(mut m: Model, typed: str, place: Place) {
     m.failed = ""
     let platform = protocol.platform_of(typed)
     match protocol.channel_name(platform, typed) {
-        .Some(name) => {
-            for r in m.rooms { if r.info.name == name && r.info.platform == platform { let id = r.info.id; m.open(id, place); return } }
-            if !m.online { m.failed = "Channels can't be added while the server is out of reach."; return }
-            m.adding = name.clone()
-            m.adding_to = place
-            m.ask(.Add { platform, name })
-        }
+        .Some(name) => m.join(platform, name, place)
         .None => m.failed = "\"${typed.trim()}\" isn't a ${protocol.platform_name(platform)} channel Coven can read."
     }
+}
+
+fn Model.join(mut m: Model, platform: str, name: str, place: Place) {
+    for r in m.rooms { if r.info.name == name && r.info.platform == platform { let id = r.info.id; m.open(id, place); return } }
+    if !m.online { m.failed = "Channels can't be added while the server is out of reach."; return }
+    m.adding = name.clone()
+    m.adding_to = place
+    m.ask(.Add { platform: platform.clone(), name: name.clone() })
 }
 
 /// Asks for messages before the oldest one here, once.
@@ -481,7 +485,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Devices { devices } => m.devices = devices
         .Paints { paints, wearers } => m.wardrobe.take(paints, wearers)
         .Failed { what } => { if !m.used(what) { m.failed = what }; m.adding = ""; m.adding_plugin = false }
-        .Accounts { accounts } => { m.lists.log_in(m.accounts, accounts); m.accounts = accounts; m.sift(); m.recheck_held() }
+        .Accounts { accounts } => { m.lists.log_in(m.accounts, accounts); m.accounts = accounts; m.sift(); m.recheck_held(); m.streams.asked_ns = 0 }
         .Google { host, own, back } => m.google = Googles { host, own, back }
         .Rules { rules } => { m.rules = rules; m.sift() }
         .Themes { themes } => { m.themes = themes; m.themes_rev += 1 }
@@ -506,6 +510,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Found { channel, found } => m.found(channel, move found)
         .Extra { channel, extra } => m.hear_more(channel, move extra)
         .Hits { id, hits, before, note } => m.take_hits(id, move hits, before, note)
+        .Streams { platform, all } => m.take_streams(platform, all)
         .Mentions { id, hits, before, read } => m.take_mentions(id, hits, before, read)
         .Around { channel, seq, messages, more, newer } => m.turn_back(channel, seq, move messages, more, newer)
         .Newer { channel, messages, more } => m.come_forward(channel, move messages, more)

@@ -1,0 +1,36 @@
+namespace coven_server
+
+test "Twitch is asked for followed streams and the user's channels, 100 at a time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let names = ["n$i" for i in 0..101u64]
+        let one = "200 {\"data\":[{\"user_login\":\"n1\",\"user_name\":\"N1\",\"game_name\":\"Chess\",\"title\":\"hé\",\"viewer_count\":12,\"started_at\":\"1970-01-01T00:01:00Z\"}],\"pagination\":{}}"
+        let (asked, a) = try_task(.Streams { names: names.clone(), follows: true }, [one.clone(), one.clone(), "200 {\"data\":[{\"user_login\":\"n100\"}]}"])?
+        assert asked.len() == 3 && asked[0].starts_with("GET /helix/streams/followed?user_id=7&first=100 ") && asked[1].starts_with("GET /helix/streams?first=100&user_login=n0&user_login=n1&") && asked[2].starts_with("GET /helix/streams?first=100&user_login=n100 ")
+        assert a is .Streams { all } && all.len() == 2 && all[0] == protocol.Stream { platform: "twitch", login: "n1", name: "N1", title: "hé", game: "Chess", viewers: 12, since_ms: 60000 } && all[1].name == "n100"
+        assert try_task(.Streams { names, follows: false }, ["401 {\"message\":\"Invalid OAuth token\"}"])?.1 is .Denied
+        let (kick, b) = try_kick([.Streams { names: ["xqc", "a-b", "x".repeat(26)], follows: false }], ["200 {\"data\":[{\"slug\":\"xqc\",\"stream_title\":\"t\",\"category\":{\"name\":\"Slots\"},\"stream\":{\"is_live\":true,\"viewer_count\":5,\"start_time\":\"1970-01-01T00:01:00Z\"}},{\"slug\":\"a-b\",\"stream\":{\"is_live\":false,\"start_time\":\"0001-01-01T00:00:00Z\"}}]}"])?
+        assert kick[0].starts_with("GET /public/v1/channels?slug=xqc&slug=a-b ") && b is .Streams { all: live } && live.len() == 1 && live[0].game == "Slots" && live[0].since_ms == 60000
+    }
+}
+
+test "each user's own login asks, for their channels only" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        h.ask(0, .Add { platform: "kick", name: "forsen" }, 12000)?
+        h.ask(1, .Add { platform: "twitch", name: "xqc" }, 12000)?
+        h.ask(0, .Streams, 12000)?
+        assert h.errands.len() == 1 && h.errands[0].token == "t1" && h.errands[0].task is .Streams { names, follows } && names == ["forsen"] && !follows
+        let _ = heard(mut h, 0)
+        done(mut h, .Streams { all: [protocol.Stream { platform: "twitch", login: "forsen", name: "Forsen" }] }, 12000)?
+        assert heard(mut h, 0)[0].starts_with("{\"Streams\":{\"platform\":\"twitch\",\"all\":[{")
+        for t in heard(mut h, 1) { assert !t.starts_with("{\"Streams\"") }
+        h.keys[0].scopes = .Some(set_of([FOLLOWS]))
+        h.ask(0, .Streams, 13000)?
+        assert h.errands[0].task is .Streams { follows: yes, .. } && yes
+        // Without a login nothing can be asked, and no other user's is taken.
+        h.errands = []
+        h.ask(1, .Streams, 14000)?
+        assert h.errands.is_empty()
+    }
+}

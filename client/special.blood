@@ -5,7 +5,7 @@
 /// A new one needs its number in `SPECIALS` and a line in each function here that has a `match`.
 namespace coven
 
-const SPECIALS: Vec<i64> = [protocol.MENTIONS]
+const SPECIALS: Vec<i64> = [protocol.MENTIONS, protocol.STREAMS, protocol.AUTOMOD]
 
 pub fn is_special(id: i64) -> bool { id < 0 }
 
@@ -27,7 +27,12 @@ fn Model.has_split(m: Model, id: i64) -> bool {
 
 /// How such a split lights its tab.
 fn Model.special_lit(m: Model, id: i64) -> Lit {
-    match id { protocol.MENTIONS => if m.mentions_wait() { .Highlighted } else { .Quiet }, _ => .Quiet }
+    match id {
+        protocol.MENTIONS => if m.mentions_wait() { .Highlighted } else { .Quiet }
+        protocol.STREAMS => if m.streams.news { .Unread } else { .Quiet }
+        protocol.AUTOMOD => if m.held.is_empty() { .Quiet } else { .Highlighted }
+        _ => .Quiet
+    }
 }
 
 /// Fills the `n`th pane, which `came` just now; false when it looks as it did.
@@ -35,6 +40,8 @@ fn App.fill_special(mut a: App, sh: ui.Window, n: u64) -> bool needs { ui.Window
     let f = a.panes[n].frame
     match f.channel {
         protocol.MENTIONS => a.panes[n].rows.feed(mut a.ink, sh, mut a.m, f.w, f.h - HEAD)
+        protocol.STREAMS => a.fill_streams()
+        protocol.AUTOMOD => a.update_strip(sh, f)
         _ => false
     }
 }
@@ -46,6 +53,7 @@ fn App.attend_special(mut a: App, n: u64, looking: bool) {
             if a.panes[n].rows.near_top() { a.m.older_mentions() }
             if looking && a.panes[n].rows.follow && !a.finds_in(protocol.MENTIONS) { a.m.saw_mentions() }
         }
+        protocol.STREAMS => if looking { a.m.streams.news = false }
         _ => {}
     }
 }
@@ -64,7 +72,7 @@ fn draw_special(a: App, mut v: ui.View<Msg>, i: u64) {
             small(a, mut v, "close", "×", false, 15.0, .Close { channel: id })
         }
         if a.finds_in(id) { draw_find(a, mut v); return }
-        match id { protocol.MENTIONS => draw_mentions(a, mut v, i), _ => {} }
+        match id { protocol.MENTIONS => draw_mentions(a, mut v, i), protocol.STREAMS => draw_streams(a, mut v, i), protocol.AUTOMOD => draw_automod(a, mut v, i), _ => {} }
     }
     let over = a.over == id
     v.on_input() { move e => around(id, over, e) }
@@ -90,10 +98,13 @@ fn draw_specials(a: App, mut v: ui.View<Msg>) {
 pub enum Laying {
     /// Shows one of the special splits at the place a channel would have gone.
     Show { id: i64 }
+    /// Adds a channel in a tab of its own.
+    Join { platform: str, name: str }
 }
 
 fn App.lay(mut a: App, what: Laying) {
     match what {
         .Show { id } => { let place = a.adding ?? .Tab; a.adding = .None; a.m.failed = ""; a.m.open(id, place) }
+        .Join { platform, name } => a.m.join(platform, name, .Tab)
     }
 }
