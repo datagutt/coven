@@ -34,7 +34,6 @@ export function Wardrobe() {
       <div className="fitting">
         <h2>Dress it<br />how you like</h2>
         <p>Colours, fonts, spacing, how messages are laid out, even a look for each channel. Make a theme, or take one from a friend.</p>
-        <p className="soon">Themes are being sewn right now.</p>
       </div>
       <div className="mirror" key={spun ? look.name : "auto"} data-way={look.way}>
         <div className="tabs"><b>friday stream</b><span>mods</span><span>+</span></div>

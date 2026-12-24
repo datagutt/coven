@@ -8,7 +8,7 @@ const ALL: [string, string, string, number][] = [
   ["User cards", "square", "#ffe3bd", -11], ["7TV paints on names", "pill", "#4a1270", 4], ["Replies", "bubble", "#ffd21f", 9], ["Mention alerts", "burst", "#ff4c93", 12],
   ["Splits and tabs", "square", "#009e8f", 6], ["Works in OBS", "circle", "#0b090d", -9], ["Kick badges, all of them", "ticket", "#ffe3bd", -5], ["Unban requests", "pill", "#ffd21f", -3],
   ["Shield Mode", "shield", "#ff4c93", 8], ["Several accounts", "blob", "#ffe3bd", 5], ["Animated emotes", "circle", "#ffd21f", -12], ["Subs, gifts and Kicks", "bubble", "#4a1270", -6],
-  ["Its own API, not IRC", "arrow", "#ffe3bd", -7], ["Translation, soon", "pill", "#009e8f", 10],
+  ["Its own API, not IRC", "arrow", "#ffe3bd", -7], ["Translation on your Mac", "pill", "#009e8f", 10],
 ]
 const LIGHT = new Set(["#ffd21f", "#ffe3bd", "#ff4c93"])
 

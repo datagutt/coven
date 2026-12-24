@@ -1,11 +1,17 @@
+<img src="client/icon.svg" width="96" alt="">
+
 # Coven
 
-A self-hosted, always-on chat server for Twitch, Kick, YouTube and TikTok, with native clients.
-Written in [Blood](https://github.com/anomalyco/blood) 0.0.21. So far the Mac app can read Twitch, Kick and YouTube chat through the server, with history, tabs, splits, emotes and badges, and once you log in to Twitch, Kick or YouTube, send, reply and moderate.
+Twitch, Kick and YouTube chat in one native Mac app, with a small server of your own that never stops reading. Close the laptop, and what you missed is there when you open it again. [coven.im](https://coven.im)
+
+It has tabs, splits and merged channels, emotes and badges, search, themes and translation. Log in, and you can write, reply and moderate too.
+
+**There is no stable release yet.** You build it yourself, things change without warning, and the app is only for Mac so far. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you need to build them.
 
 ## Try it on one Mac
 
 ```sh
+git clone https://github.com/datagutt/coven && cd coven
 blood build coven_server.main --release -o coven-server
 blood build coven.main --release -o coven
 COVEN_URL=http://localhost:8080 ./coven-server   # prints an invite link
@@ -100,3 +106,5 @@ Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app 
 - [Words we use](docs/glossary.md)
 - [Decisions, and why](docs/decisions.md)
 - [What the first tests showed](docs/tests.md)
+
+Coven is under the [MIT licence](LICENSE). Twitch, Kick and YouTube belong to their owners, who have nothing to do with it.

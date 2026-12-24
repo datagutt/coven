@@ -41,19 +41,19 @@ export function Scale() {
 }
 
 export function Adopt() {
-  const found = useSecrets(), [copied, setCopied] = useState(false), all = Object.keys(SECRETS) as Secret[], run = "COVEN_HOST=chat.example.com docker compose up -d"
+  const found = useSecrets(), [copied, setCopied] = useState(false), all = Object.keys(SECRETS) as Secret[], run = "git clone https://github.com/datagutt/coven && cd coven && COVEN_HOST=chat.example.com docker compose up -d --build"
   const copy = async () => { try { await navigator.clipboard.writeText(run); setCopied(true); play.ding(); setTimeout(() => setCopied(false), 1800) } catch { /* it can be selected by hand */ } }
   return (
     <section className="adopt" id="adopt">
       <h2><span className="unseen">Adopt the cat</span><Ring lines={["Adopt", "the cat"]} w={500} middle rings={[Y, K, O, P, K, D, Y, K, V, O, K, P, D, K]} count={56} step={15} grow={1.04} /></h2>
       <div className="papers">
-        <p className="waiting"><b>Not quite yet.</b> The cat is still learning its manners. When it’s ready for a new home, this is all it takes:</p>
+        <p className="waiting"><b>It bites.</b> The cat is still learning its manners: there is no stable release yet, and you build it yourself from <a href="https://github.com/datagutt/coven">the source on GitHub</a>.</p>
         <ol>
           <li><b>Give it a home.</b> On any machine with Docker:<div className="run"><code>{run}</code><button type="button" onClick={copy}>{copied ? "Copied" : "Copy"}</button></div></li>
-          <li><b>Get the Mac app.</b> Paste in the invite link your server prints.</li>
+          <li><b>Build the Mac app</b> with <code>tools/bundle.sh</code>, and paste in the invite link your server prints.</li>
           <li><b>Add your channels.</b> The cat takes it from there.</li>
         </ol>
-        <p className="fine">It will be free and MIT licensed. The app is for Mac only so far, and TikTok won’t let the cat in.</p>
+        <p className="fine">It is free and MIT licensed. The app is for Mac only so far, and TikTok won’t let the cat in.</p>
         <p className="fine">Twitch, Kick and YouTube belong to their owners, who have nothing to do with the cat.</p>
       </div>
       <details className="secrets">
