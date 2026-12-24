@@ -72,3 +72,65 @@ test "a look stored before there were notifications has them on" {
     let p: Prefs = std.json.decode<Prefs>("{\"size\":15.0,\"channels\":true,\"account\":3}")?
     assert p.alerts && p.alert_sound && p.account == 3
 }
+
+fn loud(channel: i64, sound: protocol.Sound, show: bool = true) -> Alert { Alert { sound: sound.clone(), show, ..alert(channel, 9) } }
+
+test "sounds come from the highlight, from this device's files, and not from muted channels" {
+    let a = at_one()
+    a.prefs.sounds = [SoundFile { name: "a.wav", path: "/s/a.wav" }]
+    assert a.sound_for(2, .Usual) == .Some("") && a.sound_for(2, .None).is_none() && a.sound_for(2, .File { name: "a.wav" }) == .Some("/s/a.wav")
+    a.prefs.sound = "/s/mine.mp3"
+    // A file that is on another device only gives the usual sound here.
+    assert a.sound_for(2, .Usual) == .Some("/s/mine.mp3") && a.sound_for(2, .File { name: "b.wav" }) == .Some("/s/mine.mp3")
+    a.on_sounds(.Mute { channel: 2 })
+    assert a.sound_for(2, .Usual).is_none() && a.sound_for(1, .Usual).is_some()
+    a.on_sounds(.Mute { channel: 2 })
+    a.prefs.alert_sound = false
+    assert a.sound_for(2, .Usual).is_none() && a.save_prefs
+}
+
+test "a sound without a notification, and what happens while the user looks at Coven" {
+    let a = at_one()
+    a.alerts = [loud(2, .Usual, false)]
+    let _ = a.hush(true)
+    assert a.bell.play == .Some("") && a.bell.rings.is_empty()
+    // The chat in view makes sounds only when that is wanted.
+    a.bell.play = .None
+    a.alerts = [loud(1, .Usual)]
+    let _ = a.hush(true)
+    assert a.bell.play.is_none() && a.bell.rings.is_empty()
+    a.prefs.near = .Also
+    a.alerts = [loud(1, .Usual)]
+    let _ = a.hush(true)
+    assert a.bell.play == .Some("") && a.bell.rings.is_empty()
+    // Quiet still counts, and only while they look.
+    a.bell.play = .None
+    a.prefs.near = .Quiet
+    a.alerts = [loud(2, .Usual), loud(2, .Usual, false)]
+    let _ = a.hush(true)
+    assert a.bell.play.is_none() && unread(a) == 1 && next(mut a, 100 * S) == ""
+    a.alerts = [loud(2, .Usual)]
+    let _ = a.hush(false)
+    assert next(mut a, 100 * S) == "2:9+0"
+    // With notifications off there is nothing to hear either.
+    a.prefs.alerts = false
+    a.alerts = [loud(2, .Usual, false)]
+    let _ = a.hush(false)
+    assert a.bell.play.is_none()
+}
+
+test "a chosen file becomes the usual sound, or that of the highlight being edited" {
+    let a = at_one()
+    assert !a.took_sound("/x/ping.wav")
+    a.on_sounds(.Choose { rule: false })
+    assert a.pick_sound && !a.took_sound("/x/plugin.js") && a.prefs.sound.is_empty()
+    a.on_sounds(.Choose { rule: false })
+    assert a.took_sound("/x/ping.wav") && a.prefs.sound == "/x/ping.wav"
+    a.on_sounds(.Choose { rule: false })
+    assert a.took_sound("/x/ping.txt") && a.m.failed.starts_with("Coven can't play") && a.prefs.sound == "/x/ping.wav"
+    a.lights.form = .Some(LightForm { rule: protocol.Rule { text: "x" } })
+    a.on_sounds(.Choose { rule: true })
+    assert a.took_sound("/y/ping.wav") && a.prefs.sounds == [SoundFile { name: "ping.wav", path: "/y/ping.wav" }]
+    assert keep_sound(mut a.prefs.sounds, "/z/ping.wav") == "ping.wav 2" && keep_sound(mut a.prefs.sounds, "/y/ping.wav") == "ping.wav"
+    if a.lights.form is .Some(f) { assert f.rule.sound == .File { name: "ping.wav" } }
+}

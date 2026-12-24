@@ -7,6 +7,8 @@ extern service NativeAlerts {
     fn start() = "coven_alerts_start"
     fn state() -> u32 = "coven_alerts_state"
     fn show(channel: i64, seq: i64, title: [u8], more: [u8], text: [u8], sound: u32) = "coven_alerts_show"
+    /// Plays a sound file, or without a path the system's sound; 0 when it can't.
+    fn play(path: [u8]) -> u32 = "coven_alerts_play"
     fn drop(channel: i64) = "coven_alerts_drop"
     /// The channel of a notification that was just clicked, or 0.
     fn clicked() -> i64 = "coven_alerts_clicked"
@@ -22,7 +24,8 @@ const SAME_NS: u64 = 10000000000
 const ANY_NS: u64 = 2000000000
 
 /// Something worth a notification. Whoever finds one puts it in `App.alerts`.
-pub struct Alert { channel: i64, seq: i64, title: str, text: str }
+/// With `show` false it only makes its sound.
+pub struct Alert { channel: i64, seq: i64, title: str, text: str, show: bool = true, sound: protocol.Sound = .Usual }
 
 /// A channel with alerts the user hasn't seen.
 struct Ring { channel: i64, seq: i64 = 0, unread: u64 = 0, waiting: Option<Alert> = .None, more: u64 = 0 }
@@ -38,6 +41,10 @@ pub struct Bell {
     /// started the app.
     going: i64 = 0
     state: u32 = 1
+    /// A sound to play, "" being the system's, whether the user only tries it, and when the last one was played.
+    play: Option<str> = .None
+    trying: bool = false
+    played_ns: u64 = 0
 }
 
 /// Whether the user can see a channel, `looking` being whether they look at the window at all.
@@ -47,15 +54,22 @@ fn App.sees(a: App, channel: i64, looking: bool) -> bool { looking && a.screen i
 /// channels that were forgotten.
 fn App.hush(mut a: App, looking: bool) -> Vec<i64> {
     for x in std.mem.replace(mut a.alerts, []) {
-        if a.sees(x.channel, looking) { continue }
+        let sound = a.sound_for(x.channel, x.sound)
+        if a.sees(x.channel, looking) || !x.show {
+            // Without a notification there is only the sound.
+            if a.prefs.alerts && sound.is_some() && (!looking || a.prefs.near is .Also || (a.prefs.near is .Unseen && !a.sees(x.channel, looking))) { a.bell.play = sound }
+            continue
+        }
         let at = a.bell.rings.len()
         for i in 0..a.bell.rings.len() { if a.bell.rings[i].channel == x.channel { at = i } }
         if at == a.bell.rings.len() { a.bell.rings.push(Ring { channel: x.channel }) }
         a.bell.rings[at].unread += 1
         a.bell.rings[at].seq = std.num.max<i64>(a.bell.rings[at].seq, x.seq)
-        if !a.prefs.alerts { continue }
-        if a.bell.rings[at].waiting.is_some() { a.bell.rings[at].more += 1 }
-        a.bell.rings[at].waiting = .Some(x.clone())
+        if !a.prefs.alerts || (looking && a.prefs.near is .Quiet) { continue }
+        let next = x.clone()
+        // One notification stands for all of these, so it has a sound if one of them does.
+        if a.bell.rings[at].waiting is .Some(before) { a.bell.rings[at].more += 1; if sound.is_none() { next.sound = before.sound.clone() } }
+        a.bell.rings[at].waiting = .Some(next)
     }
     let gone: Vec<i64> = []
     let kept: Vec<Ring> = []
@@ -101,8 +115,12 @@ fn show_alerts(mut a: App, looking: bool) -> bool needs { NativeAlerts, NativeDe
     for channel in a.hush(looking) { NativeAlerts.drop(channel) }
     if a.bell.next(std.sys.Clock.now()) is .Some((x, more)) {
         let also = if more == 0 { "" } else { "and $more more before it" }
-        NativeAlerts.show(x.channel, x.seq, std.bytes.of_str(x.title), std.bytes.of_str(also), std.bytes.of_str(x.text), if a.prefs.alert_sound { 1 } else { 0 })
+        // The system's own sound comes with the notification.
+        let sound = a.sound_for(x.channel, x.sound)
+        NativeAlerts.show(x.channel, x.seq, std.bytes.of_str(x.title), std.bytes.of_str(also), std.bytes.of_str(x.text), if sound == .Some("") { 1 } else { 0 })
+        if sound is .Some(path) && !path.is_empty() { a.bell.play = .Some(path.clone()) }
     }
+    if a.play(std.sys.Clock.now()) { changed = true }
     let number: u64 = 0
     for r in a.bell.rings { number += r.unread }
     if number != a.bell.number {
@@ -130,10 +148,10 @@ fn draw_alerts(a: App, mut v: ui.View<Msg>) {
     }
     say(mut v, "alerts_how", what, 13.0, ui.FACE_REGULAR, color)
     switch(a, mut v, "show_alerts", "Show notifications", a.prefs.alerts, .Alerts { on: !a.prefs.alerts })
-    if a.prefs.alerts { switch(a, mut v, "alert_sound", "Play a sound with them", a.prefs.alert_sound, .AlertSound { on: !a.prefs.alert_sound }) }
+    if a.prefs.alerts { draw_sounds(a, mut v) }
     v.row("alerts_for", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-        say(mut v, "what", "You are notified of messages that say your account's name or answer you, and by your own rules.", 13.0, ui.FACE_REGULAR, l.muted)
-        chip(a, mut v, "rules", "Rules", l.text, paging(.Open { page: RULES }))
+        say(mut v, "what", "Highlights say which messages these are, and can have sounds of their own.", 13.0, ui.FACE_REGULAR, l.muted)
+        chip(a, mut v, "rules", "Highlights", l.text, paging(.Open { page: RULES }))
     }
 }
 

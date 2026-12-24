@@ -23,11 +23,11 @@ pub enum Happening {
 
 pub struct Incoming { channel: i64, what: Happening }
 
-const COLUMNS: str = "seq, kind, user_id, login, name, color, text, notice, sent_ms, deleted, badges, emotes, reply"
+const COLUMNS: str = "seq, kind, user_id, login, name, color, text, notice, sent_ms, deleted, badges, emotes, reply, marks"
 
 @derive(sql.Row)
 struct Stored {
-    seq: i64, kind: i64, user_id: str, login: str, name: str, color: str, text: str, notice: str, sent_ms: i64, deleted: bool, badges: str, emotes: str, reply: str
+    seq: i64, kind: i64, user_id: str, login: str, name: str, color: str, text: str, notice: str, sent_ms: i64, deleted: bool, badges: str, emotes: str, reply: str, marks: str
 }
 
 fn kind_number(k: protocol.Kind) -> i64 { match k { .Chat => 0, .Action => 1, .Notice => 2, .System => 3 } }
@@ -45,7 +45,7 @@ fn to_message(s: Stored) -> protocol.Message {
     protocol.Message {
         seq: s.seq, kind, user_id: s.user_id.clone(), login: s.login.clone(), name: s.name.clone(), color: s.color.clone()
         text: s.text.clone(), notice: s.notice.clone(), sent_ms: s.sent_ms, deleted: s.deleted, badges: unpack<protocol.Badge>(s.badges), emotes: unpack<protocol.Emote>(s.emotes)
-        reply: if s.reply.is_empty() { .None } else { try std.json.decode<protocol.Reply>(s.reply) }
+        reply: if s.reply.is_empty() { .None } else { try std.json.decode<protocol.Reply>(s.reply) }, marks: unpack<protocol.Mark>(s.marks)
     }
 }
 
@@ -64,7 +64,7 @@ pub fn record(batch: Vec<Incoming>, now_ms: i64) -> Vec<protocol.Event> needs { 
                 match i.what {
                     .Said { platform_id, tags, message: m } => {
                         let id: Option<str> = if platform_id.is_empty() { .None } else { .Some(platform_id.clone()) }
-                        let n = tx.exec(sql"INSERT INTO messages(seq, rev, channel_id, platform_id, kind, user_id, login, name, color, text, notice, tags, sent_ms, badges, emotes, reply) VALUES(${rev + 1}, ${rev + 1}, $channel, $id, ${kind_number(m.kind)}, ${m.user_id}, ${m.login}, ${m.name}, ${m.color}, ${m.text}, ${m.notice}, $tags, ${m.sent_ms}, ${pack(m.badges)}, ${pack(m.emotes)}, ${if m.reply is .Some(r) { std.json.encode(r) } else { "" }}) ON CONFLICT(channel_id, platform_id) DO NOTHING")?
+                        let n = tx.exec(sql"INSERT INTO messages(seq, rev, channel_id, platform_id, kind, user_id, login, name, color, text, notice, tags, sent_ms, badges, emotes, reply, marks) VALUES(${rev + 1}, ${rev + 1}, $channel, $id, ${kind_number(m.kind)}, ${m.user_id}, ${m.login}, ${m.name}, ${m.color}, ${m.text}, ${m.notice}, $tags, ${m.sent_ms}, ${pack(m.badges)}, ${pack(m.emotes)}, ${if m.reply is .Some(r) { std.json.encode(r) } else { "" }}, ${pack(m.marks)}) ON CONFLICT(channel_id, platform_id) DO NOTHING")?
                         if n > 0 {
                             rev += 1
                             let stored = m.clone()

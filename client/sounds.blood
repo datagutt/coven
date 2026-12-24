@@ -1,0 +1,163 @@
+/// The sounds of highlights. Which one a rule has is the user's, but the files are this device's.
+namespace coven
+
+/// A sound file on this device, by the name that rules know it by.
+@derive(std.Json, std.Eq, std.Show) pub struct SoundFile { name: str, path: str }
+
+/// What to do about new messages while the user looks at Coven.
+@derive(std.Json, std.Eq, std.Show, Copy) pub enum Near {
+    /// Tells about chats that aren't in view.
+    Unseen
+    Quiet
+    /// Like `Unseen`, and has sounds for the chat in view too.
+    Also
+}
+
+/// What files with sounds end with. Not every system plays each of them.
+const SOUND_ENDS: Vec<str> = [".wav", ".mp3", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".aif", ".aiff", ".wma"]
+
+pub enum Sounding {
+    While { near: Near }
+    /// Turns sounds in a channel off, or on again.
+    Mute { channel: i64 }
+    /// Asks for a file: the usual sound, or with `rule` one for the rule being edited.
+    Choose { rule: bool }
+    /// Back to the system's sound.
+    Usual
+    Play { sound: protocol.Sound }
+}
+
+fn sounding(move what: Sounding) -> Msg { .Sounds { what: move what } }
+
+/// The path of a file the rules name, if this device has it.
+fn Prefs.sound_file(p: Prefs, name: str) -> Option<str> {
+    for f in p.sounds { if f.name == name { return .Some(f.path.clone()) } }
+    .None
+}
+
+/// What plays for a sound: a path, "" for the system's own, or none for no sound.
+fn Prefs.plays(p: Prefs, sound: protocol.Sound) -> Option<str> {
+    match sound { .None => .None, .File { name } => .Some(p.sound_file(name) ?? p.sound), _ => .Some(p.sound.clone()) }
+}
+
+/// What plays for something in a channel.
+fn App.sound_for(a: App, channel: i64, sound: protocol.Sound) -> Option<str> {
+    if !a.prefs.alert_sound || a.prefs.muted.contains(channel) { .None } else { a.prefs.plays(sound) }
+}
+
+fn App.on_sounds(mut a: App, what: Sounding) {
+    match what {
+        .While { near } => a.prefs.near = near
+        .Mute { channel } => a.prefs.muted = if a.prefs.muted.contains(channel) { [c for c in a.prefs.muted if c != channel] } else { let all = a.prefs.muted.clone(); all.push(channel); all }
+        .Choose { rule } => { a.m.failed = ""; a.sound_pick = .Some(rule); a.pick_sound = true; return }
+        .Usual => a.prefs.sound = ""
+        .Play { sound } => { a.bell.play = a.prefs.plays(sound); a.bell.trying = true; return }
+    }
+    a.save_prefs = true
+}
+
+fn file_name(path: str) -> str { let parts = std.text.split(slashed(path), "/"); parts[parts.len() - 1].clone() }
+
+fn is_sound(name: str) -> bool { let small = std.text.lower(name); for end in SOUND_ENDS { if small.ends_with(end) { return true } }; false }
+
+/// Remembers a sound file and returns the name rules know it by. Another file by the same name gets a number.
+fn keep_sound(mut all: Vec<SoundFile>, path: str) -> str {
+    let whole = short(file_name(path), protocol.MAX_SOUND - 5)
+    let name = whole.clone()
+    let n: u64 = 2
+    loop {
+        let taken = false
+        for f in all { if f.path == path { return f.name.clone() }; if f.name == name { taken = true } }
+        if !taken { all.push(SoundFile { name: name.clone(), path: path.clone() }); return name }
+        name = "$whole $n"
+        n += 1
+    }
+}
+
+/// Takes a chosen file if it was to be a sound.
+fn App.took_sound(mut a: App, path: str) -> bool {
+    let rule = a.sound_pick ?? return false
+    a.sound_pick = .None
+    if path != "?" && !is_sound(path) {
+        // It is from another dialog, if this one was closed without a choice.
+        if path.ends_with(".js") || path.ends_with(".json") { return false }
+        a.m.failed = "Coven can't play that file. Choose a sound, such as an MP3 or WAV."
+    }
+    else if path == "?" { a.m.failed = "Your desktop has no dialog for choosing a file." }
+    else if !rule { a.prefs.sound = path.clone(); a.save_prefs = true }
+    else {
+        let name = keep_sound(mut a.prefs.sounds, path)
+        a.save_prefs = true
+        a.lights.set_sound(.File { name })
+    }
+    true
+}
+
+/// Plays what is due. A sound that comes too soon after another is left out, not played late.
+fn App.play(mut a: App, now: u64) -> bool needs { NativeAlerts } {
+    let due = std.mem.replace(mut a.bell.play, .None)
+    let path = due ?? return false
+    let trying = std.mem.replace(mut a.bell.trying, false)
+    if !trying && a.bell.played_ns != 0 && now < a.bell.played_ns + ANY_NS { return false }
+    a.bell.played_ns = now
+    if NativeAlerts.play(std.bytes.of_str(path)) != 0 { return false }
+    if !path.is_empty() { let _ = NativeAlerts.play(std.bytes.of_str("")) }
+    if !trying { return false }
+    a.m.failed = "${if path.is_empty() { "The sound" } else { file_name(path) }} could not be played."
+    true
+}
+
+fn App.sound_name(a: App, sound: protocol.Sound) -> str {
+    match sound { .None => "None", .File { name } => if a.prefs.sound_file(name).is_some() { name.clone() } else { "$name, which isn't on this ${computer()}" }, _ => "Usual" }
+}
+
+/// One of a few things to choose from.
+fn option(a: App, mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let l = a.look
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 4.0), radius: 4.0, font: ui.Font.sized(12.0, ui.FACE_MEDIUM), focus_for: v.scope_id().child(key)
+        bg: .Some(if on { l.accent } else { l.raised }), hover_bg: .Some(if on { l.accent } else { l.line }), color: .Some(if on { l.on_accent } else { l.text })
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// The part of the notifications page about sounds and when there are any.
+fn draw_sounds(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let p = a.prefs
+    switch(a, mut v, "alert_sound", "Play sounds", p.alert_sound, .AlertSound { on: !p.alert_sound })
+    if p.alert_sound {
+        v.row("sound", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            say(mut v, "which", if p.sound.is_empty() { "The usual sound is the system's." } else { "The usual sound is ${file_name(p.sound)}." }, 13.0, ui.FACE_REGULAR, l.text)
+            chip(a, mut v, "play", "Play", l.text, sounding(.Play { sound: .Usual }))
+            chip(a, mut v, "choose", "Choose a file", l.text, sounding(.Choose { rule: false }))
+        }
+        if !p.sound.is_empty() { v.row("sound_back", ui.Box {}) { mut v => chip(a, mut v, "usual", "Use the system's sound", l.text, sounding(.Usual)) } }
+    }
+    say(mut v, "near_what", "While you use Coven", 13.0, ui.FACE_REGULAR, l.text)
+    draw_wrapped(a, mut v, "near", ["Chats out of view", "Nothing", "Sounds for the chat in view too"], match p.near { .Unseen => 0, .Quiet => 1, .Also => 2 }) { n => sounding(.While { near: match n { 0 => .Unseen, 1 => .Quiet, _ => .Also } }) }
+    if !p.alert_sound { return }
+    for channel in p.muted {
+        let i = a.m.at(channel) ?? continue
+        v.row("muted$channel", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            say(mut v, "what", "No sounds from ${a.m.rooms[i].info.name}", 13.0, ui.FACE_REGULAR, l.text)
+            chip(a, mut v, "unmute", "Allow them", l.text, sounding(.Mute { channel }))
+        }
+    }
+}
+
+/// Choices in as many rows as they need, `on` being the one that is chosen. The library doesn't wrap rows, so
+/// this guesses how many fit in one. They are in something that takes `inset` of the page's width.
+fn draw_wrapped(a: App, mut v: ui.View<Msg>, key: str, all: Vec<str>, on: u64, inset: f32 = 0.0, send: |u64| -> Msg) {
+    let room = a.room() - inset
+    let n: u64 = 0
+    while n < all.len() {
+        let first = n
+        let used: f32 = 0.0
+        while n < all.len() && (n == first || used + all[n].char_count().to_f32() * 8.0 + 22.0 <= room) { used += all[n].char_count().to_f32() * 8.0 + 22.0; n += 1 }
+        v.row_at(key, first, ui.Box { gap: 4.0 }) { mut v =>
+            for k in first..n { option(a, mut v, "o$k", all[k], k == on, send(k)) }
+            v.space()
+        }
+    }
+}

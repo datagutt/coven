@@ -98,6 +98,10 @@ pub struct App {
     /// Where a merged split's message box writes to, by the channel the split goes by.
     aims: Map<i64, i64> = Map.new()
     ruling: Option<RuleForm> = .None
+    lights: Lights = Lights {}
+    /// The user asked for a file with a sound, and whether it is for the rule being edited.
+    pick_sound: bool = false
+    sound_pick: Option<bool> = .None
     pages: Pages = Pages {}
     google: Option<GoogleForm> = .None
     plugging: Option<PlugForm> = .None
@@ -161,7 +165,7 @@ pub struct App {
 /// What this device remembers about how it looks.
 /// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
 
 /// `also` has the other channels of a merged split.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], rows: Rows = Rows {} }
@@ -257,6 +261,8 @@ pub enum Msg {
     Alerts { on: bool }
     AlertSound { on: bool }
     Rules { what: Ruling }
+    Lights { what: Lighting }
+    Sounds { what: Sounding }
     Pages { what: Paging }
     Google { what: Googling }
     Plugin { what: Plugging }
@@ -472,6 +478,8 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Alerts { on } => a.set_alerts(on)
         .AlertSound { on } => { a.prefs.alert_sound = on; a.save_prefs = true }
         .Rules { what } => a.rule(what)
+        .Lights { what } => a.on_lights(what)
+        .Sounds { what } => a.on_sounds(what)
         .Pages { what } => a.on_pages(what, mut cmds)
         .Google { what } => a.googling(what)
         .Plugin { what } => a.plugin(what)
@@ -516,12 +524,14 @@ fn App.lit(a: App, t: protocol.Tab) -> Lit {
 /// when nothing changed.
 pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
     let resized = a.window_w != w
+    let tried = a.m.try_patterns()
+    if a.tend_lights() { tried = true }
     a.window_w = w
     a.window_h = h
-    if !(a.screen is .Chat) { return resized }
+    if !(a.screen is .Chat) { return resized || tried }
     a.lay_tabs(sh, w, h)
     let here: Vec<Frame> = if tab_at(a.m.tabs, a.m.tab) is .Some(t) { frames(a.m.tabs[t], a.wide, a.tall, GRIP) } else { [] }
-    let changed = a.wait()
+    let changed = a.wait() || tried
     if a.tell_person() { changed = true }
     if a.tell_more() { changed = true }
     if a.tell_found() { changed = true }

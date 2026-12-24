@@ -1,0 +1,23 @@
+namespace coven_server
+
+fn marked(raw: str) -> (Vec<protocol.Mark>, i64) { match (try read(raw)) { .Ok(.Said { message: m, .. }) => (m.marks.clone(), if m.reply is .Some(r) { r.thread } else { 0 }), _ => ([], -1) } }
+
+test "Twitch says what is special about a message" {
+    let chat: Vec<(str, Vec<protocol.Mark>)> = [
+        ("first-msg=1;", [protocol.Mark.First]), ("first-msg=0;", []), ("msg-id=highlighted-message;", [protocol.Mark.Reward]), ("custom-reward-id=ab-1;first-msg=1;", [protocol.Mark.First, protocol.Mark.Reward])
+    ]
+    for (tags, want) in chat { assert marked("@id=a;${tags}user-id=7 :kaia!k@k PRIVMSG #zork :hi").0 == want }
+    let notices: Vec<(str, Vec<protocol.Mark>)> = [
+        ("msg-id=resub", [protocol.Mark.Sub]), ("msg-id=submysterygift", [protocol.Mark.Sub]), ("msg-id=viewermilestone", [protocol.Mark.Streak]), ("msg-id=raid", [])
+        ("msg-id=announcement;msg-param-color=BLUE", [protocol.Mark.Announcement { color: "BLUE" }]), ("msg-id=sharedchatnotice;source-msg-id=subgift", [protocol.Mark.Sub])
+    ]
+    for (tags, want) in notices { assert marked("@id=a;$tags;login=kaia;user-id=7 :tmi.twitch.tv USERNOTICE #zork :yay").0 == want }
+}
+
+test "answers in one thread have the same number" {
+    let reply = "reply-parent-msg-id=b;reply-parent-display-name=Ada;reply-parent-msg-body=x"
+    let (_, one) = marked("@id=c;$reply;reply-thread-parent-msg-id=0a1b :kaia!k@k PRIVMSG #zork :@Ada hi")
+    let (_, two) = marked("@id=d;$reply;reply-thread-parent-msg-id=0a1b :zork!k@k PRIVMSG #zork :@Ada no")
+    let (_, other) = marked("@id=e;$reply;reply-thread-parent-msg-id=0a1c :zork!k@k PRIVMSG #zork :@Ada no")
+    assert one == two && one != other && one > 0 && one < 9007199254740992 && marked("@id=c;$reply :kaia!k@k PRIVMSG #zork :@Ada hi").1 == 0
+}

@@ -1,0 +1,41 @@
+/// The colours of highlights. A user picks one on a dark theme and may see it on a light one, so the
+/// theme has the last word on how much of it there is.
+namespace coven
+
+/// How strong a colour is when it doesn't say.
+const TINT_PART: u32 = 0x60
+
+/// `#rrggbb` or `#rrggbbaa` as 0xRRGGBBAA, or 0 when it is neither, or can't be seen.
+fn tint_of(color: str) -> u32 {
+    if !color.starts_with("#") || (color.len() != 7 && color.len() != 9) { return 0 }
+    let n: Option<u64> = try std.num.parse_u64_radix(color[1..color.len()], 16)
+    let all = (n ?? return 0).to_u32()
+    let c = if color.len() == 7 { all * 256 + TINT_PART } else { all }
+    if c % 256 == 0 { 0 } else { c }
+}
+
+/// Twitch's own colours for announcements, as strong as Chatterino has them.
+const ANNOUNCED: Vec<(str, u32)> = [("BLUE", 0x6694ff64), ("GREEN", 0x60ff6064), ("ORANGE", 0xe9d20064), ("PURPLE", 0xff66ed64)]
+
+/// The colour an announcement came with, 0 when that is the channel's own, or none when it isn't one.
+fn announced(x: protocol.Message) -> Option<u32> {
+    for m in x.marks { if m is .Announcement { color } { for (name, c) in ANNOUNCED { if name == color { return .Some(c) } }; return .Some(0) } }
+    .None
+}
+
+/// What a highlighted message has behind it. It gets less of the colour when words couldn't be read on it.
+fn Look.tinted(l: Look, tint: u32) -> ui.Color {
+    if tint == 0 { return l.marked }
+    let c = ui.Color.from_rgb(tint / 256, 1.0)
+    let part = (tint % 256).to_f32() / 255.0
+    let back = ui.Color.mix_srgb(l.bg, c, part)
+    for _ in 0..12u64 {
+        if contrast(l.text, back) >= 4.5 && contrast(l.muted, back) >= 3.0 { return back }
+        part *= 0.8
+        back = ui.Color.mix_srgb(l.bg, c, part)
+    }
+    l.bg
+}
+
+/// The line at the side of a message that belongs among the mentions.
+fn Look.edge(l: Look, tint: u32) -> ui.Color { if tint == 0 { l.highlight } else { ui.Color.from_rgb(tint / 256, 1.0) } }
