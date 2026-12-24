@@ -71,6 +71,7 @@ pub struct Hub {
     searches: Vec<Search> = []
     indexing: bool = false
     indexed_ms: i64 = 0
+    lookouts: Vec<Lookout> = []
     misses: u64 = 0
     misses_since: i64 = 0
     plugs: Plugs = Plugs {}
@@ -199,7 +200,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
             h.tell_user(user, .Channels { channels: channels_of(user, h.live, h.off)? })
             if h.key_users().contains(user) { h.tell_accounts(user)? }
         }
-        .Read { channel, seq } => if mark_read(user, channel, seq)? { h.tell_user(user, .Read { channel, seq }) }
+        .Read { channel, seq } => if channel == protocol.MENTIONS { h.saw_mentions(at, user, seq)? } else if mark_read(user, channel, seq)? { h.tell_user(user, .Read { channel, seq }) }
         .Arrange { tabs } => {
             store_tabs(user, tabs)?
             for i in 0..h.seats.len() { if i != at && h.seats[i].session is .Some(s) && s.user_id == user { h.seats[i].out.push(.Arranged { tabs: tabs.clone() }) } }
@@ -236,6 +237,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .Wish { channel, account, wish } => h.wish(at, user, channel, account, wish, now_ms)?
         .Inspect { channel, account, part, after } => h.inspect(at, user, channel, account, part, after, now_ms)?
         .Search { id, text, channels, before } => h.search(at, user, id, text, channels, before)?
+        .Mentions { id, before } => h.look_out(at, user, id, before)?
         .Around { channel, seq } => if has_channel(user, channel)? { h.seats[at].out.push(around(channel, seq)?) }
         .Newer { channel, after } => if has_channel(user, channel)? {
             let (messages, more) = page_after(channel, after)?

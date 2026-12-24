@@ -267,6 +267,7 @@ pub enum Msg {
     Theme { what: Theming }
     Translate { what: Translating }
     Local { what: Locally }
+    Lay { what: Laying }
 }
 
 @derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Rule, Find }
@@ -289,9 +290,10 @@ pub fn App.hear(mut a: App, n: FromNet) -> bool {
     if n is .Heard { event } && event is .Paints { .. } { a.m.hear(event.clone()); return false }
     if n is .Heard { event } && a.m.unseen(event) { a.m.hear(event.clone()); return false }
     if n is .Heard { event } && a.m.lit_by(event) is .Some(was) {
+        let waited = a.m.mentions_wait()
         a.m.hear(event.clone())
         a.alerts.append_move(std.mem.replace(mut a.m.alerts, []))
-        return a.m.lit_by(event) != .Some(was)
+        return a.m.lit_by(event) != .Some(was) || a.m.mentions_wait() != waited
     }
     match n {
         .Joining => {}
@@ -429,7 +431,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .AddDevice => { a.copied = false; a.m.ask(.AddDevice) }
         .Invite => { a.copied = false; a.m.ask(.Invite { user: "" }) }
         .Copy { text } => a.copy = text.clone()
-        .OpenMenu { menu } => { a.m.choose(menu.channel); a.menu = .Some(menu.clone()) }
+        .OpenMenu { menu } => { if a.pane(menu.channel).is_some() { a.m.choose(menu.channel) }; a.menu = .Some(menu.clone()) }
         .CloseMenu => if a.speaks() { a.to_box = a.m.current }
         .CopyCode => { a.copy = a.code_link(); a.copied = true }
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
@@ -437,7 +439,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Suggest { what } => a.on_suggest(what, mut cmds)
         .Own { what } => a.on_own(what)
         .Emotes { what } => a.pick(what, mut cmds)
-        .ReplyTo { channel, seq } => { a.aim_at(channel); a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
+        .ReplyTo { channel, seq } => { a.m.choose(channel); a.aim_at(channel); a.quote(channel, seq); cmds.focus(a.box_id(channel)) }
         .StopReply { channel } => { let _ = a.quotes.remove(channel) }
         .AnswerLast => a.answer_last()
         .Mention { channel, seq } => a.mention(channel, seq)
@@ -482,6 +484,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Theme { what } => a.theming(what)
         .Translate { what } => a.translate(what)
         .Local { what } => a.on_local(what)
+        .Lay { what } => a.lay(what)
     }
     move cmds
 }
@@ -492,6 +495,7 @@ fn App.title(a: App, t: protocol.Tab) -> str {
     let names: Vec<str> = []
     let ids = channels_in(t)
     for id in ids {
+        if is_special(id) { names.push(special_name(id)); continue }
         let i = a.m.at(id) ?? continue
         let c = a.m.rooms[i].info
         let shared = false
@@ -505,9 +509,8 @@ fn App.title(a: App, t: protocol.Tab) -> str {
 fn App.lit(a: App, t: protocol.Tab) -> Lit {
     let most: Lit = .Quiet
     for id in channels_in(t) {
-        let i = a.m.at(id) ?? continue
         if a.pane(id).is_some() { continue }
-        match a.m.rooms[i].lit() { .Highlighted => return .Highlighted, .Unread => most = .Unread, .Quiet => {} }
+        match if a.m.at(id) is .Some(i) { a.m.rooms[i].lit() } else { a.m.special_lit(id) } { .Highlighted => return .Highlighted, .Unread => most = .Unread, .Quiet => {} }
     }
     most
 }
@@ -537,6 +540,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         if !known { changed = true; a.m.held_rev += 1; for id in all { if a.m.at(id) is .Some(i) { a.m.rooms[i].change = Change { reset: true } } } }
         a.panes.push(Pane { frame: f, also: move also, rows: move rows })
         let n = a.panes.len() - 1
+        if is_special(f.channel) { if a.fill_special(sh, n) { changed = true }; continue }
         if known && a.slide.holds_any(all) { continue }
         if a.update_strip(sh, f) { changed = true }
         if a.lay_box(sh, f) { changed = true }
@@ -557,7 +561,9 @@ fn App.tab_width(mut a: App, sh: ui.Window, n: u64) -> f32 needs { ui.WindowHost
 /// Asks for older messages where the user is near the top, and notes what they have seen.
 pub fn App.attend(mut a: App, looking: bool) {
     if !(a.screen is .Chat) { return }
+    a.m.tend_mentions()
     for i in 0..a.panes.len() {
+        if is_special(a.panes[i].frame.channel) { a.attend_special(i, looking); continue }
         let all = a.panes[i].all()
         let few = true
         for id in all { if !a.m.few(id) { few = false } }

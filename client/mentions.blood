@@ -1,0 +1,219 @@
+/// What mentions the user in any of their channels, together in a split of its own.
+///
+/// The app has every channel's newest messages and hears every new one, so it finds mentions as they
+/// come. Those further back, said while it was closed, it gets from the server, which looks through the
+/// history for what the rules and names may be about; what comes is judged here, like any message.
+namespace coven
+
+const FEED_KEEP: u64 = 500
+const FEED_TRIM: u64 = 800
+
+pub struct Feed {
+    /// Oldest first, by `seq`.
+    hits: Vec<protocol.Hit> = []
+    /// None is missing from here on, and before it there may be `more`.
+    floor: i64 = 0
+    more: bool = false
+    /// What is here must be compared with the server's history: at the start, after a lost
+    /// connection, and when the rules or channels changed.
+    due: bool = true
+    /// The server has answered, so `read` is known: the newest the user saw.
+    ready: bool = false
+    read: i64 = 0
+    /// Our number for the last request, and whether its answer is awaited.
+    id: u64 = 0
+    asked: bool = false
+    /// `sifted` means that any of them may be new.
+    change: Change = Change {}
+}
+
+/// Whether a message goes with the mentions.
+fn belongs(v: Verdict) -> bool { v.marked && !v.hidden }
+
+fn Feed.find(f: Feed, seq: i64) -> (u64, bool) {
+    let at = std.slice.partition_point(f.hits.view_of()) { h => h.message.seq < seq }
+    (at, at < f.hits.len() && f.hits[at].message.seq == seq)
+}
+
+/// Adds a message that belongs here.
+fn Model.mentioned(mut m: Model, i: u64, x: protocol.Message) {
+    // It comes when the user looks further back.
+    if x.seq < m.feed.floor { return }
+    let hit = protocol.Hit { channel: m.rooms[i].info.id, message: x.clone() }
+    let (at, here) = m.feed.find(x.seq)
+    if here { return }
+    if at == m.feed.hits.len() { m.feed.hits.push(move hit); m.feed.change.added += 1 } else { let _ = try m.feed.hits.insert(at, move hit); m.feed.change.sifted = true }
+    if !m.shows(protocol.MENTIONS) { let _ = m.trim_mentions() }
+}
+
+/// Keeps a message that changed the same here.
+fn Feed.changed(mut f: Feed, x: protocol.Message) {
+    let (at, here) = f.find(x.seq)
+    if here { f.hits[at].message = x.clone(); f.change.edited.push(x.seq) }
+}
+
+/// Follows a moderator's clearing.
+fn Feed.clear(mut f: Feed, channel: i64, user_id: str, since_ms: i64) {
+    for k in 0..f.hits.len() {
+        let x = f.hits[k].message
+        if f.hits[k].channel != channel || x.sent_ms < since_ms || !(x.kind is .Chat || x.kind is .Action) || (!user_id.is_empty() && x.user_id != user_id) { continue }
+        f.hits[k].message.deleted = true
+        f.change.edited.push(f.hits[k].message.seq)
+    }
+}
+
+/// Drops the oldest when there are too many; returns how many.
+fn Model.trim_mentions(mut m: Model) -> u64 {
+    let n = m.feed.hits.len()
+    if n < FEED_TRIM { return 0 }
+    m.feed.hits = m.feed.hits.slice(n - FEED_KEEP, n)
+    m.feed.floor = m.feed.hits[0].message.seq
+    m.feed.more = true
+    n - FEED_KEEP
+}
+
+/// Asks for what is missing, once the split is somewhere to show it.
+fn Model.tend_mentions(mut m: Model) {
+    if !m.feed.due || !m.online || !m.has_split(protocol.MENTIONS) { return }
+    m.feed.due = false
+    m.ask_mentions(0)
+}
+
+fn Model.ask_mentions(mut m: Model, before: i64) {
+    m.feed.id += 1
+    m.feed.asked = true
+    m.ask(.Mentions { id: m.feed.id, before })
+}
+
+fn Model.older_mentions(mut m: Model) {
+    if !m.online || !m.feed.more || m.feed.asked || m.feed.due { return }
+    let before = m.feed.floor
+    m.ask_mentions(before)
+}
+
+/// Takes what the server found, the newest first.
+fn Model.take_mentions(mut m: Model, id: u64, hits: Vec<protocol.Hit>, before: i64, read: i64) {
+    if id != m.feed.id || !m.feed.asked { return }
+    m.feed.asked = false
+    m.feed.ready = true
+    m.feed.read = std.num.max<i64>(m.feed.read, read)
+    // Judged again too are those that were here, as the rules may be why we asked.
+    let found = [h.clone() for h in m.feed.hits if h.message.seq >= before]
+    for h in hits { if !m.feed.find(h.message.seq).1 { found.push(h.clone()) } }
+    let order = [(found[k].message.seq, k) for k in 0..found.len()]
+    order.sort()
+    let kept: Vec<protocol.Hit> = []
+    for (_, k) in order { let h = found[k]; if m.at(h.channel) is .Some(i) && belongs(m.judge(i, h.message)) { kept.push(h.clone()) } }
+    m.feed.change.sifted = true
+    m.feed.hits = move kept
+    m.feed.floor = before
+    m.feed.more = before > 0
+}
+
+/// Whether there are mentions the user hasn't seen here. Having had their chat open doesn't count: it
+/// starts at the newest message, and what was missed is above that.
+fn Model.mentions_wait(m: Model) -> bool {
+    let n = m.feed.hits.len()
+    m.feed.ready && n > 0 && m.feed.hits[n - 1].message.seq > m.feed.read
+}
+
+fn Model.saw_mentions(mut m: Model) {
+    if !m.online || !m.feed.ready || m.feed.hits.is_empty() { return }
+    let newest = m.feed.hits[m.feed.hits.len() - 1].message.seq
+    if newest <= m.feed.read { return }
+    m.feed.read = newest
+    m.ask(.Read { channel: protocol.MENTIONS, seq: newest })
+}
+
+/// A message by its channel and `seq`: from the chat, or from the mentions when it is no longer there.
+fn Model.message(m: Model, channel: i64, seq: i64) -> Option<protocol.Message> {
+    let i = m.at(channel) ?? return .None
+    let (at, here) = place(m.rooms[i].messages, seq)
+    if here { return .Some(m.rooms[i].messages[at].clone()) }
+    let (k, known) = m.feed.find(seq)
+    if known { .Some(m.feed.hits[k].message.clone()) } else { .None }
+}
+
+/// The row of a mention, with its channel's name.
+fn mention_row(mut k: Ink, sh: ui.Window, m: Model, n: u64, width: f32) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+    let h = m.feed.hits[n]
+    let i = m.at(h.channel) ?? return .None
+    if h.message.deleted && k.shape.gone is .Hidden { return .None }
+    k.color_for(h.channel, false, h.message.kind is .Notice)
+    let row = build(mut k, sh, h.message, width, m.notes_on(h.channel, h.message.seq), titled(m.rooms[i].info))
+    row.from = h.channel
+    .Some(move row)
+}
+
+/// `Rows.sync` for the mentions. They are few, so whatever isn't simply new makes all rows anew.
+pub fn Rows.feed(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, width: f32, height: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    k.wear(protocol.MENTIONS)
+    let c = std.mem.replace(mut m.feed.change, Change {})
+    let first_time = r.width == 0.0
+    let anew = first_time || c.sifted || width != r.width || k.size != r.size || k.rev != r.rev || !c.edited.is_empty()
+    r.more = m.feed.more
+    if !anew && c.added == 0 && height == r.height { return false }
+    let odd = r.top_odd()
+    let top = r.list.anchor.row
+    let within = r.list.anchor.within
+    let first = if top < r.rows.len() { r.rows[top].seq } else { 0 }
+    let newest = if r.rows.is_empty() { 0 } else { r.rows[r.rows.len() - 1].seq }
+    let taller = height != r.height
+    r.width = width
+    r.height = height
+    r.size = k.size
+    r.rev = k.rev
+    let all = m.feed.hits.len()
+    if anew {
+        r.rows = []
+        for n in 0..all { if mention_row(mut k, sh, m, n, width) is .Some(row) { r.rows.push(move row) } }
+        r.renew(first, within, odd)
+    } else {
+        if taller { r.relist(r.find(first), within) }
+        for n in all - std.num.min<u64>(c.added, all)..all {
+            let .Some(row) = mention_row(mut k, sh, m, n, width) else { continue }
+            let h = row.h
+            row.odd = !r.rows.is_empty() && !r.rows[r.rows.len() - 1].odd
+            r.rows.push(move row)
+            if !r.list.push(h, false) { r.relist(r.list.anchor.row, r.list.anchor.within) }
+        }
+    }
+    let news = r.rows.len() - r.find(newest + 1)
+    if news > 0 && (newest == 0 || r.short()) { r.follow = true }
+    if !r.follow || r.held { r.below += news; return true }
+    r.below = 0
+    if news > 0 { r.slid = true }
+    if m.trim_mentions() > 0 {
+        let kept: Vec<Row> = []
+        for row in move std.mem.replace(mut r.rows, []) { if row.seq >= m.feed.floor { kept.push(move row) } }
+        r.rows = move kept
+        r.relist(0, 0)
+    }
+    let _ = r.list.scroll_to(BOTTOM)
+    true
+}
+
+fn draw_mentions(a: App, mut v: ui.View<Msg>, i: u64) {
+    if a.panes[i].rows.rows.is_empty() {
+        let f = a.m.feed
+        draw_nothing(a, mut v, i, if !f.ready { "Looking for what you missed…" } else if a.m.accounts.is_empty() && a.m.rules.is_empty() { "What mentions you in any of your channels appears here. Log in, or add a highlight in Settings, so that Coven knows what to look for." } else if f.more { "Nothing mentions you lately. Scroll up to look further back." } else { "Nothing mentions you yet." })
+        v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(Msg.Wheel { channel: protocol.MENTIONS, dy }), _ => .Pass } }
+        return
+    }
+    draw_rows(a, mut v, i)
+}
+
+/// Answers the newest mention that can be answered, for the key that answers the last one.
+fn App.answer_mention(mut a: App) {
+    let n = a.m.feed.hits.len()
+    while n > 0 {
+        n -= 1
+        let channel = a.m.feed.hits[n].channel
+        let seq = a.m.feed.hits[n].message.seq
+        if a.m.feed.hits[n].message.deleted || !a.speaks(channel) { continue }
+        a.m.choose(channel)
+        if has_replies(a.m.platform(channel)) { a.aim_at(channel); a.quote(channel, seq); a.to_box = channel } else { a.mention(channel, seq) }
+        return
+    }
+    a.m.done = "Nothing here can be answered."
+}

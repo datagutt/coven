@@ -113,6 +113,7 @@ pub struct Model {
     /// What AutoMod holds back in the channels the user moderates, the oldest first, and a number that changes with it.
     held: Vec<protocol.Held> = []
     held_rev: u64 = 0
+    feed: Feed = Feed {}
     /// Requests to send.
     out: Vec<protocol.Request> = []
     /// A channel being added, to show once it is there.
@@ -353,6 +354,7 @@ pub fn Model.lost(mut m: Model) {
 fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_start: bool) {
     let old = std.mem.replace(mut m.rooms, [])
     let added: i64 = 0
+    m.feed.due = true
     for info in channels {
         let room = Room { info: info.clone(), shown: info.newest }
         for i in 0..old.len() { if old[i].info.id == info.id {
@@ -418,6 +420,7 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
         } else {
             // One we don't have is older than what we loaded, and comes when we scroll there.
             let (at, here) = place(m.rooms[i].messages, seq)
+            m.feed.changed(x)
             if here { m.rooms[i].messages[at] = move x; m.edited(i, seq) }
         }
     }
@@ -459,6 +462,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
             m.rooms[i].messages = move all
         }
         .Cleared { channel, rev, user_id, since_ms } => {
+            m.feed.clear(channel, user_id, since_ms)
             let i = m.at(channel) ?? return
             m.rooms[i].rev = std.num.max<i64>(m.rooms[i].rev, rev)
             for k in 0..m.rooms[i].messages.len() {
@@ -472,7 +476,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         }
         .Live { channel, live } => { if m.at(channel) is .Some(i) { m.rooms[i].info.live = live; m.rooms[i].info.offline = false } }
         .Offline { channel } => { if m.at(channel) is .Some(i) { m.rooms[i].info.live = false; m.rooms[i].info.offline = true } }
-        .Read { channel, seq } => { if m.at(channel) is .Some(i) { m.rooms[i].info.read = std.num.max<i64>(m.rooms[i].info.read, seq) } }
+        .Read { channel, seq } => { if channel == protocol.MENTIONS { m.feed.read = std.num.max<i64>(m.feed.read, seq) } else if m.at(channel) is .Some(i) { m.rooms[i].info.read = std.num.max<i64>(m.rooms[i].info.read, seq) } }
         .Code { code, invite, expires_ms } => m.code = .Some(Code { text: code, invite, expires_ms })
         .Devices { devices } => m.devices = devices
         .Paints { paints, wearers } => m.wardrobe.take(paints, wearers)
@@ -502,6 +506,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Found { channel, found } => m.found(channel, move found)
         .Extra { channel, extra } => m.hear_more(channel, move extra)
         .Hits { id, hits, before, note } => m.take_hits(id, move hits, before, note)
+        .Mentions { id, hits, before, read } => m.take_mentions(id, hits, before, read)
         .Around { channel, seq, messages, more, newer } => m.turn_back(channel, seq, move messages, more, newer)
         .Newer { channel, messages, more } => m.come_forward(channel, move messages, more)
         .Card { card } => if m.person is .Some(p) && p.channel == card.channel && p.user_id == card.user_id {
