@@ -27,6 +27,11 @@ r('        if !(kind is ui.engine.FrameKind.Idle) || moved { let _ = sh.present(
 r('NativeWindow.visible() == 0','((try std.sys.Fs.exists("$dir/hidden")) is .Ok(yes) && yes)')
 r('NativeWindow.open() != 0','!((try std.sys.Fs.exists("$dir/gone")) is .Ok(yes) && yes)')
 r('NativeWindow.full() != 0','((try std.sys.Fs.exists("$dir/full")) is .Ok(yes) && yes)')
+# `typing N` types N letters, one a frame, and says how long it took from the key to the picture.
+r('    let looking = true\n','    let looking = true\n    let left: u64 = 0\n    let took: Vec<u64> = []\n')
+r('        let vp = w.vp()\n','        if shot.starts_with("typing ") { left = std.num.parse_u64(shot[7..shot.len()]) ?? 0; took = [] }\n        let pressed = std.sys.Clock.now()\n        let typing = left > 0\n        if typing { left -= 1; w.input_with(mut a, .Commit { text: if left % 6 == 0 { " " } else { "e" } }, draw, on) }\n        let vp = w.vp()\n')
+r('        if shot == "quit"','        if typing { took.push((std.sys.Clock.now() - pressed) / 1000); if left == 0 { took.sort(); std.sys.Stdio.eprintln("typed ${took.len()}: median ${took[took.len() / 2]} us, 95% ${took[took.len() * 95 / 100]} us, worst ${took[took.len() - 1]} us") } }\n        if shot == "quit"')
+r('if !shot.is_empty() { let _ = sh.screenshot','if !shot.is_empty() && !shot.starts_with("typing ") { let _ = sh.screenshot')
 # Pages are written to app.log, never opened.
 r('(try ui.desktop.open_url(a.browse)).is_err()','{ std.sys.Stdio.eprintln("browse ${a.browse}"); false }')
 # The clipboard is a file, so the user's own stays as it is.
@@ -55,6 +60,7 @@ fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, s
         let rest = if line.len() > p[0].len() { line[p[0].len() + 1..line.len()].clone() } else { "" }
         match p[0] {
             "shot" => return rest
+            "typing" => return "typing $rest"
             "quit" => return "quit"
             "click" => {
                 let x = std.num.parse_u64(p[1]) ?? 0
@@ -101,6 +107,19 @@ fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, s
             "set" => { let _ = try std.sys.Fs.write("$dir/${p[1]}", std.bytes.of_str("")) }
             "unset" => { let _ = try std.sys.Fs.remove("$dir/${p[1]}") }
             "blur" => {}
+            // `key left cmd shift` and the like.
+            "key" => {
+                let m = ui.Mods { cmd: p.contains("cmd"), shift: p.contains("shift"), opt: p.contains("opt"), ctrl: p.contains("ctrl") }
+                let key: ui.KeyIn = match p[1] { "left" => .Left, "right" => .Right, "up" => .Up, "down" => .Down, "home" => .Home, "end" => .End, "backspace" => .Backspace, "delete" => .Delete, "enter" => .Enter, "tab" => .Tab, _ => .Char { ch: p[1].byte(0).to_u32() } }
+                w.input_with(mut a, .Key { key, mods: m }, draw, on)
+            }
+            // What an input method shows, and what it makes of that.
+            "compose" => { let end = rest.len().to_u32(); w.input_with(mut a, .Preedit { text: rest, cursor_start: end, cursor_end: end }, draw, on) }
+            "composed" => w.input_with(mut a, .Commit { text: rest, composed: true }, draw, on)
+            "say" => {
+                for x in a.writings { if x.channel == a.in_box { std.sys.Stdio.eprintln("box ${x.channel} '${x.field.value}' marked '${x.field.marked_line}' from ${x.field.selection.anchor} to ${x.field.selection.caret} lines ${x.page.lines.len()} high ${x.page.box_h} scroll ${x.scroll} sent ${x.sent.len()} at ${x.at}") } }
+                if a.in_box == 0 { std.sys.Stdio.eprintln("no box has the keyboard") }
+            }
             _ => std.sys.Stdio.eprintln("? $line")
         }
     }

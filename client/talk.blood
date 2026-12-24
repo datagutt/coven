@@ -1,7 +1,8 @@
 /// Writing, answering and moderating: the message box, the buttons on a message and user cards.
 namespace coven
 
-const BOX: f32 = 38.0
+/// Around the text in the message box.
+const BOX_ROOM: f32 = 5.0
 const QUOTE: f32 = 26.0
 const CARD: f32 = 330.0
 /// How long the chat stays put after the pointer moved over it, so a message doesn't slide away
@@ -26,7 +27,7 @@ fn App.speaks(a: App, channel: i64 = 0) -> bool { a.speaker(if channel == 0 { a.
 fn App.foot(a: App, channel: i64) -> f32 {
     let to = a.aim(channel)
     if !a.speaks(to) { return 0.0 }
-    BOX + (if a.quotes.contains(to) { QUOTE } else { 0.0 }) + a.strip_height(channel)
+    a.box_h(to) + 2.0 * BOX_ROOM + (if a.quotes.contains(to) { QUOTE } else { 0.0 }) + a.strip_height(channel)
 }
 
 /// Where the message box of a channel is in the window's tree, for giving it the keyboard.
@@ -40,7 +41,7 @@ fn App.box_id(a: App, channel: i64) -> ui.Id {
 fn App.add_id(_a: App) -> ui.Id { ui.Id.root().child("window").child("root").child("adding").child("add") }
 
 /// Sends what was typed. It stays when it can't be sent, because nothing may be sent late.
-fn App.say(mut a: App, channel: i64) {
+fn App.say(mut a: App, channel: i64, keep: bool = false) {
     let text = a.typed.lookup(channel) ?? ""
     if text.trim().is_empty() { return }
     if a.opens_panel(channel, text) { let _ = a.typed.remove(channel); return }
@@ -50,8 +51,10 @@ fn App.say(mut a: App, channel: i64) {
     if text.trim().char_count() > most { a.m.failed = "Not sent: ${protocol.platform_name(a.m.platform(channel))} allows $most characters."; return }
     let reply = if a.quotes.lookup(channel) is .Some(q) { q.seq } else { 0 }
     a.m.failed = ""
-    a.m.ask(.Send { channel, account: a.m.accounts[who].id, text, reply })
-    let _ = a.typed.remove(channel)
+    a.m.ask(.Send { channel, account: a.m.accounts[who].id, text: text.clone(), reply })
+    let n = a.hand(channel)
+    a.writings[n].send(text, keep)
+    a.wrote(n)
     let _ = a.quotes.remove(channel)
     a.newest(channel)
 }
@@ -157,20 +160,14 @@ fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64, name: str) {
             small(a, mut v, "stop", "×", false, 14.0, .StopReply { channel })
         }
     }
-    let bar = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.xy(6.0, 5.0) })
-    v.row("box", ui.Box { h: .Fixed(BOX), gap: 4.0, align: .Center, style: bar }) { mut v =>
+    let bar = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.xy(6.0, BOX_ROOM) })
+    v.row("box", ui.Box { h: .Fixed(a.box_h(channel) + 2.0 * BOX_ROOM), gap: 4.0, align: .Center, style: bar }) { mut v =>
         draw_aim(a, mut v, channel)
         let several: u64 = 0
         for c in a.m.accounts { if !c.broken && c.platform == a.m.accounts[who].platform { several += 1 } }
         if several > 1 { small(a, mut v, "as", a.m.accounts[who].name, true, 12.0, .NextAccount { channel }) }
         let text = a.typed.lookup(channel) ?? ""
-        let st = v.style(ui.Style {
-            pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("say")
-            bg: .Some(l.bg), color: .Some(if text.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
-        })
-        v.field("say", "Message $name as ${a.m.accounts[who].name}", text, ui.FieldSpec { h: .Fixed(28.0), style: st }) { move typed => Msg.Write { channel, text: typed } }
-        v.on_key(.Enter, .{}, .Say { channel })
-        v.on_key(.Tab, .{}, .Tab { channel })
+        draw_writing(a, mut v, channel, "Message $name as ${a.m.accounts[who].name}")
         let n = text.char_count()
         let most = protocol.max_text(a.m.platform(channel))
         if n > most - 100 {

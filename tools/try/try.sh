@@ -16,6 +16,9 @@
 # for a drag in parts, with move between. alert CHANNEL_ID TEXT acts as if a message deserved a
 # notification; app.log says what is shown. set hidden, set gone and set full act as if the window
 # was covered, minimised or in full screen, set light as if the Mac was light, and `unset` undoes it.
+# key left|right|up|down|home|end|backspace|delete|enter|LETTER with any of cmd, shift, opt, ctrl after
+# it; compose TEXT and composed TEXT are an input method at work; say writes to app.log what is in the
+# message box; typing N types N letters, one a frame, and app.log says how long each took to show.
 # What the app copies and pastes is in DIR/home/clipboard. A second click soon after the first counts as a
 # right-click. The pretend Twitch has the channels `modded`, where its user is a moderator, and
 # `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log` has the requests,

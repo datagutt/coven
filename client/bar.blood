@@ -109,12 +109,17 @@ pub fn App.tend(mut a: App, mut w: ui.Scene<Msg>) -> bool {
         let dy = std.mem.replace(mut a.panes[i].rows.turned, 0.0)
         if dy != 0.0 { a.panes[i].rows.scroll(dy); changed = true }
     }
+    for i in 0..a.writings.len() { if w.rect_of(a.box_id(a.writings[i].channel)) is .Some(r) && r.w > 0.0 { a.writings[i].wide = r.w } }
     if a.to_box != 0 {
         let id = a.box_id(std.mem.replace(mut a.to_box, 0))
         w.input_with(mut a, .Focus { id }, draw, on)
         changed = true
     }
     if w.drag_id().is_none() { for i in 0..a.panes.len() { if a.panes[i].rows.pull.is_some() { a.panes[i].rows.pull = .None; changed = true } } }
+    // Unless something else wants the keyboard, it belongs to the message box.
+    if a.idle(w) { w.input_with(mut a, .Focus { id: a.box_id(a.m.current) }, draw, on) }
+    let in_box = a.boxed(w.focused())
+    if in_box != a.in_box { a.in_box = in_box; changed = true }
     let typing = if a.screen is .Settings { w.eph.caret is .Some(c) && c.field != a.search_id() } else { a.typing_in(w.focused()) }
     if typing != a.typing { a.typing = typing; changed = true }
     if a.card_dy != 0.0 {
@@ -127,6 +132,19 @@ pub fn App.tend(mut a: App, mut w: ui.Scene<Msg>) -> bool {
         a.card_dy = 0.0
     }
     changed
+}
+
+/// Whether what the user types would go nowhere: the keyboard is on nothing, or on a button that was clicked
+/// rather than reached with the keyboard.
+fn App.idle(a: App, w: ui.Scene<Msg>) -> bool {
+    a.screen is .Chat && a.boxed(w.focused()) == 0 && w.eph.caret is .None && a.adding.is_none() && a.m.panel.is_none() && a.m.find.at == 0
+        && w.drag_id().is_none() && w.pressed().is_none() && (w.focused().is_none() || !w.focus_visible()) && w.rect_of(a.box_id(a.m.current)) is .Some(r) && r.w > 0.0
+}
+
+/// The channel whose message box is at `focus`, or 0.
+fn App.boxed(a: App, focus: ui.Id) -> i64 {
+    if a.screen is .Chat { for p in a.panes { if focus == a.box_id(p.frame.channel) { return a.aim(p.frame.channel) } } }
+    0
 }
 
 /// Whether the keyboard is in a text box that has text, which then needs Home and End itself.

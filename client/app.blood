@@ -71,6 +71,15 @@ pub struct App {
     quotes: Map<i64, Quote> = Map.new()
     /// The channel whose message box is to get the keyboard, or 0.
     to_box: i64 = 0
+    writings: Vec<Writing> = []
+    /// The channel whose message box has the keyboard, or 0.
+    in_box: i64 = 0
+    /// The box that waits for the clipboard, and what was typed since.
+    paste_in: i64 = 0
+    after_paste: Vec<(i64, Stroke)> = []
+    /// The input method is to forget what it was composing.
+    drop_marked: bool = false
+    ime_on: bool = false
     /// Where a merged split's message box writes to, by the channel the split goes by.
     aims: Map<i64, i64> = Map.new()
     ruling: Option<RuleForm> = .None
@@ -172,6 +181,8 @@ pub enum Msg {
     CloseMenu
     RemoveDevice { id: i64 }
     Write { channel: i64, text: str }
+    /// Something done in a message box.
+    Box { channel: i64, stroke: Stroke, ns: u64 }
     /// Sends what was written.
     Say { channel: i64 }
     /// Completes the last word written.
@@ -307,6 +318,8 @@ fn App.pane(a: App, channel: i64) -> Option<u64> {
 }
 
 pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    // In a message box Escape does what it does elsewhere.
+    if msg is .Box { stroke: .Key { key: .Escape, .. }, .. } { msg = .Latest { channel: 0 } }
     // Whatever the user does next closes the menu.
     let had_menu = a.menu.is_some()
     let still = msg is .Point { .. } | .Over { .. } | .Leave { .. } | .OnStrip { .. }
@@ -371,6 +384,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .CopyCode => { a.copy = a.code_link(); a.copied = true }
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
         .Write { channel, text } => { a.typed.insert(channel, text.clone()); if channel != a.m.current { a.m.choose(channel) } }
+        .Box { channel, stroke, ns } => a.stroke(channel, stroke, ns)
         .Say { channel } => a.say(channel)
         .Tab { channel } => { a.press_tab(channel); cmds.focus(a.box_id(channel)) }
         .ReplyTo { channel, seq } => { a.aim_at(channel); a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
@@ -479,6 +493,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         let n = a.panes.len() - 1
         if known && a.slide.holds_any(all) { continue }
         if a.update_strip(sh, f) { changed = true }
+        if a.lay_box(sh, f) { changed = true }
         let h = f.h - HEAD - a.foot(f.channel)
         if if all.len() > 1 { a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, h) } else { a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, h) } { changed = true }
         if a.settle_past(n, !known) { changed = true }

@@ -1,13 +1,221 @@
-/// The message box: what is written in it, and what changes that.
+/// The message box: what is written in it, what was, and what the keyboard and the pointer do to it.
+/// `box.blood` draws it.
 namespace coven
 
-/// Puts `text` in a channel's message box in place of the bytes from `from` to `to`, leaves the
-/// cursor after it and gives the box the keyboard.
+/// How much of what was sent in a channel the arrow keys go back through.
+const REMEMBER: u64 = 200
+
+/// Something the user does in a message box. Places are in points from the start of its text.
+@derive(std.Eq)
+pub enum Stroke {
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Text { text: str }
+    /// What an input method shows until it is done, with the caret after `caret` bytes of it.
+    Composing { text: str, caret: u64 }
+    /// With `more` the selection grows.
+    Press { x: f32, y: f32, more: bool }
+    Drag { x: f32, y: f32 }
+    Release
+    Turn { dy: f32 }
+    Pasted { text: str }
+}
+
+/// What a message box has besides its text, which is in `App.typed`.
+pub struct Writing {
+    channel: i64
+    field: ui.TextField = ui.TextField {}
+    /// What was sent, the newest last; which of it is in the box, or how many there are when none is; and
+    /// what was being written before that.
+    sent: Vec<str> = []
+    at: u64 = 0
+    draft: str = ""
+    /// Why the last message wasn't sent.
+    why: str = ""
+    page: Written = Written {}
+    /// How wide the box is, once it was drawn.
+    wide: f32 = 0.0
+    told: Described = Described {}
+    /// How far the text is scrolled, and whether to bring the caret into view.
+    scroll: f32 = 0.0
+    chase: bool = false
+    /// Where Up and Down aim for in the lines they come to.
+    goal: Option<f32> = .None
+}
+
+/// The message box of a channel, with the text that `App.typed` has now.
+fn App.hand(mut a: App, channel: i64) -> u64 {
+    let n = a.writing_of(channel) ?? a.writings.len()
+    if n == a.writings.len() { a.writings.push(Writing { channel }) }
+    match a.typed.lookup(channel) {
+        .None => if !a.writings[n].field.value.is_empty() { a.writings[n].field.set("") }
+        // Somebody else changed it, which can be undone.
+        .Some(text) => if a.writings[n].field.value != text { a.writings[n].fill(text); a.typed.insert(channel, a.writings[n].field.value.clone()) }
+    }
+    n
+}
+
+/// Replaces all of the text.
+fn Writing.fill(mut w: Writing, text: str) {
+    w.field.select_all()
+    if text.is_empty() { let _ = w.field.cut() } else { let _ = w.field.paste(text) }
+    w.chase = true
+}
+
+/// Takes over what was changed in box number `n`.
+fn App.wrote(mut a: App, n: u64) {
+    let channel = a.writings[n].channel
+    if a.writings[n].field.value.is_empty() { let _ = a.typed.remove(channel) } else { a.typed.insert(channel, a.writings[n].field.value.clone()) }
+    a.writings[n].chase = true
+}
+
+/// Puts `text` in place of the bytes from `from` up to `to` in the message box of `channel`, with the caret
+/// after it and the keyboard in the box.
 pub fn App.put_in(mut a: App, channel: i64, from: u64, to: u64, text: str) {
-    let old = a.typed.lookup(channel) ?? ""
-    let bytes = std.bytes.of_str(old)
-    let lo = ui.edit_snap(bytes, 0, old.len(), from)
-    let hi = std.num.max<u64>(lo, ui.edit_snap(bytes, 0, old.len(), to))
-    a.typed.insert(channel, "${old[0..lo]}$text${old[hi..old.len()]}")
+    let n = a.hand(channel)
+    a.writings[n].field.select(from, std.num.max<u64>(from, to))
+    if text.is_empty() { let _ = a.writings[n].field.cut() } else { let _ = a.writings[n].field.paste(text) }
+    a.wrote(n)
     a.to_box = channel
+}
+
+/// Whether a message box wants a key. The others are for the app's shortcuts.
+fn box_wants(key: ui.KeyIn, mods: ui.Mods, empty: bool) -> bool {
+    match key {
+        .Enter => !mods.cmd
+        .Tab => !mods.ctrl && !mods.cmd && !mods.opt && !mods.shift
+        .Escape => true
+        .Up | .Down => !mods.ctrl
+        .Home | .End => !empty
+        _ => !(ui.edit_key(key, mods) is .Pass)
+    }
+}
+
+/// Does what the user did in the box of `channel`, at `ns`.
+fn App.stroke(mut a: App, channel: i64, s: Stroke, ns: u64) {
+    // What follows a paste waits for the clipboard, which only the window can read.
+    if a.paste_in != 0 && !(s is .Pasted { .. }) { a.after_paste.push((channel, s.clone())); return }
+    let n = a.hand(channel)
+    match s {
+        .Text { text } => { let _ = a.writings[n].field.commit(text, ns); a.wrote(n) }
+        .Composing { text, caret } => { a.writings[n].field.preedit(text, caret, caret); a.writings[n].chase = true }
+        .Pasted { text } => { let _ = a.writings[n].field.paste(text); a.wrote(n) }
+        .Key { key, mods } => a.box_key(n, key, mods, ns)
+        .Press { x, y, more } => {
+            if a.m.current != channel { a.m.choose(channel) }
+            // The input method still has what it was composing.
+            if !a.writings[n].field.marked_line.is_empty() { a.drop_marked = true }
+            let at = a.writings[n].page.hit(x, y + a.writings[n].scroll, a.writings[n].again(x, ns))
+            a.writings[n].field.press(at, x, more, ns)
+            a.writings[n].goal = .None
+        }
+        .Drag { x, y } => { let at = a.writings[n].page.hit(x, y + a.writings[n].scroll, false); a.writings[n].field.drag(at); a.writings[n].chase = true }
+        .Release => a.writings[n].field.release()
+        .Turn { dy } => a.writings[n].scroll += dy
+    }
+}
+
+/// Whether a press now is the second of a double click.
+fn Writing.again(w: Writing, x: f32, ns: u64) -> bool { w.field.pointer.clicks == 1 && w.field.pointer.repeated(x, ns) }
+
+fn App.box_key(mut a: App, n: u64, key: ui.KeyIn, mods: ui.Mods, ns: u64) {
+    let channel = a.writings[n].channel
+    if !(key is .Up | .Down) { a.writings[n].goal = .None }
+    match key {
+        .Enter => { a.say(channel, mods.ctrl); return }
+        .Tab => { a.press_tab(channel); return }
+        .Up | .Down => { a.climb(n, key is .Up, mods); return }
+        _ => {}
+    }
+    match ui.edit_key(key, mods) {
+        .Pass => return
+        .Copy => { let s = a.writings[n].field.selected(); if !s.is_empty() { a.copy = s }; return }
+        .Cut => { let s = a.writings[n].field.selected(); if s.is_empty() { return }; a.copy = s; let _ = a.writings[n].field.cut() }
+        .Paste => { a.paste_in = channel; return }
+        .SelectAll => { a.writings[n].field.select_all(); return }
+        .Undo => a.writings[n].change(.Undo, ns)
+        .Redo => a.writings[n].change(.Redo, ns)
+        .Move { unit, right, extend } => {
+            let s = a.writings[n].field.selection
+            let to = if !extend && unit is .Grapheme && !s.empty() { if right { s.end() } else { s.start() } } else { a.writings[n].step(right, unit, mods) }
+            a.writings[n].field.select(if extend { s.anchor } else { to }, to)
+            a.writings[n].chase = true
+            return
+        }
+        .Delete { unit, right } => {
+            if a.writings[n].field.selection.empty() && !(unit is .Grapheme) {
+                let to = a.writings[n].step(right, unit, mods)
+                let from = a.writings[n].field.selection.caret
+                a.writings[n].field.select(from, to)
+                let _ = a.writings[n].field.cut()
+            } else { a.writings[n].change(if right { .ForwardDelete } else { .Backspace }, ns) }
+        }
+    }
+    a.wrote(n)
+}
+
+fn Writing.change(mut w: Writing, what: ui.FieldOperation, ns: u64) {
+    let _ = w.field.apply_change(ui.FieldChange { operation: what, selection: w.field.selection, time_ns: ns })
+}
+
+/// Where the caret goes from where it is. With Command a line is one as the user sees it, else all of the text.
+fn Writing.step(w: Writing, right: bool, unit: ui.CaretUnit, mods: ui.Mods) -> u64 {
+    let caret = w.field.selection.caret
+    let text = w.field.value
+    if unit is .Line && mods.cmd && w.current() && !w.page.lines.is_empty() {
+        let n = w.page.line_of(caret)
+        let l = w.page.lines[n]
+        // The end of a line is also the start of the next, where the caret would show, so it stays before the space.
+        return if !right { l.from } else if n + 1 == w.page.lines.len() { l.to } else { ui.edit_step(text, 0, text.len(), l.to, false, .Grapheme) }
+    }
+    ui.edit_step(text, 0, text.len(), caret, right, unit)
+}
+
+/// Up and Down: to the next line, and from the first and the last through what was sent.
+fn App.climb(mut a: App, n: u64, up: bool, mods: ui.Mods) {
+    let all = a.writings[n].field.value.len()
+    let s = a.writings[n].field.selection
+    let last = if a.writings[n].current() && !a.writings[n].page.lines.is_empty() { a.writings[n].page.lines.len() - 1 } else { 0 }
+    let line = if last == 0 { 0 } else { a.writings[n].page.line_of(s.caret) }
+    let edge = line == (if up { 0 } else { last })
+    let ends = mods.cmd || mods.opt || (edge && mods.shift)
+    if !ends && (edge || a.writings[n].recalled()) { if a.writings[n].recall(up) { a.wrote(n); return }; if up { return }; ends = true }
+    let to = if up { 0 } else { all }
+    if !ends {
+        let x = a.writings[n].goal ?? a.writings[n].page.x_of(line, s.caret)
+        to = a.writings[n].page.at_x(if up { line - 1 } else { line + 1 }, x)
+        a.writings[n].goal = .Some(x)
+    }
+    a.writings[n].field.select(if mods.shift { s.anchor } else { to }, to)
+    a.writings[n].chase = true
+}
+
+/// Whether the box has something that was sent before, unchanged.
+fn Writing.recalled(w: Writing) -> bool { w.at < w.sent.len() && w.sent[w.at] == w.field.value }
+
+/// Goes to what was sent before or after what is in the box, or back to what was being written; false when
+/// there is nothing there.
+fn Writing.recall(mut w: Writing, up: bool) -> bool {
+    if if up { w.at == 0 } else { w.at >= w.sent.len() } { return false }
+    // What the user made of an old message is kept too.
+    if !w.recalled() { w.draft = w.field.value.clone() }
+    w.at = if up { w.at - 1 } else { w.at + 1 }
+    w.fill(if w.at == w.sent.len() { w.draft.clone() } else { w.sent[w.at].clone() })
+    true
+}
+
+/// Notes that `text` was sent, and empties the box unless `keep`.
+fn Writing.send(mut w: Writing, text: str, keep: bool) {
+    if w.sent.is_empty() || w.sent[w.sent.len() - 1] != text { w.sent.push(text.clone()) }
+    if w.sent.len() > REMEMBER { w.sent = w.sent.slice(1, w.sent.len()) }
+    w.at = w.sent.len()
+    w.draft = ""
+    w.why = ""
+    if !keep { w.field.set(""); w.scroll = 0.0 }
+}
+
+/// Pastes the clipboard's text where the user asked for it, and does what they did since.
+fn App.pasted(mut a: App, text: str) {
+    let channel = std.mem.replace(mut a.paste_in, 0)
+    a.stroke(channel, .Pasted { text: text.clone() }, 0)
+    for (to, s) in std.mem.replace(mut a.after_paste, []) { a.stroke(to, s, 0) }
 }
