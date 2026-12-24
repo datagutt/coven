@@ -31,15 +31,24 @@ Reading needs no Twitch account. To let people log in, the host registers an app
 2. Pick any name, `http://localhost` as the OAuth redirect URL (Coven doesn't use it), the category *Chat Bot* and the client type *Confidential*.
 3. Make a client secret, then start the server with the client ID and the secret in `COVEN_TWITCH_ID` and `COVEN_TWITCH_SECRET`. With Docker, put both in a file called `.env` beside `compose.yaml`.
 
+For Kick the host registers an app too:
+
+1. Open [Kick's developer settings](https://kick.com/settings/developer) and make an app. The account needs two-factor authentication.
+2. Set the redirect URL to your server's address and `/v1/kick/callback`, such as `https://chat.example.com/v1/kick/callback`. It must match `COVEN_URL` exactly. On one Mac use `http://localhost:8080/v1/kick/callback`, not `127.0.0.1`.
+3. Let the app read user and channel information, write to chat, and moderate: ban users and delete messages.
+4. Start the server with the client ID and the secret in `COVEN_KICK_ID` and `COVEN_KICK_SECRET`, or put them in `.env` too.
+
 Then each person logs in under Settings in the app. The server keeps the login. The app never sees it.
 
 Point at a message for its buttons, right-click it for a menu, or click a name for the user card. The message box also takes `/me`, `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]`, `/unban NAME` and `/untimeout NAME`. Any other command is refused, never said in chat.
+
+On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and commands only find people who have written in that chat while Coven kept it. Kick doesn't say where an account is a moderator, so every Kick chat has the buttons, and Kick refuses where it isn't.
 
 ## Hosting
 
 To host it for other devices, use `compose.yaml`, which puts Caddy in front for HTTPS.
 
-Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app against a pretend Twitch, without a window, and takes pictures of it.
+Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app against a pretend Twitch and Kick, without a window, and takes pictures of it.
 
 ## Read more
 

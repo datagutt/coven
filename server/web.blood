@@ -7,6 +7,8 @@ const INVITE_LINK: u32 = 2
 const DEVICE_LINK: u32 = 3
 const SOCKET: u32 = 4
 const PICTURE: u32 = 5
+const KICK: u32 = 6
+const KICK_YES: u32 = 7
 
 /// Pictures are served by the workers in `pictures.blood`.
 pub const IMAGES: str = "/v1/image"
@@ -22,6 +24,8 @@ pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker): http.Exchange 
         b.add(.Get, "/", HOME)?
         b.add(.Get, "/i/{code}", INVITE_LINK)?
         b.add(.Get, "/d/{code}", DEVICE_LINK)?
+        b.add(.Get, KICK_BACK, KICK)?
+        b.add(.Post, KICK_BACK, KICK_YES)?
         b.add_with_plan(.Get, "$IMAGES/{secret}/{source}/{id}", PICTURE, http.BodyPlan.Worker {})?
         b.add(.Get, protocol.PATH, SOCKET, http.RoutePolicy { route_kind: .Upgrade })?
     }
@@ -31,6 +35,7 @@ pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker): http.Exchange 
         match req.route_id {
             HOME => .Reply(http.Response.text(200, "Coven is running.\n"))
             INVITE_LINK | DEVICE_LINK => .Reply(http.Response.html(200, http.SafeHtml.raw_trusted(LINK_PAGE.clone())))
+            KICK | KICK_YES => .Reply(kick_page(req, hub, wake))
             _ => upgrade(req) ?? .Reply(http.Response.text(426, "This address is for the Coven app.\n"))
         }
     }
@@ -62,10 +67,10 @@ fn upgrade(req: http.Request) -> Option<http.Outcome> {
 /// Lets go of what a stopped hub didn't take.
 fn discard(move e: std.sync.SendError<ToHub>) needs { std.sys.Net } {
     let item = match move e { .Closed { item } => item, .Full { item } => item }
-    match move item { .Socket { fd, .. } => std.sys.Net.close_quiet(move fd), .News(_) => {}, .Offered(_) => {}, .Ran(_) => {}, .Stop => {} }
+    match move item { .Socket { fd, .. } => std.sys.Net.close_quiet(move fd), .News(_) => {}, .Offered(_) => {}, .Ran(_) => {}, .CameBack { .. } => {}, .Stop => {} }
 }
 
 /// Closes the hub's inbox and any connection still in it.
 fn empty(move hub: std.sync.Channel<ToHub>) needs { std.sys.Net } {
-    hub.close_drain() { move m => match move m { .Socket { fd, .. } => std.sys.Net.close_quiet(move fd), .News(_) => {}, .Offered(_) => {}, .Ran(_) => {}, .Stop => {} } }
+    hub.close_drain() { move m => match move m { .Socket { fd, .. } => std.sys.Net.close_quiet(move fd), .News(_) => {}, .Offered(_) => {}, .Ran(_) => {}, .CameBack { .. } => {}, .Stop => {} } }
 }

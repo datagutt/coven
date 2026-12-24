@@ -1,0 +1,160 @@
+/// Does things on Kick in a user's name, over Kick's official API (docs.kick.com). Like
+/// `errands.blood` for Twitch, but one task does everything, so a slow Kick never holds up Twitch.
+namespace coven_server
+
+const KICK_SCOPES: str = "user:read channel:read chat:write moderation:ban moderation:chat_message:manage"
+/// Kick has limits but won't say what they are. After "too many" nobody asks for this long.
+const KICK_REST_MS: i64 = 10000
+/// Where Kick sends the browser after a login.
+pub const KICK_BACK: str = "/v1/kick/callback"
+
+/// The app the host registered with Kick, and where Kick is. `back` is the whole address of
+/// `KICK_BACK`, exactly as registered.
+pub struct KickApp { id: str, secret: str, back: str, api: str = "api.kick.com", auth: str = "id.kick.com", port: u64 = 443, tls: bool = true }
+
+/// The page a user logs in on, to which each login adds its own part; "" without an app.
+pub fn KickApp.page(k: KickApp) -> str {
+    if k.id.is_empty() || k.secret.is_empty() { return "" }
+    "https://id.kick.com/oauth/authorize?${form([("response_type", "code"), ("client_id", k.id.clone()), ("redirect_uri", k.back.clone()), ("scope", KICK_SCOPES.clone()), ("code_challenge_method", "S256")])}"
+}
+
+@derive(std.Json) struct KickMe { user_id: i64, name: str }
+@derive(std.Json) struct KickMes { data: Vec<KickMe> }
+@derive(std.Json) struct KickRoom { broadcaster_user_id: i64, slug: str }
+@derive(std.Json) struct KickRooms { data: Vec<KickRoom> }
+@derive(std.Json) struct KickSay { broadcaster_user_id: i64, content: str, r#type: str = "user" }
+@derive(std.Json) struct KickAnswer { broadcaster_user_id: i64, content: str, r#type: str = "user", reply_to_message_id: str }
+@derive(std.Json) struct KickSent { is_sent: bool }
+@derive(std.Json) struct KickOutcome { data: KickSent }
+@derive(std.Json) struct KickBan { broadcaster_user_id: i64, user_id: i64, reason: str }
+@derive(std.Json) struct KickTimeout { broadcaster_user_id: i64, user_id: i64, reason: str, duration: u64 }
+@derive(std.Json) struct KickUnban { broadcaster_user_id: i64, user_id: i64 }
+
+/// Fits in a header as it is, which every OAuth token does.
+fn fits_header(s: str) -> bool { made_of(s, 1, 4096, { b => b > ' ' && b < 127 }) }
+
+const KICK_BUSY: str = "Kick wants fewer requests for now. Try again in a moment."
+const KICK_NO_LOGIN: str = "Kick didn't accept the login. Try again. If that doesn't help, ask the host to check this server's Kick app."
+
+/// `numbers` has Kick's number for each channel looked up so far, by name. Until `rest_until`
+/// nobody's wishes are passed on.
+linear struct KickDesk { app: KickApp, api: fetch.Site, auth: fetch.Site, numbers: Map<str, i64>, rest_until: i64 }
+
+fn KickDesk.new(app: KickApp) -> KickDesk { KickDesk { app: app.clone(), api: fetch.Site.new(app.api, app.port, app.tls), auth: fetch.Site.new(app.auth, app.port, app.tls), numbers: Map.new(), rest_until: 0 } }
+
+fn KickDesk.close(move d: KickDesk) needs { wire.NativeWire } {
+    let KickDesk { api, auth, .. } = move d
+    fetch.Site.close(move api)
+    fetch.Site.close(move auth)
+}
+
+fn KickDesk.public(mut d: KickDesk, token: str, path: str, body: str, method: str = "") -> fetch.Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    let json = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" }
+    let r = d.api.ask("/public/v1/$path", "Authorization: Bearer $token\r\nAccept: application/json\r\n$json", body, MAX_ANSWER, method)?
+    if r.status == 429 { d.rest_until = now_ms() + KICK_REST_MS }
+    r
+}
+
+fn KickDesk.sign_in(mut d: KickDesk, body: str) -> fetch.Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    d.auth.ask("/oauth/token", "Content-Type: application/x-www-form-urlencoded\r\n", "$body&${form([("client_id", d.app.id.clone()), ("client_secret", d.app.secret.clone())])}", MAX_ANSWER)?
+}
+
+fn tokens_of(r: fetch.Reply) -> TokenBody fails { wire.Fault, std.json.Bad } {
+    let t = std.json.decode<TokenBody>(body_of(r))?
+    if !fits_header(t.access_token) || !fits_header(t.refresh_token) { fail wire.Fault.Failed }
+    t
+}
+
+/// What an answer that isn't a success means.
+fn kick_no(r: fetch.Reply) -> Answer {
+    if r.status == 401 { return .Denied }
+    if r.status == 403 { return .Refused { why: "Kick doesn't let this account do that here." } }
+    if r.status == 429 { return .Refused { why: KICK_BUSY.clone() } }
+    if r.status >= 500 { return .Unreached }
+    let t: Option<Trouble> = try std.json.decode<Trouble>(body_of(r))
+    let why = if t is .Some(x) { x.message.clone() } else { "" }
+    .Refused { why: if why.is_empty() { "Kick refused (${r.status})." } else { "Kick says: $why" } }
+}
+
+/// Kick's number for a channel's streamer.
+fn KickDesk.number(mut d: KickDesk, token: str, name: str) -> Result<i64, Answer> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    if d.numbers.lookup(name) is .Some(n) { return .Ok(n) }
+    let r = d.public(token, "channels?slug=${escaped(name)}", "")?
+    if r.status != 200 { return .Err(kick_no(r)) }
+    // Nothing may be said or done in a channel other than the one asked for.
+    for c in std.json.decode<KickRooms>(body_of(r))?.data { if c.slug == name { d.numbers.insert(name.clone(), c.broadcaster_user_id); return .Ok(c.broadcaster_user_id) } }
+    .Err(.Refused { why: "Kick has no channel called $name." })
+}
+
+fn KickDesk.run(mut d: KickDesk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    match e.task {
+        .Trade { code, verifier, .. } => {
+            let r = d.sign_in(form([("grant_type", "authorization_code"), ("code", code.clone()), ("code_verifier", verifier.clone()), ("redirect_uri", d.app.back.clone())]))?
+            if r.status >= 500 || r.status == 429 { return .Unreached }
+            // Kick says the same whatever is wrong, a bad secret included.
+            if r.status != 200 { return .Refused { why: KICK_NO_LOGIN.clone() } }
+            let t = tokens_of(r)?
+            let who = d.public(t.access_token, "users", "")?
+            if who.status == 401 { return .Refused { why: KICK_NO_LOGIN.clone() } }
+            if who.status != 200 { return kick_no(who) }
+            let me = std.json.decode<KickMes>(body_of(who))?
+            if me.data.is_empty() { fail wire.Fault.Failed }
+            let p = me.data[0].clone()
+            .Granted { grant: Grant { access: t.access_token.clone(), refresh: t.refresh_token.clone(), seconds: t.expires_in, id: "${p.user_id}", login: p.name.clone(), name: p.name.clone(), mods: .None } }
+        }
+        .Refresh { refresh } => {
+            let r = d.sign_in(form([("grant_type", "refresh_token"), ("refresh_token", refresh.clone())]))?
+            if r.status == 200 {
+                let t = tokens_of(r)?
+                return .Fresh { access: t.access_token.clone(), refresh: t.refresh_token.clone(), seconds: t.expires_in }
+            }
+            // A wrong secret is the host's mistake and must not end everybody's login.
+            if (r.status == 400 || r.status == 401) && !body_of(r).contains("_client") { .Denied } else { .Unreached }
+        }
+        .Revoke => {
+            let app = std.enc.base64_str(std.bytes.of_str("${d.app.id}:${d.app.secret}"), .Standard)
+            let _ = d.auth.ask("/oauth/revoke", "Authorization: Basic $app\r\nContent-Type: application/x-www-form-urlencoded\r\n", form([("token", e.token.clone())]), MAX_ANSWER)?
+            .Fine
+        }
+        .Send { room, text, reply } => {
+            let n = match d.number(e.token, room)? { .Ok(n) => n, .Err(a) => return a }
+            let body = if reply.is_empty() { std.json.encode(KickSay { broadcaster_user_id: n, content: text.clone() }) } else { std.json.encode(KickAnswer { broadcaster_user_id: n, content: text.clone(), reply_to_message_id: reply.clone() }) }
+            let r = d.public(e.token, "chat", body)?
+            if r.status != 200 { return kick_no(r) }
+            if std.json.decode<KickOutcome>(body_of(r))?.data.is_sent { .Fine } else { .Refused { why: "Kick didn't let this message through." } }
+        }
+        .Ban { room, whom, seconds, reason } => {
+            let n = match d.number(e.token, room)? { .Ok(n) => n, .Err(a) => return a }
+            let id = std.num.parse_i64(whom.id) ?? return .Refused { why: "Coven doesn't know this user." }
+            let body = if seconds == 0 { std.json.encode(KickBan { broadcaster_user_id: n, user_id: id, reason: reason.clone() }) } else { std.json.encode(KickTimeout { broadcaster_user_id: n, user_id: id, reason: reason.clone(), duration: seconds / 60 }) }
+            let r = d.public(e.token, "moderation/bans", body)?
+            if r.status == 200 { .Fine } else { kick_no(r) }
+        }
+        .Unban { room, whom } => {
+            let n = match d.number(e.token, room)? { .Ok(n) => n, .Err(a) => return a }
+            let id = std.num.parse_i64(whom.id) ?? return .Refused { why: "Coven doesn't know this user." }
+            let r = d.public(e.token, "moderation/bans", std.json.encode(KickUnban { broadcaster_user_id: n, user_id: id }), "DELETE")?
+            if r.status == 200 || r.status == 204 { .Fine } else { kick_no(r) }
+        }
+        .Delete { message, .. } => {
+            if message.is_empty() { return .Refused { why: "That message can't be deleted." } }
+            let r = d.public(e.token, "chat/${escaped(message)}", "", "DELETE")?
+            if r.status == 204 || r.status == 200 { .Fine } else { kick_no(r) }
+        }
+        _ => .Unreached
+    }
+}
+
+/// Runs until `todo` closes.
+pub fn run_kick_errands(todo: std.sync.Channel<Errand>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, app: KickApp) needs { wire.NativeWire, std.sys.Net, std.sys.Clock } {
+    let d = KickDesk.new(app)
+    while (try todo.recv()) is .Ok(e) {
+        let now = now_ms()
+        let answer: Answer = if e.prompt() && now - e.born > PROMPT_MS { .Unreached }
+            else if e.prompt() && now < d.rest_until { .Refused { why: KICK_BUSY.clone() } }
+            else { try { d.run(e)? } catch { _ => .Unreached } }
+        if hub.send(.Ran(Ran { errand: e.clone(), answer })) is .Err(x) { discard(move x) }
+        wake.wake()
+    }
+    KickDesk.close(move d)
+}

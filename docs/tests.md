@@ -94,6 +94,20 @@ How it behaves:
 
 Not covered: a real account, whether Twitch's API treats `/me` as chat does, several accounts in the real app (only in tests), and AutoMod, which isn't built.
 
+## Logging in to Kick, sending and moderating: passed against a made-up Kick
+
+Run on 24 December 2026 with the app driven by a script, and a small program that answers like Kick's login and API. Nothing was tried with the real Kick. The Kick channels and their messages were put in the database by hand, because this version can't read Kick yet.
+
+- Said no on Kick's page, and the app said so. Then said yes, went through the page that asks whose Coven it is, and the account was there.
+- Sent, answered a message, deleted one, timed out and banned with the buttons, unbanned from the user card, and used `/timeout` and `/unban`.
+- Where the account wasn't a moderator, and when Kick turned a message down, the app said so. A message Kick refused stayed in the box.
+- After Kick asked for fewer requests, the next message was refused without asking Kick. It went out once, when Enter was pressed again 10 seconds later.
+- With a Twitch and a Kick account, each split used the one of its own platform.
+- The login still worked after the server started again. Logging out removed it from the database and told Kick to end it.
+- The logs of the server and the app had no tokens and no client secret.
+
+Not covered: the real Kick at all, including its login pages, its limits and what its refusals say; several Kick accounts in the real app; and sent messages coming back through chat, which needs the Kick reader.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.
