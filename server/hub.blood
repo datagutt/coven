@@ -77,6 +77,8 @@ pub struct Hub {
     /// Who may write where: the channels' modes, and accounts that may not.
     modes: Map<i64, protocol.Modes> = Map.new()
     silences: Vec<Silence> = []
+    /// What was said before the server read a channel, from elsewhere.
+    earlier: Earlier = Earlier {}
 }
 
 /// Starts from the stored channels. Anything sent since the last `mark_alive` was missed.
@@ -353,7 +355,7 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
     let batch: Vec<Incoming> = []
     match move n {
         .Lines { lines } => for l in lines {
-            if h.names.lookup("twitch ${l.channel()}") is .Some(id) { h.heed(id, l, now_ms) }
+            if h.names.lookup("twitch ${l.channel()}") is .Some(id) { h.heed(id, l, now_ms); h.note_removal(id, l) }
             if h.names.lookup("twitch ${l.channel()}") is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.pin("twitch", h.dress(id, l, move what)) }) }
         }
         .Heard { platform, heard } => for (name, what) in move heard { if h.names.lookup("$platform $name") is .Some(id) { batch.push(Incoming { channel: id, what: if platform == "kick" { h.pin(platform, h.dress_kick(id, move what)) } else { h.pin(platform, move what) } }) } }
@@ -362,7 +364,7 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
             if platform == "youtube" { h.tubes.insert(id, number.clone()) }
             let r = Listed { channel: id, id: number, login: name, platform: platform.clone() }
             // Others have no lists.
-            if (platform == "twitch" || platform == "kick") && !h.listed.contains(r) && made_of(r.id, 1, 20, { b => is_digit(b) }) { h.listed.push(move r); h.relist = true }
+            if (platform == "twitch" || platform == "kick") && !h.listed.contains(r) && made_of(r.id, 1, 20, { b => is_digit(b) }) { h.listed.push(r.clone()); h.relist = true }
             // Now we know the channel's number, and so who can moderate it.
             for u in h.key_users() { if has_channel(u, id)? { h.tell_accounts(u)? } }
             // A stream that starts now had no chat to miss.
@@ -371,7 +373,8 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
                 h.tell_channel(id, .Live { channel: id, live: true })
                 // Someone may have brought back a channel nobody was reading.
                 let since = h.lost.remove(id) ?? sql"SELECT sent_ms FROM messages WHERE channel_id = $id ORDER BY seq DESC LIMIT 1".scalar_opt<i64>()? ?? 0
-                if since > 0 && !complete { batch.push(Incoming { channel: id, what: system_message("The server wasn't getting this chat from ${protocol.platform_name(platform)} for ${duration(now_ms - since)}. ${if platform == "youtube" { "Of the messages sent then, only the newest follow." } else { "Messages sent then are missing." }}", now_ms) }) }
+                if platform == "twitch" && h.earlier.on { h.open_gap(id, r.login, since, now_ms)? }
+                else if since > 0 && !complete { batch.push(Incoming { channel: id, what: system_message("The server wasn't getting this chat from ${protocol.platform_name(platform)} for ${duration(now_ms - since)}. ${if platform == "youtube" { "Of the messages sent then, only the newest follow." } else { "Messages sent then are missing." }}", now_ms) }) }
             }
         }
         .Off { platform, name } => if h.names.lookup("$platform $name") is .Some(id) {

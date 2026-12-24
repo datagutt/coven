@@ -757,6 +757,23 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, mostly at 1000x720, with 
 
 Not covered: the real Twitch, so its real refusals, their words, and how soon whispers come; two logins at once in the app; a notification on screen; searching a merged split that has whispers; Linux and Windows.
 
+## Earlier messages from recent-messages.robotty.de: passed
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, which has a pretend service that logs every question, and with five questions to the real one. No window was opened.
+
+- Off, as it is from the start: channels were added and the server was restarted, and the pretend service was asked nothing. The same with the app's own server, before the switch under *This computer* was turned on and after it was turned off again.
+- On: one question for each Twitch channel, about a second apart, and none for Kick. The messages from before came above the live ones, with a sub and a removed message marked as such.
+- The server was stopped for 10 to 13 seconds. The messages sent then came in between, in order and none twice, and the line about the gap says where they are from. For Kick it still says that they are missing.
+- With a highlight that notifies, messages sent while the server was stopped were highlighted and gave no notification. The next live ones did. A highlighted message from before the channel was added didn't colour its tab.
+- Together with ignores: of two messages with a highlighted word sent while the server was stopped, the one with an ignored word was hidden and the other coloured. The tab showed that there was something new but no mention, also after the app was started again. The same word said live gave both a mention and a notification.
+- With the service down there was one question and one line in the log for each channel, and chat went on. With a slow one, what the user was reading higher up stayed where it was when the messages came.
+- 20 channels with 800 recorded messages each and 50 live messages a second: a live message took 56 to 60 ms to reach a client in the middle and 202 ms at most, against 53 to 59 and 187 without fetching. The server used 64 MB of memory instead of 41 to 44, and about 0.05 seconds of a core for each channel. 40 channels were asked for in about 42 seconds, and the server used 74 MB.
+- The real service: a channel that was off the air gave 800 messages. A live one gave 788, and after the server had been stopped for 26 seconds it gave the 5 that were missing. All were in order and none came twice.
+- The settings were looked at in Dark and Light, at 1000x720 and 340x400.
+- Tests, with recorded messages whose names were changed: bans and removed messages from the gap, answers that are cut, too long or not what was asked for, a channel lost again before the answer, `keep_days`, and finding the messages with search.
+
+Not covered: how long the real service puts up with many channels, as it names no limit; a real channel whose owner doesn't want to be there; a ban of the user's own account during a gap, after which Coven only learns at the next message that it can't write; the server in Docker with this turned on. That plugins don't run for these messages follows from how they are stored, and wasn't tried with one. In a merged split of several Twitch channels, the messages from before come channel by channel and not mixed by time.
+
 ## Filters for splits, and search terms: passed, against a made-up Twitch
 
 Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x400, in Dark and Light. No window was opened. `twitch '/say?…&badges=moderator/1&tags=first-msg=1'` gives a message badges and more.
@@ -769,6 +786,6 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x400, 
 - The import from a made-up Chatterino brought one filter, left out one with a mistake and named it, and put the first on the split that had it there.
 - With 100 messages a second in one chat, the app used 124 to 126 million instructions a second without a filter, 123 to 128 with a pattern that all of them passed, and 10 to 19 with a filter that none of them passed.
 - Asked of 20,000 messages in 2 channels, a pattern took 170 ms in all, `is:sub` 149 and `has:link` 155. No turn was over 14 ms, and a word alone took 1.4.
-- Tests: the language as Chatterino has it, texts of all kinds without a trap, slow patterns, filters that are broken or gone, two filters at once, whispers among the messages of a filtered chat, ignoring before filtering, one user's filters kept from another, and older databases.
+- Tests: the language as Chatterino has it, slow patterns, filters that are broken or gone, two filters at once, whispers among the messages of a filtered chat, ignoring before filtering, one user's filters kept from another.
 
 Not covered: a real account; two real devices at once; what real Twitch, Kick and YouTube messages say of subs, rewards and shared chats, beyond examples in tests; filters that others made for Chatterino, beyond those in its help; Linux and Windows.

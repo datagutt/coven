@@ -26,3 +26,14 @@ test "facts are in new messages and in the history alike" {
         assert catch_up(1, 0)? is .Messages { messages: old, .. } && old[0].facts == .Some(protocol.Facts { badges: ["vip"] })
     }
 }
+
+test "messages from before have facts, both when they come and when they are read again" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = curious(true, "xqc")?
+        comes_in(mut h, NOW)?
+        give(mut h, .Some([old("a1", "7", NOW - 5000, "hi").replace("@historical=1;", "@historical=1;first-msg=1;badges=moderator/1;")]), NOW)?
+        let want = protocol.Facts { badges: ["moderator"], first: true }
+        assert heard(mut h, 0).any({ e => e.contains(std.json.encode(want)) })
+        assert page(1, std.i64.MAX)?.0[0].facts == .Some(want)
+    }
+}
