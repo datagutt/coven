@@ -569,3 +569,29 @@ Measured in a release build on an M3 Pro, with 5,000 messages loaded, 5,000 diff
 | Tab without a list | 1.3 to 3.4 ms |
 
 Not covered: the real Twitch, Kick or YouTube; Kick's popout page, whose address was not opened; a real keyboard, and writing with an input method; plugins' commands in the scripted app (only in tests); the user's own commands reaching a second device (only in the server's tests).
+
+## A server on the user's own computer: passed in the scripted app, with a made-up Twitch
+
+Run on 24 December 2026 on an M3 Pro with `tools/try` (`alone`), with folders of its own, in Dark and Light and at 340x400. No window was opened and nothing was put among the Mac's real login items.
+
+- One press on "Use this computer" signed in, with a user named after the Mac's. A second device joined over the network by the link from Settings, with the Mac's `.local` name, on the same Mac.
+- The app was quit and killed: the server went on, and the app joined the same one afterwards. With "Keep reading" off, the server was gone at once in both cases.
+- The server was killed: a new one had the chats back in 1 second. After five starts within two minutes the app stopped trying and offered "Try again". A server that was frozen, not dead, was replaced after 65 seconds.
+- Two copies of the app with one folder shared one server. A second server on the same folder refused to start.
+- With its port taken, the server took another for that run and went back to its own at the next start.
+- A database from a newer Coven, a broken one and a missing `coven-server` were each named in the line above the chats. The databases weren't changed.
+- A new build of the server took the place of the running one. With the server's file deleted, the running one ended within 2 minutes.
+- With a made-up home folder, the file that starts the server at login passed `plutil -lint`, came and went with the switch, Stop, Start and deleting Coven, and its command started a server that the app joined.
+- The made-up Twitch took each refresh token once and no secret. The login outlived three restarts of the server. When Twitch had forgotten it, "Log in again" showed beside the tabs and in Settings.
+- `tools/bundle.sh` put both programs in `Coven.app`, and `codesign` accepted it. The scripted app and its server ran from inside such a bundle.
+- The real Twitch gave the server a login code for Coven's own app, without a secret. The login wasn't finished.
+- Moving as the README says: the copied database, in an ordinary server, had the 20 channels, and `invite NAME` let its user back in.
+
+The bundled server with 20 real public channels, in a quiet hour (two messages a second at most):
+
+| | |
+|---|---|
+| Memory | 26 MB resident when idle, 50 MB with the channels; macOS counts 28 MB as its own |
+| Processor | 0.4% of a core over 90 seconds |
+
+Not covered: a real login, and so a real refresh token; macOS starting the server at login, and the notice it shows; the question of macOS's firewall, which was off; another computer on the network; the computer going to sleep; Linux and Windows.
