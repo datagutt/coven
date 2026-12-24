@@ -1,0 +1,357 @@
+/// Draws the page about themes.
+namespace coven
+
+/// Above the made-up chat, its tabs and title; below it, the other things a theme colours.
+const SAMPLE_TABS: f32 = 26.0
+const SAMPLE_REST: f32 = 178.0
+const LEVELS: f32 = 220.0
+const SETTING_LABEL: f32 = 112.0
+
+fn theming(move what: Theming) -> Msg { .Theme { what: move what } }
+
+/// The part of the settings that leads to the page.
+fn draw_theme_choice(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "looks", "Colours and fonts", 15.0, ui.FACE_SEMIBOLD, l.text)
+    v.row("looks_row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        say(mut v, "theme", "Theme: ${a.theme_name()}", 13.0, ui.FACE_REGULAR, l.text)
+        button(a, mut v, "change", "Change", false, theming(.Open))
+    }
+}
+
+/// Buttons in as many rows as they need. The library doesn't wrap rows, so this guesses how many fit in `room`.
+fn choices(a: App, mut v: ui.View<Msg>, key: str, room: f32, all: Vec<(str, bool, Msg)>) {
+    let n: u64 = 0
+    while n < all.len() {
+        let first = n
+        let used: f32 = 0.0
+        while n < all.len() && (n == first || used + all[n].0.char_count().to_f32() * 7.5 + 20.0 <= room) { used += all[n].0.char_count().to_f32() * 7.5 + 20.0; n += 1 }
+        v.row_at(key, first, ui.Box { gap: 4.0 }) { mut v =>
+            for k in first..n { let (label, on, msg) = all[k]; setting(a, mut v, "$k", label, on, msg.clone()) }
+            v.space()
+        }
+    }
+}
+
+/// A setting with its name before it.
+fn labelled(a: App, mut v: ui.View<Msg>, key: str, label: str, all: Vec<(str, bool, Msg)>) {
+    v.row(key, ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        v.text_box("label", label, .Fixed(SETTING_LABEL), .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.text) }))
+        for (name, on, msg) in all { setting(a, mut v, name, name, on, msg.clone()) }
+        v.space()
+    }
+}
+
+/// A number with a button on either side.
+fn stepper(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, less: protocol.Theme, more: protocol.Theme) {
+    v.row(key, ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        v.text_box("label", label, .Fixed(SETTING_LABEL), .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.text) }))
+        setting(a, mut v, "less", "−", false, theming(.Set { theme: less.clone() }))
+        v.row("value", ui.Box { w: .Fixed(44.0), justify: .Center }) { mut v => v.text("number", value, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(a.look.text) })) }
+        setting(a, mut v, "more", "+", false, theming(.Set { theme: more.clone() }))
+        v.space()
+    }
+}
+
+fn step(x: f32, by: f32, low: f32, high: f32) -> Option<f32> { .Some(std.f32.round(std.num.clamp<f32>(x + by, low, high) * 100.0) / 100.0) }
+
+fn decimal(x: f32) -> str { let n = std.f32.round(x * 100.0).to_i64(); if n % 100 == 0 { "${n / 100}" } else if n % 10 == 0 { "${n / 100}.${n / 10 % 10}" } else { "${n / 100}.${two((n % 100).to_u64())}" } }
+
+fn draw_studio(a: App, mut v: ui.View<Msg>) {
+    let s = a.studio
+    let l = a.look
+    let wide = a.window_w >= STUDIO_WIDE
+    let room = a.window_w - (if wide { STUDIO_SIDE } else { 0.0 }) - 32.0
+    v.row("studio_head", ui.Box { h: .Fixed(STUDIO_HEAD), gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        say(mut v, "title", "Themes", 20.0, ui.FACE_BOLD, l.text)
+        button(a, mut v, "back", "Done", false, .Back)
+    }
+    if !wide && a.window_h >= 360.0 { v.col("sample_above", ui.Box { h: .Fixed(STUDIO_ABOVE) }) { mut v => draw_sample(a, mut v, s, false) } }
+    v.row("studio_body", ui.Box { h: .Fill }) { mut v =>
+        v.col("controls", ui.Box { h: .Fill }) { mut v =>
+            v.col("sheets", ui.Box { h: .Hug, gap: 4.0, pad: ui.Insets.xy(16.0, 6.0) }) { mut v =>
+                let all: Vec<(str, bool, Msg)> = []
+                for (label, sheet) in [("Themes", StudioPart.Themes), ("Colours", StudioPart.Colors), ("Text", StudioPart.Text), ("Messages", StudioPart.Messages), ("Channels", StudioPart.Channels), ("Share", StudioPart.Share)] { all.push((label.clone(), s.sheet == sheet, theming(.Sheet { sheet }))) }
+                choices(a, mut v, "sheet", room, all)
+            }
+            let part = match s.sheet { .Themes => "themes", .Colors => "colors", .Text => "text", .Messages => "messages", .Channels => "channels", .Share => "share" }
+            v.scroll(part, ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
+                match s.sheet {
+                    .Themes => draw_themes(a, mut v, s, room)
+                    .Colors => draw_colors(a, mut v, s, room)
+                    .Text => draw_text(a, mut v, s, room)
+                    .Messages => draw_layout(a, mut v, s)
+                    .Channels => draw_channel_looks(a, mut v, s, room)
+                    .Share => draw_sharing(a, mut v, s)
+                }
+            }
+        }
+        if wide { v.col("sample_side", ui.Box { w: .Fixed(STUDIO_SIDE), h: .Fill }) { mut v => draw_sample(a, mut v, s, true) } }
+    }
+    draw_studio_foot(a, mut v, s)
+}
+
+/// What becomes of the changes. It is always there, so that nothing moves when there are some.
+fn draw_studio_foot(a: App, mut v: ui.View<Msg>, s: Studio) {
+    let l = a.look
+    let st = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.xy(16.0, 5.0) })
+    v.col("studio_foot", ui.Box { h: .Fixed(STUDIO_FOOT), gap: 4.0, style: st }) { mut v =>
+        let what = if s.target == 0 { a.theme_name() } else { a.m.channel_name(s.target) }
+        let (words, color) = if !a.m.failed.is_empty() { (a.m.failed.clone(), l.warn) } else if !s.note.is_empty() { (s.note.clone(), l.text) } else if s.changed() { (if s.target == 0 { "Changed. Give it a name and save it, or it is gone when you leave." } else { "Changed for $what. Save it, or it is gone when you leave." }, l.text) } else { (if s.target == 0 { "Nothing changed in $what." } else { "The look of $what alone." }, l.muted) }
+        let line = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(color) })
+        v.row("line", ui.Box { h: .Fixed(16.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text_box("words", words, .Fill, .Fixed(16.0), line) }
+        v.row("buttons", ui.Box { h: .Fixed(32.0), gap: 6.0, align: .Center }) { mut v =>
+            if s.target == 0 {
+                let box = v.style(ui.Style {
+                    pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("name")
+                    bg: .Some(l.bg), color: .Some(if s.name.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+                })
+                v.field("name", "Name of your theme", s.name, ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: box }) { move text => theming(.Name { text }) }
+                v.on_key(.Enter, .{}, theming(.Save))
+            } else { v.space() }
+            let on = s.changed()
+            // Without changes they do nothing, and look it.
+            draw_foot_button(a, mut v, "save", "Save", on, true, theming(.Save))
+            draw_foot_button(a, mut v, "undo", "Undo", !s.undo.is_empty(), false, theming(.Undo))
+            draw_foot_button(a, mut v, "forget", "Forget", on, false, theming(.Forget))
+        }
+    }
+}
+
+fn draw_foot_button(a: App, mut v: ui.View<Msg>, key: str, label: str, on: bool, main: bool, move msg: Msg) {
+    if on { button(a, mut v, key, label, main, move msg); return }
+    let st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(a.look.muted) })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: 0.6 }) }) { mut v => v.text("label", label, st) }
+}
+
+fn Model.channel_name(m: Model, id: i64) -> str { if m.at(id) is .Some(i) { titled(m.rooms[i].info) } else { "a channel you no longer have" } }
+
+fn draw_themes(a: App, mut v: ui.View<Msg>, s: Studio, room: f32) {
+    let l = a.look
+    let p = a.picked()
+    let now = a.theme_name()
+    let all: Vec<(str, bool, Msg)> = [(name.clone(), name == now, theming(.Use { name: name.clone() })) for name in protocol.BUILT_IN]
+    say(mut v, "with", "With Coven", 12.0, ui.FACE_REGULAR, l.muted)
+    choices(a, mut v, "with_row", room, all)
+    if !a.m.themes.own.is_empty() {
+        say(mut v, "own", "Your own", 12.0, ui.FACE_REGULAR, l.muted)
+        let mine: Vec<(str, bool, Msg)> = [(o.theme.name.clone(), o.theme.name == now, theming(.Use { name: o.theme.name.clone() })) for o in a.m.themes.own]
+        choices(a, mut v, "own_row", room, mine)
+        if a.m.themes.find(now).is_some() { v.row("remove_row", ui.Box {}) { mut v => chip(a, mut v, "remove", "Remove $now", l.warn, theming(.Remove { name: now.clone() })); v.space() } }
+    }
+    switch(a, mut v, "follow", "Follow the Mac's light or dark setting", p.follow, theming(.Follow { on: !p.follow }))
+    if p.follow { say(mut v, "follow_how", "Light uses ${p.light}, dark uses ${p.theme}. The Mac is set to ${if a.mac_dark { "dark" } else { "light" }} now, so that is the one you choose here.", 12.0, ui.FACE_REGULAR, l.muted) }
+    switch(a, mut v, "here", "Choose for this Mac only", a.prefs.look.is_some(), theming(.Here { on: a.prefs.look.is_none() }))
+    say(mut v, "whose", "Your themes are on all your devices. Nobody else sees them unless you share them.", 12.0, ui.FACE_REGULAR, l.muted)
+}
+
+/// A bar to drag along, from 0 to 1.
+fn draw_level(a: App, mut v: ui.View<Msg>, which: u64, label: str, s: Studio, wide: f32) {
+    let l = a.look
+    v.row_at("level", which, ui.Box { h: .Fixed(22.0), gap: 4.0, align: .Center }) { mut v =>
+        v.text_box("label", label, .Fixed(60.0), .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.text) }))
+        v.stack("track", ui.Box { w: .Fixed(wide), h: .Fixed(18.0) }) { mut v =>
+            v.on_drag() { e =>
+                let to = (e.x - e.rect.x) / std.f32.max(e.rect.w, 1.0)
+                match e.kind { .Start => .Some(theming(.Level { which, to, first: true })), .Move => .Some(theming(.Level { which, to, first: false })), _ => .None }
+            }
+            v.row("steps", ui.Box { h: .Fill }) { mut v =>
+                for i in 0..24u64 {
+                    let at = s.levels
+                    at[which] = (i.to_f32() + 0.5) / 24.0
+                    if which == 0 { at[1] = 1.0; at[2] = 1.0 }
+                    v.rect("$i", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(code_at(at))) }) })
+                }
+            }
+            v.row("knob_place", ui.Box { h: .Fill }) { mut v =>
+                v.spacer("before", .Fixed(s.levels[which] * (wide - 8.0)), .Fixed(1.0))
+                v.rect("knob", ui.Box { w: .Fixed(8.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(s.hex_shown())), border_w: 2.0, border: .Some(l.text) }) })
+            }
+        }
+        v.space()
+    }
+}
+
+/// The colour as it is, also while a new one is half typed.
+fn Studio.hex_shown(s: Studio) -> str { code_at(s.levels) }
+
+fn draw_colors(a: App, mut v: ui.View<Msg>, s: Studio, room: f32) {
+    let l = a.look
+    let shown = look_of(a.whole(s))
+    let name = ""
+    for (key, label) in COLOR_NAMES { if key == s.key { name = label.clone() } }
+    v.row("which", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+        v.rect("now", ui.Box { w: .Fixed(28.0), h: .Fixed(20.0), style: v.style(ui.Style { bg: .Some(shown.named(s.key)), border_w: 1.0, border: .Some(l.line) }) })
+        say(mut v, "name", name, 13.0, ui.FACE_SEMIBOLD, l.text)
+        let box = v.style(ui.Style {
+            pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(12.5, ui.FACE_MONO), focus_for: v.scope_id().child("hex")
+            bg: .Some(l.bg), color: .Some(l.text), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+        })
+        v.field("hex", "#rrggbb", s.hex, ui.FieldSpec { w: .Fixed(84.0), h: .Fixed(26.0), style: box }) { move text => theming(.Hex { text }) }
+        let plain = s.draft.clone()
+        let _ = plain.colors.remove(s.key)
+        chip(a, mut v, "reset", "Reset", l.text, theming(.Set { theme: plain }))
+    }
+    let wide = std.f32.min(LEVELS, room - 64.0)
+    draw_level(a, mut v, 0, "Hue", s, wide)
+    draw_level(a, mut v, 1, "Strength", s, wide)
+    draw_level(a, mut v, 2, "Light", s, wide)
+    v.row("reads", ui.Box { h: .Fixed(16.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let hard = contrast(shown.text, shown.bg) < 4.5 || contrast(shown.muted, shown.bg) < 3.0 || contrast(shown.on_accent, shown.accent) < 3.0
+        say(mut v, "hard", if hard { "Some text is hard to read on its background now." } else { "" }, 12.0, ui.FACE_REGULAR, l.warn)
+    }
+    let across = std.f32.max(1.0, std.f32.floor(room / 160.0)).to_u64()
+    let count = if s.more { COLOR_NAMES.len() } else { FEW_COLORS }
+    let n: u64 = 0
+    while n < count {
+        let first = n
+        n = std.num.min<u64>(n + across, count)
+        v.row_at("colors", first, ui.Box { gap: 4.0 }) { mut v =>
+            for k in first..first + across {
+                if k >= n { v.space(); continue }
+                let key = COLOR_NAMES[k].0.clone()
+                let st = v.style(ui.Style { pad: ui.Insets.xy(5.0, 0.0), radius: 4.0, bg: .Some(if key == s.key { l.raised } else { ui.Color.clear() }), hover_bg: .Some(l.raised) })
+                v.row_ix(k, ui.Box { h: .Fixed(24.0), gap: 7.0, align: .Center, style: st }) { mut v =>
+                    v.on_click(theming(.Color { key: key.clone() }))
+                    v.rect("patch", ui.Box { w: .Fixed(16.0), h: .Fixed(14.0), style: v.style(ui.Style { bg: .Some(shown.named(key)), border_w: 1.0, border: .Some(l.line) }) })
+                    say(mut v, "name", COLOR_NAMES[k].1, 12.0, if s.draft.colors.contains(key) { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, l.text)
+                }
+            }
+        }
+    }
+    v.row("more_row", ui.Box {}) { mut v => chip(a, mut v, "more", if s.more { "Fewer colours" } else { "More colours" }, l.text, theming(.More)); v.space() }
+}
+
+/// The fonts whose name has `find` in it, the first ones.
+fn matching(all: Vec<str>, find: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let low = std.text.lower(find.trim())
+    for name in all { if out.len() < most && std.text.lower(name).contains(low) { out.push(name.clone()) } }
+    out
+}
+
+fn draw_text(a: App, mut v: ui.View<Msg>, s: Studio, room: f32) {
+    let l = a.look
+    let d = s.draft
+    let whole = a.whole(s)
+    let t = look_of(whole).shape
+    stepper(a, mut v, "size", "Text size", decimal(t.size), protocol.Theme { size: step(t.size, -0.5, 9.0, 28.0), ..d.clone() }, protocol.Theme { size: step(t.size, 0.5, 9.0, 28.0), ..d.clone() })
+    stepper(a, mut v, "line", "Line height", decimal(t.line), protocol.Theme { line: step(t.line, -0.05, 1.2, 2.0), ..d.clone() }, protocol.Theme { line: step(t.line, 0.05, 1.2, 2.0), ..d.clone() })
+    if s.target == 0 { labelled(a, mut v, "font_for", "Font of", [("Chat", !s.app_font, theming(.FontFor { app: false })), ("The rest", s.app_font, theming(.FontFor { app: true }))]) }
+    // One channel's look is only about its chat.
+    let app = s.app_font && s.target == 0
+    let now = (if app { whole.app_font.clone() } else { whole.chat_font.clone() }) ?? ""
+    let gone = !now.is_empty() && !a.faces.installed.contains(now)
+    say(mut v, "now", if now.is_empty() { "Now the Mac's own font." } else if gone { "$now isn't on this Mac, so the Mac's own font is used here." } else { "Now $now." }, 12.0, ui.FACE_REGULAR, if gone { l.warn } else { l.muted })
+    let box = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(12.5, ui.FACE_REGULAR), focus_for: v.scope_id().child("find")
+        bg: .Some(l.bg), color: .Some(if s.find.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+    })
+    v.field("find", "Find a font on this Mac", s.find, ui.FieldSpec { h: .Fixed(27.0), style: box }) { move text => theming(.Find { text }) }
+    let all: Vec<(str, bool, Msg)> = [("The Mac's own", now.is_empty(), theming(.Set { theme: if app { protocol.Theme { app_font: .None, ..d.clone() } } else { protocol.Theme { chat_font: .None, ..d.clone() } } }))]
+    for name in matching(a.faces.installed, s.find, 24) { all.push((name.clone(), name == now, theming(.Set { theme: if app { protocol.Theme { app_font: .Some(name.clone()), ..d.clone() } } else { protocol.Theme { chat_font: .Some(name.clone()), ..d.clone() } } }))) }
+    choices(a, mut v, "fonts", room, all)
+}
+
+fn draw_layout(a: App, mut v: ui.View<Msg>, s: Studio) {
+    let d = s.draft
+    let t = look_of(a.whole(s)).shape
+    let set = [("24h", "21:07", Clock.Full), ("12h", "9:07 PM", Clock.Half), ("off", "Off", Clock.Off)]
+    labelled(a, mut v, "time", "Time", [(label.clone(), t.clock == clock, theming(.Set { theme: protocol.Theme { time: .Some(word.clone()), ..d.clone() } })) for (word, label, clock) in set])
+    onoff(a, mut v, "badges", "Badges", t.badges, protocol.Theme { badges: .Some(true), ..d.clone() }, protocol.Theme { badges: .Some(false), ..d.clone() })
+    onoff(a, mut v, "names", "Names in colour", t.name_colors, protocol.Theme { name_colors: .Some(true), ..d.clone() }, protocol.Theme { name_colors: .Some(false), ..d.clone() })
+    onoff(a, mut v, "colon", "Colon after names", t.colon, protocol.Theme { colon: .Some(true), ..d.clone() }, protocol.Theme { colon: .Some(false), ..d.clone() })
+    onoff(a, mut v, "indent", "Indent long ones", t.indent, protocol.Theme { indent: .Some(true), ..d.clone() }, protocol.Theme { indent: .Some(false), ..d.clone() })
+    onoff(a, mut v, "stripes", "Stripes", t.stripes, protocol.Theme { stripes: .Some(true), ..d.clone() }, protocol.Theme { stripes: .Some(false), ..d.clone() })
+    onoff(a, mut v, "dividers", "Lines between", t.dividers, protocol.Theme { dividers: .Some(true), ..d.clone() }, protocol.Theme { dividers: .Some(false), ..d.clone() })
+    let gone = [("faded", "Faded", Gone.Faded), ("struck", "Struck", Gone.Struck), ("hidden", "Hidden", Gone.Hidden)]
+    labelled(a, mut v, "deleted", "Deleted messages", [(label.clone(), t.gone == how, theming(.Set { theme: protocol.Theme { deleted: .Some(word.clone()), ..d.clone() } })) for (word, label, how) in gone])
+    stepper(a, mut v, "gap", "Room between", decimal(t.gap), protocol.Theme { gap: step(t.gap, -1.0, 0.0, 24.0), ..d.clone() }, protocol.Theme { gap: step(t.gap, 1.0, 0.0, 24.0), ..d.clone() })
+    stepper(a, mut v, "margin", "Room beside", decimal(t.margin), protocol.Theme { margin: step(t.margin, -2.0, 8.0, 40.0), ..d.clone() }, protocol.Theme { margin: step(t.margin, 2.0, 8.0, 40.0), ..d.clone() })
+    if s.target != 0 { return }
+    let round: Vec<(str, f32)> = [("Square", 0.0), ("Normal", 1.0), ("Round", 2.0)]
+    labelled(a, mut v, "corners", "Corners", [(label.clone(), t.corners == x, theming(.Set { theme: protocol.Theme { corners: .Some(x), ..d.clone() } })) for (label, x) in round])
+}
+
+fn onoff(a: App, mut v: ui.View<Msg>, key: str, label: str, now: bool, on: protocol.Theme, off: protocol.Theme) { labelled(a, mut v, key, label, [("On", now, theming(.Set { theme: on.clone() })), ("Off", !now, theming(.Set { theme: off.clone() }))]) }
+
+fn draw_channel_looks(a: App, mut v: ui.View<Msg>, s: Studio, room: f32) {
+    let l = a.look
+    say(mut v, "why", "A channel can look different from the rest. Choose it here, then change its colours, text and messages. What you leave alone follows your theme.", 12.0, ui.FACE_REGULAR, l.muted)
+    let all: Vec<(str, bool, Msg)> = [("Every channel", s.target == 0, theming(.For { channel: 0 }))]
+    for r in a.m.rooms {
+        let own = false
+        for c in a.m.themes.channels { if c.channel == r.info.id { own = true } }
+        all.push(("${titled(r.info)}${if own { " •" } else { "" }}", s.target == r.info.id, theming(.For { channel: r.info.id })))
+    }
+    choices(a, mut v, "channels", room, all)
+    if s.target != 0 && !s.draft.is_empty() { v.row("plain_row", ui.Box {}) { mut v => chip(a, mut v, "plain", "Make it like the rest", l.text, theming(.Set { theme: protocol.Theme {} })); v.space() } }
+}
+
+fn draw_sharing(a: App, mut v: ui.View<Msg>, s: Studio) {
+    let l = a.look
+    say(mut v, "text_why", "A theme is a few lines of text that you can send to anybody.", 12.0, ui.FACE_REGULAR, l.muted)
+    v.row("text_row", ui.Box { gap: 6.0 }) { mut v =>
+        chip(a, mut v, "copy", "Copy this theme", l.text, theming(.Copy))
+        chip(a, mut v, "paste", "Paste a theme", l.text, theming(.Paste))
+        v.space()
+    }
+    say(mut v, "mine", "Share with the others on this server", 13.0, ui.FACE_SEMIBOLD, l.text)
+    if a.m.themes.own.is_empty() { say(mut v, "none_own", "Save a theme of your own first.", 12.0, ui.FACE_REGULAR, l.muted) } else {
+        for i in 0..a.m.themes.own.len() { let o = a.m.themes.own[i]; switch(a, mut v, "mine$i", o.theme.name, o.shared, theming(.Share { name: o.theme.name.clone(), on: !o.shared })) }
+    }
+    say(mut v, "theirs", "From others on this server", 13.0, ui.FACE_SEMIBOLD, l.text)
+    if a.m.offered.is_empty() { say(mut v, "none", "Nobody shares a theme now.", 12.0, ui.FACE_REGULAR, l.muted) }
+    for i in 0..a.m.offered.len() {
+        let o = a.m.offered[i]
+        v.row_at("theirs_row", i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            say(mut v, "name", "${o.theme.name}, from ${o.by}", 12.5, ui.FACE_REGULAR, l.text)
+            chip(a, mut v, "try", "Try it", l.text, theming(.Try { theme: o.theme.clone() }))
+        }
+    }
+}
+
+fn word(app: u8, size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style { font: ui.Font { explicit_face: false, ..ui.Font.sized(size, app + face) }, color: .Some(color) } }
+
+/// The made-up chat, in the draft's colours and fonts: `App.dress` leaves fonts alone that aren't explicit.
+fn draw_sample(a: App, mut v: ui.View<Msg>, s: Studio, whole: bool) {
+    if a.sample.is_empty() { return }
+    let x = a.sample[0]
+    let l = x.look
+    let app = l.shape.app
+    let round: f32 = 4.0 * l.shape.corners
+    v.row("sample_tabs", ui.Box { h: .Fixed(SAMPLE_TABS), align: .Center, style: v.style(ui.Style { bg: .Some(l.bar), clip_children: true }) }) { mut v =>
+        for (name, back, ink) in [("coven", l.accent, l.on_accent), ("quiet", l.bar, l.muted), ("unread", l.bar, l.text), ("named", ui.Color.mix_srgb(l.bar, l.highlight, 0.35), l.text)] {
+            v.row(name, ui.Box { w: .Hug, h: .Fill, align: .Center, style: v.style(ui.Style { bg: .Some(back), pad: ui.Insets.xy(9.0, 0.0) }) }) { mut v => v.text("name", name, v.style(word(app, 12.0, ui.FACE_SEMIBOLD, ink))) }
+        }
+        v.space()
+    }
+    v.stack("sample_chat", ui.Box { h: .Fixed(s.tall), style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
+        draw_messages(x, mut v, 0)
+        v.row("sample_bar", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            v.col("place", ui.Box { w: .Fixed(BAR), h: .Fill, align: .Center }) { mut v => v.rect("thumb", ui.Box { w: .Fixed(THUMB_W), h: .Fixed(40.0), style: v.style(ui.Style { bg: .Some(l.thumb), radius: 2.0 }) }) }
+        }
+    }
+    if !whole { return }
+    v.row("sample_held", ui.Box { h: .Fixed(26.0), align: .Center, style: v.style(ui.Style { bg: .Some(l.held), pad: ui.Insets.xy(l.shape.margin, 0.0) }) }) { mut v => v.text("words", "AutoMod holds a message", v.style(word(app, 11.0, ui.FACE_MEDIUM, l.warn))) }
+    v.row("sample_banner", ui.Box { h: .Fixed(26.0), align: .Center, style: v.style(ui.Style { bg: .Some(l.banner), pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v => v.text("words", "Lost the server. Trying again…", v.style(word(app, 12.0, ui.FACE_MEDIUM, l.warn))) }
+    v.row("sample_drag", ui.Box { h: .Fixed(24.0) }) { mut v =>
+        for (name, back) in [("Delete", l.delete), ("Time out", l.timeout), ("Ban", l.ban)] {
+            v.row(name, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(back) }) }) { mut v => v.text("name", name, v.style(word(app, 11.5, ui.FACE_SEMIBOLD, l.ink(back)))) }
+        }
+    }
+    v.row("sample_marks", ui.Box { h: .Fixed(30.0), gap: 5.0, align: .Center, style: v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets.xy(10.0, 0.0), clip_children: true }) }) { mut v =>
+        let letters = ["A", "B", "C", "D", "E", "F"]
+        for i in 0..6u64 { draw_origin(x, mut v, "m$i", Origin { id: 0, letter: letters[i].clone(), color: l.origins[i] }, 15.0) }
+        v.spacer("gap", .Fixed(6.0), .Fixed(1.0))
+        for platform in ["twitch", "kick", "youtube"] { draw_icon(x, mut v, platform, platform, 15.0) }
+        v.space()
+    }
+    v.row("sample_box", ui.Box { h: .Fill, gap: 6.0, align: .Center, style: v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
+        let corners: Option<ui.CornerRadii> = .Some(ui.CornerRadii { tl: round, tr: round, br: round, bl: round })
+        v.row("field", ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center, style: v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(l.line), radii: corners, pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v => v.text("words", "Message coven", v.style(word(app, 13.0, ui.FACE_REGULAR, l.muted))) }
+        for (name, back, ink) in [("Reply", l.raised, l.text), ("Send", l.accent, l.on_accent)] {
+            v.row(name, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: v.style(ui.Style { bg: .Some(back), radii: corners, pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v => v.text("name", name, v.style(word(app, 13.0, ui.FACE_MEDIUM, ink))) }
+        }
+    }
+}

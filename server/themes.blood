@@ -1,0 +1,45 @@
+/// Each user's themes, and which of them they use. Only those they share reach other users. What
+/// comes in is cleaned, because it goes on to other people's apps.
+namespace coven_server
+
+/// `shared` repeats the themes others may see, so nothing else is read for them.
+const THEMES: str = "CREATE TABLE themes(user_id INTEGER PRIMARY KEY, themes TEXT NOT NULL, shared TEXT NOT NULL);"
+/// The most themes of others one user hears of.
+const MAX_OFFERED: u64 = 60
+
+pub fn themes_of(user: i64) -> protocol.Themes needs { sql.Db } fails { sql.Error } {
+    let text = sql"SELECT themes FROM themes WHERE user_id = $user".scalar_opt<str>()? ?? return protocol.Themes {}
+    let kept: Option<protocol.Themes> = try std.json.decode<protocol.Themes>(text)
+    kept ?? protocol.Themes {}
+}
+
+@derive(sql.Row) struct Shares { name: str, shared: str }
+
+/// What the others share with `user`.
+pub fn offered_to(user: i64) -> Vec<protocol.Offered> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<protocol.Offered> = []
+    for s in sql"SELECT u.name, t.shared FROM themes t JOIN users u ON u.id = t.user_id WHERE t.user_id != $user AND t.shared != '' ORDER BY u.name".query_as<Shares>()? {
+        for theme in unpack<protocol.Theme>(s.shared) { if out.len() < MAX_OFFERED { out.push(protocol.Offered { by: s.name.clone(), theme: theme.clone() }) } }
+    }
+    out
+}
+
+/// Takes a user's themes from the device in seat `at` and tells whom they concern.
+fn Hub.set_themes(mut h: Hub, at: u64, user: i64, themes: protocol.Themes) needs { sql.Db } fails { sql.Error } {
+    let clean = themes.cleaned()
+    let text = std.json.encode(clean)
+    if text.len() > protocol.MAX_ALL_THEMES {
+        h.seats[at].out.push(.Failed { what: "The server didn't take these themes: together they are too large. Remove one first." })
+        h.seats[at].out.push(.Themes { themes: themes_of(user)? })
+        return
+    }
+    let shares: Vec<protocol.Theme> = [o.theme.clone() for o in clean.own if o.shared]
+    let shared = pack(shares)
+    let before = sql"SELECT shared FROM themes WHERE user_id = $user".scalar_opt<str>()? ?? ""
+    let _ = sql"INSERT INTO themes(user_id, themes, shared) VALUES($user, $text, $shared) ON CONFLICT(user_id) DO UPDATE SET themes = excluded.themes, shared = excluded.shared".exec()?
+    for i in 0..h.seats.len() {
+        let s = match h.seats[i].session { .Some(s) => s.user_id, .None => continue }
+        if s == user { if i != at || clean != themes { h.seats[i].out.push(.Themes { themes: clean.clone() }) } }
+        else if shared != before { h.seats[i].out.push(.Offered { themes: offered_to(s)? }) }
+    }
+}

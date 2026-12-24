@@ -22,8 +22,20 @@ const STRIP_ENDS: f32 = 230.0
 pub struct App {
     m: Model = Model {}
     look: Look = dark()
+    worn: Worn = Worn {}
+    faces: Faces = Faces {}
+    /// The Mac is set to dark.
+    mac_dark: bool = true
+    /// How wide the buttons at the end of the tabs are.
+    ends: f32 = STRIP_ENDS
+    /// The page about themes.
+    studio: Studio = Studio {}
+    /// Made-up chat for that page, once it was opened. An `App` can't hold another by itself.
+    sample: Vec<App> = []
+    /// Take a theme from the clipboard.
+    paste: bool = false
     prefs: Prefs = Prefs {}
-    ink: Ink = Ink { size: 0.0 }
+    ink: Ink = Ink { size: 13.5 }
     gallery: Gallery = Gallery {}
     /// The splits on screen, with their rows.
     panes: Vec<Pane> = []
@@ -103,7 +115,7 @@ pub struct App {
 
 /// What this device remembers about how it looks.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0, kick_account: i64 = 0, slide: bool = true, alerts: bool = true, alert_sound: bool = true, icons: bool = false }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0, kick_account: i64 = 0, slide: bool = true, alerts: bool = true, alert_sound: bool = true, icons: bool = false, look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
 
 /// `also` has the other channels of a merged split.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], rows: Rows = Rows {} }
@@ -183,6 +195,7 @@ pub enum Msg {
     Rules { what: Ruling }
     Panel { msg: PanelMsg }
     Find { what: Finding }
+    Theme { what: Theming }
 }
 
 @derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Rule, Find }
@@ -324,7 +337,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .SignIn => a.sign_in()
         .Retry => if a.account is .Some(s) { a.busy = true; a.problem = ""; a.tell.push(.SignIn { account: s.clone() }) }
         .Settings => { a.screen = .Settings; a.m.code = .None; a.m.failed = ""; a.m.ask(.Devices) }
-        .Back => { a.screen = .Chat; a.m.code = .None }
+        .Back => if a.studio.open { a.studio.open = false } else { a.screen = .Chat; a.m.code = .None }
         .AddDevice => { a.copied = false; a.m.ask(.AddDevice) }
         .Invite => { a.copied = false; a.m.ask(.Invite { user: "" }) }
         .Copy { text } => a.copy = text.clone()
@@ -362,6 +375,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Rules { what } => a.rule(what)
         .Panel { msg: m } => a.on_panel(m, mut cmds)
         .Find { what } => a.finding(what, mut cmds)
+        .Theme { what } => a.theming(what)
     }
     move cmds
 }
@@ -395,7 +409,6 @@ fn App.lit(a: App, t: protocol.Tab) -> Lit {
 /// Finds a place for everything in a window `w` by `h` points large, and fills the splits; false
 /// when nothing changed.
 pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
-    a.ink.set_size(a.prefs.size)
     a.window_w = w
     a.window_h = h
     if !(a.screen is .Chat) { return false }
@@ -404,7 +417,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     for n in 0..a.m.tabs.len() {
         let wide = a.tab_width(sh, n)
         let first = a.strip.len() == 1
-        if (first || used > 0.0) && used + wide > (if first { w - a.lights() - STRIP_ENDS } else { w - BAR }) { a.strip.push([]); used = 0.0 }
+        if (first || used > 0.0) && used + wide > (if first { w - a.lights() - a.ends } else { w - BAR }) { a.strip.push([]); used = 0.0 }
         used += wide
         let line = a.strip.len() - 1
         a.strip[line].push(a.m.tabs[n].id)

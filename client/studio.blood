@@ -1,0 +1,395 @@
+/// The page about themes: picking one, changing it beside a piece of made-up chat, and passing it
+/// on. What is changed there is a draft, which is gone unless it is saved.
+namespace coven
+
+@derive(Copy, std.Eq) pub enum StudioPart { Themes, Colors, Text, Messages, Channels, Share }
+
+pub enum Theming {
+    Open
+    Sheet { sheet: StudioPart }
+    /// Puts a theme to use.
+    Use { name: str }
+    /// Goes by the Mac's light or dark setting.
+    Follow { on: bool }
+    /// This Mac has a choice of its own.
+    Here { on: bool }
+    /// Changes the look of one channel, or with 0 the theme.
+    For { channel: i64 }
+    /// The draft is now this.
+    Set { theme: protocol.Theme }
+    Color { key: str }
+    More
+    /// Hue, strength or light, by `which`. `first` begins a drag, all of which is one change.
+    Level { which: u64, to: f32, first: bool }
+    Hex { text: str }
+    Find { text: str }
+    FontFor { app: bool }
+    Name { text: str }
+    Undo
+    Forget
+    Save
+    Remove { name: str }
+    Share { name: str, on: bool }
+    Copy
+    Paste
+    Pasted { text: str }
+    /// Looks at a theme someone shares. It isn't kept until it is saved.
+    Try { theme: protocol.Theme }
+}
+
+pub struct Studio {
+    open: bool = false
+    sheet: StudioPart = .Themes
+    /// The channel whose look is changed, or 0 for the theme itself.
+    target: i64 = 0
+    /// What is saved, what it has become, and what it was before each change.
+    start: protocol.Theme = protocol.Theme {}
+    draft: protocol.Theme = protocol.Theme {}
+    undo: Vec<protocol.Theme> = []
+    name: str = ""
+    /// The colour being changed, as hue, strength and light, and as it is typed.
+    key: str = "background"
+    levels: [f32; 3] = [0.0, 0.0, 0.0]
+    hex: str = ""
+    more: bool = false
+    find: str = ""
+    app_font: bool = false
+    note: str = ""
+    /// The made-up chat has to follow a change.
+    stale: bool = true
+    wide: f32 = 0.0
+    tall: f32 = 0.0
+}
+
+const COLOR_NAMES: Vec<(str, str)> = [
+    ("background", "Background"), ("text", "Text"), ("faint", "Faint text"), ("accent", "Accent"), ("on_accent", "Text on accent"), ("highlight", "Highlight")
+    ("panels", "Side panels"), ("tabs", "Tab bar"), ("buttons", "Buttons, titles"), ("lines", "Lines, borders"), ("warning", "Warnings"), ("danger", "Danger")
+    ("highlighted", "Highlighted message"), ("event", "Subs and events"), ("found", "Found message"), ("stripe", "Every other message"), ("divider", "Between messages"), ("scrollbar", "Scrollbar")
+    ("held", "Held messages"), ("banner", "Lost connection"), ("delete", "Drag: delete"), ("timeout", "Drag: time out"), ("ban", "Drag: ban")
+    ("channel1", "Merged channel 1"), ("channel2", "Merged channel 2"), ("channel3", "Merged channel 3"), ("channel4", "Merged channel 4"), ("channel5", "Merged channel 5"), ("channel6", "Merged channel 6")
+    ("twitch", "Twitch icon"), ("kick", "Kick icon"), ("youtube", "YouTube icon")
+]
+/// How many of them are shown before "More colours".
+const FEW_COLORS: u64 = 12
+const MAX_UNDO: u64 = 100
+/// The page has the made-up chat at its side from this width on, and above the rest before.
+const STUDIO_WIDE: f32 = 720.0
+const STUDIO_SIDE: f32 = 320.0
+const STUDIO_ABOVE: f32 = 150.0
+const STUDIO_HEAD: f32 = 46.0
+const STUDIO_FOOT: f32 = 66.0
+/// Made-up chat has a channel no server has.
+const NOWHERE: i64 = 9000000000000000000
+
+/// The colour a key has in a look.
+fn Look.named(l: Look, key: str) -> ui.Color {
+    match key {
+        "background" => l.bg, "panels" => l.side, "tabs" => l.bar, "buttons" => l.raised, "lines" => l.line, "text" => l.text, "faint" => l.muted, "accent" => l.accent, "on_accent" => l.on_accent
+        "warning" => l.warn, "danger" => l.danger, "highlight" => l.highlight, "highlighted" => l.marked, "event" => l.event, "found" => l.found, "stripe" => l.stripe, "divider" => l.divider
+        "scrollbar" => l.thumb, "held" => l.held, "banner" => l.banner, "delete" => l.delete, "timeout" => l.timeout, "ban" => l.ban, "twitch" => l.twitch, "kick" => l.kick, "youtube" => l.youtube
+        "channel1" => l.origins[0], "channel2" => l.origins[1], "channel3" => l.origins[2], "channel4" => l.origins[3], "channel5" => l.origins[4], _ => l.origins[5]
+    }
+}
+
+/// A linear part of a colour as the byte that is written in `#rrggbb`.
+fn srgb_byte(x: f32) -> u32 {
+    let y = if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }
+    std.f32.round(std.num.clamp<f32>(y, 0.0, 1.0) * 255.0).to_u32()
+}
+
+const HEX: str = "0123456789abcdef"
+
+fn code_of(r: u32, g: u32, b: u32) -> str {
+    let out = "#"
+    for x in [r, g, b] { for n in [x / 16, x % 16] { out.push(HEX[n.to_u64()..n.to_u64() + 1]) } }
+    out
+}
+
+fn code_for(c: ui.Color) -> str { code_of(srgb_byte(c.r), srgb_byte(c.g), srgb_byte(c.b)) }
+
+/// A `#rrggbb` as hue, strength and light, each from 0 to 1. A grey has no hue, and keeps `old`'s.
+fn levels_of(code: str, old: [f32; 3]) -> [f32; 3] {
+    let n: Option<u64> = if code.len() == 7 { try std.num.parse_u64_radix(code[1..7], 16) } else { .None }
+    let v = n ?? return old
+    let r = (v / 65536).to_f32() / 255.0
+    let g = (v / 256 % 256).to_f32() / 255.0
+    let b = (v % 256).to_f32() / 255.0
+    let most = std.f32.max(r, std.f32.max(g, b))
+    let span = most - std.f32.min(r, std.f32.min(g, b))
+    if most == 0.0 { return [old[0], old[1], 0.0] }
+    if span == 0.0 { return [old[0], 0.0, most] }
+    let h = if most == r { (g - b) / span } else if most == g { (b - r) / span + 2.0 } else { (r - g) / span + 4.0 }
+    [(if h < 0.0 { h + 6.0 } else { h }) / 6.0, span / most, most]
+}
+
+fn code_at(l: [f32; 3]) -> str {
+    let part: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 {
+        // How far this part's own hue is from `l`'s, in sixths of the circle.
+        let d = std.f32.abs(l[0] * 6.0 - 2.0 * i.to_f32())
+        if d > 3.0 { d = 6.0 - d }
+        part[i] = l[2] * (1.0 - l[1] * std.num.clamp<f32>(d - 1.0, 0.0, 1.0))
+    }
+    let b = [std.f32.round(x * 255.0).to_u32() for x in part]
+    code_of(b[0], b[1], b[2])
+}
+
+/// What the draft comes to: a channel's look goes on top of the theme in use.
+fn App.whole(a: App, s: Studio) -> protocol.Theme { if s.target == 0 { s.draft.clone() } else { s.draft.over(a.m.theme(a.theme_name())) } }
+
+fn App.saved(a: App, target: i64) -> protocol.Theme {
+    if target == 0 { return a.m.theme(a.theme_name()) }
+    for c in a.m.themes.channels { if c.channel == target { return c.theme.clone() } }
+    protocol.Theme {}
+}
+
+/// A name like `name` that no theme has yet.
+fn App.free_name(a: App, name: str) -> str {
+    let base = if name.is_empty() || built_in(name).is_some() { "My theme" } else { name.clone() }
+    let out = base.clone()
+    let n: u64 = 2
+    while a.m.themes.find(out).is_some() { out = "$base $n"; n += 1 }
+    out
+}
+
+/// Starts again from what is saved.
+fn App.begin(mut a: App, target: i64) {
+    let start = a.saved(target)
+    a.studio.open = true
+    a.studio.target = target
+    a.studio.name = if a.m.themes.find(start.name).is_some() { start.name.clone() } else { a.free_name("") }
+    a.studio.draft = start.clone()
+    a.studio.start = start
+    a.studio.undo = []
+    a.show_color()
+}
+
+/// Puts the draft's colour in the controls.
+fn App.show_color(mut a: App) {
+    a.studio.stale = true
+    a.studio.hex = code_for(look_of(a.whole(a.studio)).named(a.studio.key))
+    a.studio.levels = levels_of(a.studio.hex, a.studio.levels)
+}
+
+/// Stores new themes and tells the server; false when that can't be, and `failed` says why.
+fn Model.put_themes(mut m: Model, t: protocol.Themes) -> bool {
+    m.failed = ""
+    if !m.online { m.failed = "Themes can't be changed while the server is out of reach."; return false }
+    let next = t.cleaned()
+    // The look of a channel the user no longer has would only take room.
+    next.channels = [c.clone() for c in next.channels if m.at(c.channel).is_some()]
+    if std.json.encode(next).len() > protocol.MAX_ALL_THEMES { m.failed = "Your themes are too large together. Remove one first."; return false }
+    m.themes = next.clone()
+    m.themes_rev += 1
+    m.ask(.SetThemes { themes: next })
+    true
+}
+
+/// Changes which theme is in use, here or on all the user's devices.
+fn App.pick_theme(mut a: App, p: protocol.Picked) {
+    if a.prefs.look.is_some() { a.prefs.look = .Some(p.clone()); a.save_prefs = true; return }
+    let t = a.m.themes.clone()
+    t.picked = p.clone()
+    let _ = a.m.put_themes(t)
+}
+
+/// `p` with `name` where the Mac's setting now says.
+fn App.picking(a: App, name: str) -> protocol.Picked {
+    let p = a.picked()
+    if p.follow && !a.mac_dark { p.light = name.clone() } else { p.theme = name.clone() }
+    p
+}
+
+fn App.save_theme(mut a: App) {
+    let t = a.m.themes.clone()
+    let draft = a.studio.draft.cleaned()
+    let target = a.studio.target
+    if target != 0 {
+        t.channels = [c.clone() for c in t.channels if c.channel != target]
+        if !draft.is_empty() {
+            if t.channels.len() >= protocol.MAX_THEMED { a.m.failed = "${protocol.MAX_THEMED} channels can have a look of their own. Put another back first."; return }
+            t.channels.push(protocol.ChannelTheme { channel: target, theme: draft })
+        }
+        if a.m.put_themes(t) { a.begin(target) }
+        return
+    }
+    draft.name = a.studio.name.clone()
+    draft = draft.cleaned()
+    if draft.name.is_empty() { a.m.failed = "Give the theme a name first."; return }
+    if built_in(draft.name).is_some() { a.m.failed = "${draft.name} comes with Coven. Choose another name."; return }
+    match t.find(draft.name) {
+        .Some(i) => {
+            if a.studio.start.name != draft.name { a.m.failed = "You already have a theme called ${draft.name}."; return }
+            t.own[i].theme = draft.clone()
+        }
+        .None => {
+            if t.own.len() >= protocol.MAX_THEMES { a.m.failed = "You can have ${protocol.MAX_THEMES} themes. Remove one first."; return }
+            t.own.push(protocol.OwnTheme { theme: draft.clone() })
+        }
+    }
+    let p = a.picking(draft.name)
+    if a.prefs.look.is_none() { t.picked = p.clone() }
+    if !a.m.put_themes(t) { return }
+    if a.prefs.look.is_some() { a.prefs.look = .Some(p); a.save_prefs = true }
+    a.begin(0)
+}
+
+fn Studio.changed(s: Studio) -> bool { s.draft != s.start }
+
+/// A change to the draft that can be undone.
+fn App.change(mut a: App, theme: protocol.Theme) {
+    if theme == a.studio.draft { return }
+    if a.studio.undo.len() >= MAX_UNDO { a.studio.undo = a.studio.undo.slice(1, MAX_UNDO) }
+    a.studio.undo.push(std.mem.replace(mut a.studio.draft, theme.clone()))
+    a.studio.stale = true
+}
+
+/// The draft with the chosen colour changed.
+fn Studio.painted(s: Studio, code: str) -> protocol.Theme {
+    let out = s.draft.clone()
+    out.colors.insert(s.key.clone(), code.clone())
+    out
+}
+
+pub fn App.theming(mut a: App, move what: Theming) {
+    a.m.failed = ""
+    if !a.studio.open { if what is .Open { a.studio.sheet = .Themes; a.studio.note = ""; a.begin(0) }; return }
+    a.studio.note = ""
+    match move what {
+        .Open => {}
+        .Sheet { sheet } => { a.studio.sheet = sheet; a.studio.stale = true }
+        .Use { name } => { a.pick_theme(a.picking(name)); a.begin(0) }
+        .Follow { on } => { let p = a.picked(); p.follow = on; a.pick_theme(p); a.begin(0) }
+        .Here { on } => { a.prefs.look = if on { .Some(a.picked()) } else { .None }; a.save_prefs = true; a.begin(0) }
+        .For { channel } => a.begin(channel)
+        .Set { theme } => { a.change(theme); a.show_color() }
+        .Color { key } => { a.studio.key = key; a.show_color() }
+        .More => a.studio.more = !a.studio.more
+        .Level { which, to, first } => {
+            a.studio.levels[which] = std.num.clamp<f32>(to, 0.0, 1.0)
+            a.studio.hex = code_at(a.studio.levels)
+            let next = a.studio.painted(a.studio.hex)
+            if first { a.studio.undo.push(a.studio.draft.clone()) }
+            a.studio.draft = next
+            a.studio.stale = true
+        }
+        .Hex { text } => {
+            if protocol.color_code(text.trim()) is .Some(code) { a.change(a.studio.painted(code)); a.studio.levels = levels_of(code, a.studio.levels) }
+            a.studio.hex = text
+        }
+        .Find { text } => a.studio.find = text
+        .FontFor { app } => a.studio.app_font = app
+        .Name { text } => a.studio.name = text
+        .Undo => {
+            // A drag that went nowhere is no change.
+            while (try a.studio.undo.pop()) is .Ok(t) { if t != a.studio.draft { a.studio.draft = t; break } }
+            a.show_color()
+        }
+        .Forget => { let target = a.studio.target; a.begin(target) }
+        .Save => a.save_theme()
+        .Remove { name } => {
+            let t = a.m.themes.clone()
+            t.own = [o.clone() for o in t.own if o.theme.name != name]
+            if a.m.put_themes(t) { a.begin(0) }
+        }
+        .Share { name, on } => {
+            let t = a.m.themes.clone()
+            if t.find(name) is .Some(i) { t.own[i].shared = on }
+            let _ = a.m.put_themes(t)
+        }
+        .Copy => {
+            let t = a.whole(a.studio)
+            if a.studio.target == 0 && a.studio.changed() { t.name = a.studio.name.clone() }
+            a.copy = t.cleaned().text()
+            a.studio.note = "Copied. Paste it wherever you like."
+        }
+        .Paste => a.paste = true
+        .Pasted { text } => match protocol.read_theme(text) {
+            .Some(theme) => a.try_on(theme)
+            .None => a.studio.note = "There is no theme on the clipboard. Copy all of its text and try again."
+        }
+        // The server cleaned it, but what others send is checked here all the same.
+        .Try { theme } => a.try_on(theme.cleaned())
+    }
+}
+
+/// Makes someone else's theme the draft.
+fn App.try_on(mut a: App, theme: protocol.Theme) {
+    a.begin(0)
+    a.change(theme)
+    a.studio.name = a.free_name(theme.name)
+    a.studio.note = "This is how it looks. Save it to keep it."
+    a.show_color()
+}
+
+/// Keeps the page and its made-up chat up to date; false when nothing changed. It goes with the settings.
+pub fn App.tend_studio(mut a: App, mut sh: ui.Window, w: f32, h: f32) -> bool needs { NativeLook, ui.WindowHost, std.sys.Clock } {
+    if !a.studio.open { return false }
+    if !(a.screen is .Settings) { a.studio.open = false; return true }
+    // The theme may have changed on another device, or with the Mac's setting.
+    let target = a.studio.target
+    if !a.studio.changed() && a.studio.start != a.saved(target) { a.begin(target) }
+    let wide = if w >= STUDIO_WIDE { STUDIO_SIDE } else { w }
+    let tall = if w >= STUDIO_WIDE { std.f32.max(h - STUDIO_HEAD - STUDIO_FOOT - SAMPLE_REST, 60.0) } else { STUDIO_ABOVE - SAMPLE_TABS }
+    if !a.studio.stale && a.studio.wide == wide && a.studio.tall == tall { return false }
+    // The window has room for some 60 fonts, and trying on many fills it.
+    if a.faces.used.len() > 40 { a.worn = Worn {}; let _ = a.restyle(mut sh) }
+    if a.studio.sheet is .Text { a.faces.read() }
+    if a.sample.is_empty() {
+        a.sample.push(sample_app(std.sys.Clock.wall().ns / 1000000))
+        let _ = show_badge(mut a.sample[0], mut sh)
+    }
+    a.studio.stale = false
+    a.studio.wide = wide
+    a.studio.tall = tall
+    let look = a.sized(a.faces.look(mut sh, a.whole(a.studio)))
+    // A colour that only some layouts use is shown while it is being chosen.
+    let key = if a.studio.sheet is .Colors { a.studio.key.clone() } else { "" }
+    if key == "stripe" { look.shape.stripes = true }
+    if key == "divider" { look.shape.dividers = true }
+    a.sample[0].panes[0].rows.mark = if key == "found" { 8 } else { 0 }
+    a.sample[0].look = look
+    a.sample[0].ink.dress_in(look, Map.new())
+    a.sample[0].panes[0].frame.w = wide
+    a.sample[0].panes[0].frame.h = tall
+    let _ = sync_sample(mut a.sample[0], sh, wide, tall)
+    true
+}
+
+fn sync_sample(mut x: App, sh: ui.Window, wide: f32, tall: f32) -> bool needs { ui.WindowHost, std.sys.Clock } { x.panes[0].rows.sync(mut x.ink, sh, mut x.m, NOWHERE, wide, tall) }
+
+fn show_badge(mut x: App, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let rebuild = false
+    let repaint = false
+    x.gallery.show(mut sh, ["badge"], 0, mut rebuild, mut repaint)
+    rebuild
+}
+
+/// Made-up chat with one of everything a theme changes.
+fn sample_app(now_ms: i64) -> App {
+    let a = App { m: Model {}, screen: .Chat, prefs: Prefs { icons: true } }
+    let said: Vec<protocol.Message> = [
+        protocol.Message { seq: 1, kind: .System, sent_ms: 0, notice: "The server wasn't getting this chat for 2 min." }
+        protocol.Message { seq: 2, kind: .Chat, sent_ms: 0, login: "marblefox", name: "MarbleFox", color: "#0000ff", text: "hello everyone, how is the stream going tonight? I only just got home 🙂" }
+        protocol.Message { seq: 3, kind: .Chat, sent_ms: 0, login: "tidepool", name: "tidepool", color: "#ffe14d", text: "@MarbleFox we just started the second act" }
+        protocol.Message { seq: 4, kind: .Chat, sent_ms: 0, login: "grumpkin", name: "Grumpkin", color: "#8a2be2", text: "this one was deleted by a moderator", deleted: true }
+        protocol.Message { seq: 5, kind: .Notice, sent_ms: 0, login: "hazelwren", name: "HazelWren", color: "#2e8b57", notice: "HazelWren subscribed for 7 months!", text: "best chat there is" }
+        protocol.Message { seq: 6, kind: .Chat, sent_ms: 0, login: "tidepool", name: "tidepool", color: "#ffe14d", text: "congratulations!", reply: .Some(protocol.Reply { name: "HazelWren", text: "best chat there is" }) }
+        protocol.Message { seq: 7, kind: .Chat, sent_ms: 0, login: "marblefox", name: "MarbleFox", color: "#0000ff", text: "coven, can you see this? A message like this one is highlighted, because it has a word you chose." }
+        protocol.Message { seq: 8, kind: .Chat, sent_ms: 0, login: "hazelwren", name: "HazelWren", color: "#2e8b57", text: "see you all tomorrow" }
+    ]
+    let last = said.len()
+    for i in 0..last { said[i].sent_ms = now_ms - 60000 * (last - i).to_i64() }
+    for n in [1u64, 6] { said[n].badges = [protocol.Badge { image: "badge", title: "Moderator" }] }
+    // A green tile with a lighter middle.
+    let pixels: Vec<u8> = []
+    for i in 0..324u64 { let inside = i % 18 > 4 && i % 18 < 13 && i / 18 > 4 && i / 18 < 13; let b: [u8; 4] = if inside { [220, 255, 225, 255] } else { [0, 150, 70, 255] }; for k in 0..4u64 { pixels.push(b[k]) } }
+    a.gallery.take(Got { images: "", key: "badge", picture: .Some(pictures.Picture { w: 18, h: 18, frames: [pixels], ends_ms: [100] }), gone: false }, 0)
+    a.m.online = true
+    a.m.rooms.push(Room { info: protocol.Channel { id: NOWHERE, platform: "twitch", name: "coven", live: true, read: 0, newest: 8 }, messages: said, change: Change { reset: true } })
+    a.m.rules = [protocol.Rule { text: "coven" }]
+    a.m.sift()
+    a.m.rooms[0].change = Change { reset: true }
+    a.panes.push(Pane { frame: Frame { channel: NOWHERE, column: 0, row: 0, x: 0.0, y: 0.0, w: 100.0, h: 100.0 } })
+    a
+}

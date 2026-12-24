@@ -78,7 +78,7 @@ fn Ink.lines(mut k: Ink, sh: ui.Window, text: str, width: f32) -> Vec<str> needs
     k.learn(sh, text, BODY)
     let _ = doc.push_text(text, BODY)
     let lay = ui.tokens.RichLayout.new()
-    let _ = ui.tokens.layout_rich(doc, pt64(width), Advances { map: k.advances, size: k.size }, mut lay)
+    let _ = ui.tokens.layout_rich(doc, pt64(width), k.measurer(), mut lay)
     let out: Vec<str> = []
     for line in lay.lines {
         let from = text.len()
@@ -95,6 +95,8 @@ fn Ink.lines(mut k: Ink, sh: ui.Window, text: str, width: f32) -> Vec<str> needs
 
 /// Brings a split's strip up to date; false when it looks as it did.
 fn App.update_strip(mut a: App, sh: ui.Window, f: Frame) -> bool needs { ui.WindowHost } {
+    a.ink.wear(f.channel)
+    let size = a.ink.size
     let i = match a.strip_of(f.channel) {
         .Some(i) => i
         .None => { if a.m.held.is_empty() { return false }; a.strips.push(Strip { channel: f.channel }); a.strips.len() - 1 }
@@ -102,9 +104,9 @@ fn App.update_strip(mut a: App, sh: ui.Window, f: Frame) -> bool needs { ui.Wind
     let all = a.m.mates(f.channel)
     let still = all.contains(a.held) || all.contains(a.on_strip)
     let changed = false
-    if a.strips[i].width != f.w || a.strips[i].size != a.prefs.size {
+    if a.strips[i].width != f.w || a.strips[i].size != size {
         a.strips[i].width = f.w
-        a.strips[i].size = a.prefs.size
+        a.strips[i].size = size
         for n in 0..a.strips[i].rows.len() { a.strips[i].rows[n].lines = a.ink.lines(sh, a.strips[i].rows[n].held.text, f.w - 2.0 * PAD_X) }
         changed = true
     }
@@ -134,7 +136,7 @@ fn App.update_strip(mut a: App, sh: ui.Window, f: Frame) -> bool needs { ui.Wind
     }
     if still { return changed }
     let h: f32 = if a.strips[i].rows.is_empty() { 0.0 } else { HELD_HEAD + 1.0 }
-    for r in a.strips[i].rows { h += r.height(a.prefs.size, f.w < HELD_NARROW) }
+    for r in a.strips[i].rows { h += r.height(size, f.w < HELD_NARROW) }
     h = std.f32.round(std.f32.min(h, std.f32.min(HELD_MOST, f.h * HELD_PART)))
     if h > a.strips[i].h { a.strips[i].slid = true }
     if h != a.strips[i].h { a.strips[i].h = h; changed = true }
@@ -157,12 +159,12 @@ fn App.review(mut a: App, channel: i64, id: str, allow: bool) {
 fn draw_held(a: App, mut v: ui.View<Msg>, channel: i64) {
     let i = a.strip_of(channel) ?? return
     if a.strips[i].h == 0.0 { return }
-    let l = a.look
+    let l = a.look_at(a.m.home(channel))
     let all = a.m.mates(channel)
     let origins = if all.len() > 1 { a.origins(all) } else { [] }
     // The window learns what is under a pointer only when it moves, so until then it is still on the chat.
     let slid = a.strips[i].slid && !all.contains(a.on_strip) && v.hover_within(v.scope_id().child("messages"))
-    let st = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(l.bg, l.warn, 0.08)), clip_children: true })
+    let st = v.style(ui.Style { bg: .Some(l.held), clip_children: true })
     v.col("held", ui.Box { h: .Fixed(a.strips[i].h), style: st }) { mut v =>
         v.rect("edge", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.line) }) })
         v.row("head", ui.Box { h: .Fixed(HELD_HEAD), align: .Center, pad: ui.Insets.xy(PAD_X, 0.0) }) { mut v =>
@@ -179,8 +181,8 @@ fn draw_held(a: App, mut v: ui.View<Msg>, channel: i64) {
 }
 
 fn draw_held_row(a: App, mut v: ui.View<Msg>, origins: Vec<Origin>, r: HeldRow, slid: bool, narrow: bool) {
-    let l = a.look
-    let size = a.prefs.size
+    let l = a.look_at(a.m.home(r.held.channel))
+    let size = l.shape.size
     let st = v.style(ui.Style { opacity: if r.gone { 0.38 } else { 1.0 } })
     v.col(r.held.id, ui.Box { h: .Fixed(r.height(size, narrow)), pad: ui.Insets.xy(PAD_X, 0.0), style: st }) { mut v =>
         let why = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(l.muted) })
@@ -188,7 +190,7 @@ fn draw_held_row(a: App, mut v: ui.View<Msg>, origins: Vec<Origin>, r: HeldRow, 
         v.row("who", ui.Box { h: .Fixed(HELD_WHO), gap: 8.0, align: .Center, style: clip }) { mut v =>
             let name = if r.held.name.is_empty() { r.held.login.clone() } else { r.held.name.clone() }
             // Twitch doesn't say the chatter's colour here, and another would mislead.
-            let bold = v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_SEMIBOLD), color: .Some(l.text) })
+            let bold = v.style(ui.Style { font: chat_font(l.shape, size, ui.FACE_SEMIBOLD), color: .Some(l.text) })
             for o in origins { if o.id == r.held.channel { draw_origin(a, mut v, "mark", o, 13.0) } }
             if narrow { v.row("fill", ui.Box { w: .Fill }) { mut v => v.text("name", name, bold) } } else {
                 v.text("name", name, bold)
@@ -203,7 +205,7 @@ fn draw_held_row(a: App, mut v: ui.View<Msg>, origins: Vec<Origin>, r: HeldRow, 
         }
         if narrow { v.text_box("why", r.held.why, .Fill, .Fixed(HELD_WHY), why) }
         for n in 0..r.lines.len() {
-            let text = v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_REGULAR), color: .Some(l.text), skip_text_measure: true })
+            let text = v.style(ui.Style { font: chat_font(l.shape, size, ui.FACE_REGULAR), color: .Some(l.text), skip_text_measure: true })
             v.text_box("line$n", r.lines[n], .Fill, .Fixed(line_height(size)), text)
         }
     }

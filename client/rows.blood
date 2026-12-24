@@ -39,6 +39,10 @@ pub struct Row {
     mixed: bool
     /// In a merged split, the channel it came from; else 0.
     from: i64 = 0
+    /// One of every other row, for stripes.
+    odd: bool = false
+    /// How much further in the lines after the first start.
+    indent: f32 = 0.0
 }
 
 fn right_to_left(s: str) -> bool {
@@ -65,6 +69,8 @@ pub struct Rows {
     height: f32 = 0.0
     /// The text size these rows were laid out for.
     size: f32 = 0.0
+    /// Which of the looks they were laid out for.
+    rev: u64 = 0
     /// In a merged split, the `seq` before which nothing is shown, and the one after which nothing is.
     floor: i64 = 0
     top: i64 = std.i64.MAX
@@ -82,32 +88,49 @@ pub struct Rows {
 /// What laying out text needs to know about fonts and clocks, shared by all splits.
 pub struct Ink {
     size: f32
+    /// The app's look, those of channels that have their own, and a number that changes with them.
+    base: Look = dark()
+    special: Map<i64, Look> = Map.new()
+    rev: u64 = 0
+    /// What the row being made looks like: its split's layout, its channel's colours, and what is behind its words.
+    shape: Shape = Shape {}
+    look: Look = dark()
+    grounds: [ui.Color; 2] = dark_grounds()
+    /// The sizes and fonts measured so far, and which of them is in use.
+    kinds: Vec<(f32, u8)> = []
+    kind: u32 = 0
     advances: Map<u32, i64> = Map.new()
     zone_hour: i64 = -1
     zone: i64 = 0
-    /// Chatters' colours, by login and by name.
+    /// Chatters' own colours, by login and by name.
     names: Map<str, ui.Color> = Map.new()
 }
 
-pub fn Ink.set_size(mut k: Ink, size: f32) { if size != k.size { k.size = size; k.advances = Map.new() } }
+pub fn Ink.set_size(mut k: Ink, size: f32) {
+    k.size = size
+    for i in 0..k.kinds.len() { if k.kinds[i].0 == size && k.kinds[i].1 == k.shape.chat { k.kind = i.to_u32(); return } }
+    if k.kinds.len() >= 256 { k.kinds = []; k.advances = Map.new() }
+    k.kind = k.kinds.len().to_u32()
+    k.kinds.push((size, k.shape.chat))
+}
 
 fn pt64(x: f32) -> i64 { (x * 64.0).to_i64() }
 
 /// Character widths measured beforehand: `RichMeasurer` cannot reach the window itself.
-struct Advances { map: view Map<u32, i64>, size: f32 }
+struct Advances { map: view Map<u32, i64>, size: f32, line: f32, kind: u32 }
 
 fn face_of(weight: u16) -> u8 { if weight >= 600 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
 
-/// One number for a character in one of the three looks we measure.
-fn glyph(c: u32, s: ui.tokens.TextStyle) -> u32 { c + (if s.weight >= 600 { 1 } else if s.flags != 0 { 2 } else { 0 }) * 2097152 }
+/// One number for a character in one of the three looks we measure, of each kind of text.
+fn glyph(c: u32, s: ui.tokens.TextStyle, kind: u32) -> u32 { kind * 8388608 + c + (if s.weight >= 600 { 1 } else if s.flags != 0 { 2 } else { 0 }) * 2097152 }
 
 impl ui.tokens.RichMeasurer for Advances {
     fn measure_text(m: Advances, text: view str, style: ui.tokens.TextStyle) -> i64 {
         let sum: i64 = 0
-        for c in text.chars() { sum += m.map.lookup(glyph(c, style)) ?? 512 }
+        for c in text.chars() { sum += m.map.lookup(glyph(c, style, m.kind)) ?? 512 }
         sum
     }
-    fn metrics(m: Advances, _style: ui.tokens.TextStyle) -> ui.tokens.RichFontMetrics { ui.tokens.RichFontMetrics { ascent: pt64(m.size * 0.95), descent: pt64(m.size * 0.25), leading: pt64(m.size * 0.15) } }
+    fn metrics(m: Advances, _style: ui.tokens.TextStyle) -> ui.tokens.RichFontMetrics { let size = m.size * (m.line / LINE); ui.tokens.RichFontMetrics { ascent: pt64(size * 0.95), descent: pt64(size * 0.25), leading: pt64(size * 0.15) } }
 }
 
 /// Times are a little smaller than the rest.
@@ -126,19 +149,19 @@ fn styles(size: f32) -> [ui.tokens.TextStyle; 5] {
 fn Ink.learn(mut k: Ink, sh: ui.Window, text: str, style: u16) needs { ui.WindowHost } {
     let s = styles(k.size)[style.to_u64()]
     for c in text.chars() {
-        let key = glyph(c, s)
+        let key = glyph(c, s, k.kind)
         if k.advances.contains(key) { continue }
         let one = ""
         // Digits in times are all as wide as a 0, so the names line up.
         if style == TIME && c >= '0' && c <= '9' { one.push("0") } else { std.text.push_char(mut one, c) }
-        k.advances.insert(key, pt64(sh.measure_text(one, s.size.raw.to_f32() / 64.0, face_of(s.weight), "")))
+        k.advances.insert(key, pt64(sh.measure_text(one, s.size.raw.to_f32() / 64.0, k.shape.chat + face_of(s.weight), "")))
     }
 }
 
 /// How wide a word in the interface is.
 pub fn Ink.width(mut k: Ink, sh: ui.Window, text: str, style: u16) -> f32 needs { ui.WindowHost } {
     k.learn(sh, text, style)
-    Advances { map: k.advances, size: k.size }.measure_text(text, styles(k.size)[style.to_u64()]).to_f32() / 64.0
+    k.measurer().measure_text(text, styles(k.size)[style.to_u64()]).to_f32() / 64.0
 }
 
 /// As much of a line as fits in `room` points. Its characters must be measured already.
@@ -146,7 +169,7 @@ fn Ink.fitting(k: Ink, line: str, room: f32) -> str {
     let out = ""
     let left = pt64(room)
     for c in line.chars() {
-        left -= k.advances.lookup(glyph(c, styles(k.size)[QUIET.to_u64()])) ?? 512
+        left -= k.advances.lookup(glyph(c, styles(k.size)[QUIET.to_u64()], k.kind)) ?? 512
         if left < 0 { out.push("…"); break }
         if c == '\n' { out.push(" ") } else { std.text.push_char(mut out, c) }
     }
@@ -203,7 +226,8 @@ fn Ink.clock(mut k: Ink, ms: i64) -> str needs { std.sys.Clock } {
     if ms / 3600000 != k.zone_hour { k.zone_hour = ms / 3600000; k.zone = std.sys.Clock.zone_offset(t) ?? 0 }
     let at = std.time.at_offset(t, k.zone)
     let today = std.time.at_offset(std.sys.Clock.wall(), k.zone).date
-    let clock = "${two(at.time.hour.to_u64())}:${two(at.time.minute.to_u64())}"
+    let hour = at.time.hour.to_u64()
+    let clock = if k.shape.clock is .Half { "${if hour % 12 == 0 { 12 } else { hour % 12 }}:${two(at.time.minute.to_u64())} ${if hour < 12 { "AM" } else { "PM" }}" } else { "${two(hour)}:${two(at.time.minute.to_u64())}" }
     if at.date.day == today.day && at.date.month == today.month && at.date.year == today.year { clock } else { "${at.date.day.to_u64()} ${MONTHS[at.date.month.to_u64() - 1]} $clock" }
 }
 
@@ -216,32 +240,30 @@ pub fn Ink.day(mut k: Ink, ms: i64) -> str needs { std.sys.Clock } {
 
 const DEFAULT_COLORS: [u32; 8] = [0xff7f50, 0x5f9ea0, 0x1e90ff, 0xdaa520, 0xff69b4, 0x9acd32, 0x00ff7f, 0xb57bff]
 
-/// The user's own colour, or one that is always the same for them, light enough to read.
-pub fn name_color(m: protocol.Message) -> ui.Color {
+/// The user's own colour, or one that is always the same for them, made readable on `backs`.
+pub fn name_color(m: protocol.Message, backs: [ui.Color]) -> ui.Color { readable(own_color(m), backs) }
+
+fn own_color(m: protocol.Message) -> ui.Color {
     let own: Option<u64> = if m.color.len() == 7 { try std.num.parse_u64_radix(m.color[1..7], 16) } else { .None }
     let rgb = match own {
         .Some(v) => v.to_u32()
         .None => { let sum: u64 = 0; for i in 0..m.login.len() { sum += m.login.byte(i).to_u64() }; DEFAULT_COLORS[sum % 8] }
     }
-    let c = ui.Color.from_rgb(rgb, 1.0)
-    let white = ui.Color.from_rgb(0xffffff, 1.0)
-    // 4.5:1 against the background (0.0104) needs this much light.
-    for _ in 0..12u64 {
-        if 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b >= 0.222 { break }
-        c = ui.Color.mix_srgb(c, white, 0.12)
-    }
-    c
+    ui.Color.from_rgb(rgb, 1.0)
 }
 
 fn plain(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
 
 fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32) -> Row needs { ui.WindowHost, std.sys.Clock } {
     let d = Draft { doc: ui.tokens.RichDoc.new(), marks: [] }
-    let color = name_color(m)
-    k.meet(m, color)
+    let own = own_color(m)
+    k.meet(m, own)
+    let color = k.tone(own)
+    let s = k.shape
     for s in styles(k.size) { let _ = d.doc.push_style(s) }
-    let clock = k.clock(m.sent_ms)
-    d.text(mut k, sh, "$clock  ", TIME)
+    let clock = if s.clock is .Off { "" } else { "${k.clock(m.sent_ms)}  " }
+    if !clock.is_empty() { d.text(mut k, sh, clock, TIME) }
+    let indent = if s.indent { std.f32.round(k.size * 1.2) } else { 0.0 }
     if m.kind is .System { d.text(mut k, sh, m.notice, QUIET) }
     else {
         if !m.notice.is_empty() { d.text(mut k, sh, "${m.notice}${if m.text.is_empty() { "" } else { "\n" }}", QUIET) }
@@ -249,28 +271,32 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32) -> Row need
             let line = "Replying to ${p.name}: ${p.text}"
             k.learn(sh, line, QUIET)
             // A point to spare, because the layout rounds its own way.
-            let room = width - 2.0 * PAD_X - k.width(sh, "$clock  ", TIME) - k.width(sh, "…", QUIET) - 1.0
+            let room = width - 2.0 * s.margin - indent - k.width(sh, clock, TIME) - k.width(sh, "…", QUIET) - 1.0
             let cut = k.fitting(line, room)
             d.text(mut k, sh, "$cut\n", QUIET)
         }
         if m.notice.is_empty() || !m.text.is_empty() {
             let side = std.f32.round(k.size * 1.15)
-            for b in m.badges { d.mark(Mark { layers: [Layer { key: b.image.clone(), w: side, h: side }], w: side, h: side }, 3.0) }
+            if s.badges { for b in m.badges { d.mark(Mark { layers: [Layer { key: b.image.clone(), w: side, h: side }], w: side, h: side }, 3.0) } }
             let who = if m.name.is_empty() { m.login.clone() } else if plain(m.name) { m.name.clone() } else { "${m.name} (${m.login})" }
-            d.text(mut k, sh, if m.kind is .Action { "$who " } else { "$who: " }, NAME)
+            d.text(mut k, sh, if m.kind is .Action || !s.colon { "$who " } else { "$who: " }, NAME)
             d.said(mut k, sh, m, if m.kind is .Action { TINTED } else { BODY })
         }
     }
     let lay = ui.tokens.RichLayout.new()
-    let _ = ui.tokens.layout_rich(d.doc, pt64(width - 2.0 * PAD_X), Advances { map: k.advances, size: k.size }, mut lay)
+    let _ = ui.tokens.layout_rich(d.doc, pt64(width - 2.0 * s.margin), k.measurer(), mut lay)
+    // The library can't indent, so all lines get less room, and the first doesn't use its last bit.
+    let wrapped = indent > 0.0 && lay.lines.len() > 1
+    if wrapped { let _ = ui.tokens.layout_rich(d.doc, pt64(width - 2.0 * s.margin - indent), k.measurer(), mut lay) }
     let Draft { doc, marks, tints } = move d
-    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + PAD_Y, doc: move doc, lay: move lay, marks: move marks, tints: move tints, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) }
+    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + s.gap, indent: if wrapped { indent } else { 0.0 }, doc: move doc, lay: move lay, marks: move marks, tints: move tints, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) }
 }
 
-/// The row for a message, or none when the user's rules hide it.
+/// The row for a message, or none when the user's rules or theme hide it.
 fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
     let v = m.sieve.judge(m.rooms[i].info, m.rooms[i].messages[n])
-    if v.hidden { return .None }
+    if v.hidden || (m.rooms[i].messages[n].deleted && k.shape.gone is .Hidden) { return .None }
+    k.color_for(m.rooms[i].info.id, v.marked, m.rooms[i].messages[n].kind is .Notice)
     let row = build(mut k, sh, m.rooms[i].messages[n], width)
     row.marked = v.marked
     .Some(move row)
@@ -281,7 +307,9 @@ fn Rows.find(r: Rows, seq: i64) -> u64 { std.slice.partition_point(r.rows.view_o
 
 /// Makes the list anew from `rows`, with row `top` at the top edge and `within` of it scrolled away.
 fn Rows.relist(mut r: Rows, top: u64, within: i64) {
-    let y = within
+    r.alternate(top)
+    // The row may be lower than it was.
+    let y = if top < r.rows.len() { std.num.min<i64>(within, ui.engine.height_units(r.rows[top].h)) } else { within }
     for i in 0..std.num.min<u64>(top, r.rows.len()) { y += ui.engine.height_units(r.rows[i].h) }
     let n = r.rows.len()
     r.list = ui.VList.from(n + 4096, 0, [ui.engine.height_units(row.h) for row in r.rows], [false for _ in 0..n], r.height, OVER)
@@ -292,13 +320,16 @@ fn Rows.relist(mut r: Rows, top: u64, within: i64) {
 pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: i64, width: f32, height: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
     let i = m.at(channel) ?? return false
     let c = std.mem.replace(mut m.rooms[i].change, Change {})
-    let rewrap = width != r.width || k.size != r.size
+    k.wear(channel)
+    let rewrap = width != r.width || k.size != r.size || k.rev != r.rev
     let taller = height != r.height
     r.more = m.rooms[i].more
     if c.is_empty() && !rewrap && !taller { return false }
     r.width = width
     r.height = height
     r.size = k.size
+    r.rev = k.rev
+    let odd = r.top_odd()
     if c.reset { r.rows = []; r.follow = true; r.below = 0 }
     // Hidden messages have no row, so places are found by `seq`.
     let top = r.list.anchor.row
@@ -312,7 +343,7 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
     if anew {
         r.rows = []
         for n in 0..all { if row_for(mut k, sh, m, i, n, width) is .Some(row) { r.rows.push(move row) } }
-        r.relist(r.find(first), within)
+        r.renew(first, within, odd)
     } else {
         if c.older > 0 {
             let rows: Vec<Row> = []
@@ -324,15 +355,18 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
         for n in all - c.added..all {
             let .Some(row) = row_for(mut k, sh, m, i, n, width) else { continue }
             let h = row.h
+            row.odd = !r.rows.is_empty() && !r.rows[r.rows.len() - 1].odd
             r.rows.push(move row)
             if !r.list.push(h, false) { r.relist(r.list.anchor.row, r.list.anchor.within) }
         }
+        let hidden: Vec<i64> = []
         for seq in c.edited {
             let n = r.find(seq)
             let (from, here) = place(m.rooms[i].messages, seq)
             if !here || n >= r.rows.len() || r.rows[n].seq != seq { continue }
-            if row_for(mut k, sh, m, i, from, width) is .Some(row) { r.rows[n] = move row; let _ = r.list.resize(n, r.rows[n].h) }
+            if row_for(mut k, sh, m, i, from, width) is .Some(row) { row.odd = r.rows[n].odd; r.rows[n] = move row; let _ = r.list.resize(n, r.rows[n].h) } else { hidden.push(seq) }
         }
+        r.drop(hidden)
     }
     let news = if c.added == 0 { 0 } else { r.rows.len() - r.find(m.rooms[i].messages[all - c.added].seq) }
     if c.sifted && r.below > 0 { r.below = r.rows.len() - news - r.find(unseen) }
