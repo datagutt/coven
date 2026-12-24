@@ -42,9 +42,12 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  if(p==='/try/old'){granted=granted.filter(x=>x!==NEEDS); return out(200,{})}
  if(p.startsWith('/try/')){if(!events.answer(p,P,b,out)) out(404); return}
  if(!a.startsWith('Bearer access')) return out(401,{message:'Invalid OAuth token'});
+ if(p==='/helix/chat/settings'&&q.method==='GET'&&!P.get('moderator_id')) return out(200,{data:[{slow_mode:false,slow_mode_wait_time:null,follower_mode:true,follower_mode_duration:10,subscriber_mode:false,emote_mode:false,unique_chat_mode:false}]});
  const tool=tools.answer(p,q.method,P,b.startsWith('{')?JSON.parse(b):{},{all,find,say,me:users.me,granted}); if(tool) return out(...tool);
  if(p==='/helix/users'){const id=P.get('id'),l=P.get('login'); const h=id?find(id):l?Object.values(users).find(x=>x.login===l):users.me; return out(200,{data:h?[h]:[]})}
  if(p==='/helix/moderation/channels') return out(200,{data:[{broadcaster_id:'2000',broadcaster_login:'modded',broadcaster_name:'Modded'}],pagination:{}});
+ if(p==='/helix/channels') return out(200,{data:[{broadcaster_id:P.get('broadcaster_id'),title:'Building a chat app',game_name:'Software and Game Development'}]});
+ if(p==='/helix/streams') return out(200,{data:P.get('user_id')==='2000'?[{viewer_count:1234,started_at:new Date(Date.now()-3600000).toISOString()}]:[],pagination:{}});
  if(p==='/helix/channels/followers') return out(200,{total:9,data:P.get('user_id')==='5001'?[]:[{user_id:P.get('user_id'),followed_at:'2021-03-04T05:06:07Z'}],pagination:{}});
  if(p==='/helix/chat/messages'){const m=JSON.parse(b); if(m.message.includes('dropme')) return out(200,{data:[{message_id:'',is_sent:false,drop_reason:{code:'msg_rejected',message:'Your message is being checked by mods.'}}]});
   setTimeout(()=>say(byRoom[m.broadcaster_id],users.me,m.message,m.reply_parent_message_id),80); return out(200,{data:[{message_id:'x',is_sent:true}]})}

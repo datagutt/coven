@@ -1,0 +1,156 @@
+/// The WebSockets plugins have open. One task looks after all of them: a runner makes a connection
+/// and hands it over, and what arrives on it goes to the hub.
+namespace coven_server
+
+/// The biggest message either side may send.
+const MAX_SOCKET_TEXT: u64 = 16384
+/// What a connection may bring in a second. More of it waits at the other end.
+const SOCKET_TEXTS: u64 = 10
+const SOCKET_BYTES: u64 = 65536
+/// Asks whether the other end is still there when it says nothing, and how long until we give up on it.
+const SOCKET_PING_NS: u64 = 30000000000
+const SOCKET_SILENT_NS: u64 = 75000000000
+
+pub linear enum ToSockets {
+    /// One takes the place of the last to the same `url`.
+    Open { plugin: i64, url: str, w: wire.Wire, ws: http.WsClient }
+    Say { plugin: i64, url: str, text: str }
+    /// With "" as `url`, all of a plugin's.
+    Drop { plugin: i64, url: str }
+}
+
+linear struct Plugged {
+    plugin: i64
+    url: str
+    w: wire.Wire
+    ws: http.WsClient
+    /// Arrived, but not passed on yet.
+    said: Vec<str>
+    opened: bool
+    heard: u64
+    pinged: bool
+    /// This second, and what has come in it.
+    since: u64
+    texts: u64
+    bytes: u64
+    /// Why it is over, once it is.
+    over: Option<str>
+}
+
+fn Plugged.close(move p: Plugged) needs { wire.NativeWire } {
+    let Plugged { w, .. } = move p
+    wire.Wire.close(move w)
+}
+
+/// Connects to `url`, which must be on one of `hosts`. The other end has yet to agree.
+fn dial_socket(url: str, headers: Vec<HeaderLine>, hosts: Vec<str>) -> (wire.Wire, http.WsClient) needs { wire.NativeWire, std.sys.Dns, std.sys.Random } fails { Wrong } {
+    let (host, path) = read_web_link(url, "wss://")?
+    if !hosts.contains(host) { fail Wrong { why: "the spec doesn't name the host $host" } }
+    let more = web_headers(headers)?
+    let r = (try std.sys.Random.bytes(16)).ok() ?? fail Wrong { why: "the server has no random numbers" }
+    let nonce: [u8; 16] = [0; 16]
+    for i in 0..16u64 { nonce[i] = r[i] }
+    more.push(("User-Agent", "coven"))
+    let ws = (try http.WsClient.connect(host, path, nonce, more.view_of(), .None, http.WsClientConfig { max_frame_bytes: MAX_SOCKET_TEXT, max_message_bytes: MAX_SOCKET_TEXT })).ok() ?? fail Wrong { why: "the link or a header isn't written right" }
+    let address = web_address(host)?
+    match (try wire.Wire.open(address, WEB_PORT, WEB_TLS, WEB_NS / 1000000, -1, host)) { .Ok(w) => (move w, move ws), .Err(_) => fail Wrong { why: "$host didn't answer" } }
+}
+
+fn Plugged.flush(mut p: Plugged) needs { wire.NativeWire, std.sys.Random } fails { wire.Fault, http.WsError, std.os.Errno } {
+    while p.ws.has_pending_reply() { let _ = p.ws.encode_next_reply(event_mask()?) }
+    let n = p.ws.tx_view().len()
+    if n > 0 { p.w.send(p.ws.tx_view())?; p.ws.consume_tx(n) }
+}
+
+/// Takes what arrives within `ms`, as far as this second has room for it.
+fn Plugged.listen(mut p: Plugged, ms: u64) needs { wire.NativeWire, std.sys.Clock, std.sys.Random } fails { wire.Fault, http.WsError, std.os.Errno } {
+    let now = std.sys.Clock.now()
+    if now - p.since >= 1000000000 { p.since = now; p.texts = 0; p.bytes = 0 }
+    if !p.pinged && p.opened && now - p.heard > SOCKET_PING_NS { p.pinged = true; p.ws.send_ping([], event_mask()?)? }
+    p.flush()?
+    if !p.said.is_empty() || p.bytes >= SOCKET_BYTES { std.sys.Clock.sleep(std.time.millis(ms.to_i64())); return }
+    let rx = std.bytes.Bytes.new()
+    p.w.read(mut rx, ms)?
+    now = std.sys.Clock.now()
+    if rx.len() > 0 { p.heard = now; p.pinged = false; p.bytes += rx.len() }
+    let events: Vec<http.WsEvent> = []
+    let fine: Option<()> = try p.ws.receive(rx.view_of(), mut events)
+    if fine.is_none() && p.opened { p.over = .Some("the other end sent more than 16 KB at once, or nonsense") }
+    for x in events {
+        match x {
+            .Message(.Text(text)) => p.said.push(text.clone())
+            // Plugins only take text.
+            .Message(_) => {}
+            .Opened { .. } => p.opened = true
+            .Closed(_) => p.over = .Some("the other end closed it")
+            _ => {}
+        }
+    }
+    if now - p.heard > SOCKET_SILENT_NS || (!p.opened && now - p.heard > WEB_NS) { p.over = .Some("the other end doesn't answer") }
+}
+
+/// Runs until `asked` closes.
+pub fn keep_sockets(asked: std.sync.Channel<ToSockets>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let all = Vec.new_linear<Plugged>()
+    loop {
+        if all.is_empty() { match (try asked.recv()) { .Ok(m) => { obey_hub(mut all, move m); continue }, .Err(_) => break } }
+        match asked.try_recv() { .Ok(m) => { obey_hub(mut all, move m); continue }, .Err(.Closed) => break, .Err(_) => {} }
+        let each = std.num.max<u64>(200 / all.len(), 5)
+        let i: u64 = 0
+        while i < all.len() {
+            let was = all[i].opened
+            let fine: Option<()> = try all[i].listen(each)
+            if fine.is_none() && all[i].over.is_none() { all[i].over = .Some(if all[i].opened { "the connection broke" } else { "the other end didn't take the connection" }) }
+            let (plugin, url) = (all[i].plugin, all[i].url.clone())
+            if all[i].opened && !was { socket_says(hub, wake, plugin, url, "open", "") }
+            while all[i].texts < SOCKET_TEXTS || all[i].over.is_some() {
+                let .Ok(text) = (try all[i].said.remove(0)) else { break }
+                all[i].texts += 1
+                socket_says(hub, wake, plugin, url, "text", text)
+            }
+            if all[i].over is .Some(why) {
+                socket_says(hub, wake, plugin, url, "close", why)
+                if (try all.swap_remove(i)) is .Ok(p) { Plugged.close(move p) }
+                continue
+            }
+            i += 1
+        }
+    }
+    for p in move all { Plugged.close(move p) }
+}
+
+fn obey_hub(mut all: Vec<Plugged>, move m: ToSockets) needs { wire.NativeWire, std.sys.Clock, std.sys.Random } {
+    match move m {
+        .Open { plugin, url, w, ws } => {
+            drop_sockets(mut all, plugin, url)
+            let now = std.sys.Clock.now()
+            all.push_linear(Plugged { plugin, url, w, ws, said: [], opened: false, heard: now, pinged: false, since: now, texts: 0, bytes: 0, over: .None })
+        }
+        .Say { plugin, url, text } => for i in 0..all.len() {
+            if all[i].plugin != plugin || all[i].url != url { continue }
+            let sent: Option<()> = try { let mask = event_mask()?; all[i].ws.send_text(text, mask)?; all[i].flush()? }
+            if sent.is_none() { all[i].over = .Some("the connection broke") }
+        }
+        .Drop { plugin, url } => drop_sockets(mut all, plugin, url)
+    }
+}
+
+/// Throws away what couldn't be handed over because the server stops.
+fn close_unsent(move e: std.sync.SendError<ToSockets>) needs { wire.NativeWire } {
+    let item = match move e { .Closed { item } => item, .Full { item } => item }
+    ToSockets.discard(move item)
+}
+
+fn ToSockets.discard(move m: ToSockets) needs { wire.NativeWire } { match move m { .Open { w, .. } => wire.Wire.close(move w), .Say { .. } => {}, .Drop { .. } => {} } }
+
+fn drop_sockets(mut all: Vec<Plugged>, plugin: i64, url: str) needs { wire.NativeWire } {
+    let i: u64 = 0
+    while i < all.len() {
+        if all[i].plugin == plugin && (url.is_empty() || all[i].url == url) { if (try all.swap_remove(i)) is .Ok(p) { Plugged.close(move p) } } else { i += 1 }
+    }
+}
+
+fn socket_says(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, plugin: i64, url: str, event: str, text: str) needs { std.sys.Net } {
+    if hub.send(.Played(.Socket { plugin, url: url.clone(), event: event.clone(), text: text.clone() })) is .Err(e) { discard(move e) }
+    wake.wake()
+}

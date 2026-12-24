@@ -60,8 +60,9 @@ fn Site.exchange(mut s: Site, text: str, limit: u64, mut begun: bool) -> Reply n
     }
 }
 
-/// An answer's first lines. `size` is how long they are; `length` what follows, unless `chunked`.
-struct Head { size: u64, status: u64, length: u64 = 0, chunked: bool = false, last: bool = false }
+/// An answer's first lines. `size` is how long they are; `length` what follows, unless `chunked`, or
+/// `open`: then it goes on until the connection closes.
+struct Head { size: u64, status: u64, length: u64 = 0, chunked: bool = false, last: bool = false, kind: str = "", location: str = "", open: bool = false }
 
 fn lower(s: str) -> str {
     let out = std.bytes.Bytes.new()
@@ -69,7 +70,7 @@ fn lower(s: str) -> str {
     out.to_str() ?? ""
 }
 
-fn read_head(b: [u8]) -> Option<Head> fails { wire.Fault } {
+fn read_head(b: [u8], may_be_open: bool = false) -> Option<Head> fails { wire.Fault } {
     let end: u64 = 0
     for i in 3..b.len { if b[i] == '\n' && b[i - 1] == '\r' && b[i - 2] == '\n' && b[i - 3] == '\r' { end = i + 1; break } }
     if end == 0 { return .None }
@@ -85,10 +86,12 @@ fn read_head(b: [u8]) -> Option<Head> fails { wire.Fault } {
             "content-length" => { h.length = std.num.parse_u64(value) ?? fail .Failed; known = true }
             "transfer-encoding" => { if value != "chunked" { fail .Failed }; h.chunked = true; known = true }
             "connection" => h.last = value == "close"
+            "content-type" => h.kind = value
+            "location" => h.location = line[at + 1..line.len()].trim().clone()
             _ => {}
         }
     }
-    if !known { fail .Failed }
+    if !known { if !may_be_open { fail .Failed }; h.open = true }
     .Some(h)
 }
 

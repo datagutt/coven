@@ -1,0 +1,141 @@
+namespace coven_server
+
+fn text_of(v: ps.Value) -> str { if v is .Str { value, .. } { value.clone() } else { "" } }
+
+/// Answers everything with the same page, in which LINK is what was asked, and takes any log.
+layer OnePage(page: str): ps.Host {
+    fn call(_name: str, args: Vec<ps.Value>) -> ps.Return {
+        let (what, about) = (text_of(args[0]), text_of(args[1]))
+        if what == "log" { return .Value { value: ps.str("{}") } }
+        let link = if (try std.json.decode<WebAsk>(about)) is .Ok(a) { "${a.method}${a.url}${a.body}" } else { about.replace("\"", "") }
+        .Value { value: ps.str(page.replace("LINK", link)) }
+    }
+    fn decide(_d: ps.Decision) -> ps.Verdict { .Allow }
+    fn derive(_d: ps.Derivation) -> ps.Derived { .Allow }
+    fn resolve(_ns: str, _path: Vec<str>) -> ps.Resolved { .Missing { failure: ps.failure("NotFound", "") } }
+    fn module(_name: str) -> ps.ModuleSource { .Missing { failure: ps.failure("ModuleNotFound", "") } }
+    fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { .Unhandled }
+}
+
+const ALL: Vec<str> = ["messages", "notes", "highlight", "hide", "alerts", "store", "write", "moderate", "lines", "channels", "complete"]
+const NO_PAGE: str = "{\"problem\":\"no web here\"}"
+
+/// Runs a plugin on one message, "hi there" from Bob, and says what it wants done or why it failed.
+fn on_message(code: str, text: str = "hi there", page: str = NO_PAGE, store: str = "", rights: Vec<str> = ALL) -> str needs { std.sys.Clock } {
+    let m = ShownMessage { channel: "forsen", platform: "twitch", login: "bob", name: "Bob", text: text.clone(), notice: "", badges: ["VIP"], reply: .Some(protocol.Reply { name: "Eve", text: "well?" }), time: 1700000000000 }
+    provide { OnePage(page) } { once(code, std.json.encode(Shown { rights: rights.clone(), here: .Some(HERE), message: .Some(m) }), store) }
+}
+
+fn on_command(code: str, name: str, text: str) -> str needs { std.sys.Clock } {
+    provide { OnePage(NO_PAGE) } { once(code, std.json.encode(Shown { rights: [], here: .Some(HERE), command: .Some(ShownCommand { name: name.clone(), text: text.clone(), channel: "forsen", platform: "twitch" }) }), "") }
+}
+
+const HERE: ShownPlace = ShownPlace { channel: "forsen", platform: "twitch" }
+
+/// Runs a plugin on something else.
+fn on_event(code: str, e: Shown, page: str = NO_PAGE) -> str needs { std.sys.Clock } { provide { OnePage(page) } { once(code, std.json.encode(e), "") } }
+
+/// What a run that only makes a note, an answer or a mark wants done.
+fn did(what: str) -> str { "{\"acts\":[]$what}" }
+fn noted(text: str) -> str { did(",\"note\":[{\"text\":\"$text\",\"color\":\"\"}]") }
+fn answered(text: str) -> str { noted(text).replace("note", "answer") }
+
+fn once(code: str, event: str, store: str) -> str needs { ps.Host, std.sys.Clock } {
+    match (try { play(compile_plugin(code, RUN_JS)?, event, store, r#"[{"channel":"xqc","platform":"kick","read":false,"write":true,"moderate":false}]"#)? }) { .Ok(did) => did, .Err(e) => "failed: ${e.why}" }
+}
+
+fn body(js: str) -> str { "export const spec = { name: 'x' };\nexport async function run(ctx) {\n$js\n}" }
+
+test "everything a plugin is given and can do, as docs/plugins.md has it" {
+    provide { std.sys.Clock.Live } {
+        assert on_message(body("const m = ctx.message; ctx.note([m.channel, m.platform, m.login, m.name, m.text, m.notice, m.badges, m.reply.name, m.reply.text, m.time, String(ctx.command)].join('|'))")) == noted("forsen|twitch|bob|Bob|hi there||VIP|Eve|well?|1700000000000|null")
+        assert on_message(body("ctx.highlight(); ctx.hide(); ctx.alert('look')")) == did(r#","highlight":true,"hide":true,"alert":"look""#)
+        assert on_message(body("ctx.store.n = (ctx.store.n ?? 0) + 1"), "hi", NO_PAGE, r#"{"n":4}"#) == did(r#","store":"{\"n\":5}""#)
+        assert on_message(body("ctx.store.n"), "hi", NO_PAGE, r#"{"n":4}"#) == did("")
+        assert on_command(body("const c = ctx.command; ctx.answer([c.name, c.text, c.channel, c.platform, String(ctx.message)].join('|'))"), "dice", "2d6 now") == answered("dice|2d6 now|forsen|twitch|null")
+        let page = r#"{"problem":"","status":301,"kind":"text/html","location":"/b","text":"for LINK"}"#
+        assert on_message(body("const p = await ctx.fetch('https://a.example/x'); ctx.note([p.status, p.type, p.location, p.text].join('|'))"), "hi", page) == noted("301|text/html|/b|for https://a.example/x")
+        assert on_message(body("try { await ctx.fetch('https://a.example') } catch (e) { ctx.note(e.message) }")) == noted("no web here")
+    }
+}
+
+test "what else a plugin can do, as docs/plugins.md has it" {
+    provide { std.sys.Clock.Live } {
+        // In the channel it is about, unless it says another.
+        assert on_message(body("ctx.say('hi'); ctx.say('ho', ctx.channels[0]); ctx.run('/slow 5'); ctx.show([{ text: 'a', color: '#ff0000' }, 1])")) == r##"{"acts":[{"what":"say","channel":"forsen","platform":"twitch","text":"hi"},{"what":"say","channel":"xqc","platform":"kick","text":"ho"},{"what":"run","channel":"forsen","platform":"twitch","text":"/slow 5"},{"what":"show","channel":"forsen","platform":"twitch","bits":[{"text":"a","color":"#ff0000"},{"text":"1","color":""}]}]}"##
+        assert on_message(body("ctx.later(5); ctx.later(9e9, 'x'); ctx.connect('wss://a.example', { headers: { 'X-Key': 1 } }); ctx.tell('wss://a.example', 'hi'); ctx.disconnect('wss://a.example')")) == r#"{"acts":[{"what":"later","seconds":5,"text":"later"},{"what":"later","seconds":86400,"text":"x"},{"what":"connect","to":"wss://a.example","headers":[{"name":"X-Key","value":"1"}]},{"what":"tell","to":"wss://a.example","text":"hi"},{"what":"disconnect","to":"wss://a.example"}]}"#
+        assert on_message(body("ctx.say('/ban bob')")).contains("commands are for ctx.run") && on_message(body("ctx.run('hello')")).contains("only takes commands")
+        assert on_message(body("ctx.say('/me waves'); ctx.log('a', { b: 1 })")).contains("/me waves")
+        assert on_message(body("while (true) ctx.show('x')")).starts_with("failed: it wants more than 20 things")
+        let ok = r#"{"status":200,"kind":"","location":"","text":"LINK","messages":[{"text":"old"}],"live":true}"#
+        assert on_message(body("const p = await ctx.fetch('https://a.example', { method: 'put', body: 'x' }); ctx.note(p.text)"), "hi", ok) == noted("puthttps://a.examplex")
+        assert on_message(body("const a = await ctx.about(); const m = await ctx.recent(5); ctx.note([a.live, m.length, m[0].text].join())"), "hi", ok) == noted("true,1,old")
+        // The other things it can be woken for.
+        assert on_event(body("ctx.show(ctx.timer, { channel: 'x' })"), Shown { rights: ALL.clone(), timer: .Some("t") }).contains(r#""channel":"x","platform":"twitch","bits":[{"text":"t""#)
+        assert on_event(body("ctx.say('x')"), Shown { rights: ALL.clone(), timer: .Some("t") }).starts_with("failed: it has to say in which channel")
+        assert on_event(body("const s = ctx.socket; ctx.show([s.link, s.event, s.text].join('|'), { channel: 'x' })"), Shown { rights: ALL.clone(), socket: .Some(ShownSocket { link: "wss://a.example", event: "text", text: "hey" }) }).contains("wss://a.example|text|hey")
+        assert on_event(body("const w = ctx.writing; ctx.suggest([w.word, w.text, w.first, w.channel])"), Shown { rights: ALL.clone(), writing: .Some(ShownWriting { word: "b", text: "a b", first: false, channel: "forsen", platform: "twitch" }) }) == did(r#","suggest":["b","a b","false","forsen"]"#)
+        assert on_event(body("ctx.answer(ctx.picked)"), Shown { rights: ALL.clone(), picked: .Some("m") }) == answered("m")
+        // `start` only when it has one.
+        let start = Shown { rights: ALL.clone(), start: true }
+        assert on_event(body("ctx.answer('run')"), start) == "{}" && on_event("${body("ctx.answer('run')")}\nexport function start(ctx) { ctx.answer('start') }", start) == answered("start")
+        assert on_event(body("ctx.say('x', { channel: 'x' })"), Shown { rights: [] }).contains("right \"write\"")
+    }
+}
+
+test "a plugin that goes wrong is stopped, and says where" {
+    provide { std.sys.Clock.Live } {
+        assert on_message(body("throw new Error('no idea')")) == "failed: no idea (line 3)"
+        assert on_message(body("ctx.note('lost'); nothing()")).starts_with("failed: ReferenceError") 
+        assert on_message(body("while (true) {}")).starts_with("failed: it worked for longer than 200 ms")
+        assert on_message(body("const a = []; while (true) a.push('x'.repeat(100000) + a.length)")).starts_with("failed: it ")
+        assert on_message(body("const f = () => f() + 1; f()")).starts_with("failed: RangeError")
+        assert on_message(body("await new Promise(() => {})")).starts_with("failed: ")
+        assert on_message(body("ctx.note('hi')"), "hi", NO_PAGE, "", ["messages"]).starts_with("failed: the spec doesn't ask for the right \"notes\"")
+        assert on_message("export const spec = {};\nexport function run() {\n  let = ;\n}").starts_with("failed: ") && on_message("export const spec = {};\nexport function run() {\n  let x = ;\n}").ends_with("(line 3)")
+        assert on_message("import fs from 'fs'") == "failed: a plugin can't import anything"
+        // Nothing of the computer it runs on.
+        assert on_message(body("ctx.note([typeof process, typeof Deno, typeof fetch, typeof WebSocket, new Date().getTimezoneOffset()].join())")) == noted("undefined,undefined,undefined,undefined,0")
+        assert on_message(body("const r = require; r('fs')")).contains("doesn't provide it")
+    }
+}
+
+test "runs don't see each other, and chance differs" {
+    provide { std.sys.Clock.Live } {
+        let code = "let n = 0;\n${body("n += 1; ctx.note(n + ' ' + Math.random())")}"
+        let (a, b) = (on_message(code), on_message(code))
+        assert a.contains("\"text\":\"1 0.") && b.contains("\"text\":\"1 0.") && a != b
+    }
+}
+
+test "the examples" {
+    provide { std.sys.Host } {
+        let doc = std.sys.Fs.read_text("docs/plugins.md")?.split("```js\n")[1].split("```")[0].clone()
+        assert read_spec(provide { ps.NoHost } { run_script(compile_plugin(doc, SPEC_JS)?, [])? })?.2.len() == 4
+        assert on_message(doc) == did("") && on_message(doc, "why?", NO_PAGE, r#"{"count":1}"#) == did(r#","highlight":true,"store":"{\"count\":2}""#)
+        assert on_command(doc, "questions", "") == answered("0 questions so far")
+        let socket = "export const spec = { name: 'x' };\n${std.sys.Fs.read_text("docs/plugins.md")?.split("```js\n")[2].split("```")[0]}"
+        let dial = r#"{"acts":[{"what":"connect","to":"wss://live.example.com/scores","headers":[]}]}"#
+        assert on_event(socket, Shown { rights: [], start: true }) == dial && on_event(socket, Shown { rights: [], timer: .Some("again") }) == dial
+        assert on_event(socket, Shown { rights: [], socket: .Some(ShownSocket { link: "", event: "close", text: "" }) }) == r#"{"acts":[{"what":"later","seconds":60,"text":"again"}]}"#
+        let dice = std.sys.Fs.read_text("plugins/dice.js")?
+        let spec = provide { ps.NoHost } { run_script(compile_plugin(dice, SPEC_JS)?, [])? }
+        assert read_spec(spec)?.2 == [.Command { name: "dice", about: "throws dice, such as 2d6" }]
+        for _ in 0..20u64 { let one = on_command(dice, "dice", ""); assert one >= answered("1") && one <= answered("6") }
+        assert on_command(dice, "dice", "3d1000").contains(" = ") && on_command(dice, "dice", "99d6").contains("Throw up to 20")
+        let titles = std.sys.Fs.read_text("plugins/link-titles.js")?
+        assert read_spec(provide { ps.NoHost } { run_script(compile_plugin(titles, SPEC_JS)?, [])? })?.2.len() == 5
+        assert on_message(titles) == did("") && on_message(titles, "see https://evil.example/a") == did("")
+        let page = r#"{"problem":"","status":200,"kind":"","location":"","text":"<html><title>Cats &amp; dogs&#33;</title>"}"#
+        assert on_message(titles, "see https://github.com/a now", page) == noted("Cats & dogs!")
+        let video = r#"{"problem":"","status":200,"kind":"","location":"","text":"{\"title\":\"LINK\"}"}"#
+        assert on_message(titles, "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3", video).contains("url=https://youtu.be/dQw4w9WgXcQ\"")
+        assert on_message(titles, "https://github.com/a") == did("")
+        let replies = std.sys.Fs.read_text("plugins/replies.js")?
+        assert read_spec(provide { ps.NoHost } { run_script(compile_plugin(replies, SPEC_JS)?, [])? })?.2.len() == 5
+        let kept = r#"{"replies":{"hours":{"text":"At 8","said":0}}}"#
+        assert on_message(replies, "!Hours please", NO_PAGE, kept).contains(r#""what":"say","channel":"forsen","platform":"twitch","text":"At 8""#)
+        assert !on_message(replies, "!toString", NO_PAGE, kept).contains("say") && !on_message(replies, "the !hours", NO_PAGE, kept).contains("say")
+        assert !on_message(replies, "!hours", NO_PAGE, kept.replace(":0", ":9e15")).contains("say")
+    }
+}

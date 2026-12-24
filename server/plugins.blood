@@ -1,0 +1,797 @@
+/// The hub's side of plugins: whose they are, what they are shown, and what of the things they want
+/// done their user allowed. `sandbox.blood` runs their code and `plugin_runs.blood` looks after that.
+///
+/// Chat never waits for a plugin. Messages for one wait in a short line of its own, and are left
+/// out when it can't keep up.
+namespace coven_server
+
+/// `rights` are what the plugin's file asks for. `enabled` is only ever set together with the user's
+/// yes to exactly those.
+const PLUGINS: str = "CREATE TABLE plugins(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL, about TEXT NOT NULL, code TEXT NOT NULL, rights TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, channels TEXT NOT NULL DEFAULT '', problem TEXT NOT NULL DEFAULT '', store TEXT NOT NULL DEFAULT '');"
+
+const PLUGIN_WRITES: str = "ALTER TABLE plugins ADD COLUMN writes TEXT NOT NULL DEFAULT ''; ALTER TABLE plugins ADD COLUMN moderates TEXT NOT NULL DEFAULT '';"
+
+const MAX_HOSTS: u64 = 10
+/// The most commands, and the most lines in the menu.
+const MAX_COMMANDS: u64 = 5
+/// Messages waiting for one plugin, and how old they may get.
+const MAX_CALLS: u64 = 50
+const CALL_MS: i64 = 10000
+/// How many of one user's plugins may run at a time, so that others get their turn.
+const USER_RUNS: u64 = 2
+/// Each user's plugins may work a quarter of the time, and save up to 5 seconds of that.
+const WORK_SHARE: i64 = 4
+const MAX_WORK_NS: i64 = 5000000000
+/// Each minute, for all of a user's plugins together.
+const FETCHES: i64 = 30
+const ALERTS: i64 = 6
+const LINES: i64 = 30
+/// Messages and commands in a minute, past which a plugin is turned off, because it most likely
+/// answers itself or another bot.
+const MAX_SENT: u64 = 10
+/// What all of a user's plugins may send in 30 seconds. It leaves the user half of what Twitch allows.
+const SHARED_SENT: u64 = 10
+/// How long a message a plugin sent may take to come back from the platform.
+const ECHO_MS: i64 = 60000
+const MAX_TIMERS: u64 = 10
+/// WebSockets for one plugin, one user and the whole server.
+const PLUGIN_SOCKETS: u64 = 3
+const USER_SOCKETS: u64 = 5
+const ALL_SOCKETS: u64 = 50
+/// Lines of its log kept for each plugin, in memory only.
+const LOG_LINES: u64 = 30
+/// Pages one run may fetch.
+const RUN_FETCHES: i64 = 3
+/// A failure counts ten times as much as a success makes up for. Past this a plugin is turned off.
+const TROUBLE: i64 = 50
+/// Remarks kept for each user and channel. They are only in memory, so a restart loses them.
+const MAX_REMARKS: u64 = 500
+const SAVE_MS: i64 = 10000
+
+/// Something a plugin has to answer. `seq` is the message it is about, or 0; `seat` the device of the
+/// user who waits for it, or 0; `writing` what they were writing when they pressed Tab, or "".
+struct Call { channel: i64 = 0, seq: i64 = 0, seat: u64 = 0, born: i64 = 0, writing: str = "", event: str }
+
+/// A message that only the chat brings, which may be left out.
+fn Call.is_chat(c: Call) -> bool { c.seq != 0 && c.seat == 0 }
+
+struct Timer { name: str, at: i64 }
+/// Something a plugin said, which must not wake it when it comes back. `id` is who as.
+struct Echo { channel: i64, id: str, text: str, until: i64 }
+/// Something a plugin wants sent, with the device to tell when it can't be.
+struct Outgoing { plugin: i64, channel: i64, text: str, seat: u64, born: i64 }
+/// For the task with the WebSockets: something to say, or with none to hang up.
+struct Socketing { plugin: i64, url: str, text: Option<str> }
+
+pub struct Plug {
+    user: i64
+    info: protocol.Plugin
+    code: str
+    /// Its data as JSON, or "", and whether the database has an older copy.
+    store: str
+    unsaved: bool = false
+    /// The channels it hears.
+    hears: Vec<i64> = []
+    waiting: Vec<Call> = []
+    /// What it does now. An answer to anything else comes from before it was changed.
+    now: Option<Call> = .None
+    turn: u64 = 0
+    /// Fetches the purse lent it for that.
+    lent: i64 = 0
+    trouble: i64 = 0
+    /// The channels it may know of, as JSON.
+    places: str = "[]"
+    timers: Vec<Timer> = []
+    /// Its WebSockets.
+    links: Vec<str> = []
+    /// When it sent something in the last minute.
+    sent: Vec<i64> = []
+    echoes: Vec<Echo> = []
+    log: Vec<str> = []
+}
+
+/// What a user's plugins may still use.
+struct Budget { user: i64, work_ns: i64 = MAX_WORK_NS, at: i64, fetches: i64 = FETCHES, alerts: i64 = ALERTS, lines: i64 = LINES, since: i64 }
+
+pub struct Plugs {
+    list: Vec<Plug> = []
+    purses: Vec<Budget> = []
+    /// New plugins to look at. One at a time for each user.
+    learns: Vec<Job> = []
+    learning: Vec<i64> = []
+    /// Jobs the runners have now, and how many there have ever been.
+    busy: u64 = 0
+    turns: u64 = 0
+    /// By user and channel, such as `3 12`.
+    remarks: Map<str, Vec<protocol.Remark>> = Map.new()
+    /// The newest message plugins have been offered.
+    newest: i64 = 0
+    saved: i64 = 0
+    outgoing: Vec<Outgoing> = []
+    /// WebSockets to make, one at a time.
+    dials: Vec<Job> = []
+    dialling: bool = false
+    /// For the runners and for the task with the WebSockets.
+    answers: Vec<Letter> = []
+    sockets: Vec<Socketing> = []
+}
+
+@derive(std.Json) struct SpecCommand { name: str, about: str }
+@derive(std.Json) struct Spec { name: str, about: str, rights: Vec<str>, hosts: Vec<str>, commands: Vec<SpecCommand>, menu: Vec<SpecCommand> = [] }
+
+@derive(std.Json) struct ShownMessage { channel: str, platform: str, login: str, name: str, text: str, notice: str, badges: Vec<str> = [], reply: Option<protocol.Reply>, time: i64 }
+@derive(std.Json) struct ShownCommand { name: str, text: str, channel: str, platform: str }
+@derive(std.Json) struct ShownSocket { link: str, event: str, text: str }
+@derive(std.Json) struct ShownWriting { word: str, text: str, first: bool, channel: str, platform: str }
+@derive(std.Json) struct ShownPlace { channel: str, platform: str, read: bool = false, write: bool = false, moderate: bool = false }
+/// What a run is about. `here` is the channel it happened in, if any.
+@derive(std.Json) struct Shown {
+    rights: Vec<str>, here: Option<ShownPlace> = .None, start: bool = false
+    message: Option<ShownMessage> = .None, command: Option<ShownCommand> = .None, timer: Option<str> = .None, socket: Option<ShownSocket> = .None
+    writing: Option<ShownWriting> = .None, picked: Option<str> = .None
+}
+/// One of the things a run wants done. Which fields count depends on `what`.
+@derive(std.Json) struct Deed { what: str, channel: str = "", platform: str = "", to: str = "", text: str = "", bits: Vec<protocol.Bit> = [], seconds: f64 = 0.0, headers: Vec<HeaderLine> = [] }
+@derive(std.Json) struct Doings { note: Vec<protocol.Bit> = [], highlight: bool = false, hide: bool = false, alert: Option<str> = .None, answer: Vec<protocol.Bit> = [], suggest: Vec<str> = [], acts: Vec<Deed> = [], store: Option<str> = .None }
+
+fn shown_message(channel: str, platform: str, m: protocol.Message) -> ShownMessage {
+    ShownMessage { channel: channel.clone(), platform: platform.clone(), login: m.login.clone(), name: m.name.clone(), text: m.text.clone(), notice: m.notice.clone(), badges: [b.title.clone() for b in m.badges], reply: m.reply.clone(), time: m.sent_ms }
+}
+
+/// The rights a spec can name; the others come from its hosts, commands and menu.
+const RIGHTS: Vec<(str, protocol.Right)> = [("messages", .Messages), ("notes", .Notes), ("highlight", .Highlight), ("hide", .Hide), ("alerts", .Alerts), ("store", .Store), ("write", .Write), ("moderate", .Moderate), ("lines", .Lines), ("channels", .Channels), ("complete", .Complete)]
+
+fn right_names(rights: Vec<protocol.Right>) -> Vec<str> { [name.clone() for (name, r) in RIGHTS if rights.contains(r)] }
+
+/// One line of at most `most` characters, whatever a plugin made of it.
+fn tidy(text: str, most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n == most { return "${out.trim()}…" }
+        let bad = c < ' ' || c == '\u{7f}' || c == '\u{2028}' || c == '\u{2029}' || (c >= '\u{202a}' && c <= '\u{202e}') || (c >= '\u{2066}' && c <= '\u{2069}')
+        if bad { out.push(" ") } else { std.text.push_char(mut out, c) }
+        n += 1
+    }
+    out.trim().clone()
+}
+
+/// `tidy` for text in colours.
+fn tidy_bits(bits: Vec<protocol.Bit>, most: u64) -> Vec<protocol.Bit> {
+    let out: Vec<protocol.Bit> = []
+    let left = most
+    for b in bits {
+        if left == 0 || out.len() == 30 { break }
+        // Spaces between two of them count.
+        let text = tidy("|${b.text}|", left + 2)
+        let inner = if text.ends_with("|") { text[1..text.len() - 1].clone() } else { text[1..text.len()].clone() }
+        left = left.saturating_sub(inner.char_count())
+        let colored = b.color.starts_with("#") && made_of(b.color[1..b.color.len()], 6, 6, { c => is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') })
+        if !inner.is_empty() { out.push(protocol.Bit { text: inner, color: if colored { b.color.clone() } else { "" } }) }
+    }
+    if protocol.plain_text(out).trim().is_empty() { [] } else { out }
+}
+
+/// What a plugin says it is: its name, what it is for and its rights.
+fn read_spec(json: str) -> (str, str, Vec<protocol.Right>) fails { Wrong } {
+    let s = (try std.json.decode<Spec>(json)).ok() ?? fail Wrong { why: "its spec isn't right" }
+    let name = tidy(s.name, 40)
+    if name.is_empty() { fail Wrong { why: "its spec has no name" } }
+    let rights: Vec<protocol.Right> = []
+    for r in s.rights {
+        let known = false
+        for (name, right) in RIGHTS { if name == r { known = true; if !rights.contains(right) { rights.push(right.clone()) } } }
+        if !known { fail Wrong { why: "there is no right called \"${tidy(r, 40)}\"" } }
+    }
+    if !rights.contains(.Messages) && s.menu.is_empty() && (rights.contains(.Notes) || rights.contains(.Highlight) || rights.contains(.Hide)) { fail Wrong { why: "it needs the right \"messages\" to do something with them" } }
+    if s.hosts.len() > MAX_HOSTS { fail Wrong { why: "it names more than $MAX_HOSTS hosts" } }
+    for host in s.hosts {
+        if !web_host(host) { fail Wrong { why: "\"${tidy(host, 80)}\" isn't a host's name, such as example.com" } }
+        let right: protocol.Right = .Fetch { host: host.clone() }
+        if !rights.contains(right) { rights.push(move right) }
+    }
+    if s.commands.len() > MAX_COMMANDS { fail Wrong { why: "it has more than $MAX_COMMANDS commands" } }
+    for c in s.commands {
+        if !made_of(c.name, 1, 20, { b => is_digit(b) || (b >= 'a' && b <= 'z') }) { fail Wrong { why: "a command's name can only have a-z and 0-9, and \"${tidy(c.name, 40)}\" doesn't" } }
+        if OWN_COMMANDS.contains(c.name) || read_tool("/${c.name}", "") is .Some(_) { fail Wrong { why: "/${c.name} already means something else" } }
+        rights.push(.Command { name: c.name.clone(), about: tidy(c.about, 100) })
+    }
+    if s.menu.len() > MAX_COMMANDS { fail Wrong { why: "it adds more than $MAX_COMMANDS lines to the menu" } }
+    for c in s.menu {
+        let label = tidy(c.about, 30)
+        if label.is_empty() || tidy(c.name, 40) != c.name { fail Wrong { why: "a line for the menu has no name" } }
+        rights.push(.Menu { name: c.name.clone(), label })
+    }
+    (name, tidy(s.about, protocol.MAX_NOTE), rights)
+}
+
+/// Commands `read_tool` doesn't know.
+const OWN_COMMANDS: Vec<str> = ["me", "ban", "unban", "timeout", "untimeout", "selfbot"]
+
+@derive(sql.Row) struct HeardChannel { channel_id: i64 }
+@derive(sql.Row) struct StoredPlugin { id: i64, user_id: i64, name: str, about: str, code: str, rights: str, enabled: bool, channels: str, problem: str, store: str, writes: str, moderates: str }
+
+/// The stored plugins, as the server starts.
+fn stored_plugins() -> Plugs needs { sql.Db } fails { sql.Error } {
+    let p = Plugs { newest: sql"SELECT rev FROM counter".scalar<i64>()? }
+    for s in sql"SELECT id, user_id, name, about, code, rights, enabled, channels, problem, store, writes, moderates FROM plugins ORDER BY id".query_as<StoredPlugin>()? {
+        let info = protocol.Plugin { id: s.id, name: s.name.clone(), about: s.about.clone(), rights: unpack<protocol.Right>(s.rights), on: s.enabled, channels: unpack<i64>(s.channels), writes: unpack<i64>(s.writes), moderates: unpack<i64>(s.moderates), problem: s.problem.clone() }
+        p.list.push(Plug { user: s.user_id, info, code: s.code.clone(), store: s.store.clone() })
+        if s.enabled { p.list[p.list.len() - 1].waiting = [starting(p.list[p.list.len() - 1].info)] }
+    }
+    p
+}
+
+fn starting(p: protocol.Plugin) -> Call { Call { event: std.json.encode(Shown { rights: right_names(p.rights), start: true }) } }
+
+fn Hub.plug(h: Hub, id: i64) -> Option<u64> {
+    for i in 0..h.plugs.list.len() { if h.plugs.list[i].info.id == id { return .Some(i) } }
+    .None
+}
+
+fn Hub.plugins_of(h: Hub, user: i64) -> Vec<protocol.Plugin> { [p.info.clone() for p in h.plugs.list if p.user == user] }
+
+fn Hub.tell_plugins(mut h: Hub, user: i64) { h.tell_user(user, .Plugins { plugins: h.plugins_of(user) }) }
+
+/// Follows a change in who has which channels, or in where plugins may listen.
+fn Hub.tune_plugins(mut h: Hub) needs { sql.Db } fails { sql.Error } {
+    for i in 0..h.plugs.list.len() {
+        let user = h.plugs.list[i].user
+        let chosen = h.plugs.list[i].info.channels.clone()
+        let info = h.plugs.list[i].info.clone()
+        let hears: Vec<i64> = []
+        let places: Vec<ShownPlace> = []
+        if info.on {
+            for c in sql"SELECT channel_id FROM user_channels WHERE user_id = $user ORDER BY place".query_as<HeardChannel>()? {
+                let id = c.channel_id
+                let (platform, channel) = h.place(id)
+                let p = ShownPlace { channel, platform, read: info.rights.contains(.Messages) && (chosen.contains(0) || chosen.contains(id)), write: info.writes.contains(id), moderate: info.moderates.contains(id) }
+                if p.read { hears.push(id) }
+                if p.read || p.write || p.moderate || info.rights.contains(.Channels) { places.push(move p) }
+            }
+        }
+        h.plugs.list[i].hears = move hears
+        h.plugs.list[i].places = std.json.encode(places)
+    }
+}
+
+/// Forgets what plugin `i` was doing and had going.
+fn Hub.settle_plugin(mut h: Hub, i: u64) {
+    let id = h.plugs.list[i].info.id
+    h.plugs.list[i].waiting = []
+    h.plugs.list[i].now = .None
+    h.plugs.list[i].turn = 0
+    h.plugs.list[i].timers = []
+    h.plugs.outgoing = [o.clone() for o in h.plugs.outgoing if o.plugin != id]
+    if !h.plugs.list[i].links.is_empty() { h.plugs.list[i].links = []; h.plugs.sockets.push(Socketing { plugin: id, url: "", text: .None }) }
+}
+
+/// Stores what the user can see of plugin `i`.
+fn Hub.store_plugin(h: Hub, i: u64) needs { sql.Db } fails { sql.Error } {
+    let p = h.plugs.list[i].info.clone()
+    let _ = sql"UPDATE plugins SET enabled = ${p.on}, channels = ${pack(p.channels)}, writes = ${pack(p.writes)}, moderates = ${pack(p.moderates)}, problem = ${p.problem} WHERE id = ${p.id}".exec()?
+}
+
+/// Takes back what a plugin did with messages.
+fn Hub.drop_remarks(mut h: Hub, user: i64, plugin: i64) {
+    let keys: Vec<str> = []
+    for key in h.plugs.remarks.keys_view() { if key.starts_with("$user ") { keys.push(key.clone()) } }
+    for key in keys {
+        let all = h.plugs.remarks.remove(key) ?? continue
+        let left = [r.clone() for r in all if r.plugin != plugin]
+        if left.len() == all.len() { h.plugs.remarks.insert(key.clone(), move left); continue }
+        let channel = std.num.parse_i64(cut(key, " ").1) ?? 0
+        for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user && h.seats[i].opened.contains(channel) { h.seats[i].out.push(.Remarks { channel, fresh: true, remarks: left.clone() }) } }
+        if !left.is_empty() { h.plugs.remarks.insert(key.clone(), move left) }
+    }
+}
+
+/// What a device needs when it opens a channel. Even nothing is news to one that was here before.
+fn Hub.show_remarks(mut h: Hub, at: u64, user: i64, channel: i64, after: i64) {
+    let remarks = h.plugs.remarks.lookup("$user $channel") ?? []
+    if after > 0 || !remarks.is_empty() { h.seats[at].out.push(.Remarks { channel, fresh: true, remarks }) }
+}
+
+fn Hub.add_plugin(mut h: Hub, at: u64, user: i64, text: str) {
+    let why = if h.plugs.learning.contains(user) { "The server is still looking at the last plugin." } else if text.trim().is_empty() { "There is no plugin there." } else if text.len() > protocol.MAX_PLUGIN { "This plugin is bigger than ${protocol.MAX_PLUGIN} bytes." } else { "" }
+    if !why.is_empty() { h.seats[at].out.push(.Failed { what: why }); return }
+    h.plugs.learning.push(user)
+    h.plugs.learns.push(.Learn { user, seat: h.seats[at].id, text: text.clone() })
+}
+
+/// The channels in `list` that `user` has; 0, for all of them, only counts with `all`.
+fn own_channels(user: i64, list: Vec<i64>, all: bool) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<i64> = []
+    for c in list { if !out.contains(c) && (if c == 0 { all } else { has_channel(user, c)? }) { out.push(c) } }
+    out
+}
+
+/// Changes a plugin to what the user wants. `want` has the rights they were shown.
+fn Hub.set_plugin(mut h: Hub, at: u64, user: i64, want: protocol.Plugin) needs { sql.Db } fails { sql.Error } {
+    let i = h.plug(want.id) ?? return
+    if h.plugs.list[i].user != user { return }
+    h.plugs.list[i].info.channels = own_channels(user, want.channels, true)?
+    // Nobody ever says yes to writing in every channel, those they add later included.
+    h.plugs.list[i].info.writes = if want.rights.contains(.Write) { own_channels(user, want.writes, false)? } else { [] }
+    h.plugs.list[i].info.moderates = if want.rights.contains(.Moderate) { own_channels(user, want.moderates, false)? } else { [] }
+    let same = want.rights == h.plugs.list[i].info.rights
+    if want.on && !same { h.seats[at].out.push(.Failed { what: "This plugin has changed. Look at what it can do now, and turn it on again." }) }
+    let was = h.plugs.list[i].info.on
+    let next = want.on && same
+    if next && !was { h.plugs.list[i].info.problem = ""; h.plugs.list[i].trouble = 0 }
+    h.plugs.list[i].info.on = next
+    h.store_plugin(i)?
+    if was && !next { h.settle_plugin(i); h.drop_remarks(user, want.id) }
+    if next && !was { h.plugs.list[i].waiting.push(starting(h.plugs.list[i].info)) }
+    h.tune_plugins()?
+    h.tell_plugins(user)
+}
+
+fn Hub.remove_plugin(mut h: Hub, user: i64, id: i64) needs { sql.Db } fails { sql.Error } {
+    let i = h.plug(id) ?? return
+    if h.plugs.list[i].user != user { return }
+    let _ = sql"DELETE FROM plugins WHERE id = $id".exec()?
+    h.settle_plugin(i)
+    let _ = try h.plugs.list.remove(i)
+    h.drop_remarks(user, id)
+    h.tell_plugins(user)
+}
+
+/// Adds a plugin the sandbox has read, or puts it in the place of the user's one with that name.
+fn Hub.learned(mut h: Hub, user: i64, seat: u64, code: str, spec: Result<str, str>) needs { sql.Db } fails { sql.Error } {
+    h.plugs.learning = [u for u in h.plugs.learning if u != user]
+    let json = match spec { .Ok(s) => s.clone(), .Err(why) => { h.tell_seat(seat, .Failed { what: "This plugin can't be added: ${tidy(why, protocol.MAX_NOTE)}." }); return } }
+    let (name, about, rights) = match (try read_spec(json)) { .Ok(s) => s, .Err(e) => { h.tell_seat(seat, .Failed { what: "This plugin can't be added: ${e.why}." }); return } }
+    let packed = pack(rights)
+    for i in 0..h.plugs.list.len() {
+        let old = h.plugs.list[i].info.clone()
+        if h.plugs.list[i].user != user || old.name != name { continue }
+        let stays = old.on && old.rights == rights
+        let problem = if old.on && !stays { "It asks for something else now, so it is off until you turn it on again." } else { "" }
+        h.plugs.list[i].info = protocol.Plugin { id: old.id, name, about: about.clone(), rights, on: stays, channels: old.channels, writes: old.writes, moderates: old.moderates, problem }
+        h.plugs.list[i].code = code.clone()
+        h.plugs.list[i].trouble = 0
+        let _ = sql"UPDATE plugins SET about = $about, code = $code, rights = $packed WHERE id = ${old.id}".exec()?
+        h.store_plugin(i)?
+        h.settle_plugin(i)
+        if stays { h.plugs.list[i].waiting.push(starting(h.plugs.list[i].info)) } else { h.drop_remarks(user, old.id) }
+        h.tune_plugins()?
+        h.tell_plugins(user)
+        return
+    }
+    if h.plugins_of(user).len() >= protocol.MAX_PLUGINS { h.tell_seat(seat, .Failed { what: "You have ${protocol.MAX_PLUGINS} plugins, and that is the most. Remove one first." }); return }
+    let id = sql"INSERT INTO plugins(user_id, name, about, code, rights) VALUES($user, $name, $about, $code, $packed) RETURNING id".scalar<i64>()?
+    h.plugs.list.push(Plug { user, info: protocol.Plugin { id, name, about, rights }, code: code.clone(), store: "" })
+    h.tell_plugins(user)
+}
+
+/// Lines messages up for the plugins that hear this channel. Those that changed later are not new.
+fn Hub.offer(mut h: Hub, channel: i64, messages: Vec<protocol.Message>, now_ms: i64) {
+    let from = h.plugs.newest
+    for m in messages { h.plugs.newest = std.num.max<i64>(h.plugs.newest, m.seq) }
+    let (platform, name) = h.place(channel)
+    for i in 0..h.plugs.list.len() {
+        if !h.plugs.list[i].hears.contains(channel) { continue }
+        let rights = right_names(h.plugs.list[i].info.rights)
+        for m in messages {
+            if m.seq <= from || m.deleted || m.kind is .System { continue }
+            if h.is_echo(i, channel, m, now_ms) { continue }
+            let shown = Shown { rights: rights.clone(), here: .Some(ShownPlace { channel: name.clone(), platform: platform.clone() }), message: .Some(shown_message(name, platform, m)) }
+            if h.plugs.list[i].waiting.len() >= MAX_CALLS { h.skip(i) }
+            h.plugs.list[i].waiting.push(Call { channel, seq: m.seq, born: now_ms, event: std.json.encode(shown) })
+        }
+    }
+}
+
+/// Leaves out the oldest message waiting for plugin `i`.
+fn Hub.skip(mut h: Hub, i: u64) {
+    for k in 0..h.plugs.list[i].waiting.len() { if h.plugs.list[i].waiting[k].is_chat() { let _ = try h.plugs.list[i].waiting.remove(k); break } }
+    if h.plugs.list[i].info.problem.is_empty() {
+        h.plugs.list[i].info.problem = "It can't keep up with the chat, so it skipped some messages."
+        h.tell_plugins(h.plugs.list[i].user)
+    }
+}
+
+/// Whether plugin `i` just said this itself.
+fn Hub.is_echo(mut h: Hub, i: u64, channel: i64, m: protocol.Message, now_ms: i64) -> bool {
+    if h.plugs.list[i].echoes.is_empty() { return false }
+    h.plugs.list[i].echoes = [e.clone() for e in h.plugs.list[i].echoes if e.until > now_ms]
+    let text = one_spaced(m.text)
+    for k in 0..h.plugs.list[i].echoes.len() {
+        let e = h.plugs.list[i].echoes[k].clone()
+        if e.channel == channel && e.id == m.user_id && e.text == text { let _ = try h.plugs.list[i].echoes.remove(k); return true }
+    }
+    false
+}
+
+/// Platforms may make one space of several.
+fn one_spaced(text: str) -> str { std.text.join([w.clone() for w in std.text.split(text, " ") if !w.is_empty()], " ") }
+
+/// Has plugin `i` answer someone who waits, before it sees any more messages. False when too many do.
+fn Hub.ask_plugin(mut h: Hub, i: u64, move call: Call) -> bool {
+    // Only what they write now counts.
+    if !call.writing.is_empty() { h.plugs.list[i].waiting = [c.clone() for c in h.plugs.list[i].waiting if c.seat != call.seat || c.writing.is_empty()] }
+    let first: u64 = 0
+    for c in h.plugs.list[i].waiting { if c.seat != 0 { first += 1 } }
+    if first >= 5 { return false }
+    let _ = try h.plugs.list[i].waiting.insert(first, move call)
+    true
+}
+
+/// Whether `text` was a command for one of the user's plugins, which then gets it.
+fn Hub.plugin_command(mut h: Hub, at: u64, user: i64, channel: i64, text: str, now_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if !text.trim().starts_with("/") { return false }
+    let (first, rest) = cut(text.trim().clone(), " ")
+    let name = first[1..first.len()].clone()
+    for i in 0..h.plugs.list.len() {
+        if h.plugs.list[i].user != user || !h.plugs.list[i].info.on { continue }
+        let mine = false
+        for r in h.plugs.list[i].info.rights { if r is .Command { name: own, .. } && own == name { mine = true } }
+        if !mine { continue }
+        if !has_channel(user, channel)? { return true }
+        let (platform, place) = h.place(channel)
+        let shown = Shown { rights: right_names(h.plugs.list[i].info.rights), here: .Some(ShownPlace { channel: place.clone(), platform: platform.clone() }), command: .Some(ShownCommand { name, text: rest.trim().clone(), channel: place, platform }) }
+        if !h.ask_plugin(i, Call { channel, seat: h.seats[at].id, born: now_ms, event: std.json.encode(shown) }) { h.seats[at].out.push(.Failed { what: "${h.plugs.list[i].info.name} is still busy." }) }
+        return true
+    }
+    false
+}
+
+/// The user picked a plugin's line in the menu of a message.
+fn Hub.use_menu(mut h: Hub, at: u64, user: i64, plugin: i64, name: str, channel: i64, seq: i64, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let i = h.plug(plugin) ?? return
+    if h.plugs.list[i].user != user || !h.plugs.list[i].info.on || !has_channel(user, channel)? { return }
+    let mine = false
+    for r in h.plugs.list[i].info.rights { if r is .Menu { name: own, .. } && own == name { mine = true } }
+    let s = sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE channel_id = $channel AND seq = $seq".query_opt<Stored>()? ?? return
+    if !mine { return }
+    let (platform, place) = h.place(channel)
+    let shown = Shown { rights: right_names(h.plugs.list[i].info.rights), here: .Some(ShownPlace { channel: place.clone(), platform: platform.clone() }), message: .Some(shown_message(place, platform, to_message(s))), picked: .Some(name.clone()) }
+    if !h.ask_plugin(i, Call { channel, seq, seat: h.seats[at].id, born: now_ms, event: std.json.encode(shown) }) { h.seats[at].out.push(.Failed { what: "${h.plugs.list[i].info.name} is still busy." }) }
+}
+
+/// The user pressed Tab after writing `text`.
+fn Hub.complete(mut h: Hub, at: u64, user: i64, channel: i64, text: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    if text.trim().is_empty() || text.char_count() > 2 * protocol.MAX_TEXT || !has_channel(user, channel)? { return }
+    let from: u64 = 0
+    for k in 0..text.len() { if text.byte(k) == ' ' { from = k + 1 } }
+    let (platform, place) = h.place(channel)
+    for i in 0..h.plugs.list.len() {
+        let info = h.plugs.list[i].info.clone()
+        if h.plugs.list[i].user != user || !info.on || !info.rights.contains(.Complete) { continue }
+        let writing = ShownWriting { word: text[from..text.len()].clone(), text: text.clone(), first: text[0..from].trim().is_empty(), channel: place.clone(), platform: platform.clone() }
+        let shown = Shown { rights: right_names(info.rights), here: .Some(ShownPlace { channel: place.clone(), platform: platform.clone() }), writing: .Some(writing) }
+        let _ = h.ask_plugin(i, Call { channel, seat: h.seats[at].id, born: now_ms, writing: text.clone(), event: std.json.encode(shown) })
+    }
+}
+
+fn Hub.show_log(mut h: Hub, at: u64, user: i64, id: i64) {
+    if h.plug(id) is .Some(i) && h.plugs.list[i].user == user { h.seats[at].out.push(.PluginLog { id, lines: h.plugs.list[i].log.clone() }) }
+}
+
+fn Hub.log_plugin(mut h: Hub, i: u64, line: str) {
+    if h.plugs.list[i].log.len() >= LOG_LINES { let _ = try h.plugs.list[i].log.remove(0) }
+    h.plugs.list[i].log.push(line.clone())
+}
+
+/// Tells the user why something plugin `i` wanted didn't happen: on the device that waits for it, or
+/// in Settings.
+fn Hub.plugin_problem(mut h: Hub, i: u64, seat: u64, why: str) needs { sql.Db } fails { sql.Error } {
+    h.log_plugin(i, why)
+    if seat != 0 { h.tell_seat(seat, .Failed { what: "${h.plugs.list[i].info.name}: $why" }); return }
+    if h.plugs.list[i].info.problem == why { return }
+    h.plugs.list[i].info.problem = why.clone()
+    h.store_plugin(i)?
+    h.tell_plugins(h.plugs.list[i].user)
+}
+
+/// Turns plugin `i` off by itself. `what` follows its name.
+fn Hub.stop_plugin(mut h: Hub, i: u64, problem: str, what: str) needs { sql.Db } fails { sql.Error } {
+    let user = h.plugs.list[i].user
+    h.plugs.list[i].info.on = false
+    h.plugs.list[i].info.problem = problem.clone()
+    h.settle_plugin(i)
+    h.drop_remarks(user, h.plugs.list[i].info.id)
+    h.store_plugin(i)?
+    h.tune_plugins()?
+    h.tell_user(user, .Failed { what: "The plugin ${h.plugs.list[i].info.name} $what" })
+    h.tell_plugins(user)
+}
+
+/// A user's purse, with what has come into it since.
+fn Hub.purse(mut h: Hub, user: i64, now_ms: i64) -> u64 {
+    let k = h.plugs.purses.len()
+    for i in 0..k { if h.plugs.purses[i].user == user { k = i } }
+    if k == h.plugs.purses.len() { h.plugs.purses.push(Budget { user, at: now_ms, since: now_ms }) }
+    let p = h.plugs.purses[k].clone()
+    // The clock may have been set back.
+    let passed = std.num.max<i64>(now_ms - p.at, 0)
+    p.work_ns = std.num.min<i64>(p.work_ns + std.num.min<i64>(passed, 60000) * 1000000 / WORK_SHARE, MAX_WORK_NS)
+    p.at = now_ms
+    if now_ms - p.since >= 60000 || now_ms < p.since { p.since = now_ms; p.fetches = FETCHES; p.alerts = ALERTS; p.lines = LINES }
+    h.plugs.purses[k] = move p
+    k
+}
+
+/// Passes on what plugins have to do, and what they are told.
+fn Hub.direct(mut h: Hub, jobs: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, sockets: std.sync.Channel<ToSockets>, now_ms: i64) needs { sql.Db, wire.NativeWire } fails { sql.Error } {
+    h.send_for_plugins(now_ms)?
+    for j in h.tend_plugins(now_ms)? { let _ = jobs.send(j.clone()) }
+    for t in std.mem.replace(mut h.plugs.answers, []) { post_letter(letters, t) }
+    for s in std.mem.replace(mut h.plugs.sockets, []) {
+        let m: ToSockets = match s.text { .Some(text) => .Say { plugin: s.plugin, url: s.url.clone(), text: text.clone() }, .None => .Drop { plugin: s.plugin, url: s.url.clone() } }
+        match sockets.send(move m) { .Ok(()) => {}, .Err(e) => close_unsent(move e) }
+    }
+}
+
+/// Hands the runners what they have room for, the plugin that has waited longest first.
+pub fn Hub.tend_plugins(mut h: Hub, now_ms: i64) -> Vec<Job> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Job> = []
+    if now_ms - h.plugs.saved >= SAVE_MS || now_ms < h.plugs.saved { h.plugs.saved = now_ms; h.save_plugins()? }
+    for i in 0..h.plugs.list.len() {
+        for t in h.plugs.list[i].timers { if t.at <= now_ms { h.plugs.list[i].waiting.push(Call { event: std.json.encode(Shown { rights: right_names(h.plugs.list[i].info.rights), timer: .Some(t.name.clone()) }) }) } }
+        h.plugs.list[i].timers = [t.clone() for t in h.plugs.list[i].timers if t.at > now_ms]
+    }
+    while h.plugs.busy < RUNNERS {
+        if (try h.plugs.learns.remove(0)) is .Ok(j) { h.plugs.busy += 1; out.push(move j); continue }
+        // One at a time, because each may take a runner for seconds.
+        if !h.plugs.dialling && !h.plugs.dials.is_empty() { h.plugs.dialling = true; h.plugs.busy += 1; if (try h.plugs.dials.remove(0)) is .Ok(j) { out.push(move j) }; continue }
+        let next: Option<u64> = .None
+        for i in 0..h.plugs.list.len() {
+            while !h.plugs.list[i].waiting.is_empty() {
+                let c = h.plugs.list[i].waiting[0].clone()
+                if now_ms - c.born <= CALL_MS || (c.seat == 0 && !c.is_chat()) { break }
+                if c.is_chat() { h.skip(i); continue }
+                let _ = try h.plugs.list[i].waiting.remove(0)
+                if c.writing.is_empty() { h.tell_seat(c.seat, .Failed { what: "${h.plugs.list[i].info.name} is too busy to answer." }) }
+            }
+            if h.plugs.list[i].waiting.is_empty() || h.plugs.list[i].now.is_some() { continue }
+            let user = h.plugs.list[i].user
+            let running: u64 = 0
+            for p in h.plugs.list { if p.user == user && p.now.is_some() { running += 1 } }
+            let k = h.purse(user, now_ms)
+            if running >= USER_RUNS || h.plugs.purses[k].work_ns <= 0 { continue }
+            if next.is_none() || (next is .Some(n) && h.plugs.list[i].turn < h.plugs.list[n].turn) { next = .Some(i) }
+        }
+        let i = next ?? break
+        let .Ok(call) = (try h.plugs.list[i].waiting.remove(0)) else { break }
+        let k = h.purse(h.plugs.list[i].user, now_ms)
+        let fetches = std.num.min<i64>(h.plugs.purses[k].fetches, RUN_FETCHES)
+        h.plugs.purses[k].fetches -= fetches
+        h.plugs.turns += 1
+        h.plugs.busy += 1
+        h.plugs.list[i].turn = h.plugs.turns
+        h.plugs.list[i].lent = fetches
+        out.push(.Play { plugin: h.plugs.list[i].info.id, turn: h.plugs.turns, code: h.plugs.list[i].code.clone(), hosts: h.plugin_hosts(i), event: call.event.clone(), store: h.plugs.list[i].store.clone(), places: h.plugs.list[i].places.clone(), fetches: fetches.to_u64() })
+        h.plugs.list[i].now = .Some(call)
+    }
+    out
+}
+
+fn Hub.plugin_hosts(h: Hub, i: u64) -> Vec<str> {
+    let hosts: Vec<str> = []
+    for r in h.plugs.list[i].info.rights { if r is .Fetch { host } { hosts.push(host.clone()) } }
+    hosts
+}
+
+/// Takes what a runner is done with.
+pub fn Hub.played(mut h: Hub, p: Played, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    if !(p is .Asked { .. } || p is .Socket { .. }) { h.plugs.busy = h.plugs.busy.saturating_sub(1) }
+    match p {
+        .Asked { plugin, turn, what, about, ask } => {
+            let f = ForPlugin { plugin, ask }
+            // One that was changed meanwhile gets nothing more.
+            if h.plug(plugin) is .Some(i) && h.plugs.list[i].turn == turn && h.plugs.list[i].now.is_some() { h.plugin_asks(i, what, about, f, now_ms)? } else { h.refuse_runner(f, "it was changed") }
+        }
+        .Dialled => h.plugs.dialling = false
+        .Socket { plugin, url, event, text } => h.socket_said(plugin, url, event, text)
+        .Learned { user, seat, code, spec } => h.learned(user, seat, code, spec)?
+        .Done { plugin, turn, did, logged, fetched, busy_ns } => {
+            let i = h.plug(plugin) ?? return
+            let k = h.purse(h.plugs.list[i].user, now_ms)
+            h.plugs.purses[k].work_ns -= busy_ns.to_i64()
+            if h.plugs.list[i].turn != turn { return }
+            let call = std.mem.replace(mut h.plugs.list[i].now, .None) ?? return
+            for line in logged { h.log_plugin(i, line) }
+            // It was lent as many as it may do; the rest comes back.
+            let lent = h.plugs.list[i].lent
+            h.plugs.purses[k].fetches += std.num.max<i64>(lent - fetched.to_i64(), 0)
+            match did {
+                .Err(why) => h.plugin_failed(i, call, why)?
+                .Ok(json) => match (try std.json.decode<Doings>(json)) {
+                    .Ok(d) => {
+                        if d.store is .Some(s) && s.len() > MAX_STORE { h.plugin_failed(i, call, "it wants to keep more than $MAX_STORE bytes")?; return }
+                        h.plugs.list[i].trouble = std.num.max<i64>(h.plugs.list[i].trouble - 1, 0)
+                        h.do_deeds(i, k, call, d, now_ms)?
+                    }
+                    .Err(_) => h.plugin_failed(i, call, "it crashed")?
+                }
+            }
+        }
+    }
+}
+
+fn Hub.plugin_failed(mut h: Hub, i: u64, call: Call, why: str) needs { sql.Db } fails { sql.Error } {
+    let name = h.plugs.list[i].info.name.clone()
+    let problem = "It failed: ${tidy(why, protocol.MAX_NOTE)}."
+    h.log_plugin(i, problem)
+    if call.seat != 0 && call.writing.is_empty() { h.tell_seat(call.seat, .Failed { what: "$name failed: ${tidy(why, protocol.MAX_NOTE)}." }) }
+    h.plugs.list[i].trouble += 10
+    if h.plugs.list[i].trouble >= TROUBLE { h.stop_plugin(i, "It kept failing, so it was turned off. $problem", "kept failing, so it was turned off. Settings says why.")?; return }
+    if h.plugs.list[i].info.problem == problem { return }
+    h.plugs.list[i].info.problem = problem
+    h.store_plugin(i)?
+    h.tell_plugins(h.plugs.list[i].user)
+}
+
+/// Does what plugin `i` asked for, as far as its user allowed that.
+fn Hub.do_deeds(mut h: Hub, i: u64, purse: u64, call: Call, d: Doings, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let (user, info) = (h.plugs.list[i].user, h.plugs.list[i].info.clone())
+    if d.store is .Some(s) && info.rights.contains(.Store) && s != h.plugs.list[i].store { h.plugs.list[i].store = s.clone(); h.plugs.list[i].unsaved = true }
+    if !call.writing.is_empty() {
+        let words = [tidy(w, 100) for w in d.suggest.slice(0, std.num.min<u64>(d.suggest.len(), 50))]
+        if !words.is_empty() { h.tell_seat(call.seat, .Completions { channel: call.channel, text: call.writing.clone(), words }) }
+        return
+    }
+    if call.seat != 0 {
+        let answer = tidy_bits(d.answer, protocol.MAX_ANSWER)
+        if !answer.is_empty() { h.tell_seat(call.seat, .Answered { channel: call.channel, by: info.name.clone(), text: answer, asked: true }) }
+    }
+    if call.seq != 0 {
+        if d.alert is .Some(text) && call.seat == 0 { h.alert_for(i, purse, call.channel, call.seq, text) }
+        h.add_remark(user, call.channel, protocol.Remark {
+            seq: call.seq, plugin: info.id, by: info.name.clone(), note: if info.rights.contains(.Notes) { tidy_bits(d.note, protocol.MAX_NOTE) } else { [] }
+            highlight: d.highlight && info.rights.contains(.Highlight), hide: d.hide && info.rights.contains(.Hide)
+        })
+    }
+    for a in d.acts.slice(0, std.num.min<u64>(d.acts.len(), 20)) { h.do_deed(i, purse, call.seat, a, now_ms)? }
+}
+
+fn Hub.alert_for(mut h: Hub, i: u64, purse: u64, channel: i64, seq: i64, text: str) {
+    if !h.plugs.list[i].info.rights.contains(.Alerts) || h.plugs.purses[purse].alerts <= 0 { return }
+    h.plugs.purses[purse].alerts -= 1
+    h.tell_user(h.plugs.list[i].user, .Alerted { channel, seq, by: h.plugs.list[i].info.name.clone(), text: tidy(text, protocol.MAX_NOTE) })
+}
+
+fn Hub.add_remark(mut h: Hub, user: i64, channel: i64, r: protocol.Remark) {
+    if r.note.is_empty() && !r.highlight && !r.hide { return }
+    let key = "$user $channel"
+    let all = h.plugs.remarks.remove(key) ?? []
+    if all.len() >= MAX_REMARKS { all = all.slice(MAX_REMARKS / 4, all.len()) }
+    all.push(r.clone())
+    h.plugs.remarks.insert(key, move all)
+    for s in 0..h.seats.len() { if h.seats[s].session is .Some(who) && who.user_id == user && h.seats[s].opened.contains(channel) { h.seats[s].out.push(.Remarks { channel, fresh: false, remarks: [r.clone()] }) } }
+}
+
+fn Hub.do_deed(mut h: Hub, i: u64, purse: u64, seat: u64, a: Deed, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let (user, info) = (h.plugs.list[i].user, h.plugs.list[i].info.clone())
+    let channel: i64 = 0
+    if !a.channel.is_empty() {
+        channel = h.names.lookup("${a.platform} ${a.channel}") ?? 0
+        if channel == 0 || !has_channel(user, channel)? { h.plugin_problem(i, seat, "It wanted to do something in ${tidy(a.channel, 40)}, which isn't one of your channels.")?; return }
+    }
+    match a.what {
+        // `send_for_plugins` decides whether it may.
+        "say" | "run" => if channel != 0 { h.plugs.outgoing.push(Outgoing { plugin: info.id, channel, text: a.text.clone(), seat, born: now_ms }) }
+        "show" => {
+            let text = tidy_bits(a.bits, protocol.MAX_ANSWER)
+            if channel == 0 || text.is_empty() || !info.rights.contains(.Lines) || h.plugs.purses[purse].lines <= 0 { return }
+            h.plugs.purses[purse].lines -= 1
+            h.tell_user(user, .Answered { channel, by: info.name.clone(), text, asked: false })
+        }
+        "later" => {
+            let name = tidy(a.text, 100)
+            h.plugs.list[i].timers = [t.clone() for t in h.plugs.list[i].timers if t.name != name]
+            if !(a.seconds > 0.0) { return }
+            if h.plugs.list[i].timers.len() >= MAX_TIMERS { h.plugin_problem(i, seat, "It wanted more than $MAX_TIMERS timers.")?; return }
+            h.plugs.list[i].timers.push(Timer { name, at: now_ms + (std.f64.max(std.f64.min(a.seconds, 86400.0), 1.0) * 1000.0).to_i64() })
+        }
+        "connect" => h.connect_plugin(i, purse, a)
+        "tell" => {
+            if !h.plugs.list[i].links.contains(a.to) { h.log_plugin(i, "It isn't connected to ${tidy(a.to, 200)}."); return }
+            if a.text.len() > MAX_SOCKET_TEXT { h.log_plugin(i, "It can't send more than $MAX_SOCKET_TEXT bytes at once."); return }
+            h.plugs.sockets.push(Socketing { plugin: info.id, url: a.to.clone(), text: .Some(a.text.clone()) })
+        }
+        "disconnect" => if h.plugs.list[i].links.contains(a.to) {
+            h.plugs.list[i].links = [l.clone() for l in h.plugs.list[i].links if l != a.to]
+            h.plugs.sockets.push(Socketing { plugin: info.id, url: a.to.clone(), text: .None })
+        }
+        _ => {}
+    }
+}
+
+fn Hub.connect_plugin(mut h: Hub, i: u64, purse: u64, a: Deed) {
+    let (user, id) = (h.plugs.list[i].user, h.plugs.list[i].info.id)
+    let (mine, all): (u64, u64) = (0, 0)
+    for p in h.plugs.list { all += p.links.len(); if p.user == user { mine += p.links.len() } }
+    let own = h.plugs.list[i].links.len()
+    let again = h.plugs.list[i].links.contains(a.to)
+    let why = if h.plugs.purses[purse].fetches <= 0 { "it can't connect to any more for now" }
+        else if again { "" }
+        else if own >= PLUGIN_SOCKETS || mine >= USER_SOCKETS || all >= ALL_SOCKETS { "there are too many connections already" }
+        else { "" }
+    if !why.is_empty() { h.hear_socket(i, a.to, "close", why); return }
+    h.plugs.purses[purse].fetches -= 1
+    if !again { h.plugs.list[i].links.push(a.to.clone()) }
+    h.plugs.dials.push(.Dial { plugin: id, url: a.to.clone(), headers: a.headers.clone(), hosts: h.plugin_hosts(i) })
+}
+
+/// Takes what happened on a WebSocket.
+fn Hub.socket_said(mut h: Hub, plugin: i64, url: str, event: str, text: str) {
+    let at = h.plug(plugin)
+    if at is .Some(i) && h.plugs.list[i].links.contains(url) {
+        if event == "close" { h.plugs.list[i].links = [l.clone() for l in h.plugs.list[i].links if l != url] }
+        h.hear_socket(i, url, event, text)
+    } else if event != "close" { h.plugs.sockets.push(Socketing { plugin, url: url.clone(), text: .None }) }
+}
+
+fn Hub.hear_socket(mut h: Hub, i: u64, url: str, event: str, text: str) {
+    if event == "text" && h.plugs.list[i].waiting.len() >= MAX_CALLS { h.skip(i); if h.plugs.list[i].waiting.len() >= MAX_CALLS { return } }
+    h.plugs.list[i].waiting.push(Call { event: std.json.encode(Shown { rights: right_names(h.plugs.list[i].info.rights), socket: .Some(ShownSocket { link: url.clone(), event: event.clone(), text: text.clone() }) }) })
+}
+
+/// Sends what plugins want to say, as their users and with the same checks as when those type it.
+/// What the platform would refuse because it follows another message too closely waits a moment.
+pub fn Hub.send_for_plugins(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    if h.plugs.outgoing.is_empty() { return }
+    let later: Vec<Outgoing> = []
+    for o in std.mem.replace(mut h.plugs.outgoing, []) {
+        // It may have been turned off just now, by one before this.
+        let i = h.plug(o.plugin) ?? continue
+        if !h.plugs.list[i].info.on { continue }
+        let (user, info) = (h.plugs.list[i].user, h.plugs.list[i].info.clone())
+        let (platform, name) = h.place(o.channel)
+        let said: Option<str> = match read_command(o.text, platform) {
+            .Ok(.Say { text }) => .Some(text)
+            .Ok(_) => .None
+            .Err(why) => { h.plugin_problem(i, o.seat, "\"${tidy(o.text, 60)}\" can't be sent. $why")?; continue }
+        }
+        let allowed = if said.is_some() { info.rights.contains(.Write) && info.writes.contains(o.channel) } else { info.rights.contains(.Moderate) && info.moderates.contains(o.channel) }
+        if !allowed { h.plugin_problem(i, o.seat, "It wanted to ${if said.is_some() { "write" } else { "moderate" }} in $name, where it may not. You can allow that here.")?; continue }
+        let room = h.room(o.channel)
+        let k = match h.plugin_key(user, platform, if said.is_some() { .None } else { .Some(room.clone()) }) {
+            .Some(k) => k
+            .None => { h.plugin_problem(i, o.seat, if said.is_some() { "Log in to ${protocol.platform_name(platform)} to let it write." } else { "It wanted to moderate in $name, where you aren't a moderator." })?; continue }
+        }
+        if now_ms - o.born > PROMPT_MS { h.plugin_problem(i, o.seat, "It wanted to send more than ${protocol.platform_name(platform)} takes, so some of it was left out.")?; continue }
+        if said.is_some() && platform == "twitch" && !h.keys[k].can_moderate(room) {
+            let close = false
+            for s in h.keys[k].said { if s.1 == o.channel && now_ms - s.0 < 1000 { close = true } }
+            if close { later.push(o.clone()); continue }
+        }
+        h.plugs.list[i].sent = [t for t in h.plugs.list[i].sent if now_ms - t < 60000 && t <= now_ms]
+        if h.plugs.list[i].sent.len() >= MAX_SENT { h.stop_plugin(i, "It sent $MAX_SENT messages in a minute and wanted to send more, so it was turned off.", "sent too much, so it was turned off. Settings says why.")?; continue }
+        let shared: u64 = 0
+        for p in h.plugs.list { if p.user == user { for t in p.sent { if now_ms - t < WINDOW_MS { shared += 1 } } } }
+        if shared >= SHARED_SENT { h.plugin_problem(i, o.seat, "Your plugins sent $SHARED_SENT messages in 30 seconds, so this one was left out.")?; continue }
+        h.plugs.list[i].sent.push(now_ms)
+        let why = h.try_send(o.seat, user, o.channel, h.keys[k].account, o.text, 0, now_ms, .Some(ForPlugin { plugin: o.plugin }))?
+        if !why.is_empty() { h.plugin_problem(i, o.seat, why)?; continue }
+        h.log_plugin(i, "${if said.is_some() { "Wrote" } else { "Used" }} in $name: ${tidy(o.text, 200)}")
+        if said is .Some(text) { h.plugs.list[i].echoes.push(Echo { channel: o.channel, id: h.keys[k].id.clone(), text: one_spaced(if text.starts_with("/me ") { text[4..text.len()].clone() } else { text }), until: now_ms + ECHO_MS }) }
+    }
+    // Others may have come while these were sent.
+    later.append_move(std.mem.replace(mut h.plugs.outgoing, []))
+    h.plugs.outgoing = move later
+}
+
+/// Something a plugin asked a platform for wasn't done.
+fn Hub.plugin_undone(mut h: Hub, f: ForPlugin, e: Errand, why: str) {
+    if f.ask != 0 { h.refuse_runner(f, why); return }
+    let i = h.plug(f.plugin) ?? return
+    let text = "\"${tidy(e.typed, 60)}\" wasn't sent. $why"
+    h.log_plugin(i, text)
+    if e.seat != 0 { h.tell_seat(e.seat, .Failed { what: "${h.plugs.list[i].info.name}: $text" }); return }
+    h.plugs.list[i].info.problem = text
+    h.tell_plugins(h.plugs.list[i].user)
+}
+
+/// Writes down the data plugins have changed. Not at once, because some change it with every message.
+pub fn Hub.save_plugins(mut h: Hub) needs { sql.Db } fails { sql.Error } {
+    for i in 0..h.plugs.list.len() {
+        if !h.plugs.list[i].unsaved { continue }
+        h.plugs.list[i].unsaved = false
+        let (id, store) = (h.plugs.list[i].info.id, h.plugs.list[i].store.clone())
+        let _ = sql"UPDATE plugins SET store = $store WHERE id = $id".exec()?
+    }
+}

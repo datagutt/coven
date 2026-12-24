@@ -74,6 +74,11 @@ pub struct App {
     ruling: Option<RuleForm> = .None
     pages: Pages = Pages {}
     google: Option<GoogleForm> = .None
+    plugging: Option<PlugForm> = .None
+    tabbing: Option<Tabbing> = .None
+    /// The user asked to add the plugin on the clipboard, or one from a file.
+    paste_plugin: bool = false
+    pick_plugin: bool = false
     /// The channel the pointer just moved over, and the one that therefore stays put for a while.
     pointed: i64 = 0
     held: i64 = 0
@@ -167,6 +172,8 @@ pub enum Msg {
     Write { channel: i64, text: str }
     /// Sends what was written.
     Say { channel: i64 }
+    /// Completes the last word written.
+    Tab { channel: i64 }
     ReplyTo { channel: i64, seq: i64 }
     StopReply { channel: i64 }
     /// Makes a merged split's message box write to this one of its channels.
@@ -200,6 +207,7 @@ pub enum Msg {
     Rules { what: Ruling }
     Pages { what: Paging }
     Google { what: Googling }
+    Plugin { what: Plugging }
     Panel { msg: PanelMsg }
     More { msg: MoreMsg }
     Find { what: Finding }
@@ -261,7 +269,11 @@ pub fn App.hear(mut a: App, n: FromNet) -> bool {
             // They follow every sign-in, and a new login may see more.
             .Accounts { .. } => { a.m.hear(event.clone()); a.inspect() }
             .Google { own, .. } => { a.m.hear(event.clone()); if own { a.google = .None } }
-            _ => { a.m.hear(event.clone()); a.take_back() }
+            .Plugins { .. } => {
+                a.m.hear(event.clone())
+                if a.m.new_plugin != 0 { a.open_plugin(a.m.new_plugin) }
+            }
+            _ => { a.m.hear(event.clone()); a.take_back(); a.take_hints() }
         }
     }
     true
@@ -358,6 +370,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
         .Write { channel, text } => { a.typed.insert(channel, text.clone()); if channel != a.m.current { a.m.choose(channel) } }
         .Say { channel } => a.say(channel)
+        .Tab { channel } => { a.press_tab(channel); cmds.focus(a.box_id(channel)) }
         .ReplyTo { channel, seq } => { a.aim_at(channel); a.quote(channel, seq); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
         .StopReply { channel } => { let _ = a.quotes.remove(channel) }
         .Aim { channel } => { a.aim_at(channel); a.m.choose(channel); cmds.focus(a.box_id(channel)) }
@@ -387,6 +400,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Rules { what } => a.rule(what)
         .Pages { what } => a.on_pages(what, mut cmds)
         .Google { what } => a.googling(what)
+        .Plugin { what } => a.plugin(what)
         .Panel { msg: m } => a.on_panel(m, mut cmds)
         .More { msg: m } => a.on_more(m)
         .Find { what } => a.finding(what, mut cmds)

@@ -403,6 +403,44 @@ Run on 24 December 2026 with `tools/try` on an M3 Pro with macOS 27.2 and Apple 
 
 Not covered: starting on macOS older than 26, where nothing should be offered; an Intel Mac; a Mac without Apple Intelligence, apart from the build above; downloading a language and using it afterwards; whether the button opens the right page of System Settings; a real window and mouse; watching the network while translating. That the text stays on the Mac is what Apple's documentation says.
 
+## Plugins: passed with a made-up Twitch and a made-up web
+
+Checked on 24 December 2026 on an M3 Pro, and the server also in its Linux image, with one core and real pages.
+
+- In the app: added [link-titles.js](../plugins/link-titles.js) and [dice.js](../plugins/dice.js), chose channels, turned them on and off. Titles showed under messages, `/dice 3d20` was answered. Notes, marks and hidden messages worked in splits, in a merged split and in a window 340 points wide. Notes that came 3 seconds late didn't move what was being read further up.
+- A plugin that throws on every message was turned off, and Settings showed the error and its line. An alert became a notification while the window was hidden.
+- Plugins, whether they are on, and their data were still there after a restart. The server stopped in 0.3 s while a plugin waited for a slow page, and left no process behind.
+- The web, from Linux: example.com and YouTube worked. A certificate for another name, an expired one, and a name that leads to 127.0.0.1 were refused. From a Mac: a redirect wasn't followed, a 10 MB page was cut at 128 KB, and one that never answers was given up after 5 s.
+- Plugins that loop, eat memory in five ways, sort or match forever, nest deeply or answer too much were stopped with a plain message. After the sandboxes were killed, the next command worked.
+- A sandbox has one environment variable, `BLOOD_THREADS`, and nothing open but the pipes to the server. It takes about 12 MB, 114 MB at the worst.
+
+Writing, moderating and the rest, with a made-up Twitch login, on the same day:
+
+- [replies.js](../plugins/replies.js), added in the app and allowed to read and write in one channel: it answered `!hours` there once, not again within 30 s, and nothing in the other channel. Tab went through its words, with the cursor left at the end.
+- A plugin wrote, set slow mode and timed someone out where the user is a moderator, and was told no where they aren't. What it wrote didn't wake it. The eleventh message in a minute turned it off, and the app said so. In a channel where the user isn't a moderator, its messages went out a second apart.
+- `ctx.about`, `ctx.recent`, timers, a line in the menu of a message, coloured notes, and `fetch` with POST and headers worked. A dark blue was made lighter. The form in Settings fits in a window 340 points wide.
+- WebSockets: texts went both ways. Of 500 that came at once, 10 a second were passed on. One of 40 KB ended the connection. Turning the plugin off closed it. With two open, the server stopped in 0.2 s.
+- From Linux, over the internet: Twitch's EventSub sent its welcome, which needs no login. An expired certificate, one for another name, and a name that leads to 127.0.0.1 were refused.
+
+What plugins cost, with about 100 messages a second for 15 s and a busy Mac (load 17 to 30). Delay is from the made-up Twitch to a client:
+
+| | Delay, median | Delay, 99th percentile | Server, of a core | Sandboxes, of a core |
+|---|---|---|---|---|
+| None | 72 ms | 156 ms | 2.2% | |
+| One that looks at each message | 101 ms | 477 ms | 3.3% | 4.8% |
+| One that notes each message | 59 ms | 201 ms | | 4.1% |
+| One that loops forever, turned off after 5 messages | 54 ms | 125 ms | | |
+| The first and the last together | 69 ms | 202 ms | | |
+| None again | 63 ms | 265 ms | | |
+
+The delays differ as much between two runs without plugins as with them. A note came 2 ms after its message, 108 ms at the 99th percentile.
+
+The merged Linux image, with one CPU and 256 MB, had 19 real channels open on Twitch, Kick and YouTube for two and a half minutes, 12 of which were talking. It used 38 MB and about 1% of a core, without plugins turned on.
+
+After merging, a plugin also noted and marked messages in a made-up Kick channel, beside painted names.
+
+Not covered: writing and moderating with real accounts, writing on Kick and YouTube, the real clipboard and file dialog, many users with plugins at once, and a sandbox that is itself broken into: it is a process of its own without secrets, but runs as the same system user as the server.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.

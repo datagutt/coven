@@ -94,6 +94,10 @@ Twitch keeps some things to its own apps: comments on a user, a user's past bans
 
 The rest of Coven doesn't need it, and **Turn off** ends only this login. The server encrypts it with `COVEN_TWITCH_SECRET`, so with a new secret everybody has to log in to it again. To turn all of it off for everybody, the host starts the server with `COVEN_TWITCH_PRIVATE=off`.
 
+## Plugins
+
+Plugins are small JavaScript files that your server runs for you: they add notes to messages, mark or hide them, notify you, answer commands of their own, or write and moderate as you in the channels you choose for that. Add one under Settings, which shows what it asks for. They never see a login. There are three in [plugins](plugins), and [Writing plugins](docs/plugins.md) says how to make one.
+
 ## Hosting
 
 To host it for other devices, use `compose.yaml`, which puts Caddy in front for HTTPS.
@@ -104,6 +108,7 @@ Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app 
 
 - [What we're building](docs/spec.md)
 - [Words we use](docs/glossary.md)
+- [Writing plugins](docs/plugins.md)
 - [Decisions, and why](docs/decisions.md)
 - [What the first tests showed](docs/tests.md)
 

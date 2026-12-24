@@ -1,0 +1,115 @@
+namespace coven
+
+fn remark(mut a: App, r: protocol.Remark) { a.m.hear(.Remarks { channel: 1, fresh: false, remarks: [r.clone()] }) }
+
+fn note(seq: i64, text: str) -> protocol.Remark { protocol.Remark { seq, plugin: 1, by: "P", note: [protocol.Bit { text: text.clone() }] } }
+
+/// Where message `seq` is in the first split, in points below its top edge.
+fn spot(a: App, seq: i64) -> f32 {
+    let y: f32 = 0.0
+    for x in a.panes[0].rows.rows { if x.seq >= seq { break }; y += x.h }
+    y - ui.engine.points(a.panes[0].rows.list.offset())
+}
+
+fn tall(a: App, seq: i64) -> f32 { a.panes[0].rows.rows[a.panes[0].rows.find(seq)].h }
+
+test "what plugins add late never moves the messages being read" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        // In a merged split, and in one with a single channel.
+        for whole in [true, false] {
+            let a = merged()
+            if !whole { a.m.part(2, false) }
+            let _ = a.arrange(sh, 500.0, 400.0)
+            let line = tall(a, 200)
+            // Following: the newest messages stay in view.
+            remark(mut a, note(299, "one"))
+            assert a.arrange(sh, 500.0, 400.0) && tall(a, 299) > line && a.panes[0].rows.at_end()
+            a.panes[0].rows.scroll(-1500.0)
+            let top = a.panes[0].rows.rows[a.panes[0].rows.list.anchor.row].seq
+            let here = top + 3
+            let was = spot(a, here)
+            // Above, on and below the screen; and a message that goes, in each of those places.
+            for seq in [top - 40, here - 1, 280] { remark(mut a, note(seq, "late")) }
+            for seq in [top - 39, here + 1, 281] { remark(mut a, protocol.Remark { seq, plugin: 1, by: "P", hide: true }) }
+            assert a.arrange(sh, 500.0, 400.0) && near(spot(a, here), was)
+            assert tall(a, top - 40) > line && tall(a, 280) > line && near(tall(a, here - 1), line)
+            assert !row_of(a, top - 39) && !row_of(a, 281) && row_of(a, here + 1)
+            // Once the user has moved on, the rest follows.
+            a.panes[0].rows.latest()
+            assert a.arrange(sh, 500.0, 400.0) && tall(a, here - 1) > line && !row_of(a, here + 1) && a.panes[0].rows.late.is_empty() && a.panes[0].rows.at_end()
+            // While the pointer rests on the chat it stays as it is, too.
+            a.panes[0].rows.held = true
+            let newest = spot(a, 298)
+            a.pointed = 1
+            remark(mut a, note(298, "wait"))
+            let _ = a.arrange(sh, 500.0, 400.0)
+            assert near(spot(a, 298), newest) && near(tall(a, 298), line)
+        }
+    }
+}
+
+test "plugins mark and hide, and what they take back is gone" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = merged()
+        let _ = a.arrange(sh, 500.0, 400.0)
+        remark(mut a, protocol.Remark { seq: 299, plugin: 1, by: "P", highlight: true })
+        remark(mut a, protocol.Remark { seq: 298, plugin: 1, by: "P", hide: true })
+        let _ = a.arrange(sh, 500.0, 400.0)
+        assert [r.seq for r in a.panes[0].rows.rows if r.marked] == [299] && !row_of(a, 298)
+        // The same again, as after a reconnect, changes nothing.
+        a.m.hear(.Remarks { channel: 1, fresh: true, remarks: [protocol.Remark { seq: 298, plugin: 1, by: "P", hide: true }, protocol.Remark { seq: 299, plugin: 1, by: "P", highlight: true }] })
+        assert !a.arrange(sh, 500.0, 400.0)
+        a.m.hear(.Remarks { channel: 1, fresh: true, remarks: [] })
+        assert a.arrange(sh, 500.0, 400.0) && row_of(a, 298) && [r.seq for r in a.panes[0].rows.rows if r.marked].is_empty()
+    }
+}
+
+test "a message only a plugin hid doesn't light its tab" {
+    let m = joined()
+    m.hear(.Messages { channel: 2, rev: 6, fresh: false, messages: [said(6, "a", "6")] })
+    m.rooms[1].info.read = 6
+    let e: protocol.Event = .Remarks { channel: 2, fresh: false, remarks: [protocol.Remark { seq: 7, plugin: 1, by: "P", hide: true }] }
+    m.hear(.Messages { channel: 2, rev: 7, fresh: false, messages: [said(7, "a", "7")] })
+    assert m.lit_by(e) == .Some(.Unread)
+    m.hear(e.clone())
+    assert m.lit_by(e) == .Some(.Quiet)
+    m.hear(.Remarks { channel: 2, fresh: false, remarks: [protocol.Remark { seq: 8, plugin: 1, by: "P", highlight: true }] })
+    m.hear(.Messages { channel: 2, rev: 8, fresh: false, messages: [said(8, "a", "8")] })
+    assert m.lit_by(e) == .Some(.Highlighted)
+}
+
+test "an answer goes under the newest message of the split, and stays there" {
+    let a = merged()
+    a.m.hear(.Answered { channel: 1, by: "Dice", text: [protocol.Bit { text: "4" }], asked: true })
+    a.m.hear(.Answered { channel: 1, by: "Dice", text: [protocol.Bit { text: "5", color: "#ff0000" }], asked: false })
+    let last = a.m.rooms[1].messages[a.m.rooms[1].messages.len() - 1].seq
+    assert last > 299 && protocol.plain_text(a.m.notes_on(2, last)) == "\nDice: 4\nDice: 5"
+    a.m.hear(.Remarks { channel: 2, fresh: true, remarks: [] })
+    assert protocol.plain_text(a.m.notes_on(2, last)) == "\nDice: 4\nDice: 5"
+    // With no message to go under it is said at the bottom.
+    let m = joined()
+    m.hear(.Answered { channel: 2, by: "Dice", text: [protocol.Bit { text: "4" }], asked: true })
+    assert m.done == "Dice: 4"
+    // One nobody asked for doesn't show up elsewhere.
+    m.hear(.Answered { channel: 2, by: "Dice", text: [protocol.Bit { text: "5" }], asked: false })
+    assert m.done == "Dice: 4"
+}
+
+test "a plugin just added opens, and can't be turned on without a channel" {
+    let a = App { m: joined() }
+    let p = protocol.Plugin { id: 3, name: "P", about: "", rights: [.Messages, .Write] }
+    a.add_plugin("code")
+    assert a.hear(.Heard { event: .Plugins { plugins: [p.clone()] } })
+    let f = a.plugging.clone() ?? fail std.NotFound {}
+    assert f.id == 3 && f.channels.is_empty()
+    a.m.out = []
+    a.plugin(.Set { form: f.clone(), on: true, rights: p.rights.clone() })
+    assert a.m.out.is_empty() && a.m.failed.contains("channel")
+    // Where it writes stays empty until the user says so.
+    a.plugin(.Set { form: f.with(.Reads, [1]), on: true, rights: p.rights.clone() })
+    assert a.m.out == [.SetPlugin { id: 3, on: true, channels: [1], writes: [], moderates: [], rights: [.Messages, .Write] }] && a.plugging.is_none()
+}

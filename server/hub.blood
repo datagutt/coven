@@ -71,6 +71,7 @@ pub struct Hub {
     indexed_ms: i64 = 0
     misses: u64 = 0
     misses_since: i64 = 0
+    plugs: Plugs = Plugs {}
 }
 
 /// Starts from the stored channels. Anything sent since the last `mark_alive` was missed.
@@ -84,6 +85,8 @@ pub fn Hub.new() -> Hub needs { sql.Db } fails { sql.Error } {
     h.keys = stored_keys()?
     h.ready_extras()
     h.googles = stored_googles()?
+    h.plugs = stored_plugins()?
+    h.tune_plugins()?
     h
 }
 
@@ -108,6 +111,7 @@ fn Hub.refresh_channels(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Er
     for r in h.listed { if h.names.lookup("${r.platform} ${r.login}") == .Some(r.channel) { listed.push(r.clone()) } else { h.offers.drop(r.channel); forget_offers(r.channel)? } }
     h.relist = listed.len() != h.listed.len()
     h.listed = move listed
+    h.tune_plugins()?
 }
 
 pub fn Hub.seat(h: Hub, id: u64) -> Option<u64> {
@@ -137,6 +141,7 @@ fn Hub.welcome(mut h: Hub, at: u64, token: str, now_ms: i64) needs { sql.Db } fa
             h.seats[at].out.push(.Rules { rules: rules_of(s.user_id)? })
             h.seats[at].out.push(.Themes { themes: themes_of(s.user_id)? })
             h.seats[at].out.push(.Offered { themes: offered_to(s.user_id)? })
+            h.seats[at].out.push(.Plugins { plugins: h.plugins_of(s.user_id) })
             let held = h.held_for(s.user_id)?
             if !held.is_empty() { h.seats[at].out.push(.Held { held }) }
             h.seats[at].session = .Some(move s)
@@ -161,6 +166,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .Open { channel, after } => if has_channel(user, channel)? {
             let _ = h.seats[at].opened.insert(channel)
             h.seats[at].out.push(catch_up(channel, after)?)
+            h.show_remarks(at, user, channel, after)
         }
         .Close { channel } => { let _ = h.seats[at].opened.remove(channel) }
         .Older { channel, before } => if has_channel(user, channel)? {
@@ -212,7 +218,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .SetGoogle { id, secret } => h.set_google(at, user, id, secret, now_ms)?
         .StopLogin => h.stop_login(user)
         .Logout { account } => h.log_out(user, account, now_ms)?
-        .Send { channel, account, text, reply } => h.send(at, user, channel, account, text, reply, now_ms)?
+        .Send { channel, account, text, reply } => if !h.plugin_command(at, user, channel, text, now_ms)? { h.send(at, user, channel, account, text, reply, now_ms)? }
         .Moderate { channel, account, act } => h.moderate(at, user, channel, account, act, now_ms)?
         .Card { channel, user_id } => h.card(at, user, channel, user_id, now_ms)?
         .Use { channel, account, tool } => h.use_tool(at, user, channel, account, tool, now_ms)?
@@ -224,6 +230,12 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
             let (messages, more) = page_after(channel, after)?
             h.seats[at].out.push(.Newer { channel, messages, more })
         }
+        .AddPlugin { text } => h.add_plugin(at, user, text)
+        .SetPlugin { id, on, channels, writes, moderates, rights } => h.set_plugin(at, user, protocol.Plugin { id, name: "", about: "", on, channels, writes, moderates, rights })?
+        .RemovePlugin { id } => h.remove_plugin(user, id)?
+        .PluginLog { id } => h.show_log(at, user, id)
+        .UseMenu { plugin, name, channel, seq } => h.use_menu(at, user, plugin, name, channel, seq, now_ms)?
+        .Complete { channel, text } => h.complete(at, user, channel, text, now_ms)?
     }
 }
 
@@ -363,7 +375,8 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
     let writers = h.youtube_writers(batch)
     for e in record(batch, now_ms)? {
         match e {
-            .Messages { channel, .. } | .Cleared { channel, .. } => h.tell_channel(channel, e)
+            .Messages { channel, messages, .. } => { h.tell_channel(channel, e); h.offer(channel, messages, now_ms) }
+            .Cleared { channel, .. } => h.tell_channel(channel, e)
             _ => {}
         }
     }

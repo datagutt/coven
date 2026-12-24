@@ -85,6 +85,8 @@ pub struct Rows {
     /// How far the wheel turned since the last frame.
     turned: f32 = 0.0
     pull: Option<Pull> = .None
+    /// Messages that changed while the user was reading them, in a way that would move the others.
+    late: Vec<i64> = []
 }
 
 /// What laying out text needs to know about fonts and clocks, shared by all splits.
@@ -244,22 +246,23 @@ pub fn Ink.day(mut k: Ink, ms: i64) -> str needs { std.sys.Clock } {
 const DEFAULT_COLORS: [u32; 8] = [0xff7f50, 0x5f9ea0, 0x1e90ff, 0xdaa520, 0xff69b4, 0x9acd32, 0x00ff7f, 0xb57bff]
 
 /// The user's own colour, or one that is always the same for them, made readable on `backs`.
-pub fn name_color(m: protocol.Message, backs: [ui.Color]) -> ui.Color { readable(own_color(m), backs) }
+pub fn name_color(m: protocol.Message, backs: [ui.Color]) -> ui.Color { readable(own_color(m.color, m.login), backs) }
 
-fn own_color(m: protocol.Message) -> ui.Color {
-    let own: Option<u64> = if m.color.len() == 7 { try std.num.parse_u64_radix(m.color[1..7], 16) } else { .None }
+/// `#rrggbb`, or a colour that is always the same for `login`.
+fn own_color(color: str, login: str = "") -> ui.Color {
+    let own: Option<u64> = if color.len() == 7 { try std.num.parse_u64_radix(color[1..7], 16) } else { .None }
     let rgb = match own {
         .Some(v) => v.to_u32()
-        .None => { let sum: u64 = 0; for i in 0..m.login.len() { sum += m.login.byte(i).to_u64() }; DEFAULT_COLORS[sum % 8] }
+        .None => { let sum: u64 = 0; for i in 0..login.len() { sum += login.byte(i).to_u64() }; DEFAULT_COLORS[sum % 8] }
     }
     ui.Color.from_rgb(rgb, 1.0)
 }
 
 fn plain(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
 
-fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32) -> Row needs { ui.WindowHost, std.sys.Clock } {
+fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<protocol.Bit> = []) -> Row needs { ui.WindowHost, std.sys.Clock } {
     let d = Draft { doc: ui.tokens.RichDoc.new(), marks: [] }
-    let own = own_color(m)
+    let own = own_color(m.color, m.login)
     k.meet(m, own)
     let color = k.tone(own)
     let s = k.shape
@@ -288,21 +291,22 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32) -> Row need
             if !under.is_empty() { d.text(mut k, sh, "\n$under", QUIET) }
         }
     }
+    d.noted(mut k, sh, notes)
     let lay = ui.tokens.RichLayout.new()
     let _ = ui.tokens.layout_rich(d.doc, pt64(width - 2.0 * s.margin), k.measurer(), mut lay)
     // The library can't indent, so all lines get less room, and the first doesn't use its last bit.
     let wrapped = indent > 0.0 && lay.lines.len() > 1
     if wrapped { let _ = ui.tokens.layout_rich(d.doc, pt64(width - 2.0 * s.margin - indent), k.measurer(), mut lay) }
     let Draft { doc, marks, tints } = move d
-    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + s.gap, indent: if wrapped { indent } else { 0.0 }, doc: move doc, lay: move lay, marks: move marks, tints: move tints, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) || right_to_left(under), under }
+    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + s.gap, indent: if wrapped { indent } else { 0.0 }, doc: move doc, lay: move lay, marks: move marks, tints: move tints, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) || right_to_left(under) || right_to_left(protocol.plain_text(notes)), under }
 }
 
 /// The row for a message, or none when the user's rules or theme hide it.
 fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
-    let v = m.sieve.judge(m.rooms[i].info, m.rooms[i].messages[n])
+    let v = m.judge(i, m.rooms[i].messages[n])
     if v.hidden || (m.rooms[i].messages[n].deleted && k.shape.gone is .Hidden) { return .None }
     k.color_for(m.rooms[i].info.id, v.marked, m.rooms[i].messages[n].kind is .Notice)
-    let row = build(mut k, sh, m.rooms[i].messages[n], width)
+    let row = build(mut k, sh, m.rooms[i].messages[n], width, m.notes_on(m.rooms[i].info.id, m.rooms[i].messages[n].seq))
     row.marked = v.marked
     .Some(move row)
 }
@@ -324,6 +328,7 @@ fn Rows.relist(mut r: Rows, top: u64, within: i64) {
 /// Follows what changed in `channel`, or in the split's size; false means nothing did.
 pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: i64, width: f32, height: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
     let i = m.at(channel) ?? return false
+    r.wake(mut m, [channel])
     let c = std.mem.replace(mut m.rooms[i].change, Change {})
     k.wear(channel)
     let rewrap = width != r.width || k.size != r.size || k.rev != r.rev
@@ -369,7 +374,8 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
             let n = r.find(seq)
             let (from, here) = place(m.rooms[i].messages, seq)
             if !here || n >= r.rows.len() || r.rows[n].seq != seq { continue }
-            if row_for(mut k, sh, m, i, from, width) is .Some(row) { row.odd = r.rows[n].odd; r.rows[n] = move row; let _ = r.list.resize(n, r.rows[n].h) } else { hidden.push(seq) }
+            let row = row_for(mut k, sh, m, i, from, width)
+            if row.is_none() && m.rooms[i].messages[from].deleted { hidden.push(seq) } else { r.redo(n, move row) }
         }
         r.drop(hidden)
     }

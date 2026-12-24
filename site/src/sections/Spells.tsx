@@ -18,7 +18,7 @@ export function Spells() {
     <section className="spells">
       <div className="lectern">
         <p>Plugins teach Coven new tricks. They are small scripts in <a href="https://github.com/anomalyco/psychoscript">PsychoScript</a>, a dialect of JavaScript that is not entirely well. They run in a sandbox on your server, get only the rights you give them, and never see a login.</p>
-        <p className="soon">The book is still being written. These pages work on this one.</p>
+        <p className="soon">These pages work on this one. <a href="https://github.com/datagutt/coven/blob/main/docs/plugins.md">Write your own.</a></p>
       </div>
       <div className="book">
         <div className="leaf index">

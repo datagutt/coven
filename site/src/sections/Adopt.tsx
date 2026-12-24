@@ -31,8 +31,8 @@ export function Scale() {
           </svg>
         </button>
         <div className="words">
-          <h2>It weighs 33 megabytes</h2>
-          <p>That is all the memory the server took with 19 busy channels open on Twitch, Kick and YouTube. It used 2% of one processor core. The cheapest server you can rent is plenty, and so is that old box in the cupboard.</p>
+          <h2>It weighs 38 megabytes</h2>
+          <p>That is all the memory the server took with 19 channels open on Twitch, Kick and YouTube. It used less than 2% of one processor core. The cheapest server you can rent is plenty, and so is that old box in the cupboard.</p>
           <p>Coven is written in <a href="https://github.com/anomalyco/blood">Blood</a>, from the first byte to the last whisker.</p>
         </div>
       </div>
