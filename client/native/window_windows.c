@@ -1,6 +1,8 @@
 // What the UI library doesn't do with the window: right-clicks, whether it is minimised, light and
 // dark, the colour of its title bar, and waking up when the connection has news. Everything here
 // runs on the window's thread.
+// Microsoft would rather have events than the messages of `WSAAsyncSelect`, but a window waits for messages.
+#define _WINSOCK_DEPRECATED_NO_WARNINGS
 #include "coven_windows.h"
 #include <dwmapi.h>
 #include <math.h>
