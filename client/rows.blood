@@ -29,6 +29,10 @@ pub struct Row {
     color: ui.Color
     notice: bool
     deleted: bool
+    /// Highlighted by a rule or a mention.
+    marked: bool = false
+    /// The colours of the names mentioned in it.
+    tints: Vec<ui.Color>
     /// Who wrote it, or "" when nobody did.
     user_id: str
     /// Has right-to-left letters, so its parts need to be told that the line runs left to right.
@@ -59,6 +63,8 @@ pub struct Rows {
     size: f32 = 0.0
     /// In a merged split, the `seq` before which nothing is shown.
     floor: i64 = 0
+    /// There are older messages to load.
+    more: bool = false
 }
 
 /// What laying out text needs to know about fonts and clocks, shared by all splits.
@@ -67,6 +73,8 @@ pub struct Ink {
     advances: Map<u32, i64> = Map.new()
     zone_hour: i64 = -1
     zone: i64 = 0
+    /// Chatters' colours, by login and by name.
+    names: Map<str, ui.Color> = Map.new()
 }
 
 pub fn Ink.set_size(mut k: Ink, size: f32) { if size != k.size { k.size = size; k.advances = Map.new() } }
@@ -134,7 +142,7 @@ fn Ink.fitting(k: Ink, line: str, room: f32) -> str {
 }
 
 /// A row being put together.
-struct Draft { doc: ui.tokens.RichDoc, marks: Vec<Mark> }
+struct Draft { doc: ui.tokens.RichDoc, marks: Vec<Mark>, tints: Vec<ui.Color> = [] }
 
 fn Draft.text(mut d: Draft, mut k: Ink, sh: ui.Window, text: str, style: u16) needs { ui.WindowHost } {
     k.learn(sh, text, style)
@@ -153,7 +161,7 @@ fn Draft.said(mut d: Draft, mut k: Ink, sh: ui.Window, m: protocol.Message, styl
     let scale = k.size / 14.0
     for p in pieces(m) {
         match p {
-            .Text { from, to } => d.text(mut k, sh, m.text[from..to], style)
+            .Text { from, to } => d.words(mut k, sh, m.text[from..to], style)
             .Emoji { from, to } => d.mark(Mark { emoji: m.text[from..to].clone(), w: k.size * 1.3, h: k.size * 1.3 }, 1.0)
             .Emotes { which } => {
                 let layers: Vec<Layer> = []
@@ -217,6 +225,8 @@ fn plain(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return fa
 
 fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32) -> Row needs { ui.WindowHost, std.sys.Clock } {
     let d = Draft { doc: ui.tokens.RichDoc.new(), marks: [] }
+    let color = name_color(m)
+    k.meet(m, color)
     for s in styles(k.size) { let _ = d.doc.push_style(s) }
     let clock = k.clock(m.sent_ms)
     d.text(mut k, sh, "$clock  ", TIME)
@@ -241,9 +251,21 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32) -> Row need
     }
     let lay = ui.tokens.RichLayout.new()
     let _ = ui.tokens.layout_rich(d.doc, pt64(width - 2.0 * PAD_X), Advances { map: k.advances, size: k.size }, mut lay)
-    let Draft { doc, marks } = move d
-    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + PAD_Y, doc: move doc, lay: move lay, marks: move marks, color: name_color(m), notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) }
+    let Draft { doc, marks, tints } = move d
+    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + PAD_Y, doc: move doc, lay: move lay, marks: move marks, tints: move tints, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) }
 }
+
+/// The row for a message, or none when the user's rules hide it.
+fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+    let v = m.sieve.judge(m.rooms[i].info, m.rooms[i].messages[n])
+    if v.hidden { return .None }
+    let row = build(mut k, sh, m.rooms[i].messages[n], width)
+    row.marked = v.marked
+    .Some(move row)
+}
+
+/// Where the row of message `seq` is, or the first after it.
+fn Rows.find(r: Rows, seq: i64) -> u64 { std.slice.partition_point(r.rows.view_of()) { row => row.seq < seq } }
 
 /// Makes the list anew from `rows`, with row `top` at the top edge and `within` of it scrolled away.
 fn Rows.relist(mut r: Rows, top: u64, within: i64) {
@@ -260,36 +282,55 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
     let c = std.mem.replace(mut m.rooms[i].change, Change {})
     let rewrap = width != r.width || k.size != r.size
     let taller = height != r.height
+    r.more = m.rooms[i].more
     if c.is_empty() && !rewrap && !taller { return false }
     r.width = width
     r.height = height
     r.size = k.size
     if c.reset { r.rows = []; r.follow = true; r.below = 0 }
+    // Hidden messages have no row, so places are found by `seq`.
     let top = r.list.anchor.row
     let within = r.list.anchor.within
-    if c.reset || rewrap {
-        r.rows = [build(mut k, sh, x, width) for x in m.rooms[i].messages]
-        r.relist(top + c.older, within)
+    let first = if top < r.rows.len() { r.rows[top].seq } else { 0 }
+    // The first message below what the user is reading, in case rules now hide some of those.
+    let unseen = if r.below > 0 && r.below <= r.rows.len() { r.rows[r.rows.len() - r.below].seq } else { std.i64.MAX }
+    let all = m.rooms[i].messages.len()
+    let anew = c.reset || c.sifted || rewrap
+    let same = !anew && !taller && c.older == 0 && c.edited.is_empty()
+    if anew {
+        r.rows = []
+        for n in 0..all { if row_for(mut k, sh, m, i, n, width) is .Some(row) { r.rows.push(move row) } }
+        r.relist(r.find(first), within)
     } else {
         if c.older > 0 {
             let rows: Vec<Row> = []
-            for n in 0..c.older { rows.push(build(mut k, sh, m.rooms[i].messages[n], width)) }
+            for n in 0..c.older { if row_for(mut k, sh, m, i, n, width) is .Some(row) { rows.push(move row) } }
             for row in move std.mem.replace(mut r.rows, []) { rows.push(move row) }
             r.rows = move rows
         }
-        if c.older > 0 || taller { r.relist(top + c.older, within) }
-        for n in r.rows.len()..m.rooms[i].messages.len() {
-            r.rows.push(build(mut k, sh, m.rooms[i].messages[n], width))
-            if !r.list.push(r.rows[n].h, false) { r.relist(r.list.anchor.row, r.list.anchor.within) }
+        if c.older > 0 || taller { r.relist(r.find(first), within) }
+        for n in all - c.added..all {
+            let .Some(row) = row_for(mut k, sh, m, i, n, width) else { continue }
+            let h = row.h
+            r.rows.push(move row)
+            if !r.list.push(h, false) { r.relist(r.list.anchor.row, r.list.anchor.within) }
         }
         for seq in c.edited {
-            let (n, here) = place(m.rooms[i].messages, seq)
-            if here { r.rows[n] = build(mut k, sh, m.rooms[i].messages[n], width); let _ = r.list.resize(n, r.rows[n].h) }
+            let n = r.find(seq)
+            let (from, here) = place(m.rooms[i].messages, seq)
+            if !here || n >= r.rows.len() || r.rows[n].seq != seq { continue }
+            if row_for(mut k, sh, m, i, from, width) is .Some(row) { r.rows[n] = move row; let _ = r.list.resize(n, r.rows[n].h) }
         }
     }
-    if !r.follow || r.held { r.below += c.added; return true }
+    let news = if c.added == 0 { 0 } else { r.rows.len() - r.find(m.rooms[i].messages[all - c.added].seq) }
+    if c.sifted && r.below > 0 { r.below = r.rows.len() - news - r.find(unseen) }
+    // More hidden messages change nothing to see.
+    let changed = !same || news > 0 || r.rows.is_empty()
+    // When all of it is in view nothing is below, even if the user scrolled up before.
+    if (news > 0 || c.sifted) && r.short() { r.follow = true }
+    if !c.reset && (!r.follow || r.held) { r.below += news; return changed }
     r.below = 0
-    if c.added > 0 { r.slid = true }
+    if news > 0 { r.slid = true }
     let gone = m.trim(channel)
     if gone > 0 {
         let kept: Vec<Row> = []
@@ -298,7 +339,7 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
         r.relist(0, 0)
     }
     let _ = r.list.scroll_to(BOTTOM)
-    true
+    changed
 }
 
 /// Adds the pictures on screen to `keys`.
@@ -311,7 +352,8 @@ pub fn Rows.pictures(r: Rows, mut keys: Vec<str>) {
 pub fn Rows.scroll(mut r: Rows, dy: f32) {
     let moved = r.list.scroll_by(dy)
     if moved { r.slid = true }
-    if dy < 0.0 { if moved { r.follow = false } } else if !moved || r.at_end() { r.follow = true; r.below = 0 }
+    // With nearly everything hidden there may be nothing to scroll yet, only more to load.
+    if dy < 0.0 { if moved || (r.more && r.short()) { r.follow = false } } else if !moved || r.at_end() { r.follow = true; r.below = 0 }
 }
 
 fn Rows.at_end(r: Rows) -> bool {
@@ -320,6 +362,9 @@ fn Rows.at_end(r: Rows) -> bool {
 }
 
 pub fn Rows.latest(mut r: Rows) { r.follow = true; r.below = 0; let _ = r.list.scroll_to(BOTTOM) }
+
+/// Whether the rows don't fill the split.
+pub fn Rows.short(r: Rows) -> bool { ui.engine.points(r.list.rows.total()) < r.height }
 
 /// Whether the oldest loaded message is near enough that older ones should be fetched.
 pub fn Rows.near_top(r: Rows) -> bool { !r.follow && ui.engine.points(r.list.offset()) < 2.0 * r.height }

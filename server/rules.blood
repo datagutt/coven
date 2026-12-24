@@ -1,0 +1,23 @@
+/// Each user's own rules for highlighting and hiding messages. The server only keeps them; the app
+/// follows them.
+namespace coven_server
+
+const RULES: str = "CREATE TABLE rules(user_id INTEGER PRIMARY KEY, rules TEXT NOT NULL);"
+
+pub fn rules_of(user: i64) -> Vec<protocol.Rule> needs { sql.Db } fails { sql.Error } {
+    unpack<protocol.Rule>(sql"SELECT rules FROM rules WHERE user_id = $user".scalar_opt<str>()? ?? "")
+}
+
+/// Takes a user's rules from the device in seat `at` and tells their others.
+fn Hub.set_rules(mut h: Hub, at: u64, user: i64, rules: Vec<protocol.Rule>) needs { sql.Db } fails { sql.Error } {
+    let fits = rules.len() <= protocol.MAX_RULES
+    for r in rules { if r.text.trim().is_empty() || r.text.char_count() > protocol.MAX_RULE { fits = false } }
+    if !fits {
+        h.seats[at].out.push(.Failed { what: "The server didn't take these rules. There can be ${protocol.MAX_RULES}, of ${protocol.MAX_RULE} characters each." })
+        h.seats[at].out.push(.Rules { rules: rules_of(user)? })
+        return
+    }
+    let text = pack(rules)
+    let _ = sql"INSERT INTO rules(user_id, rules) VALUES($user, $text) ON CONFLICT(user_id) DO UPDATE SET rules = excluded.rules".exec()?
+    for i in 0..h.seats.len() { if i != at && h.seats[i].session is .Some(s) && s.user_id == user { h.seats[i].out.push(.Rules { rules: rules.clone() }) } }
+}

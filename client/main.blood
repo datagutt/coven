@@ -5,6 +5,8 @@ namespace coven
 const WIDTH: f32 = 1000.0
 const HEIGHT: f32 = 720.0
 const SEEN_EVERY_NS: u64 = 1000000000
+/// How often a covered window is drawn at most.
+const COVERED_NS: u64 = 66000000
 
 /// The token in it signs this device in, so only this user may read the file.
 fn load_account(dir: str) -> Option<Account> needs { std.sys.Fs } {
@@ -63,8 +65,11 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
     let ev = std.buf.filled<ui.engine.HostEvent>(32, none)
     let text = ui.OutlineText {}
     let looking = true
-    // Nothing is drawn while the window can't be seen, but the first frame always is.
+    // Nothing is drawn while the window is minimised or hidden, but the first frame always is. A
+    // covered window is drawn more slowly, for OBS.
     let shown = true
+    let covered = false
+    let drawn_ns: u64 = 0
     let drawn = false
     let seen: u64 = 0
     let quiet = std.bytes.Bytes.new()
@@ -73,15 +78,16 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut(mut ev, 0, 32)
             let due = if !shown { 1000 } else { a.gallery.due_ms - std.num.min<u64>(std.sys.Clock.now() / 1000000, a.gallery.due_ms) }
-            sh.poll_inputs_with(if shown && w.wants_frame() { 0 } else if a.slide.counting() { TICK_MS } else { std.num.min<u64>(std.num.max<u64>(due, TICK_MS), 1000) }, mut into, mut w, mut a, text, draw, on)
+            sh.poll_inputs_with(if shown && !covered && w.wants_frame() { 0 } else if a.slide.counting() { TICK_MS } else { std.num.min<u64>(std.num.max<u64>(due, TICK_MS), if covered && shown && w.wants_frame() { COVERED_NS / 1000000 } else { 1000 }) }, mut into, mut w, mut a, text, draw, on)
         }
         if !open { return 0 }
         for i in 0..32u64 { if ev[i].kind == ui.engine.EV_FOCUS { looking = true } else if ev[i].kind == ui.engine.EV_BLUR { looking = false } }
         // Empty the pipe before the channel, so nothing arrives unnoticed in between.
         while (try std.sys.Net.recv_upto(wake, mut quiet, 4096)) is .Ok(n) && n > 0 { quiet.clear() }
         if watch is .Some(f) { let _ = f.rearm() }
-        shown = !drawn || NativeWindow.visible() != 0
-        let looks = looking && shown
+        covered = drawn && NativeWindow.visible() == 0
+        shown = !drawn || NativeWindow.open() != 0
+        let looks = looking && !covered
         let changed = false
         if (NativeWindow.full() != 0) != a.full { a.full = !a.full; changed = true }
         while news.try_recv() is .Ok(n) { if a.hear(n) { changed = true } }
@@ -116,8 +122,9 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
             nudge(wake)
         }
         if changed { w.invalidate() }
-        if !shown { continue }
+        if !shown || (covered && now - drawn_ns < COVERED_NS) { continue }
         drawn = true
+        drawn_ns = now
         let kind = w.step_host_with(a, mut sh, draw)
         // A moving emote's next step changes its image, not where anything is.
         if !(kind is ui.engine.FrameKind.Idle) || moved { let _ = sh.present(mut w, if kind is ui.engine.FrameKind.Idle { .Paint } else { kind }, w.wants_frame()) }

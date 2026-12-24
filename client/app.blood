@@ -57,6 +57,7 @@ pub struct App {
     quotes: Map<i64, Quote> = Map.new()
     /// Where a merged split's message box writes to, by the channel the split goes by.
     aims: Map<i64, i64> = Map.new()
+    ruling: Option<RuleForm> = .None
     /// The channel the pointer just moved over, and the one that therefore stays put for a while.
     pointed: i64 = 0
     held: i64 = 0
@@ -150,9 +151,10 @@ pub enum Msg {
     Browse { url: str }
     Alerts { on: bool }
     AlertSound { on: bool }
+    Rules { what: Ruling }
 }
 
-@derive(std.Eq, Copy) pub enum Field { Link, Name, Add }
+@derive(std.Eq, Copy) pub enum Field { Link, Name, Add, Rule }
 
 pub fn refusal(why: protocol.Refusal) -> str {
     match why {
@@ -168,7 +170,12 @@ pub fn refusal(why: protocol.Refusal) -> str {
 
 /// Handles what the connection reports; false means nothing on screen changes.
 pub fn App.hear(mut a: App, n: FromNet) -> bool {
-    if n is .Heard { event } && a.m.unseen(event) { a.m.hear(event.clone()); return false }
+    // `arrange` finds out what changed in the chats on screen; here only a tab may light up.
+    if n is .Heard { event } && a.m.lit_by(event) is .Some(was) {
+        a.m.hear(event.clone())
+        a.alerts.append_move(std.mem.replace(mut a.m.alerts, []))
+        return a.m.lit_by(event) != .Some(was)
+    }
     match n {
         .Joining => {}
         .SignedIn { account } => { a.account = .Some(account.clone()); a.save = true }
@@ -267,7 +274,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if size != a.prefs.size { a.prefs.size = size; a.save_prefs = true }
         }
         .Channels => { a.prefs.channels = !a.prefs.channels; a.save_prefs = true }
-        .Type { field, text } => match field { .Link => a.link = text.clone(), .Name => a.name = text.clone(), .Add => a.add = text.clone() }
+        .Type { field, text } => match field { .Link => a.link = text.clone(), .Name => a.name = text.clone(), .Add => a.add = text.clone(), .Rule => if a.ruling is .Some(f) { a.ruling = .Some(RuleForm { rule: protocol.Rule { text, ..f.rule.clone() }, old: f.old.clone() }) } }
         .AddChannel => {
             if a.add.trim().is_empty() { return move cmds }
             a.m.add(a.add, a.adding ?? .Tab)
@@ -303,6 +310,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Browse { url } => a.browse = url.clone()
         .Alerts { on } => a.set_alerts(on)
         .AlertSound { on } => { a.prefs.alert_sound = on; a.save_prefs = true }
+        .Rules { what } => a.rule(what)
     }
     move cmds
 }
@@ -315,9 +323,14 @@ fn App.title(a: App, t: protocol.Tab) -> str {
     std.text.join(names, " + ")
 }
 
-fn App.unread(a: App, t: protocol.Tab) -> bool {
-    for id in channels_in(t) { if a.m.at(id) is .Some(i) && a.m.rooms[i].unread() && a.pane(id).is_none() { return true } }
-    false
+fn App.lit(a: App, t: protocol.Tab) -> Lit {
+    let most: Lit = .Quiet
+    for id in channels_in(t) {
+        let i = a.m.at(id) ?? continue
+        if a.pane(id).is_some() { continue }
+        match a.m.rooms[i].lit() { .Highlighted => return .Highlighted, .Unread => most = .Unread, .Quiet => {} }
+    }
+    most
 }
 
 /// Finds a place for everything in a window `w` by `h` points large, and fills the splits; false
@@ -372,7 +385,9 @@ pub fn App.attend(mut a: App, looking: bool) {
     if !(a.screen is .Chat) { return }
     for i in 0..a.panes.len() {
         let all = a.panes[i].all()
-        if a.panes[i].rows.near_top() { a.m.older_of(all) }
+        let few = true
+        for id in all { if !a.m.few(id) { few = false } }
+        if a.panes[i].rows.near_top() || (a.panes[i].rows.short() && few) { a.m.older_of(all) }
         if looking && a.panes[i].rows.follow { for id in all { a.m.seen(id) } }
     }
 }

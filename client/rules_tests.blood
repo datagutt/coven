@@ -1,0 +1,94 @@
+namespace coven
+
+fn rule(text: str) -> protocol.Rule { protocol.Rule { text: text.clone() } }
+
+fn verdict(rules: Vec<protocol.Rule>, x: protocol.Message) -> str {
+    let v = Sieve.of(rules, [account(7, false, [])]).judge(channel(1, "one", 0), x)
+    if v.hidden { "hidden" } else if v.notify { "loud" } else if v.marked { "marked" } else { "" }
+}
+
+test "a rule matches whole words in any case" {
+    for (word, text, want) in [("game", "Good GAME!", "loud"), ("game", "games", ""), ("game", "endgame game", "loud"), ("good game", "a good game", "loud"), ("game", "game_1", "")
+        ("ærlig", "ÆRLIG talt", "loud"), (":)", "ok:)", "loud"), ("c++", "c++ is", "loud"), ("#1", "we're #1!", "loud"), ("猫", "この猫は", "loud"), ("game", "", "")] {
+        assert verdict([rule(word)], said(1, "ada", text)) == want
+    }
+}
+
+test "rules by chatter, by channel and for hiding" {
+    let x = said(1, "tanuki", "hello")
+    x.name = "たぬき"
+    assert verdict([protocol.Rule { text: "Tanuki", chatter: true }], x) == "loud" && verdict([protocol.Rule { text: "たぬき", chatter: true }], x) == "loud" && verdict([rule("tanuki")], x) == ""
+    assert verdict([protocol.Rule { text: "hello", channel: 2 }], x) == "" && verdict([protocol.Rule { text: "hello", channel: 1, notify: false }], x) == "marked"
+    assert verdict([rule("hello"), protocol.Rule { text: "tanuki", chatter: true, hide: true }], x) == "hidden"
+    let sub = said(1, "ada", "")
+    sub.kind = .Notice
+    sub.notice = "Ada gifted a sub to Me7!"
+    assert verdict([], sub) == "loud" && verdict([protocol.Rule { text: "gifted", hide: true }], sub) == "hidden"
+}
+
+test "mentions need no rule, and one's own messages are left alone" {
+    for text in ["me7 hi", "hi @Me7, you", "ME7"] { assert verdict([], said(1, "ada", text)) == "loud" }
+    assert verdict([], said(1, "ada", "me77 @me")) == "" && verdict([protocol.Rule { text: "hi", hide: true }], said(1, "me7", "hi me7")) == ""
+    let answer = said(1, "ada", "sure")
+    answer.reply = .Some(protocol.Reply { name: "Me7", text: "ok?" })
+    assert verdict([], answer) == "loud"
+    // The same name on another platform is somebody else.
+    let there = channel(1, "one", 0)
+    there.platform = "kick"
+    assert Sieve.of([], [account(7, false, [])]).judge(there, said(1, "ada", "me7")) == Verdict {}
+    assert verdict([protocol.Rule { text: "missing", hide: true }], protocol.Message { seq: 1, kind: .System, notice: "missing me7", sent_ms: 0 }) == ""
+}
+
+fn news(id: i64, messages: Vec<protocol.Message>) -> FromNet { .Heard { event: .Messages { channel: id, rev: 50, fresh: false, messages: messages.clone() } } }
+
+test "only what isn't hidden lights a tab, and only live messages are told about" {
+    let a = talking()
+    a.m.hear(.Rules { rules: [protocol.Rule { text: "spam", hide: true }, rule("cake"), protocol.Rule { text: "tea", notify: false }] })
+    // What was asked for in `Open` is history.
+    a.m.rooms[1].behind = true
+    assert !a.hear(news(2, [said(6, "ada", "spam")])) && a.m.rooms[1].lit() == .Quiet
+    assert a.hear(news(2, [said(7, "ada", "hi")])) && a.m.rooms[1].lit() == .Unread
+    assert !a.hear(news(2, [said(8, "ada", "hi")])) && a.alerts.is_empty()
+    assert a.hear(news(2, [said(9, "ada", "tea"), said(10, "ada", "cake"), said(11, "ada", "spam cake")])) && a.m.rooms[1].lit() == .Highlighted
+    assert a.alerts.len() == 1 && a.alerts[0].seq == 10 && a.alerts[0].title == "ada in two"
+    a.m.hear(.Read { channel: 2, seq: 10 })
+    assert a.m.rooms[1].lit() == .Quiet
+    a.m.lost()
+    a.m.hear(.Welcome { user: "me", host: true, channels: [channel(1, "one", 5), channel(2, "two", 12)], tabs: a.m.tabs.clone(), images: "" })
+    let _ = a.hear(news(2, [said(12, "ada", "cake")]))
+    assert a.alerts.len() == 1 && a.m.rooms[1].lit() == .Highlighted
+    let _ = a.hear(news(2, [said(13, "ada", "cake")]))
+    assert a.alerts.len() == 2
+}
+
+test "changing the rules judges what is here again" {
+    let m = joined()
+    m.hear(.Messages { channel: 2, rev: 9, fresh: true, messages: [said(6, "ada", "cake"), said(7, "bo", "hi")] })
+    m.rooms[0].change = Change {}
+    m.out = []
+    assert m.put_rule(.None, .Some(protocol.Rule { text: "bo", chatter: true, hide: true }))
+    assert m.out == [.SetRules { rules: m.rules.clone() }] && m.rooms[0].change.sifted && !m.rooms[0].change.reset
+    assert m.rooms[1].lit() == .Unread && m.rooms[1].shown == 6
+    assert m.put_rule(.Some(m.rules[0].clone()), .Some(rule("cake"))) && m.rules == [rule("cake")] && m.rooms[1].lit() == .Highlighted
+    assert m.put_rule(.None, .Some(rule("cake"))) && m.rules.len() == 1
+    assert !m.put_rule(.None, .Some(rule(""))) && !m.put_rule(.None, .Some(rule("é".repeat(protocol.MAX_RULE + 1))))
+    assert m.put_rule(.Some(rule("cake")), .None) && m.rules.is_empty() && m.rooms[1].lit() == .Unread
+    m.online = false
+    assert !m.put_rule(.None, .Some(rule("cake"))) && m.rules.is_empty() && !m.failed.is_empty()
+}
+
+test "the menu highlights and hides who wrote a message, but not the user" {
+    let a = talking()
+    let x = said(4, "ada", "hi")
+    let out: Vec<Choice> = []
+    a.rule_choices(1, x, mut out)
+    assert [c.label.clone() for c in out] == ["Highlight ada", "Hide messages from ada"]
+    if out[0].msg is .Some(.Rules { what }) { a.rule(what) }
+    assert a.m.rules == [protocol.Rule { text: "ada", chatter: true }]
+    out = []
+    a.rule_choices(1, x, mut out)
+    assert out[0].label == "Stop highlighting ada"
+    out = []
+    a.rule_choices(1, said(5, "me2", "hi"), mut out)
+    assert out.is_empty()
+}

@@ -2,7 +2,7 @@
 namespace coven
 
 /// The colours everything is drawn in.
-pub struct Look { bg: ui.Color, side: ui.Color, bar: ui.Color, raised: ui.Color, line: ui.Color, text: ui.Color, muted: ui.Color, accent: ui.Color, on_accent: ui.Color, warn: ui.Color, danger: ui.Color, origins: [ui.Color; 6] }
+pub struct Look { bg: ui.Color, side: ui.Color, bar: ui.Color, raised: ui.Color, line: ui.Color, text: ui.Color, muted: ui.Color, accent: ui.Color, on_accent: ui.Color, warn: ui.Color, danger: ui.Color, highlight: ui.Color, origins: [ui.Color; 6] }
 
 pub fn dark() -> Look {
     Look {
@@ -11,6 +11,7 @@ pub fn dark() -> Look {
         accent: ui.Color.from_rgb(0xff8552, 1.0), on_accent: ui.Color.from_rgb(0x1f0a02, 1.0), warn: ui.Color.from_rgb(0xffb454, 1.0), danger: ui.Color.from_rgb(0xc62828, 1.0)
         // The channels of a merged split.
         origins: [ui.Color.from_rgb(0xb08cff, 1.0), ui.Color.from_rgb(0x5fd068, 1.0), ui.Color.from_rgb(0xff7a7a, 1.0), ui.Color.from_rgb(0x59b8ff, 1.0), ui.Color.from_rgb(0xf0c94a, 1.0), ui.Color.from_rgb(0xf58ad0, 1.0)]
+        highlight: ui.Color.from_rgb(0x4da3ff, 1.0)
     }
 }
 
@@ -110,14 +111,16 @@ fn draw_strip(a: App, mut v: ui.View<Msg>) {
                 // It may have been closed since the strip was laid out.
                 let t = tab_at(a.m.tabs, id) ?? continue
                 let here = id == a.m.tab
-                let unread = !here && a.unread(a.m.tabs[t])
-                let st = v.style(ui.Style { pad: ui.Insets.xy(TAB_PAD, 0.0), bg: .Some(if here { l.accent } else { l.bar }), hover_bg: .Some(if here { l.accent } else { l.raised }) })
+                let lit: Lit = if here { .Quiet } else { a.lit(a.m.tabs[t]) }
+                let unread = lit != .Quiet
+                let back = if here { l.accent } else if lit == .Highlighted { ui.Color.mix_srgb(l.bar, l.highlight, 0.35) } else { l.bar }
+                let st = v.style(ui.Style { pad: ui.Insets.xy(TAB_PAD, 0.0), bg: .Some(back), hover_bg: .Some(if here { l.accent } else { l.raised }) })
                 v.row_ix(id.to_u64(), ui.Box { w: .Hug, h: .Fill, align: .Center, style: st }) { mut v =>
                     v.on_click(.ChooseTab { id })
                     let name = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.on_accent } else if unread { l.text } else { l.muted }) })
                     v.text("name", a.title(a.m.tabs[t]), name)
                     // The dot's room is always there, so nothing moves when it lights up.
-                    let dot = v.style(ui.Style { bg: .Some(if unread { l.accent } else { ui.Color.clear() }), corners: .Circle })
+                    let dot = v.style(ui.Style { bg: .Some(if lit == .Highlighted { l.highlight } else if unread { l.accent } else { ui.Color.clear() }), corners: .Circle })
                     v.spacer("gap", .Fixed(TAB_DOT - 7.0), .Fixed(1.0))
                     v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
                 }
@@ -159,7 +162,8 @@ fn draw_channels(a: App, mut v: ui.View<Msg>) {
                 let r = a.m.rooms[i].info
                 let here = a.pane(r.id).is_some()
                 let unread = a.m.rooms[i].unread() && !here
-                let row = v.style(ui.Style { pad: ui.Insets.xy(PAD_X, 0.0), bg: .Some(if a.m.home(r.id) == a.m.current { l.raised } else { l.side }), hover_bg: .Some(l.raised) })
+                let marked = !here && a.m.rooms[i].lit() == .Highlighted
+                let row = v.style(ui.Style { pad: ui.Insets.xy(PAD_X, 0.0), bg: .Some(if marked { ui.Color.mix_srgb(l.side, l.highlight, 0.35) } else if a.m.home(r.id) == a.m.current { l.raised } else { l.side }), hover_bg: .Some(l.raised) })
                 v.row_ix(i, ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, style: row }) { mut v =>
                     v.on_click(.Choose { id: r.id })
                     say(mut v, "name", r.name, 13.0, if unread { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if unread || here { l.text } else { l.muted })
@@ -268,8 +272,10 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
         if a.panes[i].rows.rows.is_empty() {
             v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(PAD_X) }) { mut v =>
                 let st = v.style(ui.Style { font: ui.Font.sized(13.0, 0), color: .Some(l.muted) })
-                v.text("hint", "Nothing said here since Coven joined.", st)
+                v.text("hint", if a.m.rooms[r].messages.is_empty() { "Nothing said here since Coven joined." } else { "Your rules hide everything said here lately." }, st)
             }
+            // Scrolling up looks for older messages that aren't hidden.
+            v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(Msg.Wheel { channel: f.channel, dy }), _ => .Pass } }
             draw_box(a, mut v, to, to_name)
             return
         }
@@ -330,7 +336,7 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
         for i2 in at.first..at.end {
             let row = a.panes[i].rows.rows[i2]
             let channel = if row.from == 0 { a.panes[i].frame.channel } else { row.from }
-            let st = v.style(ui.Style { opacity: if row.deleted { 0.38 } else { 1.0 }, bg: if row.notice { .Some(ui.Color.mix_srgb(l.bg, l.accent, 0.13)) } else { .None } })
+            let st = v.style(ui.Style { opacity: if row.deleted { 0.38 } else { 1.0 }, bg: if row.marked { .Some(ui.Color.mix_srgb(l.bg, l.highlight, 0.16)) } else if row.notice { .Some(ui.Color.mix_srgb(l.bg, l.accent, 0.13)) } else { .None } })
             let mine = v.scope_id().index(row.seq.to_u64())
             let slides = a.prefs.slide && !row.notice && !row.user_id.is_empty() && a.m.moderator(a.prefs.account, channel).is_some()
             let off = a.slide.offset(channel, row.seq)
@@ -352,6 +358,7 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                                 TIME => (time_size(size), ui.FACE_REGULAR, l.muted)
                                 TINTED => (size, ui.FACE_REGULAR, row.color)
                                 QUIET => (size, ui.FACE_REGULAR, l.muted)
+                                x if x >= NAMED => (size, ui.FACE_REGULAR, row.tints[(x - NAMED).to_u64()])
                                 _ => (size, ui.FACE_REGULAR, l.text)
                             }
                             // Its width is known. Measured again it can come out a hair wider, and wrap.
@@ -368,6 +375,7 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                 }
               }
               if row.from != 0 { draw_from(a, mut v, origins, row) }
+              if row.marked { v.rect("edge", ui.Box { w: .Fixed(3.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.highlight) }) }) }
               if off > 0.0 { draw_slide(a, mut v, std.f32.min(off, a.panes[i].frame.w), row.h) }
               if speaks && !slid && !(a.slide.stage is .Sliding) && !row.user_id.is_empty() && v.hover_within(mine) { draw_acts(a, mut v, channel, row) }
             }
@@ -407,6 +415,7 @@ fn draw_settings(a: App, mut v: ui.View<Msg>) {
                 v.row("copy_row", ui.Box { gap: 8.0 }) { mut v => button(a, mut v, "copy", if a.copied { "Copied" } else { "Copy link" }, true, .CopyCode) }
             }
         }
+        draw_rules(a, mut v)
         if !a.m.failed.is_empty() { say(mut v, "failed", a.m.failed, 13.0, ui.FACE_REGULAR, l.warn) }
     }
 }

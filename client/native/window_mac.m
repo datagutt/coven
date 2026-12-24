@@ -1,11 +1,12 @@
-// What the UI library doesn't tell us about the window: whether any of it can be seen, and whether
-// it fills the screen.
+// What the UI library doesn't tell us about the window: whether any of it can be seen, whether it is
+// open at all, and whether it fills the screen.
 #import <Cocoa/Cocoa.h>
 #include <stdatomic.h>
 #include "coven_mac.h"
 
 static NSWindow *window = nil;
 static atomic_bool visible = true;
+static atomic_bool open_now = true;
 static atomic_bool full = false;
 
 // An event that means nothing ends the wait for the next one, so the loop looks around.
@@ -19,6 +20,7 @@ void coven_wake(void) {
 
 static void look(void) {
     atomic_store(&visible, (window.occlusionState & NSWindowOcclusionStateVisible) != 0);
+    atomic_store(&open_now, window.isVisible && !window.miniaturized);
     coven_wake();
 }
 
@@ -41,6 +43,7 @@ void coven_window_start(void) {
 }
 
 uint32_t coven_window_visible(void) { return atomic_load(&visible); }
+uint32_t coven_window_open(void) { return atomic_load(&open_now); }
 uint32_t coven_window_full(void) { return atomic_load(&full); }
 
 void coven_window_forward(void) {

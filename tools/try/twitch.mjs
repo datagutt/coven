@@ -1,4 +1,6 @@
 // A pretend Twitch: chat on IRC_PORT, login and API on API_PORT. Logs every request it gets.
+// `curl 'localhost:API_PORT/say?room=modded&who=ada&text=hi'` has someone say something; `who=me` is the user.
+// `/sub?notice=Ada subscribed&text=hi` is a sub.
 import net from 'net'; import http from 'http'; import crypto from 'crypto';
 const users={me:{id:'1000',login:'coventester',display_name:'CovenTester',created_at:'2015-06-01T10:00:00Z'}};
 const names=['ada','bertil','cleo','dorthe','erik','freja'];
@@ -30,6 +32,8 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
   return ++polls<4?out(400,{status:400,message:'authorization_pending'}):out(200,{access_token:'access1',refresh_token:'refresh1',expires_in:14000,scope:[],token_type:'bearer'})}
  if(p==='/oauth2/validate') return out(200,{client_id:'x',login:'coventester',user_id:'1000',expires_in:1000});
  if(p==='/oauth2/revoke') return out(200);
+ if(p==='/sub'){const w=users[P.get('who')||'ada'], r=P.get('room')||'modded'; all(r,`@badges=;color=;display-name=${w.display_name};emotes=;id=${crypto.randomUUID()};login=${w.login};msg-id=resub;room-id=${rooms[r]};system-msg=${esc(P.get('notice'))};tmi-sent-ts=${Date.now()};user-id=${w.id} :tmi.twitch.tv USERNOTICE #${r}${P.get('text')?` :${P.get('text')}`:''}`); return out(200,{})}
+ if(p==='/say') return out(200,{id:say(P.get('room')||'modded',users[P.get('who')||'ada'],P.get('text'),P.get('answers')||undefined)});
  if(!a.startsWith('Bearer access')) return out(401,{message:'Invalid OAuth token'});
  if(p==='/helix/users'){const id=P.get('id'),l=P.get('login'); const h=id?find(id):l?Object.values(users).find(x=>x.login===l):users.me; return out(200,{data:h?[h]:[]})}
  if(p==='/helix/moderation/channels') return out(200,{data:[{broadcaster_id:'2000',broadcaster_login:'modded',broadcaster_name:'Modded'}],pagination:{}});

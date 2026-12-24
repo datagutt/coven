@@ -141,6 +141,20 @@ Messages go in the order in which the server got them. One that a platform deliv
 
 Not covered: channels on different platforms, more than two channels in the real app, a merged split on two real devices, and sending to all channels at once, which isn't built.
 
+## Highlights, mentions and filters: passed against a made-up Twitch
+
+Run on 24 December 2026 with the app driven by a script, at 1000 by 720 points and at 340 by 400.
+
+- Added, changed and removed rules under Settings, and from the right-click menu. Rules changed from another device rebuilt the chat at once, and the message being read stayed where it was. With the server gone, the app says that rules can't be changed.
+- Words were found whole and in any case: "cake" but not "cakes". A rule for one channel left the other alone.
+- A message with the user's name, or answering them, was highlighted without a rule. Their own messages were not.
+- Highlights are blue with an edge, subs orange. The tab and the channel list were blue for a highlight and orange for plain unread chat, also after the app was started again.
+- Scrolled up while 700 messages and 300 hidden ones came in: "708 new messages", with the made-up chat's own 8.
+- After 2,600 hidden messages in a row, the app loaded older ones by itself until there was something to see, and more when scrolled. A split with every message hidden says so.
+- With 100 rules the app used 1 to 6% more instructions than with none, at 33 and at 51 messages a second. It stayed under 2% of a core.
+
+Not covered: a real account, a second real device (a script stood in for it), and notifications: highlighted messages are only queued for them, and only tests have checked that.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.

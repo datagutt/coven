@@ -9,8 +9,8 @@
 # Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY, text ..., enter, escape, cmd KEY,
 # cmdshift KEY, size W H, shot FILE.png (twice the size in points), and press X Y and release X Y
 # for a drag in parts, with move between. alert CHANNEL_ID TEXT acts as if a message deserved a
-# notification; app.log says what is shown. set hidden and set full act as if the window was covered
-# or in full screen, and `unset` undoes it. A second click soon after the first counts as a
+# notification; app.log says what is shown. set hidden, set gone and set full act as if the window
+# was covered, minimised or in full screen, and `unset` undoes it. A second click soon after the first counts as a
 # right-click. The pretend Twitch has the channels `modded`, where its user is a moderator, and
 # `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log` has the requests.
 set -u

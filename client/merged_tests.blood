@@ -12,7 +12,7 @@ fn merged() -> App {
     a
 }
 
-fn news(id: i64, seqs: Vec<i64>) -> protocol.Event { .Messages { channel: id, rev: 0, fresh: false, messages: [said(s, "a", "$s") for s in seqs] } }
+fn heard_now(id: i64, seqs: Vec<i64>) -> protocol.Event { .Messages { channel: id, rev: 0, fresh: false, messages: [said(s, "a", "$s") for s in seqs] } }
 
 /// What the first split shows, as `count first last`, and whether it is in order.
 fn seen(a: App) -> str {
@@ -22,7 +22,7 @@ fn seen(a: App) -> str {
     "${r.len()} ${r[0].seq} ${r[r.len() - 1].seq}"
 }
 
-fn has(a: App, seq: i64) -> bool { for r in a.panes[0].rows.rows { if r.seq == seq { return true } }; false }
+fn row_of(a: App, seq: i64) -> bool { for r in a.panes[0].rows.rows { if r.seq == seq { return true } }; false }
 
 test "tabs keep merged splits whole, and a channel in them once" {
     let tabs = fit([], [1, 2, 3])
@@ -72,7 +72,7 @@ test "a merged split shows only stretches that every channel has" {
         let a = merged()
         let _ = a.arrange(sh, 500.0, 400.0)
         // Channel 1 may have said more before 99, so 5 waits.
-        assert seen(a) == "202 99 310" && has(a, 150) && !has(a, 5)
+        assert seen(a) == "202 99 310" && row_of(a, 150) && !row_of(a, 5)
         assert !a.arrange(sh, 500.0, 400.0)
         // Only channel 1 holds the others back, so only it is asked.
         a.panes[0].rows.scroll(-100000.0)
@@ -85,8 +85,8 @@ test "a merged split shows only stretches that every channel has" {
         assert a.arrange(sh, 500.0, 400.0) && seen(a) == "252 5 310" && a.panes[0].rows.rows[a.panes[0].rows.list.anchor.row].seq == 99
 
         // While reading up here, one channel catches up with something older than what is shown last.
-        a.m.hear(news(1, [305, 320]))
-        a.m.hear(news(2, [315]))
+        a.m.hear(heard_now(1, [305, 320]))
+        a.m.hear(heard_now(2, [315]))
         assert a.arrange(sh, 500.0, 400.0) && seen(a) == "255 5 320" && a.panes[0].rows.below == 3 && !a.panes[0].rows.follow
         let gone = said(150, "b", "150")
         gone.deleted = true
@@ -94,14 +94,14 @@ test "a merged split shows only stretches that every channel has" {
         a.m.hear(.Cleared { channel: 1, rev: 0, user_id: "a", since_ms: 299000 })
         assert a.arrange(sh, 500.0, 400.0)
         assert [r.seq for r in a.panes[0].rows.rows if r.deleted] == [150, 299, 305, 320]
-        assert a.panes[0].rows.rows[a.panes[0].rows.first(150)].from == 2
+        assert a.panes[0].rows.rows[a.panes[0].rows.find(150)].from == 2
 
         // Trimming the busy channel hides what the quiet one said before.
         a.panes[0].rows.latest()
-        a.m.hear(news(1, [s for s in 400..3200i64]))
+        a.m.hear(heard_now(1, [s for s in 400..3200i64]))
         assert a.arrange(sh, 500.0, 400.0) && seen(a) == "2000 1200 3199"
         assert a.m.rooms[1].messages.len() == 4
-        a.m.hear(news(2, [3200]))
+        a.m.hear(heard_now(2, [3200]))
         assert a.arrange(sh, 500.0, 400.0) && seen(a) == "2001 1200 3200"
         a.m.out = []
         a.attend(true)
@@ -110,6 +110,28 @@ test "a merged split shows only stretches that every channel has" {
         a.m.part(2, false)
         let _ = a.arrange(sh, 500.0, 400.0)
         assert a.panes.len() == 2 && seen(a) == "2000 1200 3199" && a.panes[0].rows.rows[0].from == 0 && a.panes[1].rows.rows.len() == 5
+    }
+}
+
+test "rules work in a merged split" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = merged()
+        let _ = a.arrange(sh, 500.0, 400.0)
+        a.panes[0].rows.scroll(-1000.0)
+        let top = a.panes[0].rows.rows[a.panes[0].rows.list.anchor.row].seq
+        a.m.hear(.Rules { rules: [protocol.Rule { text: "b", chatter: true, hide: true }, protocol.Rule { text: "320" }] })
+        assert a.arrange(sh, 500.0, 400.0) && seen(a) == "200 99 299" && !row_of(a, 150)
+        assert !a.panes[0].rows.follow && a.panes[0].rows.rows[a.panes[0].rows.list.anchor.row].seq == top
+        // Hidden news neither shows nor counts, wherever it belongs.
+        a.m.hear(.Messages { channel: 2, rev: 0, fresh: false, messages: [said(330, "b", "330")] })
+        assert !a.arrange(sh, 500.0, 400.0) && a.panes[0].rows.below == 0
+        a.m.hear(heard_now(1, [305, 320]))
+        assert a.arrange(sh, 500.0, 400.0) && seen(a) == "202 99 320" && a.panes[0].rows.below == 2
+        assert [r.seq for r in a.panes[0].rows.rows if r.marked] == [320]
+        a.m.hear(.Rules { rules: [] })
+        assert a.arrange(sh, 500.0, 400.0) && seen(a) == "205 99 330" && a.panes[0].rows.below == 4
     }
 }
 
