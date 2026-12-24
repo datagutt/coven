@@ -22,6 +22,8 @@
 # CHANNELS='modded coventester' up shows those channels instead; the user owns `coventester`.
 # tools.mjs has the mod tools. The pretend YouTube has `@streaming` and `@resting`, which the app can
 # add; youtube.mjs says how to give it trouble.
+# tools.mjs has the mod tools, and private.mjs what needs the second login: `twitch '/tv/predict?room=other'`
+# starts a prediction, and `twitch '/tv/say?how=integrity'` makes it refuse.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)
@@ -34,7 +36,7 @@ build)
   python3 -c "p='workspace.blood'; s=open(p).read(); open(p,'w').write(s.replace(', \"spikes/*\"',''))"
   python3 tools/try/app.py || exit 1
   sed -i.bak "s/\"irc.chat.twitch.tv\"/\"localhost\"/; s/TWITCH_PORT: u64 = 6697/TWITCH_PORT: u64 = $irc/; s/TWITCH_PORT, true, 10000/TWITCH_PORT, false, 10000/" server/reader.blood
-  sed -i.bak "s/secret: env(\"COVEN_TWITCH_SECRET\", \"\") }/secret: env(\"COVEN_TWITCH_SECRET\", \"\"), api: \"localhost\", auth: \"localhost\", events: \"localhost\", port: $api, tls: false }/" server/main.blood
+  sed -i.bak "s/secret: env(\"COVEN_TWITCH_SECRET\", \"\") }/secret: env(\"COVEN_TWITCH_SECRET\", \"\"), api: \"localhost\", auth: \"localhost\", events: \"localhost\", gql: \"localhost\", port: $api, tls: false }/" server/main.blood
   sed -i.bak "s/back: \"\$url\$KICK_BACK\" }/back: \"\$url\$KICK_BACK\", api: \"localhost\", auth: \"localhost\", port: $kick, tls: false }/" server/main.blood
   sed -i.bak "s/Site.new(TUBE_HOST, 443, true)/Site.new(\"localhost\", $tube, false)/" server/youtube_reader.blood
   sed -i.bak "s/COVEN_KICK_CHAT\", KICK_CHAT) }/COVEN_KICK_CHAT\", KICK_CHAT), site: \"localhost\", pusher: \"localhost\", port: $kick_chat, tls: false }/" server/main.blood
@@ -62,6 +64,6 @@ browse)
 twitch) ports; curl -s "http://localhost:$api$3" ;;
 down)
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,25p' "$0" ;;
+*) sed -n '2,27p' "$0" ;;
 esac
 exit 0

@@ -42,8 +42,9 @@ pub struct Key {
 }
 
 /// A login being made. `device` is what the platform calls it: on Kick the `state` we made up, with
-/// the `verifier` that proves it is ours until a browser has come back.
-pub struct Login { platform: str = "twitch", user: i64, seat: u64, device: str = "", verifier: str = "", ends: i64, every: i64 = 5000, next_ask: i64 = 0, asking: bool = true }
+/// the `verifier` that proves it is ours until a browser has come back. A second login has the
+/// `account` it is for.
+pub struct Login { platform: str = "twitch", user: i64, seat: u64, device: str = "", verifier: str = "", account: i64 = 0, ends: i64, every: i64 = 5000, next_ask: i64 = 0, asking: bool = true }
 
 @derive(sql.Row) struct AccountRow { id: i64, user_id: i64, platform: str, platform_id: str, login: str, name: str, refresh: str }
 
@@ -87,8 +88,8 @@ fn Hub.key_users(h: Hub) -> Vec<i64> {
 fn Hub.accounts_of(h: Hub, user: i64) -> Vec<protocol.Account> needs { sql.Db } fails { sql.Error } {
     let out: Vec<protocol.Account> = []
     for k in h.keys {
-        if k.user != user { continue }
-        let a = protocol.Account { id: k.account, platform: k.platform.clone(), login: k.login.clone(), name: k.name.clone(), broken: k.refresh.is_empty() }
+        if k.user != user || k.platform == TV { continue }
+        let a = protocol.Account { extras: h.extras_of(k), id: k.account, platform: k.platform.clone(), login: k.login.clone(), name: k.name.clone(), broken: k.refresh.is_empty() }
         if k.platform == "kick" { if !k.refresh.is_empty() { a.mods = h.kick_channels(user)? }; out.push(move a); continue }
         a.missing = k.missing()
         for r in h.listed { if r.platform == "twitch" && k.can_moderate(r.id) && has_channel(user, r.channel)? { a.mods.push(r.channel) } }
@@ -108,7 +109,7 @@ fn Hub.tell_accounts(mut h: Hub, user: i64) needs { sql.Db } fails { sql.Error }
 fn Hub.tell_seat(mut h: Hub, id: u64, move e: protocol.Event) { if h.seat(id) is .Some(at) { h.seats[at].out.push(move e) } }
 
 /// Whether the host has registered an app with a platform.
-fn Hub.has_app(h: Hub, platform: str) -> bool { if platform == "kick" { !h.kick_page.is_empty() } else { h.can_log_in } }
+fn Hub.has_app(h: Hub, platform: str) -> bool { if platform == "kick" { !h.kick_page.is_empty() } else if platform == TV { h.extras } else { h.can_log_in } }
 
 fn Hub.log_in(mut h: Hub, at: u64, user: i64, platform: str, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
     let seat = h.seats[at].id
@@ -127,6 +128,7 @@ fn Hub.stop_login(mut h: Hub, user: i64) {
 }
 
 fn Hub.log_out(mut h: Hub, user: i64, account: i64, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    h.log_out_second(user, account, now_ms)?
     let k = h.key(account) ?? return
     if h.keys[k].user != user { return }
     let _ = sql"DELETE FROM accounts WHERE id = $account".exec()?
@@ -153,6 +155,7 @@ fn Hub.undone(mut h: Hub, e: Errand, why: str) {
         .Ban { .. } | .Unban { .. } | .Delete { .. } | .Tool { .. } => h.tell_seat(e.seat, .Failed { what: why.clone() })
         .Inspect { part, .. } => h.tell_seat(e.seat, .Found { channel: e.channel, found: .Nothing { part, why: why.clone() } })
         .Review { message, .. } => { if h.waiting(message) is .Some(i) { h.held[i].asked = 0 }; h.tell_seat(e.seat, .Failed { what: why.clone() }) }
+        .Extra { wish, .. } => if wish.failed(why) is .Some(extra) { h.tell_seat(e.seat, .Extra { channel: e.channel, extra }) }
         .Subscribe { kind, room, .. } => if h.key(e.account) is .Some(k) { h.unsubscribed(k, kind, room, e.born) }
         _ => {}
     }
@@ -278,7 +281,7 @@ pub fn Hub.tend(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
         let next = l.clone()
         if !next.asking && now_ms >= next.next_ask {
             next.asking = true
-            h.errands.push(Errand { task: .Poll { device: next.device.clone() }, user: next.user, seat: next.seat, born: now_ms })
+            h.errands.push(Errand { task: .Poll { device: next.device.clone() }, platform: next.platform.clone(), user: next.user, seat: next.seat, born: now_ms })
         }
         going.push(move next)
     }
@@ -358,6 +361,7 @@ pub fn Hub.ran(mut h: Hub, r: Ran, now_ms: i64) needs { sql.Db } fails { sql.Err
         }
         .Profile { made_ms, follow } => if e.task is .Look { whom, .. } { h.tell_seat(e.seat, .Profile { user_id: whom.id.clone(), made_ms, follow }) }
         .Found { found } => h.found(e, found)
+        .Extra { extra } => h.tell_seat(e.seat, .Extra { channel: e.channel, extra: extra.clone() })
         .Refused { why } => h.undone(e, why)
         .TooLate => if e.task is .Review { message, .. } { h.settle(message)?; h.tell_seat(e.seat, .Failed { what: "It is too late: someone else decided, or Twitch gave up on this message." }) }
         .Unreached => {
@@ -395,7 +399,7 @@ fn Hub.login_answered(mut h: Hub, r: Ran, now_ms: i64) needs { sql.Db } fails { 
         }
         .Pending => { h.logins[i].next_ask = now_ms + h.logins[i].every; return }
         .Unreached => if e.task is .Poll { .. } { h.logins[i].next_ask = now_ms + 2 * h.logins[i].every; return } else { "${protocol.platform_name(e.platform)} didn't answer. Try again." }
-        .Granted { grant } => { h.keep(e.user, e.platform, grant, now_ms)?; "" }
+        .Granted { grant } => if e.platform == TV { let l = h.logins[i].clone(); h.keep_second(l, grant, now_ms)? } else { h.keep(e.user, e.platform, grant, now_ms)?; "" }
         .Refused { why } => why.clone()
         _ => "Twitch didn't accept the login. The code may have expired. Start again."
     }

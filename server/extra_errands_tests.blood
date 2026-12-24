@@ -1,0 +1,125 @@
+namespace coven_server
+
+/// Plays Twitch, whose login and private API are two places: they are asked in turn, the login first.
+fn play_both(listener: std.os.Fd, answers: Vec<str>) -> Vec<str> needs { std.sys.Net } fails { std.sys.IoError } {
+    if answers.len() < 2 { return play_twitch(listener, answers)? }
+    let asked: Vec<str> = []
+    let login = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move login)
+    asked.push(answer_once(login, answers[0])?)
+    let api = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move api)
+    asked.push(answer_once(api, answers[1])?)
+    if answers.len() > 2 { asked.push(answer_once(login, answers[2])?) }
+    asked
+}
+
+fn answer_once(c: std.os.Fd, a: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(c, mut b, 65536)?
+    let (status, body) = cut(a, " ")
+    std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 $status X\r\nContent-Length: ${body.len()}\r\n\r\n$body"))?
+    b.to_str() ?? ""
+}
+
+/// Runs `task` against `answers`; what Twitch was asked, and the answer the hub gets.
+fn try_extra(task: Task, answers: Vec<str>) -> (Vec<str>, Answer) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, std.crypto.AeadError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?.to_u64()
+    let app = TwitchApp { id: "app", secret: "hush", auth: "127.0.0.1", gql: "127.0.0.1", port, tls: false }
+    let token = seal("hush", "tok", "ref")?
+    scope {
+        let twitch = fork { play_both(listener, answers)? }
+        let d = TvDesk.new(app)
+        let refresh: Task = match task { .Refresh { .. } => .Refresh { refresh: token.clone() }, t => t.clone() }
+        let answer: Answer = try { d.run(Errand { task: refresh, platform: TV, me: "7", token, user: 1, seat: 1, born: 0 })? } catch { _ => .Unreached }
+        TvDesk.close(move d)
+        let asked: Vec<str> = match twitch.join() { .Ok(a) => a, .Err(_) => [] }
+        (asked, answer)
+    }
+}
+
+fn why_of(a: Answer) -> str { if a is .Refused { why } { why.clone() } else { "" } }
+
+fn wish(w: protocol.Wish) -> Task { .Extra { room: "22", wish: w.clone(), once: "0123456789abcdef0123456789abcdef" } }
+
+test "tokens are stored so that only this server can use them" {
+    provide { std.sys.Random.Live } {
+        let a = seal("hush", "access", "refresh")?
+        assert a != seal("hush", "access", "refresh")? && !a.contains("access")
+        assert unseal("hush", a) == .Some(("access", "refresh")) && unseal("other", a).is_none()
+        for bad in ["", "x", "AAAA", a[1..a.len()].clone()] { assert unseal("hush", bad).is_none() }
+    }
+}
+
+test "logging in a second time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let (asked, begun) = try_extra(.Begin, ["200 {\"device_code\":\"dev\",\"expires_in\":1800,\"interval\":5,\"user_code\":\"TVTV\",\"verification_uri\":\"https://www.twitch.tv/activate?device-code=TVTV\"}"])?
+        assert begun is .Code { code, .. } && code == "TVTV" && asked[0].ends_with("client_id=$TV_ID&scopes=")
+        assert try_extra(.Begin, ["200 {\"device_code\":\"dev\",\"expires_in\":1800,\"interval\":5,\"user_code\":\"TVTV\",\"verification_uri\":\"https://twitch.example/activate\"}"])?.1 is .Unreached
+        assert try_extra(.Poll { device: "dev" }, ["400 {\"status\":400,\"message\":\"authorization_pending\"}"])?.1 is .Pending
+        // Twitch doesn't always say how long the token lasts.
+        let tokens = "200 {\"access_token\":\"abc\",\"refresh_token\":\"def\",\"scope\":[\"\"],\"token_type\":\"bearer\"}"
+        let (who, in) = try_extra(.Poll { device: "dev" }, [tokens.clone(), "200 {\"data\":{\"currentUser\":{\"id\":\"7\",\"login\":\"kaia\",\"displayName\":\"Kaia\"}},\"extensions\":{}}"])?
+        assert in is .Granted { grant } && grant.id == "7" && grant.name == "Kaia" && unseal("hush", grant.access) == .Some(("abc", "def"))
+        assert who[1].starts_with("POST /gql HTTP/1.1\r\n") && who[1].contains("Client-Id: $TV_ID\r\nAuthorization: OAuth abc\r\n")
+        // When Twitch won't say whose it is, it isn't kept there either.
+        let (out, lost) = try_extra(.Poll { device: "dev" }, [tokens, "200 {\"errors\":[{\"message\":\"failed integrity check\"}],\"data\":null}", "200 "])?
+        assert why_of(lost) == TV_GUARDED && out[2].starts_with("POST /oauth2/revoke ") && out[2].ends_with("&token=abc")
+        assert try_extra(.Refresh { refresh: "" }, ["400 {\"status\":400,\"message\":\"missing client secret\"}"])?.1 is .Denied
+        assert try_extra(.Refresh { refresh: "" }, ["503 "])?.1 is .Unreached
+        assert try_extra(.Refresh { refresh: "" }, ["200 {\"access_token\":\"new\",\"refresh_token\":\"ref2\",\"expires_in\":14000,\"scope\":[],\"token_type\":\"bearer\"}"])?.1 is .Fresh { access, .. } && unseal("hush", access) == .Some(("new", "ref2"))
+        assert try_extra(.Revoke, ["200 "])?.0[0].ends_with("&token=tok")
+    }
+}
+
+test "what moderators did and wrote" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let by = "{\"token\":{\"__typename\":\"User\",\"login\":\"ada\",\"displayName\":\"Ada\"}}"
+        let deeds = "\"targetedActions\":{\"edges\":[{\"node\":{\"timestamp\":\"2022-08-07T02:07:55Z\",\"type\":\"TIMEOUT\",\"localizedLabel\":{\"fallbackString\":\"Timed out\",\"localizedStringFragments\":[{\"token\":{\"__typename\":\"ModActionsLocalizedTextToken\",\"text\":\"Timed out for 10m by \"}},$by]}}},{\"node\":{\"timestamp\":\"2022-08-07T02:07:55.5Z\",\"type\":\"WARN\",\"localizedLabel\":null}}]}"
+        let comments = "\"comments\":{\"edges\":[{\"node\":{\"text\":\"Keep an eye on them\",\"timestamp\":\"2022-08-07T02:07:55Z\",\"author\":{\"login\":\"ada\",\"displayName\":\"Ada\"}}}]}"
+        let (asked, all) = try_extra(wish(.History { user_id: "9" }), ["200 {\"data\":{\"viewerCardModLogs\":{$deeds,$comments}}}"])?
+        assert asked[0].contains("\"room\":\"22\"") && asked[0].contains("\"user\":\"9\"") && asked[0].contains("query($$room: ID!, $$user: ID!)")
+        assert all is .Extra { extra } && extra == .History { user_id: "9", deeds: [protocol.Deed { what: "Timed out for 10m by Ada", at_ms: 1659838075000 }, protocol.Deed { what: "Warned", at_ms: 1659838075500 }], comments: [protocol.Comment { by: "Ada", text: "Keep an eye on them", at_ms: 1659838075000 }], why: "" }
+        // One part may be refused, or both.
+        assert try_extra(wish(.History { user_id: "9" }), ["200 {\"data\":{\"viewerCardModLogs\":{\"targetedActions\":{\"code\":\"FORBIDDEN\"},$comments}}}"])?.1 is .Extra { extra } && extra is .History { deeds, comments: c, why, .. } && deeds.is_empty() && c.len() == 1 && why.contains("part")
+        assert why_of(try_extra(wish(.History { user_id: "9" }), ["200 {\"data\":{\"viewerCardModLogs\":{\"targetedActions\":{\"code\":\"FORBIDDEN\"},\"comments\":{\"code\":\"FORBIDDEN\"}}}}"])?.1) == NOT_SHOWN
+        let (wrote, made) = try_extra(wish(.Comment { user_id: "9", text: " he said \"hi\" " }), ["200 {\"data\":{\"createModeratorComment\":{\"comment\":{\"id\":\"c1\"}}}}"])?
+        assert made is .Extra { .. } && wrote[0].contains("\"text\":\"he said \\\"hi\\\"\"") && wrote[0].contains("isShareable: false")
+        let text = "{\"localizedStringFragments\":[{\"token\":{\"__typename\":\"ModActionsLocalizedTextToken\",\"text\":\"Banned by @\"}},$by]}"
+        let (_, log) = try_extra(wish(.Log), ["200 {\"data\":{\"channel\":{\"moderationActionLogs\":{\"edges\":[{\"node\":{\"createdAt\":\"2022-08-07T02:07:55Z\",\"title\":{\"localizedStringFragments\":[$by]},\"content\":$text,\"contentBody\":null}}]}}}}"])?
+        assert log is .Extra { extra } && extra == .Log { deeds: [protocol.Deed { about: "Ada", what: "Banned by @Ada", at_ms: 1659838075000 }], why: "" }
+    }
+}
+
+test "predictions and bets" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let event = "{\"id\":\"p1\",\"title\":\"Win?\",\"status\":\"ACTIVE\",\"outcomes\":[{\"id\":\"o1\",\"title\":\"Yes\",\"totalUsers\":2,\"totalPoints\":300}],\"winningOutcome\":null,\"self\":{\"prediction\":{\"points\":50,\"outcome\":{\"id\":\"o1\"}}}}"
+        let (_, all) = try_extra(wish(.Bets), ["200 {\"data\":{\"channel\":{\"self\":{\"communityPoints\":{\"balance\":12345}},\"activePredictionEvents\":[$event],\"lockedPredictionEvents\":[]}}}"])?
+        let vote = protocol.Vote { id: "p1", title: "Win?", choices: [protocol.Choice { id: "o1", title: "Yes", votes: 2, points: 300 }], stage: .Open, winner: "" }
+        assert all is .Extra { extra } && extra == .Bets { bets: [protocol.Bet { vote, choice: "o1", points: 50 }], points: .Some(12345), why: "" }
+        let bet = wish(.Bet { prediction: "p1", choice: "o1", points: 500 })
+        let (asked, placed) = try_extra(bet, ["200 {\"data\":{\"makePrediction\":{\"error\":null}}}"])?
+        assert placed is .Extra { extra } && extra == .Placed { why: "" }
+        assert asked[0].contains("{\"eventID\":\"p1\",\"outcomeID\":\"o1\",\"points\":500,\"transactionID\":\"0123456789abcdef0123456789abcdef\"}") && asked[0].contains("\"sha256Hash\":\"$BET_HASH\"")
+        for (code, word) in [("NOT_ENOUGH_POINTS", "that many"), ("MUST_ACCEPT_TOS", "terms"), ("NEW_CODE", "didn't take"), ("", "didn't take")] {
+            assert try_extra(bet, ["200 {\"data\":{\"makePrediction\":{\"error\":{\"code\":\"$code\"}}}}"])?.1 is .Extra { extra } && extra is .Placed { why } && why.contains(word)
+        }
+        // Without an answer to it nobody may think a bet was placed.
+        for odd in ["200 {}", "200 {\"data\":{\"makePrediction\":null}}", "200 {\"errors\":[{\"message\":\"PersistedQueryNotFound\"}]}", "200 <html>"] { assert why_of(try_extra(bet, [odd.clone()])?.1) == TV_CHANGED }
+    }
+}
+
+test "whatever Twitch answers is a sentence, and only a refused token ends anything" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        for w in [protocol.Wish.Log, .Bets, .History { user_id: "9" }, .Comment { user_id: "9", text: "x" }] {
+            assert try_extra(wish(w), ["401 {\"error\":\"Unauthorized\",\"status\":401,\"message\":\"\"}"])?.1 is .Denied
+            assert try_extra(wish(w), ["200 {\"errors\":[{\"message\":\"unauthenticated\",\"path\":[\"channel\"],\"extensions\":{\"code\":\"Unauthenticated\"}}],\"data\":{\"channel\":null}}"])?.1 is .Denied
+            for (odd, why) in [("200 {\"errors\":[{\"message\":\"failed integrity check\",\"path\":[\"x\"]}],\"data\":{\"channel\":null,\"viewerCardModLogs\":null}}", TV_GUARDED), ("403 {\"error\":\"IntegrityCheckFailed\",\"message\":\"IntegrityCheckFailed\"}", TV_GUARDED), ("200 {\"data\":{}}", TV_CHANGED), ("200 {\"errors\":[{\"message\":\"Cannot query field\"}]}", TV_CHANGED), ("200 {\"data\":{\"channel\":\"what\"}}", TV_CHANGED), ("200 {\"errors\":[{\"message\":\"service error\"}],\"data\":null}", TV_QUIET), ("429 {}", TV_BUSY)] {
+                assert why_of(try_extra(wish(w), [odd.clone()])?.1) == why
+            }
+            assert try_extra(wish(w), ["503 "])?.1 is .Unreached
+        }
+    }
+}

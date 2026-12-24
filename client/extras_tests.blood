@@ -1,0 +1,92 @@
+namespace coven
+
+/// `talking()` with a second login on account 2, which moderates nothing, or on 3, which moderates channel 1.
+fn extra(on: i64) -> App {
+    let a = talking()
+    let all: Vec<protocol.Account> = [account(2, false, []), account(3, false, [1])]
+    for i in 0..all.len() { all[i].extras = if all[i].id == on { .On } else { .Offered } }
+    a.m.hear(.Accounts { accounts: move all })
+    a.m.out = []
+    a
+}
+
+fn one_bet(stage: protocol.Stage, choice: str) -> protocol.Bet {
+    protocol.Bet { vote: protocol.Vote { id: "p", title: "Win?", choices: [protocol.Choice { id: "y", title: "Yes", votes: 1, points: 10 }], stage, winner: "" }, choice: choice.clone(), points: 0 }
+}
+
+test "without a second login nothing is asked for and nobody can bet" {
+    let a = extra(0)
+    a.m.look(1, "9")
+    assert a.m.out == [.Card { channel: 1, user_id: "9" }] && a.m.keeper(1).is_none() && a.bettor(1).is_none()
+    press(mut a, .Open { channel: 1 })
+    a.m.out = []
+    press(mut a, .Turn { sheet: .Votes })
+    assert a.m.out.is_empty()
+}
+
+test "a card has the comments and history of its own person" {
+    let a = extra(3)
+    a.m.look(1, "9")
+    assert a.m.out == [.Card { channel: 1, user_id: "9" }, .Wish { channel: 1, account: 3, wish: .History { user_id: "9" } }]
+    let note = protocol.Comment { by: "Ada", text: "hm", at_ms: 1 }
+    a.m.hear(.Extra { channel: 1, extra: .History { user_id: "8", deeds: [], comments: [note.clone()], why: "" } })
+    assert a.m.more.deeds.is_none()
+    a.m.hear(.Extra { channel: 1, extra: .History { user_id: "9", deeds: [], comments: [note], why: "" } })
+    assert a.m.more.comments.len() == 1
+    a.on_more(.Turn { page: .Comments })
+    a.on_more(.Write { text: " spammer " })
+    a.m.out = []
+    a.on_more(.Comment)
+    a.on_more(.Comment)
+    assert a.m.out == [.Wish { channel: 1, account: 3, wish: .Comment { user_id: "9", text: "spammer" } }]
+    // It stays when it wasn't taken.
+    a.m.hear(.Extra { channel: 1, extra: .Commented { user_id: "9", why: "no" } })
+    assert a.m.more.typed == " spammer " && a.m.more.card_why == "no" && !a.m.more.adding
+    a.on_more(.Comment)
+    a.m.out = []
+    a.m.hear(.Extra { channel: 1, extra: .Commented { user_id: "9", why: "" } })
+    assert a.m.more.typed.is_empty() && a.m.out.len() == 1
+    a.m.look(1, "8")
+    assert a.m.more.page is .Said && a.m.more.comments.is_empty() && a.m.more.deeds.is_none()
+}
+
+test "a bet says what it costs, is asked about and is placed once" {
+    let a = extra(2)
+    assert a.bettor(1) == .Some(2) && a.bettor(2) == .Some(2)
+    press(mut a, .Open { channel: 2 })
+    assert a.m.out == [.Wish { channel: 2, account: 2, wish: .Bets }]
+    a.m.hear(.Extra { channel: 2, extra: .Bets { bets: [one_bet(.Open, "")], points: .Some(400), why: "" } })
+    a.m.out = []
+    let stake = Stake { prediction: "p", choice: "y", title: "Yes", points: 0 }
+    a.on_more(.Stake { stake: .Some(stake.clone()) })
+    assert a.m.more.bet_why.contains("Write above")
+    stake.points = 401
+    a.on_more(.Stake { stake: .Some(stake.clone()) })
+    assert a.m.more.bet_why == "You have only 400 points here." && a.m.panel is .Some(p) && p.stake.is_none()
+    stake.points = 400
+    a.on_more(.Stake { stake: .Some(stake.clone()) })
+    assert a.m.panel is .Some(p) && p.stake.is_some() && a.m.out.is_empty()
+    a.on_more(.Bet)
+    a.on_more(.Bet)
+    assert a.m.out == [.Wish { channel: 2, account: 2, wish: .Bet { prediction: "p", choice: "y", points: 400 } }]
+    a.m.out = []
+    a.m.hear(.Extra { channel: 2, extra: .Placed { why: "" } })
+    assert a.m.done == "You bet 400 points on Yes." && a.m.out == [.Wish { channel: 2, account: 2, wish: .Bets }]
+    // Losing the server in between leaves the user in doubt, never with a second bet.
+    a.on_more(.Stake { stake: .Some(stake) })
+    a.on_more(.Bet)
+    a.m.lost()
+    assert a.m.more.placing.is_none() && a.m.more.bet_why.contains("Look at your bet")
+}
+
+test "a running prediction is looked at again, but not after a refusal" {
+    let m = More { at: 1, bets: .Some([one_bet(.Open, "")]) }
+    assert !m.recount(1, .Chat, 100) && !m.recount(1, .Votes, 200)
+    assert m.recount(1, .Votes, 200 + BETS_NS) && !m.recount(1, .Votes, 300 + BETS_NS) && !m.recount(2, .Votes, 900 + 3 * BETS_NS)
+    m.bets_why = "no"
+    assert !m.recount(1, .Votes, 900 + 9 * BETS_NS)
+    m.bets_why = ""
+    m.bets = .Some([one_bet(.Over, "")])
+    assert !m.recount(1, .Votes, 900 + 20 * BETS_NS)
+    assert grouped(5) == "5" && grouped(999) == "999" && grouped(1000) == "1,000" && grouped(12345678) == "12,345,678"
+}

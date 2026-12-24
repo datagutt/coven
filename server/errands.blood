@@ -9,7 +9,7 @@ pub const PROMPT_MS: i64 = 10000
 const MAX_ANSWER: u64 = 1048576
 
 /// The app the host registered with Twitch, and where Twitch is.
-pub struct TwitchApp { id: str, secret: str, api: str = "api.twitch.tv", auth: str = "id.twitch.tv", events: str = "eventsub.wss.twitch.tv", port: u64 = 443, tls: bool = true }
+pub struct TwitchApp { id: str, secret: str, api: str = "api.twitch.tv", auth: str = "id.twitch.tv", events: str = "eventsub.wss.twitch.tv", gql: str = "gql.twitch.tv", port: u64 = 443, tls: bool = true }
 
 /// A chatter; without an `id` it is looked up.
 @derive(std.Eq, std.Show) pub struct Whom { id: str, login: str }
@@ -38,6 +38,8 @@ pub enum Task {
     /// Both are in `tools.blood`.
     Tool { room: str, tool: protocol.Tool }
     Inspect { room: str, part: protocol.Part, after: str }
+    /// In `extra_errands.blood`.
+    Extra { room: str, wish: protocol.Wish, once: str }
 }
 
 pub struct Errand {
@@ -88,6 +90,7 @@ pub enum Answer {
     Refused { why: str }
     Profile { made_ms: i64, follow: protocol.Follow }
     Found { found: protocol.Found }
+    Extra { extra: protocol.Extra }
     /// Twitch couldn't be asked, or didn't answer.
     Unreached
 }
@@ -272,8 +275,8 @@ fn Desk.run(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.C
             }
             .Profile { made_ms: millis_of(people.data[0].created_at), follow }
         }
-        // Only Kick's.
-        .Trade { .. } => .Unreached
+        // Only Kick's, and only the second login's.
+        .Trade { .. } | .Extra { .. } => .Unreached
         .Review { message, allow } => {
             let r = d.helix(e.token, "moderation/automod/message", std.json.encode(ReviewBody { user_id: e.me.clone(), msg_id: message.clone(), action: if allow { "ALLOW" } else { "DENY" } }))?
             if r.status == 204 { .Fine } else if r.status == 400 || r.status == 404 { .TooLate } else { no(r) }

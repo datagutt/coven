@@ -9,7 +9,7 @@ const LABEL: f32 = 97.0
 /// How often running votes are counted again.
 const VOTES_NS: u64 = 5000000000
 
-@derive(std.Eq, Copy) pub enum Sheet { Chat, Requests, Terms, Votes, Channel }
+@derive(std.Eq, Copy) pub enum Sheet { Chat, Requests, Terms, Votes, Channel, Log }
 
 /// What a form in the panel starts. `Role` makes someone a moderator or a VIP, or ends that.
 @derive(std.Eq, Copy) pub enum Form { Announce, Shoutout, Term, Raid, Role { mod: bool, on: bool }, Poll, Prediction }
@@ -60,6 +60,8 @@ pub struct Panel {
     sent: Vec<str> = []
     seconds: u64 = 120
     asking: Option<protocol.Tool> = .None
+    /// A bet the user is asked about.
+    stake: Option<Stake> = .None
     counted: u64 = 0
     /// How many tools the server hasn't answered for.
     busy: u64 = 0
@@ -70,7 +72,7 @@ pub struct Panel {
 
 fn running(all: Option<Vec<protocol.Vote>>) -> bool { if all is .Some(v) { !v.is_empty() && !(v[0].stage is .Over) } else { false } }
 
-fn parts_of(s: Sheet) -> Vec<protocol.Part> { match s { .Chat => [.Modes, .Shield], .Requests => [.Requests], .Terms => [.Terms], .Votes => [.Poll, .Prediction], .Channel => [] } }
+fn parts_of(s: Sheet) -> Vec<protocol.Part> { match s { .Chat => [.Modes, .Shield], .Requests => [.Requests], .Terms => [.Terms], .Votes => [.Poll, .Prediction], .Channel | .Log => [] } }
 
 fn Panel.text(p: Panel, key: str) -> str { (p.typed.lookup(key) ?? "").trim().clone() }
 
@@ -134,6 +136,7 @@ fn App.inspect(mut a: App, after: str = "") {
         let who = if part is .Poll || part is .Prediction { a.m.owner(channel) } else { a.tooled(channel) }
         if who is .Some(account) { a.m.ask(.Inspect { channel, account, part, after: after.clone() }) }
     }
+    a.ask_more(channel, sheet)
 }
 
 fn App.use_tool(mut a: App, mut p: Panel, tool: protocol.Tool) -> bool {
@@ -183,7 +186,7 @@ fn App.on_panel(mut a: App, msg: PanelMsg, mut cmds: ui.Cmds<Msg>) {
             if here { return }
             if !a.m.online { a.m.failed = "Mod tools need the server, which is out of reach."; return }
             a.m.choose(channel)
-            a.m.panel = .Some(Panel { channel })
+            a.m.panel = .Some(Panel { channel, sheet: if a.tooled(channel).is_some() { .Chat } else { .Votes } })
             a.inspect()
             return
         }
@@ -209,6 +212,7 @@ fn App.on_panel(mut a: App, msg: PanelMsg, mut cmds: ui.Cmds<Msg>) {
             p.sheet = sheet
             p.next = ""
             p.asking = .None
+            p.stake = .None
             p.trouble = ""
             a.m.panel = .Some(move p)
             a.inspect()
@@ -243,11 +247,11 @@ fn App.on_panel(mut a: App, msg: PanelMsg, mut cmds: ui.Cmds<Msg>) {
 fn App.tend_panel(mut a: App) -> bool needs { std.sys.Clock } {
     let p = std.mem.replace(mut a.m.panel, .None) ?? return false
     // It goes away with its split, so nothing is asked for out of sight.
-    if a.pane(p.channel).is_none() || a.tooled(p.channel).is_none() { return true }
+    if a.pane(p.channel).is_none() || (a.tooled(p.channel).is_none() && !(p.sheet is .Votes && a.bettor(p.channel).is_some())) { return true }
     let changed = false
     if p.requests is .Some(all) && p.days.len() != all.len() { p.days = [a.ink.day(r.sent_ms) for r in all]; changed = true }
     let now = std.sys.Clock.now()
-    let recount = p.sheet is .Votes && (running(p.polls) || running(p.predictions)) && now - p.counted > VOTES_NS
+    let recount = p.sheet is .Votes && (running(p.polls) || running(p.predictions)) && now - p.counted > VOTES_NS || a.m.more.recount(p.channel, p.sheet, now)
     if recount { p.counted = now }
     a.m.panel = .Some(move p)
     if recount { a.inspect() }
@@ -482,6 +486,7 @@ fn Panel.question(p: Panel, t: protocol.Tool, name: str) -> (str, str) {
 /// Opens the tools of a channel, in the head of its split.
 fn draw_opener(a: App, mut v: ui.View<Msg>, channel: i64) {
     if a.tooled(channel).is_some() { small(a, mut v, "tools", "Mod", if a.m.panel is .Some(p) { p.channel == channel } else { false }, 12.0, panel_msg(.Open { channel })) }
+    else if a.bettor(channel).is_some() { small(a, mut v, "tools", "Bet", if a.m.panel is .Some(p) { p.channel == channel } else { false }, 12.0, panel_msg(.Open { channel })) }
 }
 
 fn draw_panel(a: App, mut v: ui.View<Msg>) {
@@ -491,6 +496,7 @@ fn draw_panel(a: App, mut v: ui.View<Msg>) {
     let r = a.m.at(p.channel) ?? return
     let name = a.m.rooms[r].info.name.clone()
     let l = a.look
+    let tooled = a.tooled(p.channel).is_some()
     // At the left of its split, where it leaves room for a user card, and always inside the window.
     let wide = std.f32.min(PANEL_W, a.window_w - 16.0)
     let below = a.window_h - a.top
@@ -501,19 +507,21 @@ fn draw_panel(a: App, mut v: ui.View<Msg>) {
         let st = v.style(ui.Style { bg: .Some(l.side), radius: 8.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
         v.col("panel", ui.Box { w: .Fixed(wide), h: .Fixed(tall), gap: 6.0, pad: ui.Insets.all(8.0), style: st }) { mut v =>
             v.row("top", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                say(mut v, "name", "Mod tools for $name", 14.0, ui.FACE_SEMIBOLD, l.text)
+                say(mut v, "name", if tooled { "Mod tools for $name" } else { "Predictions in $name" }, 14.0, ui.FACE_SEMIBOLD, l.text)
                 small(a, mut v, "close", "×", false, 16.0, panel_msg(.Close))
             }
-            v.row("sheets", ui.Box { gap: 2.0 }) { mut v =>
+            if tooled { v.row("sheets", ui.Box { gap: 2.0 }) { mut v =>
                 small(a, mut v, "chat", "Chat", p.sheet is .Chat, 12.0, panel_msg(.Turn { sheet: .Chat }))
                 small(a, mut v, "requests", "Requests", p.sheet is .Requests, 12.0, panel_msg(.Turn { sheet: .Requests }))
                 small(a, mut v, "terms", "Terms", p.sheet is .Terms, 12.0, panel_msg(.Turn { sheet: .Terms }))
                 if a.m.owner(p.channel).is_some() {
                     small(a, mut v, "votes", "Votes", p.sheet is .Votes, 12.0, panel_msg(.Turn { sheet: .Votes }))
                     small(a, mut v, "channel", "Channel", p.sheet is .Channel, 12.0, panel_msg(.Turn { sheet: .Channel }))
-                }
+                } else if a.bettor(p.channel).is_some() { small(a, mut v, "votes", "Bets", p.sheet is .Votes, 12.0, panel_msg(.Turn { sheet: .Votes })) }
+                if a.m.keeper(p.channel).is_some() { small(a, mut v, "log", "Log", p.sheet is .Log, 12.0, panel_msg(.Turn { sheet: .Log })) }
                 v.space()
-            }
+            } }
+            if p.stake is .Some(s) { draw_stake(a, mut v, s); return }
             if p.asking is .Some(tool) {
                 let (ask, yes) = p.question(tool, name)
                 say(mut v, "ask", ask, 13.0, ui.FACE_REGULAR, l.text)
@@ -525,7 +533,7 @@ fn draw_panel(a: App, mut v: ui.View<Msg>) {
                 return
             }
             v.scroll("sheet", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.all(4.0) }) { mut v =>
-                match p.sheet { .Chat => draw_modes(a, mut v, p), .Requests => draw_requests(a, mut v, p), .Terms => draw_terms(a, mut v, p), .Votes => draw_votes(a, mut v, p), .Channel => draw_own(a, mut v, p) }
+                match p.sheet { .Chat => draw_modes(a, mut v, p), .Requests => draw_requests(a, mut v, p), .Terms => draw_terms(a, mut v, p), .Votes => if a.m.owner(p.channel).is_some() { draw_votes(a, mut v, p) } else { draw_bets(a, mut v, p) }, .Log => draw_log(a, mut v), .Channel => draw_own(a, mut v, p) }
             }
             if !p.trouble.is_empty() { say(mut v, "trouble", p.trouble, 12.0, ui.FACE_MEDIUM, l.warn) }
         }

@@ -1,0 +1,104 @@
+namespace coven_server
+
+fn second_grant(id: str) -> Grant { Grant { access: "sealed", refresh: "sealed", seconds: TV_SECONDS, id: id.clone(), login: "x", name: "X", mods: .None } }
+
+/// Kaia, who moderates forsen's chat, in the middle of a second login.
+fn at_second(mods: Vec<str>) -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let h = logged_in(mods)?
+    h.extras = true
+    for at in 0..2u64 { let _ = heard(mut h, at) }
+    h.errands = []
+    h.ask(0, .Wish { channel: 0, account: 1, wish: .Login }, 20000)?
+    assert h.errands[0].task is .Begin && h.errands[0].platform == TV
+    done(mut h, .Code { device: "d2", code: "TVTV", url: "https://www.twitch.tv/activate", seconds: 1800, every: 5 }, 20000)?
+    h.tend(26000)?
+    assert h.errands[0].task is .Poll { device } && device == "d2" && h.errands[0].platform == TV
+    h.errands = [h.errands[0].clone()]
+    h
+}
+
+test "a second login is for the same person, stays on the server and ends by itself or with the first" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = at_second(["22484632"])?
+        done(mut h, .Granted { grant: second_grant("8") }, 26000)?
+        assert h.keys.len() == 1 && h.errands[0].task is .Revoke && h.errands[0].platform == TV && h.errands[0].token == "sealed"
+        let told = heard(mut h, 0)
+        assert told[told.len() - 1].contains("It has to be Kaia")
+        h = at_second_again(move h)?
+        done(mut h, .Granted { grant: second_grant("7") }, 46000)?
+        told = heard(mut h, 0)
+        assert told[told.len() - 2].contains("\"extras\":\"On\"") && !told[told.len() - 2].contains("twitch-tv")
+        for t in told { assert !t.contains("sealed") }
+        assert heard(mut h, 1).is_empty()
+        // Nothing that writes or moderates may use it, and it needs nothing after a restart.
+        assert h.keys.len() == 2 && h.keys[1].missing().len() > 0 && !h.keys[1].allows(AUTOMOD)
+        h.ask(0, .Send { channel: 1, account: 2, text: "x", reply: 0 }, 47000)?
+        assert h.errands.is_empty() && heard(mut h, 0)[0].contains("Unsent")
+        let again = Hub.new()?
+        assert again.keys[1].token == "sealed" && again.keys[0].token.is_empty()
+        again.extras = true
+        again.tend(50000)?
+        assert again.errands.is_empty()
+        // With the host's switch off it is as if there were none.
+        assert again.accounts_of(1)?[0].extras is .On
+        again.extras = false
+        assert again.accounts_of(1)?[0].extras is .Off
+        // Zork can't end it. By itself it goes alone, and with the first login both go.
+        h.ask(1, .Wish { channel: 0, account: 1, wish: .Logout }, 50000)?
+        assert h.keys.len() == 2
+        h.ask(0, .Logout { account: 1 }, 50000)?
+        assert h.keys.is_empty() && stored_keys()?.is_empty() && h.errands.len() == 2 && h.errands[0].platform == TV
+        again.errands = []
+    }
+}
+
+fn at_second_again(move h: Hub) -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let g = move h
+    g.errands = []
+    g.ask(0, .Wish { channel: 0, account: 1, wish: .Login }, 40000)?
+    done(mut g, .Code { device: "d3", code: "TVTV", url: "https://www.twitch.tv/activate", seconds: 1800, every: 5 }, 40000)?
+    g.tend(46000)?
+    g.errands = [e.clone() for e in g.errands if e.platform == TV]
+    g
+}
+
+test "only moderators see history, a bet is sent once, and a refusal ends only the second login" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = at_second([])?
+        done(mut h, .Granted { grant: second_grant("7") }, 26000)?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(0, .Wish { channel: 1, account: 1, wish: .History { user_id: "9" } }, 30000)?
+        assert h.errands.is_empty() && heard(mut h, 0)[0].contains("isn't a moderator")
+        let _ = h.keys[0].mods.insert("22484632")
+        // Nobody uses somebody else's.
+        h.ask(1, .Wish { channel: 1, account: 1, wish: .History { user_id: "9" } }, 30000)?
+        h.ask(0, .Wish { channel: 1, account: 1, wish: .History { user_id: "9\"}" } }, 30000)?
+        h.ask(0, .Wish { channel: 1, account: 1, wish: .Comment { user_id: "9", text: " " } }, 30000)?
+        h.ask(0, .Wish { channel: 1, account: 1, wish: .Bet { prediction: "p", choice: "o", points: 0 } }, 30000)?
+        assert h.errands.is_empty() && heard(mut h, 0).len() == 3 && heard(mut h, 1).is_empty()
+        h.ask(0, .Wish { channel: 1, account: 1, wish: .Bet { prediction: "p", choice: "o", points: 500 } }, 30000)?
+        let first = match h.errands[0].task { .Extra { room, once, .. } => { assert room == "22484632" && once.len() == 32; once.clone() }, _ => "" }
+        assert !first.is_empty() && h.errands[0].platform == TV && h.errands[0].token == "sealed"
+        // The token was refused. With a new one the same bet goes out, which Twitch takes once.
+        done(mut h, .Denied, 30100)?
+        h.tend(30200)?
+        assert h.errands.len() == 1 && h.errands[0].task is .Refresh { .. } && h.errands[0].platform == TV
+        done(mut h, .Fresh { access: "new", refresh: "new", seconds: TV_SECONDS }, 30300)?
+        assert h.errands[0].task is .Extra { once, .. } && once == first && h.errands[0].token == "new"
+        done(mut h, .Extra { extra: .Placed { why: "" } }, 30400)?
+        assert heard(mut h, 0) == ["{\"Extra\":{\"channel\":1,\"extra\":{\"Placed\":{\"why\":\"\"}}}}"]
+        // Later Twitch doesn't renew it either.
+        h.ask(0, .Wish { channel: 1, account: 1, wish: .Log }, 100000)?
+        done(mut h, .Denied, 100100)?
+        h.tend(100200)?
+        h.errands = [e.clone() for e in h.errands if e.platform == TV]
+        done(mut h, .Denied, 100300)?
+        let told = heard(mut h, 0)
+        assert told[0].contains("Log in again") && told[1].contains("\"broken\":false") && told[1].contains("\"extras\":\"Ended\"")
+        assert !h.keys[0].refresh.is_empty() && h.keys[1].refresh.is_empty()
+        h.ask(0, .Wish { channel: 1, account: 1, wish: .Log }, 110000)?
+        assert heard(mut h, 0)[0].contains("Twitch ended the login")
+    }
+}

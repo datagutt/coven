@@ -1,7 +1,7 @@
 // A pretend Twitch: chat on IRC_PORT, login and API on API_PORT. Logs every request it gets.
 // `curl 'localhost:API_PORT/say?room=modded&who=ada&text=hi'` has someone say something; `who=me` is the user.
 // `/sub?notice=Ada subscribed&text=hi` is a sub.
-import net from 'net'; import http from 'http'; import crypto from 'crypto'; import { eventsub } from './eventsub.mjs'; import * as tools from './tools.mjs';
+import net from 'net'; import http from 'http'; import crypto from 'crypto'; import { eventsub } from './eventsub.mjs'; import * as tools from './tools.mjs'; import { tv } from './private.mjs';
 const users={me:{id:'1000',login:'coventester',display_name:'CovenTester',created_at:'2015-06-01T10:00:00Z'}};
 const names=['ada','bertil','cleo','dorthe','erik','freja'];
 names.forEach((n,i)=>users[n]={id:String(5000+i),login:n,display_name:n[0].toUpperCase()+n.slice(1),created_at:`201${i}-0${i+1}-12T10:00:00Z`});
@@ -31,6 +31,7 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  const u=new URL(q.url,'http://x'), P=u.searchParams, a=q.headers.authorization||''; const p=u.pathname;
  const out=(c,o)=>{console.log(q.method,q.url,c,p.startsWith('/oauth2')?'':b); s.writeHead(c,{'Content-Type':'application/json'}); s.end(o===undefined?'':JSON.stringify(o))};
  const f=new URLSearchParams(b);
+ if(tv(p,q,P,f,b,out,users)) return;
  if(p==='/oauth2/device'){polls=0; wants=f.get('scopes').split(' '); return out(200,{device_code:'dev'+Date.now(),user_code:'ABCDWXYZ',verification_uri:'https://www.twitch.tv/activate?public=true&device-code=ABCDWXYZ',expires_in:1800,interval:2})}
  if(p==='/oauth2/token'){ if(f.get('grant_type')==='refresh_token') return out(200,{access_token:'access2',refresh_token:'refresh2',expires_in:14000,scope:granted,token_type:'bearer'});
   if(++polls<4) return out(400,{status:400,message:'authorization_pending'}); granted=old?tools.OLD:wants; old=false; return out(200,{access_token:'access1',refresh_token:'refresh1',expires_in:14000,scope:granted,token_type:'bearer'})}
