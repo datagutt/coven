@@ -30,6 +30,26 @@ fn fault(status: u32) -> Fault {
     match status { 1 => .Timeout, 2 => .Closed, 3 => .NoAddress, 4 => .Untrusted, _ => .Failed }
 }
 
+/// Two sockets that are connected to each other: a byte sent on one arrives on the other.
+pub fn wake_pair() -> (std.os.Fd, std.os.Fd) needs { std.os.Libc, std.sys.Net } fails { std.os.Errno, std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return std.os.unix_pair_nonblocking()? }
+    // Windows has no such pairs, so these go over the network that only this computer is on.
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    defer std.sys.Net.close_quiet(move listener)
+    let near = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?), .None)?
+    errdefer std.sys.Net.close_quiet(move near)
+    let far = std.sys.Net.accept_nonblocking(listener)?
+    errdefer std.sys.Net.close_quiet(move far)
+    std.sys.Net.set_nonblocking(near, true)?
+    (move near, move far)
+}
+
+/// The number that `Wire.open` takes for `wake`. Windows has another one for a socket than Blood.
+pub fn wake_by(fd: std.os.Fd) -> i32 {
+    if std.os.target() is .Windows { return std.os.with_win32_socket(fd.borrow(), |s| s.to_i32()) ?? -1 }
+    fd.borrow().raw_fd()
+}
+
 /// Bytes arriving on `wake`, a non-blocking descriptor, end a read early, so another thread can get
 /// the reader's attention without it having to look often. `name` is who the certificate must be for
 /// when `host` is an address; "" means `host`.
