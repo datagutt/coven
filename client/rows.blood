@@ -52,9 +52,16 @@ pub struct Row {
     odd: bool = false
     /// How much further in the lines after the first start.
     indent: f32 = 0.0
+    /// It says nearly the same as one before it, and is faint for that.
+    faint: bool = false
+    /// How many of its lines aren't shown, because it is long.
+    folded: u64 = 0
     /// What stands under it: a translation.
     under: str = ""
 }
+
+/// How many of its lines show.
+fn Row.lines(r: Row) -> u64 { r.lay.lines.len() - r.folded }
 
 fn right_to_left(s: str) -> bool {
     for c in s.chars() { if (c >= 0x590 && c <= 0x8ff) || (c >= 0xfb1d && c <= 0xfefc) { return true } }
@@ -106,6 +113,8 @@ pub struct Rows {
     stale: bool = true
     /// Messages that changed while the user was reading them, in a way that would move the others.
     late: Vec<i64> = []
+    /// The long message that was just opened: it may move the others.
+    opened: i64 = 0
 }
 
 /// What laying out text needs to know about fonts and clocks, shared by all splits.
@@ -134,6 +143,9 @@ pub struct Ink {
     tongue: Tongue = Tongue {}
     /// What the user turned off, see between.blood.
     without: Vec<Between> = []
+    /// The choices the rows were laid out for, and the long messages shown in full.
+    display: Display = Display {}
+    opened: Set<i64> = Set.new()
 }
 
 pub fn Ink.set_size(mut k: Ink, size: f32) {
@@ -223,13 +235,15 @@ fn Draft.mark(mut d: Draft, move m: Mark, gap: f32) {
 /// The message itself, with its emoji and emotes as pictures.
 fn Draft.said(mut d: Draft, mut k: Ink, sh: ui.Window, m: protocol.Message, style: u16) needs { ui.WindowHost } {
     // Emotes are made for text of 14 points.
-    let all = pieces(m)
+    let all = pieces(m, k.display.off)
     for n in 0..all.len() {
-        let scale = k.size / 14.0 * giant(m, n, all.len())
+        let times = k.shape.emotes * giant(m, n, all.len())
+        let scale = k.size / 14.0 * times
+        let face = k.size * 1.3 * times
         let p = all[n]
         match p {
             .Text { from, to } => d.linked(mut k, sh, m.text[from..to], style)
-            .Emoji { from, to } => d.mark(Mark { emoji: m.text[from..to].clone(), w: k.size * 1.3, h: k.size * 1.3 }, 1.0)
+            .Emoji { from, to } => d.mark(Mark { emoji: m.text[from..to].clone(), w: face, h: face }, 1.0)
             .Emotes { which } => {
                 let layers: Vec<Layer> = []
                 let w: f32 = 0.0
@@ -259,7 +273,8 @@ fn Ink.clock(mut k: Ink, ms: i64) -> str needs { std.sys.Clock } {
     let at = std.time.at_offset(t, k.zone)
     let today = std.time.at_offset(std.sys.Clock.wall(), k.zone).date
     let hour = at.time.hour.to_u64()
-    let clock = if k.shape.clock is .Half { "${if hour % 12 == 0 { 12 } else { hour % 12 }}:${two(at.time.minute.to_u64())} ${if hour < 12 { "AM" } else { "PM" }}" } else { "${two(hour)}:${two(at.time.minute.to_u64())}" }
+    let rest = "${two(at.time.minute.to_u64())}${if k.shape.seconds { ":${two(at.time.second.to_u64())}" } else { "" }}"
+    let clock = if k.shape.clock is .Half { "${if hour % 12 == 0 { 12 } else { hour % 12 }}:$rest ${if hour < 12 { "AM" } else { "PM" }}" } else { "${two(hour)}:$rest" }
     if at.date.day == today.day && at.date.month == today.month && at.date.year == today.year { clock } else { "${at.date.day.to_u64()} ${MONTHS[at.date.month.to_u64() - 1]} $clock" }
 }
 
@@ -329,23 +344,29 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
     // The library can't indent, so all lines get less room, and the first doesn't use its last bit.
     let wrapped = indent > 0.0 && lay.lines.len() > 1
     if wrapped { let _ = ui.tokens.layout_rich(d.doc, pt64(width - 2.0 * s.margin - indent), k.measurer(), mut lay) }
+    // What a plugin or a translation adds stands at the end, so nothing is cut off there.
+    let folded = if s.longest > 0 && lay.lines.len() > s.longest + 1 && under.is_empty() && notes.is_empty() && !k.opened.contains(m.seq) { lay.lines.len() - s.longest } else { 0 }
+    let tall = if folded == 0 { lay.total_height.to_f32() / 64.0 } else { fold_height(s) }
+    if folded > 0 { for n in 0..s.longest { tall += lay.lines[n].height.to_f32() / 64.0 } }
     let Draft { doc, marks, tints, links, quote } = move d
-    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + s.gap, indent: if wrapped { indent } else { 0.0 }, doc: move doc, lay: move lay, marks: move marks, tints: move tints, links: move links, quote, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) || right_to_left(under) || right_to_left(protocol.plain_text(notes)), under }
+    Row { seq: m.seq, folded, h: tall + s.gap, indent: if wrapped { indent } else { 0.0 }, doc: move doc, lay: move lay, marks: move marks, tints: move tints, links: move links, quote, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) || right_to_left(under) || right_to_left(protocol.plain_text(notes)), under }
 }
 
 /// The row for a message, or none when the user's rules, the split's filters or the theme hide it. A
 /// whisper among the messages of channel `among` is as that channel's are, also to a filter, and stands
 /// out as the platform's own words do.
 fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32, among: i64 = 0) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
-    match m.see(i, m.rooms[i].messages[n]) { .Hidden => .None, .Same => row_seen(mut k, sh, m, i, m.rooms[i].messages[n], width, among), .Changed { message } => row_seen(mut k, sh, m, i, message, width, among) }
+    match m.see(i, m.rooms[i].messages[n]) { .Hidden => .None, .Same => row_seen(mut k, sh, m, i, m.rooms[i].messages[n], width, among, "", n), .Changed { message } => row_seen(mut k, sh, m, i, message, width, among, "", n) }
 }
 
 /// The row for a message as the user sees it. Among the mentions it says that it is `from` a channel, and
 /// has no colour behind it, as all of them would.
-fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, width: f32, among: i64, from: str = "") -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, width: f32, among: i64, from: str = "", at: u64 = 0) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
     if k.skips(x) { return .None }
     let v = m.weigh(i, x)
     if v.hidden || !m.passes(k.filters, if among != 0 { m.at(among) ?? i } else { i }, x, v.marked) || (x.deleted && k.shape.gone is .Hidden) { return .None }
+    let again = from.is_empty() && among == 0 && !v.marked && m.repeats(i, at, k.display, k.filters)
+    if again && k.display.alike is .Hide { return .None }
     // Among the mentions, and among whispers in their own split, all are as important.
     if !from.is_empty() || (x.to.is_some() && among == 0) { v = Verdict {} }
     k.color_for(if among != 0 { among } else { m.rooms[i].info.id }, v.marked, among != 0 || x.kind is .Notice, v.tint)
@@ -354,6 +375,7 @@ fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, wi
     row.marked = v.marked
     row.mention = v.mention
     row.tint = v.tint
+    row.faint = again
     if among != 0 { row.notice = true }
     .Some(move row)
 }

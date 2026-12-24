@@ -1,0 +1,361 @@
+/// The app's keys: one table with all of them, what the user changed about it, and what each does.
+/// The window, the message box, the page in Settings and the list in the README go by it.
+///
+/// A key is written as what is held and then its name, such as `shift+cmd+t` or `opt+left`. `cmd` is ⌘ on
+/// a Mac and Ctrl elsewhere, and `ctrl` is ⌃ on a Mac and the Windows key elsewhere, as the UI library has it.
+namespace coven
+
+@derive(std.Eq, std.Show, Copy) pub enum KeyGroup { Tabs, Splits, Reading, Writing, App, Commands }
+
+/// Where a key works. Those of the message box are only its own while it has the keyboard.
+@derive(std.Eq, std.Show, Copy) pub enum KeyPlace { Everywhere, Chat, Box }
+
+@derive(std.Eq, std.Show, Copy) pub enum KeySystem { Mac, Windows, Linux }
+
+@derive(std.Eq, std.Show, Copy) pub struct Chord { key: ui.KeyIn, mods: ui.Mods }
+
+/// Something a key can do. `keys` are the standard ones, with spaces between, and `elsewhere` those off
+/// the Mac when they differ. `always` are keys it has that nobody can change.
+pub struct KeyAction { id: str, group: KeyGroup, place: KeyPlace, name: str, keys: str = "", elsewhere: str = "", always: str = "" }
+
+/// A change to the table: a key for something, or with `off` a standard key it no longer has. What isn't
+/// here is as standard, so a key that Coven gets later comes to everybody.
+@derive(std.Json, std.Eq, std.Show) pub struct OwnKey { does: str, key: str, off: bool = false }
+
+/// The keys as they are now, ready to be looked up, and the changes they were made for.
+pub struct Keyring { all: Vec<BoundKey> = [], own: Vec<OwnKey> = [] }
+
+pub struct BoundKey { chord: Chord, place: KeyPlace, does: str }
+
+const KEY_ACTIONS: Vec<KeyAction> = [
+    KeyAction { id: "switch", group: .Tabs, place: .Everywhere, name: "Go to a tab, split or channel by its name", keys: "cmd+k" }
+    KeyAction { id: "next_tab", group: .Tabs, place: .Everywhere, name: "Go to the next tab", keys: "ctrl+tab", elsewhere: "cmd+tab" }
+    KeyAction { id: "prior_tab", group: .Tabs, place: .Everywhere, name: "Go to the tab before", keys: "ctrl+shift+tab", elsewhere: "cmd+shift+tab" }
+    KeyAction { id: "last_tab", group: .Tabs, place: .Everywhere, name: "Go to the last tab" }
+    KeyAction { id: "add_tab", group: .Tabs, place: .Everywhere, name: "Add a channel in a new tab", keys: "cmd+t" }
+    KeyAction { id: "reopen", group: .Tabs, place: .Chat, name: "Open the last closed tab or split again", keys: "shift+cmd+t" }
+    KeyAction { id: "close_tab", group: .Tabs, place: .Chat, name: "Close the tab" }
+    KeyAction { id: "tab_back", group: .Tabs, place: .Chat, name: "Move the tab one place back" }
+    KeyAction { id: "tab_on", group: .Tabs, place: .Chat, name: "Move the tab one place on" }
+    KeyAction { id: "tabs", group: .Tabs, place: .Everywhere, name: "Show or hide the tabs", keys: "cmd+b" }
+    KeyAction { id: "tab1", group: .Tabs, place: .Everywhere, name: "Go to tab 1", keys: "cmd+1" }
+    KeyAction { id: "tab2", group: .Tabs, place: .Everywhere, name: "Go to tab 2", keys: "cmd+2" }
+    KeyAction { id: "tab3", group: .Tabs, place: .Everywhere, name: "Go to tab 3", keys: "cmd+3" }
+    KeyAction { id: "tab4", group: .Tabs, place: .Everywhere, name: "Go to tab 4", keys: "cmd+4" }
+    KeyAction { id: "tab5", group: .Tabs, place: .Everywhere, name: "Go to tab 5", keys: "cmd+5" }
+    KeyAction { id: "tab6", group: .Tabs, place: .Everywhere, name: "Go to tab 6", keys: "cmd+6" }
+    KeyAction { id: "tab7", group: .Tabs, place: .Everywhere, name: "Go to tab 7", keys: "cmd+7" }
+    KeyAction { id: "tab8", group: .Tabs, place: .Everywhere, name: "Go to tab 8", keys: "cmd+8" }
+    KeyAction { id: "tab9", group: .Tabs, place: .Everywhere, name: "Go to tab 9", keys: "cmd+9" }
+
+    KeyAction { id: "beside", group: .Splits, place: .Everywhere, name: "Add a channel beside this one", keys: "cmd+d" }
+    KeyAction { id: "below", group: .Splits, place: .Everywhere, name: "Add a channel below this one", keys: "shift+cmd+d" }
+    KeyAction { id: "change", group: .Splits, place: .Chat, name: "Show another channel in the split", keys: "cmd+l" }
+    KeyAction { id: "close", group: .Splits, place: .Chat, name: "Close the split", keys: "cmd+w" }
+    KeyAction { id: "zoom", group: .Splits, place: .Chat, name: "Show only this split, or all again", keys: "shift+cmd+enter" }
+    KeyAction { id: "left", group: .Splits, place: .Chat, name: "Go to the split at the left", keys: "opt+cmd+left", elsewhere: "opt+left" }
+    KeyAction { id: "right", group: .Splits, place: .Chat, name: "Go to the split at the right", keys: "opt+cmd+right", elsewhere: "opt+right" }
+    KeyAction { id: "above", group: .Splits, place: .Chat, name: "Go to the split above", keys: "opt+cmd+up", elsewhere: "opt+up" }
+    KeyAction { id: "under", group: .Splits, place: .Chat, name: "Go to the split below", keys: "opt+cmd+down", elsewhere: "opt+down" }
+    KeyAction { id: "apart", group: .Splits, place: .Chat, name: "Move the split to a tab of its own" }
+    KeyAction { id: "filters", group: .Splits, place: .Chat, name: "Choose the split's filters" }
+    KeyAction { id: "tools", group: .Splits, place: .Chat, name: "Open or close the mod tools" }
+    KeyAction { id: "browser", group: .Splits, place: .Chat, name: "Open the channel in the browser" }
+    KeyAction { id: "wipe", group: .Splits, place: .Chat, name: "Empty the chat on this device" }
+
+    KeyAction { id: "page_up", group: .Reading, place: .Chat, name: "Scroll up", keys: "pageup" }
+    KeyAction { id: "page_down", group: .Reading, place: .Chat, name: "Scroll down", keys: "pagedown" }
+    KeyAction { id: "top", group: .Reading, place: .Chat, name: "Scroll to the top", keys: "home" }
+    KeyAction { id: "bottom", group: .Reading, place: .Chat, name: "Scroll to the newest message", keys: "end" }
+    KeyAction { id: "escape", group: .Reading, place: .Chat, name: "Close what is open, or go to the newest message", always: "escape" }
+    KeyAction { id: "find", group: .Reading, place: .Everywhere, name: "Search this channel, or the settings", keys: "cmd+f" }
+    KeyAction { id: "find_all", group: .Reading, place: .Everywhere, name: "Search all channels", keys: "shift+cmd+f" }
+    KeyAction { id: "bigger", group: .Reading, place: .Everywhere, name: "Larger text", keys: "cmd++ shift+cmd++ cmd+= shift+cmd+=" }
+    KeyAction { id: "smaller", group: .Reading, place: .Everywhere, name: "Smaller text", keys: "cmd+-" }
+    KeyAction { id: "usual", group: .Reading, place: .Everywhere, name: "Text as large as it was at first", keys: "cmd+0" }
+
+    KeyAction { id: "send", group: .Writing, place: .Box, name: "Send", always: "enter" }
+    KeyAction { id: "keep", group: .Writing, place: .Box, name: "Send, and keep the text in the box", keys: "ctrl+enter", elsewhere: "cmd+enter" }
+    KeyAction { id: "answer", group: .Writing, place: .Chat, name: "Answer who mentioned you last", keys: "cmd+r" }
+    KeyAction { id: "unanswer", group: .Writing, place: .Chat, name: "Stop answering" }
+    KeyAction { id: "emotes", group: .Writing, place: .Chat, name: "Find an emote or emoji", keys: "cmd+e" }
+    KeyAction { id: "complete", group: .Writing, place: .Box, name: "Complete a name, emote or command", always: "tab" }
+    KeyAction { id: "complete_back", group: .Writing, place: .Box, name: "Back to the completion before", always: "shift+tab" }
+    KeyAction { id: "earlier", group: .Writing, place: .Box, name: "What you sent before", always: "up" }
+    KeyAction { id: "later", group: .Writing, place: .Box, name: "What you sent after that", always: "down" }
+    KeyAction { id: "empty", group: .Writing, place: .Box, name: "Empty the message box" }
+    KeyAction { id: "account", group: .Writing, place: .Chat, name: "Write with your next account" }
+
+    KeyAction { id: "settings", group: .App, place: .Everywhere, name: "Settings", keys: "cmd+," }
+    KeyAction { id: "window", group: .App, place: .Everywhere, name: "Close the window", always: "shift+cmd+w" }
+    KeyAction { id: "on_top", group: .App, place: .Everywhere, name: "Keep the window above others, or not" }
+    KeyAction { id: "sounds", group: .App, place: .Everywhere, name: "Turn the sound of notifications on or off" }
+]
+
+// ---- Names
+
+const NAMED_KEYS: Vec<(str, ui.KeyIn, str)> = [
+    ("enter", .Enter, "Enter"), ("escape", .Escape, "Esc"), ("tab", .Tab, "Tab"), ("space", .Space, "Space"), ("backspace", .Backspace, "Backspace"), ("delete", .Delete, "Delete")
+    ("home", .Home, "Home"), ("end", .End, "End"), ("pageup", .PageUp, "Page Up"), ("pagedown", .PageDown, "Page Down")
+    ("left", .Left, "←"), ("right", .Right, "→"), ("up", .Up, "↑"), ("down", .Down, "↓")
+]
+
+/// Reads a key as it is written here, or none when nothing can be meant by it.
+fn chord_of(text: str) -> Option<Chord> {
+    let mods = ui.Mods {}
+    let rest = text.clone()
+    loop {
+        if rest.starts_with("cmd+") { mods.cmd = true } else if rest.starts_with("shift+") { mods.shift = true } else if rest.starts_with("opt+") { mods.opt = true } else if rest.starts_with("ctrl+") { mods.ctrl = true } else { break }
+        rest = rest[(rest.find("+") ?? 0) + 1..rest.len()].clone()
+    }
+    for (name, key, _) in NAMED_KEYS { if name == rest { return .Some(Chord { key, mods }) } }
+    if rest.is_empty() { return .None }
+    let first = std.text.decode_char(rest, 0)
+    if first.len == rest.len() { return .Some(Chord { key: .Char { ch: first.c }, mods }) }
+    let n: Option<u64> = if rest.starts_with("f") { try std.num.parse_u64(rest[1..rest.len()]) } else { .None }
+    if n is .Some(k) && k >= 1 && k <= 24 { .Some(Chord { key: .F { n: k.to_u8() }, mods }) } else { .None }
+}
+
+/// The name of a key without what is held, as it is written here or, with `shown`, for people.
+fn key_name(key: ui.KeyIn, shown: bool) -> str {
+    for (name, k, label) in NAMED_KEYS { if k == key { return if shown { label.clone() } else { name.clone() } } }
+    match key {
+        .F { n } => "${if shown { "F" } else { "f" }}${n.to_u64()}"
+        .Char { ch } => { let out = ""; if std.text.Char.check(ch) is .Some(x) { std.text.push_char(mut out, x) }; if shown { std.text.upper(out) } else { out } }
+        _ => ""
+    }
+}
+
+fn Chord.text(c: Chord) -> str { "${if c.mods.ctrl { "ctrl+" } else { "" }}${if c.mods.opt { "opt+" } else { "" }}${if c.mods.shift { "shift+" } else { "" }}${if c.mods.cmd { "cmd+" } else { "" }}${key_name(c.key, false)}" }
+
+/// A key for people: `⇧⌘T` on a Mac, `Ctrl+Shift+T` elsewhere.
+fn Chord.shown(c: Chord, on: KeySystem) -> str {
+    let name = key_name(c.key, true)
+    if on is .Mac { return "${if c.mods.ctrl { "⌃" } else { "" }}${if c.mods.opt { "⌥" } else { "" }}${if c.mods.shift { "⇧" } else { "" }}${if c.mods.cmd { "⌘" } else { "" }}$name" }
+    "${if c.mods.ctrl { if on is .Windows { "Win+" } else { "Super+" } } else { "" }}${if c.mods.cmd { "Ctrl+" } else { "" }}${if c.mods.opt { "Alt+" } else { "" }}${if c.mods.shift { "Shift+" } else { "" }}$name"
+}
+
+fn key_system() -> KeySystem { match std.os.target() { .MacOs => .Mac, .Windows => .Windows, _ => .Linux } }
+
+// ---- The table with the user's changes
+
+fn chords_of(text: str) -> Vec<Chord> {
+    let out: Vec<Chord> = []
+    for t in std.text.split(text, " ") { if chord_of(t) is .Some(c) { out.push(c) } }
+    out
+}
+
+fn KeyAction.standard(x: KeyAction, on: KeySystem) -> Vec<Chord> { chords_of(if on is .Mac || x.elsewhere.is_empty() { x.keys } else { x.elsewhere }) }
+
+fn action_of(does: str) -> Option<KeyAction> { for x in KEY_ACTIONS { if x.id == does { return .Some(x.clone()) } }; .None }
+
+/// Whether what a key does is a command to run instead of something in the table.
+fn is_command(does: str) -> bool { does.starts_with("/") }
+
+fn standard_of(does: str, on: KeySystem) -> Vec<Chord> { if action_of(does) is .Some(x) { x.standard(on) } else { [] } }
+
+/// The keys something has: the standard ones the user left it, and those they gave it.
+fn chords_for(own: Vec<OwnKey>, does: str, on: KeySystem) -> Vec<Chord> {
+    let out = standard_of(does, on)
+    // What the user gave a key to goes before what it does as standard.
+    for o in own { if chord_of(o.key) is .Some(c) && (o.does != does || o.off) && (!o.off || o.does == does) { out = [x for x in out if x != c] } }
+    for o in own { if o.does == does && !o.off && chord_of(o.key) is .Some(c) && !out.contains(c) { out.push(c) } }
+    out
+}
+
+fn keyring_of(own: Vec<OwnKey>, on: KeySystem) -> Keyring {
+    let all: Vec<BoundKey> = []
+    for x in KEY_ACTIONS { for chord in chords_for(own, x.id, on) { all.push(BoundKey { chord, place: x.place, does: x.id.clone() }) } }
+    for o in own { if is_command(o.does) && !o.off && chord_of(o.key) is .Some(chord) { all.push(BoundKey { chord, place: .Chat, does: o.does.clone() }) } }
+    Keyring { all: move all, own: own.clone() }
+}
+
+/// What a key does now, if anything.
+fn Keyring.at(k: Keyring, key: ui.KeyIn, mods: ui.Mods) -> Option<view BoundKey> {
+    let c = Chord { key, mods }
+    for b in k.all { if b.chord == c { return .Some(b) } }
+    .None
+}
+
+/// Whether the message box does something with a key by itself, and what.
+fn Keyring.in_box(k: Keyring, key: ui.KeyIn, mods: ui.Mods) -> str { match k.at(key, mods) { .Some(b) if b.place is .Box => b.does.clone(), _ => "" } }
+
+/// Gives something a key, taking it from whatever has it.
+fn give_key(own: Vec<OwnKey>, does: str, c: Chord, on: KeySystem) -> Vec<OwnKey> {
+    let out = [o.clone() for o in own if chord_of(o.key) != .Some(c)]
+    if !standard_of(does, on).contains(c) { out.push(OwnKey { does: does.clone(), key: c.text() }) }
+    out
+}
+
+/// Takes a key from something. One that is another's as standard goes back to that.
+fn drop_key(own: Vec<OwnKey>, does: str, c: Chord, on: KeySystem) -> Vec<OwnKey> {
+    let out = [o.clone() for o in own if o.does != does || chord_of(o.key) != .Some(c)]
+    if standard_of(does, on).contains(c) { out.push(OwnKey { does: does.clone(), key: c.text(), off: true }) }
+    out
+}
+
+/// Gives something its standard keys and no others.
+fn reset_key(own: Vec<OwnKey>, does: str, on: KeySystem) -> Vec<OwnKey> {
+    let standard = standard_of(does, on)
+    [o.clone() for o in own if o.does != does && !(chord_of(o.key) is .Some(c) && !o.off && standard.contains(c))]
+}
+
+// ---- Keys that can't be had
+
+/// Keys that a system uses itself, most of which never reach the app.
+fn system_keys(on: KeySystem) -> str {
+    match on {
+        .Mac => "cmd+q cmd+h opt+cmd+h cmd+m ctrl+cmd+f ctrl+cmd+q shift+cmd+q opt+shift+cmd+q cmd+tab shift+cmd+tab cmd+` cmd+space opt+cmd+space ctrl+space ctrl+opt+space ctrl+cmd+space shift+cmd+3 shift+cmd+4 shift+cmd+5 opt+cmd+d opt+cmd+escape ctrl+up ctrl+down ctrl+left ctrl+right f11"
+        .Windows => "opt+f4 f11 opt+tab opt+shift+tab opt+escape opt+space cmd+escape shift+cmd+escape opt+cmd+delete opt+cmd+tab"
+        .Linux => "cmd+q f11 opt+f4 opt+tab opt+shift+tab opt+escape opt+space opt+f2 opt+cmd+delete"
+    }
+}
+
+/// Why a key can't be used for something else, or "".
+fn refused_key(c: Chord, on: KeySystem) -> str {
+    let m = c.mods
+    let mac = on is .Mac
+    if (!mac && m.ctrl) || chords_of(system_keys(on)).contains(c) { return "${c.shown(on)} belongs to ${match on { .Mac => "the Mac", .Windows => "Windows", .Linux => "the desktop" }}." }
+    for x in KEY_ACTIONS { if chords_of(x.always).contains(c) { return "${c.shown(on)} is always for this: ${x.name}." } }
+    let types = !m.cmd && !m.ctrl
+    match c.key {
+        .Char { .. } | .Space => {
+            if types { return "${c.shown(on)} writes something, on this keyboard or another. Hold ${if mac { "⌘ or ⌃" } else { "Ctrl" }} with it." }
+            // Windows can't tell them apart.
+            if on is .Windows && m.cmd && m.opt { return "Ctrl+Alt is AltGr on many keyboards, and writes characters." }
+        }
+        .Enter | .Tab | .Escape | .Up | .Down => if types && !m.opt { return "The message box needs ${c.shown(on)} itself." }
+        .Left | .Right => if m.opt && (!mac || m.cmd) && !m.shift { return "" }
+        // They are the box's only while something is written there.
+        .Home | .End => return ""
+        _ => {}
+    }
+    if ui.edit_key_on(c.key, m, mac) is .Pass { "" } else { "The message box needs ${c.shown(on)} for writing." }
+}
+
+// ---- What they do
+
+/// Declares the keys that work now. The message box has the others.
+fn draw_keys(a: App, mut v: ui.View<Msg>) {
+    for b in a.keyring.all {
+        if b.place is .Box || (b.place is .Chat && !(a.screen is .Chat)) { continue }
+        // Written text needs these itself.
+        if a.typing && b.chord.key is .Home | .End { continue }
+        if b.does == "find" && a.screen is .Settings && a.studio.open { continue }
+        v.key(b.chord.key, b.chord.mods, .Key { does: b.does.clone() })
+    }
+}
+
+/// What a key asks for, when a button or menu can ask for it too.
+fn App.key_means(a: App, does: str) -> Option<Msg> {
+    let settings = a.screen is .Settings
+    .Some(match does {
+        "switch" => switching(.Open)
+        "next_tab" => .Turn { by: 1 }
+        "prior_tab" => .Turn { by: -1 }
+        "last_tab" => .ChooseNth { n: std.num.max<u64>(a.tabs_there().len(), 1) - 1 }
+        "add_tab" => .StartAdding { place: .Tab }
+        "reopen" => laying(.Reopen)
+        "close_tab" => laying(.CloseTab { tab: a.m.tab })
+        "tabs" => .TabsSwitch
+        "beside" => .StartAdding { place: .Beside }
+        "below" => .StartAdding { place: .Below }
+        "change" => .StartAdding { place: .Instead }
+        "close" => .Close { channel: 0 }
+        "zoom" => laying(.Zoom { channel: 0 })
+        "left" => laying(.Walk { to: .Left })
+        "right" => laying(.Walk { to: .Right })
+        "above" => laying(.Walk { to: .Above })
+        "under" => laying(.Walk { to: .Below })
+        "apart" => laying(.Apart { channel: a.m.current })
+        "page_up" => .Page { screens: -0.9 }
+        "page_down" => .Page { screens: 0.9 }
+        "top" => .Page { screens: -ALL }
+        "bottom" => .Page { screens: ALL }
+        "find" => if settings { paging(.Find) } else { .Find { what: .Open { everywhere: false } } }
+        "find_all" => .Find { what: .Open { everywhere: true } }
+        "bigger" => .Bigger { by: 1.0 }
+        "smaller" => .Bigger { by: -1.0 }
+        "usual" => .Bigger { by: 0.0 }
+        "answer" => .AnswerLast
+        "unanswer" => .StopReply { channel: a.aim(a.m.current) }
+        "emotes" => .Emotes { what: .Switch { channel: 0 } }
+        "account" => .NextAccount { channel: a.aim(a.m.current) }
+        "settings" => .Settings
+        "on_top" => displaying(.OnTop)
+        "sounds" => .AlertSound { on: !a.prefs.alert_sound }
+        "filters" => {
+            let i = a.pane(a.m.current) ?? return .None
+            let f = a.panes[i].frame
+            if is_special(f.channel) && f.channel != protocol.MENTIONS { return .None }
+            .OpenMenu { menu: Menu { channel: f.channel, seq: 0, x: a.left + f.x + PAD_X, y: a.top + f.y + HEAD, strain: true } }
+        }
+        "tools" => {
+            let channel = a.aim(a.m.current)
+            if a.tooled(channel).is_none() && a.bettor(channel).is_none() { return .None }
+            panel_msg(.Open { channel })
+        }
+        "browser" => {
+            let i = a.m.at(a.m.current) ?? return .None
+            if a.m.current == protocol.WHISPERS { return .None }
+            .Browse { url: channel_page(a.m.rooms[i].info.platform, a.m.rooms[i].info.name) }
+        }
+        _ => { if does.starts_with("tab") && does.len() == 4 { .ChooseNth { n: (does.byte(3) - '1').to_u64() } } else { return .None } }
+    })
+}
+
+/// Does what only a key asks for.
+fn App.key_does(mut a: App, does: str) {
+    if is_command(does) { a.run_command(does); return }
+    match does {
+        "wipe" => if a.m.at(a.m.current) is .Some(i) { a.m.wipe(i) }
+        "tab_back" => if tab_at(a.m.tabs, a.m.tab) is .Some(i) && i > 0 { a.m.move_tab(a.m.tab, i - 1) }
+        "tab_on" => if tab_at(a.m.tabs, a.m.tab) is .Some(i) && i + 1 < a.m.tabs.len() { a.m.move_tab(a.m.tab, i + 2) }
+        _ => {}
+    }
+}
+
+/// Does what a key asks a message box for; false when it isn't for a box.
+fn App.key_in_box(mut a: App, n: u64, does: str) -> bool {
+    let channel = a.writings[n].channel
+    match does {
+        "send" => a.say(channel)
+        "keep" => a.say(channel, true)
+        "complete" => a.press_tab(channel)
+        "complete_back" => a.press_tab(channel, true)
+        "earlier" | "later" => if a.writings[n].recall(does == "earlier") { a.adopt(n) }
+        "empty" => { a.writings[n].fill(""); a.adopt(n) }
+        _ => return false
+    }
+    true
+}
+
+/// Runs a command in the current split as if it had been typed there. What is in the box stays.
+fn App.run_command(mut a: App, typed: str) {
+    let channel = a.aim(a.m.current)
+    let name = std.text.split(typed, " ")[0].clone()
+    a.m.failed = ""
+    let known = [name[1..name.len()] == c.name for c in a.commands(channel)].contains(true)
+    if !known { a.m.failed = if a.speaks(channel) { "There is no command $name here." } else { "Log in to use $name here." }; return }
+    let text = match a.filled(channel, typed) { .Ok(t) => t, .Err(why) => { a.m.failed = why; return } }
+    match a.whispered(channel, text) { .Ok(t) => text = t, .Err(why) => { a.m.failed = why; return } }
+    if a.opens_panel(channel, text) { return }
+    if a.does(channel, text) is .Some(why) { a.m.failed = why; return }
+    let who = a.speaker(channel) ?? return
+    if !a.m.online { a.m.failed = "Nothing was sent: the server is out of reach."; return }
+    a.m.ask(.Send { channel, account: a.m.accounts[who].id, text: a.varied(channel, text), reply: 0 })
+    a.newest(channel)
+}
+
+/// Makes the table anew after a change; false when there was none.
+fn App.tend_keys(mut a: App) -> bool {
+    if a.keyring.own == a.prefs.keys { return false }
+    a.keyring = keyring_of(a.prefs.keys, key_system())
+    true
+}
+
+/// Something and its key in brackets, or only that when it has none.
+fn App.with_key(a: App, label: str, does: str) -> str {
+    for b in a.keyring.all { if b.does == does { return "$label (${b.chord.shown(key_system())})" } }
+    label.clone()
+}

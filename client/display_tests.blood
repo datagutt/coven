@@ -1,0 +1,156 @@
+namespace coven
+
+fn shown_as_said(r: Rows) -> Vec<i64> { [x.seq for x in r.rows] }
+
+test "texts are nearly the same when nine tenths of them are" {
+    for (one, other, same) in [
+        ("LUL", "LUL", true), ("LUL", "LULW", false), ("", "", true), ("no", "yo", false)
+        ("this is a message that is spammed", "this is a message that is spammed 1", true)
+        ("this is a message that is spammed", "x this is a message that is spammed", true)
+        ("this is a message that is spammed", "this is another message, not spammed", false)
+        ("0123456789", "012345678", true), ("0123456789", "0123x56789", false), ("0123456789", "x123456789", true)
+        ("short", "a much longer text with short in it", false)
+        ("blåbærsyltetøy er godt på brødskiva", "blåbærsyltetøy er godt på brødskiva!", true)
+    ] { assert nearly(one, other) == same && nearly(other, one) == same }
+}
+
+/// What it must find, looked for the slow way.
+fn longest_shared(a: str, b: str) -> u64 {
+    let best: u64 = 0
+    for i in 0..a.len() { for j in 0..b.len() { let n: u64 = 0; while i + n < a.len() && j + n < b.len() && a.byte(i + n) == b.byte(j + n) { n += 1 }; best = std.num.max<u64>(best, n) } }
+    best
+}
+
+test "nearly the same is what a search for the longest shared stretch says" {
+    let seed: u64 = 7
+    for round in 0..400u64 {
+        let a = ""
+        let b = ""
+        let n = 10 + round % 30
+        for _ in 0..n { seed = (seed * 1103515245 + 12345) % 2147483648; a.push(if seed / 65536 % 2 == 0 { "a" } else { "b" }) }
+        // Cut, or with something put in, somewhere.
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let at = seed / 65536 % n
+        b = if round % 3 == 0 { "${a[0..at]}${a[at + 1..a.len()]}" } else if round % 3 == 1 { "${a[0..at]}ab${a[at..a.len()]}" } else { "b$a" }
+        let most = std.num.max<u64>(a.len(), b.len())
+        assert nearly(a, b) == (longest_shared(a, b) * 10 >= most * 9)
+    }
+}
+
+/// Four who write in a channel; each message comes a second after the one before.
+fn repeating() -> Model {
+    let m = joined()
+    let all: Vec<(str, str)> = [("ann", "buy my things now please"), ("bob", "hello there"), ("ann", "buy my things now please!"), ("bob", "buy my things now please"), ("ann", "something else"), ("ann", "buy my things now please")]
+    let out: Vec<protocol.Message> = []
+    for i in 0..all.len() { let (who, text) = all[i]; out.push(said(i.to_i64() + 1, who, text)) }
+    m.hear(.Messages { channel: 1, rev: 6, fresh: true, messages: out })
+    m
+}
+
+test "a message that repeats one shortly before is dimmed or hidden, alone and in a merged split" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(600.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        for blend in [false, true] {
+            let cases: Vec<(Alike, bool, Vec<i64>, Vec<i64>)> = [(Alike.Show, true, [1, 2, 3, 4, 5, 6], []), (Alike.Dim, false, [1, 2, 3, 4, 5, 6], [3, 6]), (Alike.Hide, false, [1, 2, 4, 5], []), (Alike.Hide, true, [1, 2, 5], [])]
+            for (alike, anyone, rows, faint) in cases {
+                let m = repeating()
+                let k = Ink { size: 13.5 }
+                k.display = Display { alike, anyone }
+                let r = Rows {}
+                let _ = if blend { r.blend(mut k, sh, mut m, [1], 600.0, 400.0) } else { r.sync(mut k, sh, mut m, 1, 600.0, 400.0) }
+                assert shown_as_said(r) == rows
+                assert [x.seq for x in r.rows if x.faint] == faint
+            }
+        }
+        // The user's own, one that is highlighted, and one long after all show.
+        let m = repeating()
+        let k = Ink { size: 13.5 }
+        k.display = Display { alike: .Hide }
+        m.sieve.me = [("twitch", "ann")]
+        let r = Rows {}
+        let _ = r.sync(mut k, sh, mut m, 1, 600.0, 400.0)
+        assert shown_as_said(r) == [1, 2, 3, 4, 5, 6]
+        let late = said(50, "ann", "buy my things now please")
+        m.sieve.me = []
+        m.hear(.Messages { channel: 1, rev: 7, fresh: false, messages: [late, said(51, "ann", "buy my things now please")] })
+        k.rev += 1
+        let _ = r.sync(mut k, sh, mut m, 1, 600.0, 400.0)
+        assert shown_as_said(r) == [1, 2, 4, 5, 50]
+        // Nothing repeats a message nobody sees.
+        let gone = said(50, "ann", "")
+        gone.deleted = true
+        m.hear(.Messages { channel: 1, rev: 8, fresh: false, messages: [gone] })
+        k.rev += 1
+        let _ = r.sync(mut k, sh, mut m, 1, 600.0, 400.0)
+        assert shown_as_said(r) == [1, 2, 4, 5, 50, 51]
+    }
+}
+
+test "a long message is shortened until it is opened, and that moves nothing above it" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        for whole in [true, false] {
+            let a = merged()
+            if !whole { a.m.part(2, false) }
+            let long = said(299, "a", "many words in it ".repeat(40))
+            a.ink.dress_in(look_of(protocol.Theme { longest: .Some(3.0) }), Map.new())
+            a.m.hear(.Messages { channel: 1, rev: 900, fresh: false, messages: [long] })
+            let _ = a.arrange(sh, 500.0, 400.0)
+            let n = a.panes[0].rows.find(299)
+            let row = a.panes[0].rows.rows[n]
+            let line = tall(a, 297)
+            assert row.seq == 299 && row.folded > 3 && row.lines() == 3 && row.h < 5.0 * line
+            let w = ui.Scene.open<Msg>(4096, 500.0, 400.0)
+            act(mut a, mut w, mut sh, .Tick { now_ns: 1 })
+            a.panes[0].rows.held = true
+            a.pointed = 1
+            let was = spot(a, 298)
+            let _ = on(mut a, displaying(.Unfold { channel: 1, seq: 299 }), ui.Cmds.new<Msg>())
+            let _ = a.arrange(sh, 500.0, 400.0)
+            assert a.panes[0].rows.rows[n].folded == 0 && tall(a, 299) > 8.0 * line && near(spot(a, 298), was)
+        }
+    }
+}
+
+test "seconds, larger emotes, uncoloured @names, and emotes of a provider that is off" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let k = Ink { size: 14.0 }
+        let x = said(7, "ada", "Pog @ada")
+        x.color = "#ff0000"
+        x.emotes = [protocol.Emote { image: "ffz-moving/1", w: 28, h: 28, len: 3, at: [0] }]
+        k.dress_in(look_of(protocol.Theme { size: .Some(14.0) }), Map.new())
+        let usual = build(mut k, sh, x, 400.0)
+        assert usual.marks.len() == 1 && usual.marks[0].w == 28.0 && usual.tints.len() == 1 && !usual.doc.text.contains(":07  ada")
+        k.dress_in(look_of(protocol.Theme { size: .Some(14.0), seconds: .Some(true), emotes: .Some(2.0), at_colors: .Some(false) }), Map.new())
+        let other = build(mut k, sh, x, 400.0)
+        assert other.marks[0].w == 56.0 && other.tints.is_empty() && other.doc.text.contains(":07  ") && other.h > usual.h
+        k.display.off = ["7tv"]
+        assert build(mut k, sh, x, 400.0).marks.len() == 1
+        k.display.off = ["ffz"]
+        let words = build(mut k, sh, x, 400.0)
+        assert words.marks.is_empty() && words.doc.text.contains("Pog @ada")
+    }
+}
+
+test "pictures stand still when they are to, and a choice reaches the rows and the lists" {
+    for (motion, front, still) in [(Motion.Always, false, false), (Motion.Front, true, false), (Motion.Front, false, true), (Motion.Never, true, true)] { assert (Display { motion }).still(front) == still }
+    let a = App { m: joined(), device: "test", screen: .Chat }
+    a.tend_display()
+    let (rows, lists) = (a.ink.rev, a.m.lists.rev)
+    for what in [Displaying.Wheel { times: 2.0 }, .Move { when: .Never }, .OnTop] { a.on_display(what); a.tend_display() }
+    assert a.ink.rev == rows && a.m.lists.rev == lists && a.save_prefs && a.prefs.display.on_top
+    a.on_display(.Provider { key: "bttv" })
+    a.tend_display()
+    assert a.ink.rev > rows && a.m.lists.rev > lists && a.m.lists.off == ["bttv"]
+    a.on_display(.Provider { key: "bttv" })
+    assert a.prefs.display.off.is_empty()
+    // A file from before has none of it.
+    let old: Option<Prefs> = try std.json.decode<Prefs>("{\"size\": 15.0, \"slide\": false}")
+    assert (old ?? Prefs {}).display == Display {} && (old ?? Prefs {}).size == 15.0
+    let kept: Option<Prefs> = try std.json.decode<Prefs>(std.json.encode(a.prefs))
+    assert (kept ?? Prefs {}).display == a.prefs.display
+}

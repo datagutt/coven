@@ -881,3 +881,19 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, mostly at 1000x720 in Dar
 - Tests: threads stored by older versions, hidden and ignored messages in a thread, following, `/reply`, what a page's title and picture are, addresses in the home network, and settings from Chatterino.
 
 Not covered: a real account; threads and who made an emote on the real platforms; a short link that leads to a name with an address in the home network, whose parts are only tested apart; the addresses of the larger pictures of 7TV badges, moving FrankerFaceZ emotes and YouTube emotes, which weren't asked of the real sites; Linux and Windows. A page at the server's own public address isn't recognised when the server only knows itself as localhost. *Show thread* and *Show in chat* were seen in the menus but only pressed in tests.
+
+
+## Keys of one's own, the switcher, and how chat behaves: passed on a Mac, against made-up platforms
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 in Dark, with some pictures in Light and at 340x400. No window was opened.
+
+- F5 was given to closing a tab in Settings, and closed one. ⌘T, asked for something else, said what it does now and offered to change. The key and the settings were there after the app was started again.
+- ⌘K with a part of a name went to a split in another tab, and with a new name added that channel. From a half-written message, that stayed in its box, and Escape put the cursor back. Before a fix the switcher got no keys when there was a message box.
+- Seconds, emotes at 1.5, plain @names and three lines at most came from a theme. A long message said "Show 12 more lines", and a click opened it.
+- A message that repeated another was dimmed, then hidden. Emotes of 7TV and BTTV became words while FFZ's stayed. Emotes stood still when told to, and while the app was in the back.
+- *Copy with name and time* gave `[19:13:52] Bertil: hello @ada there`.
+- The import from a made-up Chatterino brought two keys, one of them for a command, which it sent, and the looks. It named what stayed behind. The line about logging in was gone once an account was logged in. No made-up token was found outside Chatterino's own file.
+- With 100 messages a second the app used 118 to 119 million instructions a second, as commit 6d6b114 did. With 41 channels, 159 highlights and 200 messages a second it was 483 to 484, and 476 to 483 before. In a lighter moment of that, repeats shown took 339, dimmed 366, dimmed from anybody 383 and hidden 341, each measured once for 8 seconds.
+- Tests: every standard key on the three systems, keys that are taken or the system's, text from AltGr, dead keys and input methods as the window gets it, keys as Chatterino writes them, repeats, settings and themes from before.
+
+Not covered: a real keyboard with AltGr or dead keys, and a real input method; whether the window really stays above others, on any system; a real person's Chatterino files; a real account; Linux and Windows.

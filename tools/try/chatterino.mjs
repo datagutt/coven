@@ -35,6 +35,7 @@ const newMarks = () => [
   ...Array.from({ length: marks }, (_, i) => newer('message', i % 3 == 0 ? { pattern: `word${i}`, regex: false, caseSensitive: false } : i % 3 == 1 ? { pattern: `@name${i}!`, regex: false, caseSensitive: false } : { pattern: `\\b(foo|bar)+${i}\\w*\\b`, regex: true, caseSensitive: false })),
 ];
 const ignore = (pattern, more = {}) => ({ pattern, regex: false, isBlock: true, replaceWith: '***', caseSensitive: false, ...more });
+const hotkey = (keySequence, category, action, ...args) => ({ action, keySequence, category, arguments: args });
 fs.mkdirSync(dir, { recursive: true });
 const write = (name, what) => fs.writeFileSync(path.join(dir, name), JSON.stringify(what, null, 4));
 write('window-layout.json', { windows: [window('main', ...tabs), ...(many ? [] : [window('popup', tab(split('purple')))])] });
@@ -43,7 +44,13 @@ write('settings.json', {
   kickAccounts: { uid2: { username: 'someone', authToken: token('kick'), refreshToken: token('refresh') } },
   external: { imageUploader: { headers: `Authorization: ${token('uploader')}` } },
   appearance: { tabDirection: 1, messages: { hideDeletionActions: true }, splitheader: { showTitle: true, showGame: false } },
-  notifications: { twitch: ['modded', 'nobody_here'], enablePlaySound: true }, streamerMode: { enabled: 0 },
+  notifications: { twitch: ['modded', 'nobody_here'], enablePlaySound: true }, streamerMode: { enabled: 0, enableAnimationsWhenFocused: true, messages: { timestampFormat: 'h:mm:ss', collapseMessagesMinLines: 3, findAllUsernames: true } },
+  emotes: { scale: 1.5, ffz: { global: false, channel: false }, bttv: { global: false } }, behaviour: { mouseScrollMultiplier: 2 },
+  similarity: { similarityEnabled: true, hideSimilarBySameUser: true },
+  hotkeys: {
+    addedDefaults: ['new split', 'next'], 'new split': hotkey('Ctrl+T', 'window', 'newSplit'),
+    next: hotkey('F6', 'window', 'openTab', 'next'), hug: hotkey('F7', 'split', 'runCommand', '/hug all'), clip: hotkey('Ctrl+I', 'split', 'createClip'), two: hotkey('Ctrl+J, Ctrl+L', 'split', 'delete'),
+  },
   highlighting: {
     highlights: [mark('coven'), mark('good game', { sound: true }), mark('quiet', { alert: false }), mark('^gg+$', { regex: true }), mark('GG', { case: true }), mark('@someone')],
     users: [mark('friend')], badges: [{ name: 'broadcaster', displayName: 'Broadcaster' }], blacklist: [{ pattern: 'nightbot', regex: false }],

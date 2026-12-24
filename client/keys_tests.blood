@@ -1,0 +1,299 @@
+namespace coven
+
+const SYSTEMS: [KeySystem; 3] = [.Mac, .Windows, .Linux]
+
+fn has_key(text: str) -> Chord { chord_of(text) ?? Chord { key: .Hotkey { id: 0 }, mods: .{} } }
+
+fn keyed(own: Vec<OwnKey>) -> App {
+    let a = talking()
+    a.prefs.keys = own.clone()
+    let _ = a.tend_keys()
+    a
+}
+
+fn rekey(mut a: App, what: Rekeying) { let _ = on(mut a, rekeying(what.clone()), ui.Cmds.new<Msg>()) }
+
+fn hit_key(mut a: App, does: str) { let _ = on(mut a, .Key { does: does.clone() }, ui.Cmds.new<Msg>()) }
+
+test "every standard key can be written and read, is there once, and may be had" {
+    for on in SYSTEMS {
+        let seen: Vec<Chord> = []
+        for x in KEY_ACTIONS {
+            assert chords_of(x.keys).len() == (if x.keys.is_empty() { 0 } else { std.text.split(x.keys, " ").len() })
+            for c in x.standard(on) {
+                assert chord_of(c.text()) == .Some(c) && !seen.contains(c)
+                assert refused_key(c, on) == ""
+                seen.push(c)
+            }
+            for c in chords_of(x.always) { assert !seen.contains(c) && !refused_key(c, on).is_empty(); seen.push(c) }
+        }
+    }
+    let ids = [x.id.clone() for x in KEY_ACTIONS]
+    for i in 0..ids.len() { for k in 0..i { assert ids[i] != ids[k] } }
+}
+
+test "keys are shown as each system writes them" {
+    let c = has_key("shift+cmd+t")
+    assert c.shown(.Mac) == "⇧⌘T" && c.shown(.Windows) == "Ctrl+Shift+T" && has_key("opt+left").shown(.Linux) == "Alt+←"
+    assert has_key("ctrl+pageup").shown(.Mac) == "⌃Page Up" && has_key("ctrl+f5").shown(.Windows) == "Win+F5" && has_key("cmd++").shown(.Linux) == "Ctrl++"
+    assert has_key("cmd+æ").shown(.Mac) == "⌘Æ" && has_key("cmd++") == Chord { key: .Char { ch: '+' }, mods: ui.Mods { cmd: true } }
+    for bad in ["", "cmd+", "cmd+foo", "f0", "f25", "cmd+shift"] { assert chord_of(bad).is_none() }
+}
+
+test "the list in the README has the standard keys, and no others" {
+    provide { std.sys.Host } {
+        let list = std.sys.Fs.read_text("README.md")?.split("| Keys in the app | |")[1].split("\n\n")[0].clone()
+        let there: Vec<str> = []
+        for line in list.split("\n") {
+            let parts = line.split("|")
+            if parts.len() < 3 { continue }
+            for key in std.text.split(parts[1].trim().replace(" to ", ", "), ", ") { there.push(key.trim().clone()) }
+        }
+        let known: Vec<str> = []
+        for x in KEY_ACTIONS {
+            for c in x.standard(.Mac) { known.push(c.shown(.Mac)) }
+            for c in chords_of(x.always) { known.push(c.shown(.Mac)) }
+            // One of several is enough, and "⌘1 to ⌘9" has those between.
+            let all = if x.keys.is_empty() { chords_of(x.always) } else { x.standard(.Mac) }
+            if all.is_empty() || (x.id.starts_with("tab") && x.id.len() == 4 && x.id != "tab1" && x.id != "tab9") { continue }
+            if !there.contains(all[0].shown(.Mac)) { std.test.fail_msg("the README lacks ${all[0].shown(.Mac)}: ${x.name}") }
+        }
+        for t in there { if !t.is_empty() && t != "---" && !known.contains(t) { std.test.fail_msg("the README has $t") } }
+    }
+}
+
+test "everything in the table does something" {
+    let a = talking()
+    a.panes = [Pane { frame: Frame { channel: 1, x: 0.0, y: 0.0, w: 400.0, h: 300.0 } }]
+    a.m.choose(1)
+    let alone: Vec<str> = ["wipe", "tab_back", "tab_on"]
+    let boxed: Vec<str> = ["send", "keep", "complete", "complete_back", "earlier", "later", "empty"]
+    for x in KEY_ACTIONS {
+        // The window has these two itself.
+        if x.id == "escape" || x.id == "window" { continue }
+        let n = a.hand(1)
+        if x.place is .Box { assert boxed.contains(x.id) && a.key_in_box(n, x.id); continue }
+        assert alone.contains(x.id) != a.key_means(x.id).is_some()
+    }
+    assert a.key_means("tab7") is .Some(.ChooseNth { n: 6 }) && a.key_means("tabs") is .Some(.TabsSwitch) && a.key_means("gone").is_none()
+}
+
+test "a key goes to what the user gives it to, and back" {
+    for on in SYSTEMS {
+        let t = has_key("cmd+t")
+        let f = has_key("f5")
+        let own = give_key([], "close", t, on)
+        assert chords_for(own, "close", on) == [has_key("cmd+w"), t] && chords_for(own, "add_tab", on).is_empty()
+        // Taken away again, it is what it was.
+        assert drop_key(own, "close", t, on).is_empty()
+        own = drop_key(give_key(own, "close", f, on), "close", has_key("cmd+w"), on)
+        assert chords_for(own, "close", on) == [t, f]
+        // Given a standard key back, nothing is left to remember.
+        assert reset_key(own, "close", on).is_empty()
+        assert chords_for(reset_key(own, "add_tab", on), "add_tab", on) == [t] && chords_for(reset_key(own, "add_tab", on), "close", on) == [f]
+        assert give_key(drop_key([], "close", has_key("cmd+w"), on), "close", has_key("cmd+w"), on).is_empty()
+        // A key that was only turned off is free.
+        let off = drop_key([], "add_tab", t, on)
+        assert keyring_of(off, on).at(t.key, t.mods).is_none() && chords_for(give_key(off, "/hug", t, on), "add_tab", on).is_empty()
+        // Two things never have one key.
+        for list in [own, off, give_key(own, "/hug", has_key("cmd+k"), on)] {
+            let ring = keyring_of(list, on)
+            for i in 0..ring.all.len() { for k in 0..i { assert ring.all[i].chord != ring.all[k].chord } }
+        }
+    }
+}
+
+fn refused(text: str, on: KeySystem) -> bool { !refused_key(has_key(text), on).is_empty() }
+
+test "a key that writes, edits or is the system's can't be had" {
+    for on in SYSTEMS {
+        // On some keyboard ⌥ or Alt with a letter is another letter.
+        for text in ["a", "shift+a", "opt+a", "opt+shift+2", "å", "space", "shift+space", "enter", "shift+enter", "tab", "escape", "up", "down", "left", "shift+left", "backspace", "delete", "cmd+a", "cmd+c", "cmd+v", "cmd+x", "cmd+z", "shift+cmd+z", "f11"] { assert refused(text, on) }
+        for text in ["f1", "shift+f5", "cmd+g", "shift+cmd+a", "cmd+pageup", "pagedown", "home", "cmd+home", "cmd+up", "cmd+å", "cmd+space"] { if !(on is .Mac && text == "cmd+space") { assert !refused(text, on) } }
+    }
+    assert refused("cmd+q", .Mac) && refused("cmd+q", .Linux) && !refused("cmd+q", .Windows) && refused("ctrl+a", .Mac) && !refused("ctrl+g", .Mac)
+    assert refused("ctrl+g", .Windows) && refused("ctrl+g", .Linux) && refused("opt+f4", .Windows)
+    // AltGr arrives there as these two.
+    assert refused("opt+cmd+q", .Windows) && !refused("opt+cmd+j", .Linux) && !refused("opt+cmd+j", .Mac)
+}
+
+test "the page takes a key, asks before it takes one from something else, and says why not" {
+    let a = in_settings(false)
+    rekey(mut a, .Catch { does: "close_tab" })
+    rekey(mut a, .Press { key: .Char { ch: 'x' }, mods: .{} })
+    assert a.keying.why.contains("writes") && a.keying.does == "close_tab" && a.prefs.keys.is_empty()
+    rekey(mut a, .Press { key: .F { n: 6 }, mods: .{} })
+    assert a.keying.does.is_empty() && a.save_prefs && a.keyring.at(.F { n: 6 }, .{}) is .Some(b) && b.does == "close_tab"
+    rekey(mut a, .Catch { does: "/hug" })
+    rekey(mut a, .Press { key: .Char { ch: 't' }, mods: CMD })
+    assert a.keying.taker == "add_tab" && a.prefs.keys.len() == 1
+    // Enter says yes, and Escape would have said no.
+    rekey(mut a, .Press { key: .Enter, mods: .{} })
+    assert a.keying.does.is_empty() && a.keyring.at(.Char { ch: 't' }, CMD) is .Some(b) && b.does == "/hug"
+    rekey(mut a, .Catch { does: "close_tab" })
+    rekey(mut a, .Press { key: .Escape, mods: .{} })
+    assert a.keying.does.is_empty() && a.prefs.keys.len() == 2
+    // Commands aren't standard, so they stay.
+    rekey(mut a, .ResetAll)
+    assert a.prefs.keys == [OwnKey { does: "/hug", key: "cmd+t" }]
+    rekey(mut a, .Drop { does: "/hug", key: "cmd+t" })
+    assert a.prefs.keys.is_empty()
+    rekey(mut a, .Type { text: "hug" })
+    rekey(mut a, .Command)
+    assert a.keying.does.is_empty() && a.m.failed.contains("/")
+    rekey(mut a, .Type { text: " /slow 30 " })
+    rekey(mut a, .Command)
+    assert a.keying.does == "/slow 30"
+}
+
+test "a key runs a command and leaves what is being written" {
+    let a = keyed([OwnKey { does: "/hug someone", key: "f6" }])
+    a.m.own = [protocol.OwnCommand { name: "hug", text: "/me hugs {1}" }]
+    a.m.choose(1)
+    a.typed.insert(1, "half a sent")
+    hit_key(mut a, "/hug someone")
+    assert a.m.out == [.Send { channel: 1, account: 2, text: "/me hugs someone", reply: 0 }] && written(a) == "half a sent"
+    a.m.out = []
+    // One that is gone says so, instead of being written in the chat.
+    a.m.own = []
+    hit_key(mut a, "/hug someone")
+    assert a.m.out.is_empty() && a.m.failed.contains("/hug")
+    hit_key(mut a, "/clearmessages")
+    assert a.m.failed.is_empty() && a.m.rooms[0].messages.is_empty()
+}
+
+test "changed keys work in the window, and writing with AltGr, dead keys and input methods goes on" {
+    let a = keyed([OwnKey { does: "tabs", key: "f2" }, OwnKey { does: "tabs", key: "cmd+b", off: true }, OwnKey { does: "empty", key: "cmd+g" }, OwnKey { does: "earlier", key: "opt+cmd+j" }])
+    a.screen = .Chat
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let w = ui.Scene.open<Msg>(4096, 1000.0, 720.0)
+        let sh = ui.Window.open(1000.0, 720.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        for _ in 0..3u64 { next_frame(mut a, mut w, mut sh) }
+        assert w.focused() == a.box_id(1)
+        act(mut a, mut w, mut sh, .Key { key: letter('b'), mods: CMD })
+        assert !a.prefs.hide_tabs
+        act(mut a, mut w, mut sh, .Key { key: .F { n: 2 } })
+        assert a.prefs.hide_tabs
+        act(mut a, mut w, mut sh, .Key { key: .F { n: 2 } })
+        // AltGr and 2, then a dead key and a letter, then a word an input method makes.
+        act(mut a, mut w, mut sh, .Commit { text: "@" })
+        act(mut a, mut w, mut sh, .Preedit { text: "´", cursor_start: 2, cursor_end: 2 })
+        assert written(a) == "@"
+        act(mut a, mut w, mut sh, .Commit { text: "é" })
+        act(mut a, mut w, mut sh, .Commit { text: "日本" })
+        assert written(a) == "@é日本"
+        act(mut a, mut w, mut sh, .Key { key: letter('g'), mods: CMD })
+        assert written(a).is_empty()
+    }
+}
+
+fn stop_names(a: App, typed: str) -> str { std.text.join(["${s.label}${if s.tab == 0 { "+${s.platform}" } else if s.channel == 0 { "*" } else { "" }}" for s in a.stops(typed)], " ") }
+
+test "the switcher finds tabs, splits and channels to add" {
+    let a = App { m: four(), device: "test", screen: .Chat }
+    a.m.tabs[1].name = "Friends"
+    assert stop_names(a, "") == "streamer1 + streamer2 + streamer3* streamer1 streamer2 streamer3 Friends* streamer4"
+    // The name itself, then its start, then a part of it, and what isn't here at the end.
+    assert stop_names(a, "Streamer2") == "streamer2 streamer1 + streamer2 + streamer3* streamer2+kick @streamer2+youtube"
+    assert stop_names(a, "end").starts_with("Friends* end+twitch end+kick")
+    assert stop_names(a, "https://kick.com/Someone") == "someone+kick" && stop_names(a, "@there") == "@there+youtube"
+    a.m.streams.all = [protocol.Stream { platform: "twitch", login: "endless", name: "Endless" }, protocol.Stream { platform: "twitch", login: "streamer4", name: "streamer4" }]
+    assert stop_names(a, "endl") == "endless+twitch endl+twitch endl+kick @endl+youtube"
+    assert stop_names(a, "r4") == "streamer4 r4+twitch r4+kick @r4+youtube" || stop_names(a, "r4").starts_with("streamer4 ")
+}
+
+fn switch_to(mut a: App, what: Switching) { let _ = on(mut a, switching(what.clone()), ui.Cmds.new<Msg>()) }
+
+test "the switcher goes there, adds what isn't there, and Escape or its key closes it" {
+    let a = App { m: four(), device: "test", screen: .Settings }
+    hit_key(mut a, "switch")
+    assert a.switcher.is_some() && a.screen is .Chat
+    let _ = on(mut a, .Latest { channel: 0 }, ui.Cmds.new<Msg>())
+    assert a.switcher.is_none()
+    switch_to(mut a, .Open)
+    switch_to(mut a, .Open)
+    assert a.switcher.is_none()
+    switch_to(mut a, .Open)
+    switch_to(mut a, .Type { text: "streamer4" })
+    switch_to(mut a, .Go { n: .None })
+    assert a.switcher.is_none() && a.m.tab == 2 && a.m.current == 4
+    switch_to(mut a, .Open)
+    switch_to(mut a, .Type { text: "streamer" })
+    switch_to(mut a, .Step { by: -1 })
+    assert a.switcher is .Some(s) && s.at == s.stops.len() - 1
+    switch_to(mut a, .Step { by: 1 })
+    switch_to(mut a, .Step { by: 1 })
+    switch_to(mut a, .Step { by: 1 })
+    switch_to(mut a, .Go { n: .None })
+    assert a.m.tab == 1 && a.m.current == 2
+    a.m.out = []
+    switch_to(mut a, .Open)
+    switch_to(mut a, .Type { text: "nobody_here" })
+    switch_to(mut a, .Go { n: .Some(0) })
+    assert a.m.out == [.Add { platform: "twitch", name: "nobody_here" }] && a.m.adding == "nobody_here"
+    // The tab may be gone by then.
+    a.go_to_stop(Way { label: "x", tab: 77 })
+    assert a.m.tab == 1
+}
+
+test "the switcher works with the keyboard in the window" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = App { m: four(), device: "test", screen: .Chat }
+        let w = ui.Scene.open<Msg>(4096, 1000.0, 720.0)
+        let sh = ui.Window.open(1000.0, 720.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        next_frame(mut a, mut w, mut sh)
+        act(mut a, mut w, mut sh, .Key { key: letter('k'), mods: CMD })
+        for _ in 0..3u64 { next_frame(mut a, mut w, mut sh) }
+        assert w.focused() == switcher_id()
+        act(mut a, mut w, mut sh, .Commit { text: "streamer4" })
+        act(mut a, mut w, mut sh, .Key { key: .Enter })
+        assert a.switcher.is_none() && a.m.current == 4
+        act(mut a, mut w, mut sh, .Key { key: letter('k'), mods: CMD })
+        for _ in 0..3u64 { next_frame(mut a, mut w, mut sh) }
+        act(mut a, mut w, mut sh, .Key { key: letter('k'), mods: CMD })
+        assert a.switcher.is_none()
+    }
+}
+
+test "the card on the page gets every key, also those that do something" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = in_settings(false)
+        let w = ui.Scene.open<Msg>(4096, 1000.0, 720.0)
+        let sh = ui.Window.open(1000.0, 720.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        page(mut a, .Open { page: KEYS })
+        next_frame(mut a, mut w, mut sh)
+        for (key, mods) in [(letter('b'), CMD), (ui.KeyIn.Tab, ui.Mods { ctrl: true, shift: true }), (ui.KeyIn.F { n: 9 }, ui.Mods {})] {
+            w.input_with(mut a, .Focus { id: ui.Id.none() }, draw, on)
+            rekey(mut a, .Catch { does: "wipe" })
+            next_frame(mut a, mut w, mut sh)
+            w.input_with(mut a, .Focus { id: catch_id() }, draw, on)
+            assert w.focused() == catch_id()
+            act(mut a, mut w, mut sh, .Key { key, mods })
+            assert !a.prefs.hide_tabs && (a.keying.at == .Some(Chord { key, mods }))
+        }
+        assert a.prefs.keys == [OwnKey { does: "wipe", key: "f9" }]
+    }
+}
+
+test "the switcher takes the keyboard from the message box, and gives it back" {
+    let a = talking()
+    a.screen = .Chat
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let w = ui.Scene.open<Msg>(4096, 1000.0, 720.0)
+        let sh = ui.Window.open(1000.0, 720.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        for _ in 0..3u64 { next_frame(mut a, mut w, mut sh) }
+        assert w.focused() == a.box_id(1)
+        act(mut a, mut w, mut sh, .Key { key: letter('k'), mods: CMD })
+        for _ in 0..3u64 { next_frame(mut a, mut w, mut sh) }
+        assert w.focused() == switcher_id()
+        act(mut a, mut w, mut sh, .Commit { text: "str" })
+        assert a.switcher is .Some(s) && s.typed == "str"
+        act(mut a, mut w, mut sh, .Key { key: .Escape })
+        for _ in 0..3u64 { next_frame(mut a, mut w, mut sh) }
+        assert a.switcher.is_none() && written(a).is_empty() && w.focused() == a.box_id(1)
+    }
+}

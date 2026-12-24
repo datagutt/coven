@@ -1,0 +1,196 @@
+/// How this device shows chat, beyond what a theme says: whether emotes move, whose emotes there are, how far
+/// the wheel goes, and what becomes of messages that say nearly the same as one before.
+namespace coven
+
+/// When pictures move.
+@derive(std.Json, std.Eq, std.Show, Copy) pub enum Motion { Always, Front, Never }
+/// What becomes of a message that repeats another.
+@derive(std.Json, std.Eq, std.Show, Copy) pub enum Alike { Show, Dim, Hide }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Display {
+    motion: Motion = .Always
+    /// Providers whose emotes stay words, as pictures' keys start: `7tv`, `bttv`, `ffz`.
+    off: Vec<str> = []
+    /// Times how far the wheel turns.
+    wheel: f32 = 1.0
+    alike: Alike = .Show
+    /// Also when it was somebody else who wrote the first.
+    anyone: bool = false
+    /// The window stays above those of other apps.
+    on_top: bool = false
+}
+
+pub enum Displaying {
+    Move { when: Motion }
+    Provider { key: str }
+    Wheel { times: f32 }
+    Repeats { how: Alike }
+    Anyone
+    OnTop
+    /// Shows all of a long message.
+    Unfold { channel: i64, seq: i64 }
+}
+
+fn displaying(move what: Displaying) -> Msg { .Display { what: move what } }
+
+const PROVIDERS: Vec<(str, str)> = [("7tv", "7TV"), ("bttv", "BTTV"), ("ffz", "FFZ")]
+const WHEELS: [f32; 5] = [0.5, 1.0, 1.5, 2.0, 3.0]
+/// How long after another message one is a repeat of it, and among how many before it that is looked for.
+const ALIKE_MS: i64 = 30000
+const ALIKE_BACK: u64 = 100
+
+/// Whether a picture is from one of these providers. FFZ's moving ones are under `ffz-moving/`.
+fn is_off(image: str, off: Vec<str>) -> bool {
+    for key in off { if image.starts_with("$key/") || image.starts_with("$key-moving/") { return true } }
+    false
+}
+
+fn App.on_display(mut a: App, what: Displaying) {
+    match what {
+        .Move { when } => a.prefs.display.motion = when
+        .Provider { key } => if a.prefs.display.off.contains(key) { a.prefs.display.off = [x.clone() for x in a.prefs.display.off if x != key] } else { a.prefs.display.off.push(key.clone()) }
+        .Wheel { times } => a.prefs.display.wheel = times
+        .Repeats { how } => a.prefs.display.alike = how
+        .Anyone => a.prefs.display.anyone = !a.prefs.display.anyone
+        .OnTop => a.prefs.display.on_top = !a.prefs.display.on_top
+        .Unfold { channel, seq } => {
+            let i = a.m.at(channel) ?? return
+            let _ = a.ink.opened.insert(seq)
+            for n in 0..a.panes.len() { a.panes[n].rows.opened = seq }
+            a.m.edited(i, seq)
+            if a.m.shows(protocol.MENTIONS) { a.m.feed.change.edited.push(seq) }
+            return
+        }
+    }
+    a.save_prefs = true
+}
+
+/// Has the rows and the lists of emotes go by the user's choices.
+fn App.tend_display(mut a: App) {
+    let now = a.prefs.display
+    if a.m.lists.off != now.off { a.m.lists.off = now.off.clone(); a.m.lists.rev += 1 }
+    let old = a.ink.display
+    if old.off == now.off && old.alike == now.alike && old.anyone == now.anyone { return }
+    a.ink.display = now.clone()
+    a.ink.rev += 1
+}
+
+/// Whether pictures stand still now. `front` says that the user is in Coven.
+fn Display.still(d: Display, front: bool) -> bool { match d.motion { .Always => false, .Front => !front, .Never => true } }
+
+/// Puts the window above others, or back; false when nothing changed. Not every desktop can.
+fn App.tend_top(mut a: App, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    if a.prefs.display.on_top == a.on_top { return false }
+    if !sh.set_window_level(if a.prefs.display.on_top { ui.WindowLevel.Floating } else { ui.WindowLevel.Normal }) && !a.on_top {
+        a.prefs.display.on_top = false
+        a.save_prefs = true
+        a.m.failed = "This desktop doesn't let a window stay above the others."
+        return true
+    }
+    a.on_top = a.prefs.display.on_top
+    true
+}
+
+/// Copies the message that was asked for, such as `[21:07] ada: hello`, with the time as the chat has it.
+fn App.tend_copy(mut a: App) needs { std.sys.Clock } {
+    let (channel, seq) = a.copy_line ?? return
+    a.copy_line = .None
+    let i = a.m.at(channel) ?? return
+    let x = a.m.message(channel, seq) ?? return
+    let text = a.m.reworded(i, x).text.clone()
+    a.ink.wear(channel)
+    a.copy = "[${a.ink.clock(x.sent_ms)}] ${if x.name.is_empty() { x.login.clone() } else { x.name.clone() }}: ${if text.is_empty() { x.notice.clone() } else { text }}"
+}
+
+// ---- Repeats
+
+/// Whether two texts share a stretch of nine tenths of the longer one. Such a stretch has the middle of `a`
+/// in it, and that can only be near the middle of `b`.
+fn nearly(a: str, b: str) -> bool {
+    if a == b { return true }
+    let most = std.num.max<u64>(a.len(), b.len())
+    let need = (most * 9 + 9) / 10
+    if most < 10 || std.num.min<u64>(a.len(), b.len()) < need { return false }
+    let mid = a.len() / 2
+    for at in mid - (most - need)..mid + (most - need) + 1 {
+        if at >= b.len() { break }
+        let from: u64 = 0
+        while from <= mid && from <= at && a.byte(mid - from) == b.byte(at - from) { from += 1 }
+        if from == 0 { continue }
+        let on: u64 = 1
+        while mid + on < a.len() && at + on < b.len() && a.byte(mid + on) == b.byte(at + on) { on += 1 }
+        if from + on - 1 >= need { return true }
+    }
+    false
+}
+
+/// Whether message `n` of a room says nearly the same as one shortly before it that the user can see. The
+/// user's own never do, nor does what Coven and the platforms say.
+fn Model.repeats(m: Model, i: u64, n: u64, d: Display, filters: Vec<i64>) -> bool {
+    if d.alike is .Show { return false }
+    let x = m.rooms[i].messages[n]
+    if x.kind is .System | .Notice || x.text.is_empty() || x.user_id.is_empty() || x.to.is_some() || m.sieve.own(m.rooms[i].info.platform, std.text.lower(x.login)) { return false }
+    let k = n
+    while k > 0 && n - k < ALIKE_BACK {
+        k -= 1
+        let y = m.rooms[i].messages[k]
+        if x.sent_ms - y.sent_ms > ALIKE_MS { return false }
+        if y.deleted || (!d.anyone && y.user_id != x.user_id) || y.kind is .System | .Notice || !nearly(x.text, y.text) { continue }
+        if m.passes_whole(filters, i, y) { return true }
+    }
+    false
+}
+
+/// How much is left of a repeat: more than of a deleted message.
+fn faintness(s: Shape) -> f32 { (1.0 + s.fade) / 2.0 }
+
+// ---- Long messages
+
+fn fold_height(s: Shape) -> f32 { std.f32.ceil(s.size * s.line) }
+
+/// The line under a shortened message that shows the rest of it.
+fn draw_fold(mut v: ui.View<Msg>, l: Look, s: Shape, channel: i64, row: Row) {
+    v.row("fold", ui.Box { h: .Fixed(fold_height(s)), align: .Center }) { mut v =>
+        let st = v.style(ui.Style { font: chat_font(s, time_size(s.size), ui.FACE_SEMIBOLD), color: .Some(l.muted), hover_color: .Some(l.text) })
+        v.text("more", "Show ${row.folded} more lines", st)
+        v.on_click(displaying(.Unfold { channel, seq: row.seq }))
+    }
+}
+
+// ---- Settings
+
+/// A name with a few choices after it.
+fn pick_one(a: App, mut v: ui.View<Msg>, key: str, label: str, all: Vec<(str, bool, Msg)>) {
+    v.row(key, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        say(mut v, "what", label, 13.0, ui.FACE_REGULAR, a.look.text)
+        for (name, on, msg) in all { small(a, mut v, name, name, on, 12.0, msg.clone()) }
+    }
+}
+
+fn draw_reading(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let d = a.prefs.display
+    say(mut v, "title", "Reading", 15.0, ui.FACE_SEMIBOLD, l.text)
+    pick_one(a, mut v, "wheel", "Scrolling speed in chats", [("×${decimal(x)}", d.wheel == x, displaying(.Wheel { times: x })) for x in WHEELS])
+    pick_one(a, mut v, "alike", "Messages that repeat another", [("Show", d.alike is .Show, displaying(.Repeats { how: .Show })), ("Dim", d.alike is .Dim, displaying(.Repeats { how: .Dim })), ("Hide", d.alike is .Hide, displaying(.Repeats { how: .Hide }))])
+    if d.alike is .Show { return }
+    say(mut v, "alike_how", "A message repeats another when it says nearly the same within 30 seconds. Your own messages and highlighted ones always show.", 13.0, ui.FACE_REGULAR, l.muted)
+    switch(a, mut v, "anyone", "Also when different people write them", d.anyone, displaying(.Anyone))
+}
+
+fn draw_emote_choices(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let d = a.prefs.display
+    say(mut v, "title", "Emotes", 15.0, ui.FACE_SEMIBOLD, l.text)
+    pick_one(a, mut v, "motion", "Let emotes and badges move", [("Always", d.motion is .Always, displaying(.Move { when: .Always })), ("While I'm here", d.motion is .Front, displaying(.Move { when: .Front })), ("Never", d.motion is .Never, displaying(.Move { when: .Never }))])
+    v.row("providers", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        say(mut v, "what", "Show emotes from", 13.0, ui.FACE_REGULAR, l.text)
+        for (key, name) in PROVIDERS { small(a, mut v, key, name, !d.off.contains(key), 12.0, displaying(.Provider { key: key.clone() })) }
+    }
+}
+
+fn draw_window_choice(a: App, mut v: ui.View<Msg>) {
+    say(mut v, "title", "Window", 15.0, ui.FACE_SEMIBOLD, a.look.text)
+    switch(a, mut v, "on_top", a.with_key("Keep it above other windows", "on_top"), a.prefs.display.on_top, displaying(.OnTop))
+}

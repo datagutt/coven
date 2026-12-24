@@ -80,6 +80,7 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
     defer { if watch is .Some(w) { let own = w; own.close() } }
     let a = App { device: std.sys.Env.hostname() ?? computer(), account: load_account(dir), prefs: load_prefs(dir) }
     if a.account.is_some() { a.typed = load_drafts(dir) }
+    let _ = a.tend_keys()
     let drafted = a.drafts()
     let draft_ns: u64 = 0
     a.m.themes = a.prefs.themes.clone()
@@ -146,6 +147,7 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
             if !may_follow(a.follow) || NativeDesktop.open(std.bytes.of_str(a.follow)) == 0 { a.m.failed = "Could not open the browser." }
             a.follow = ""
         }
+        a.tend_copy()
         if !a.copy.is_empty() { let _ = sh.clipboard_write(a.copy); a.copy = "" }
         if a.paste { a.paste = false; a.theming(.Pasted { text: sh.clipboard_read() ?? "" }); changed = true }
         if a.paste_in != 0 { a.pasted(sh.clipboard_read() ?? ""); changed = true }
@@ -155,6 +157,7 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
         if a.act_frame(sh) { let _ = try store_drafts(dir, a); return 0 }
         if a.ask_desktop(vp.w, vp.h) { changed = true }
         if a.tend(mut w) { changed = true }
+        if a.tend_top(mut sh) { changed = true }
         if a.restyle(mut sh) { changed = true; a.tint_title() }
         if a.tend_studio(mut sh, vp.w, vp.h - a.title) { changed = true }
         if a.arrange(sh, vp.w, vp.h) { changed = true }
@@ -165,7 +168,7 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
         if look_now { seen = now }
         a.attend(look_now)
         let moved = false
-        if shown { a.gallery.show(mut sh, a.pictures(), now / 1000000, mut changed, mut moved) }
+        if shown { a.gallery.show(mut sh, a.pictures(), now / 1000000, mut changed, mut moved, a.prefs.display.still(looking)) }
         if a.account is .Some(s) { for key in std.mem.replace(mut a.gallery.want, []) { let _ = wanted.send(Want { account: s.clone(), images: a.gallery.images.clone(), key: key.clone() }) } }
         for r in std.mem.replace(mut a.m.out, []) { a.tell.push(.Say { request: r.clone() }) }
         for o in std.mem.replace(mut a.local.orders, []) { let _ = orders.send(o.clone()) }

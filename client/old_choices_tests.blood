@@ -1,0 +1,124 @@
+namespace coven
+
+fn old_key(name: str, key: str, category: str, action: str, arguments: str = "") -> str { "\"$name\":{\"action\":\"$action\",\"keySequence\":\"$key\",\"category\":\"$category\",\"arguments\":[$arguments]}" }
+
+/// The keys that come over, and what is said about the rest.
+fn old_keyed(on: KeySystem, all: Vec<str>) -> Brought {
+    let b = Brought {}
+    let text = "{\"addedDefaults\":[\"a\",\"b\"],${std.text.join(all, ",")}}"
+    b.take_keys(old_file(std.bytes.of_str(text)) ?? std.json.Cursor.new(std.bytes.of_str("{}")), on)
+    b
+}
+
+test "Chatterino's keys are read as Qt writes them" {
+    for (old, new) in [("Ctrl+Shift+T", "shift+cmd+t"), ("Alt+Left", "opt+left"), ("Meta+Tab", "ctrl+tab"), ("PgUp", "pageup"), ("Ctrl++", "cmd++"), ("Ctrl+,", "cmd+,"), ("F5", "f5"), ("Shift+F12", "shift+f12"), ("Ctrl+Return", "cmd+enter"), ("Ctrl+Å", "cmd+å")] {
+        assert old_chord(old) is .Some(c) && c.text() == new
+    }
+    for bad in ["", "Ctrl+K, Ctrl+C", "Media Play", "Ctrl+Num+1", "Ins", "Ctrl+"] { assert old_chord(bad).is_none() }
+}
+
+test "only keys that were changed come over, and what Coven has for them" {
+    // All that Chatterino starts with is as it was.
+    let usual: Vec<str> = []
+    for (key, does) in OLD_KEYS {
+        let w = std.text.split(does, " ")
+        usual.push(old_key("d${usual.len()}", key, w[0], w[1], if w.len() > 2 { "\"${w[2]}\"" } else { "" }))
+    }
+    for on in [KeySystem.Mac, .Windows, .Linux] {
+        let b = old_keyed(on, usual)
+        assert b.keys.is_empty() && b.behind.is_empty()
+    }
+    let b = old_keyed(.Linux, [
+        old_key("mine", "Ctrl+J", "window", "openTab", "\"next\""), old_key("third", "Ctrl+Shift+3", "window", "openTab", "\"2\""), old_key("hug", "F6", "split", "runCommand", "\"/hug all\"")
+        // The same as in Coven, twice for one key, and what can't be.
+        old_key("search", "Ctrl+F", "split", "showSearch"), old_key("again", "Ctrl+J", "split", "clearMessages")
+        old_key("clip", "Ctrl+I", "split", "createClip"), old_key("undo", "Ctrl+Y", "splitInput", "undo"), old_key("two", "Ctrl+K, Ctrl+L", "split", "delete"), old_key("letter", "Q", "split", "delete"), old_key("empty", "", "split", "delete")
+        old_key("popup", "Escape", "popupWindow", "delete")
+    ])
+    assert b.keys == [OwnKey { does: "next_tab", key: "cmd+j" }, OwnKey { does: "tab3", key: "shift+cmd+3" }, OwnKey { does: "/hug all", key: "f6" }]
+    assert b.lines() == [
+        "Keys that do something else too: 1 (Ctrl+J)", "Keys for something that Coven doesn't have: 1 (Ctrl+I)", "Keys for writing, which are the computer's own in Coven: 1 (Ctrl+Y)"
+        "Keys that Coven can't have: 1 (Ctrl+K, Ctrl+L)", "Keys that the computer or the message box needs: 1 (Q)"
+    ]
+    // Whatever Chatterino's keys lead to is in the table.
+    for (_, does) in OLD_KEYS { let w = std.text.split(does, " "); if old_does("${w[0]} ${w[1]}", if w.len() > 2 { w[2] } else { "" }, "") is .Ok(id) { assert action_of(id).is_some() } }
+}
+
+const OLD_LOOKS: str = r#"{"appearance":{"enableAnimationsWhenFocused":true,"windowAlwaysOnTop":true,"messages":{"timestampFormat":"h:mm:ss a","collapseMessagesMinLines":4,"colorUsernames":false,"findAllUsernames":true}},"emotes":{"scale":1.5,"bttv":{"global":false,"channel":false},"ffz":{"global":false}},"behaviour":{"mouseScrollMultiplier":1.9},"similarity":{"similarityEnabled":true,"hideSimilar":true,"hideSimilarBySameUser":false}}"#
+
+test "how chat looks comes over where it was changed" {
+    for text in ["{}", r#"{"appearance":{"enableAnimationsWhenFocused":false,"windowAlwaysOnTop":false,"messages":{"timestampFormat":"h:mm","showTimestamps":true,"collapseMessagesMinLines":0,"colorUsernames":true}},"emotes":{"scale":1.0,"enableGifAnimations":true,"bttv":{"global":true,"channel":true}},"behaviour":{"mouseScrollMultiplier":1.0},"similarity":{"similarityEnabled":false,"hideSimilar":true}}"#, r#"{"appearance":5,"emotes":{"scale":"big"},"behaviour":{"mouseScrollMultiplier":-3},"similarity":[]}"#] {
+        let b = set(text)
+        assert b.shows == Display {} && b.look.is_empty() && b.is_empty() && b.behind.is_empty()
+    }
+    let b = set(OLD_LOOKS)
+    assert b.shows == Display { motion: .Front, off: ["bttv"], wheel: 2.0, alike: .Hide, anyone: true, on_top: true }
+    assert b.look == protocol.Theme { time: .Some("12h"), seconds: .Some(true), emotes: .Some(1.5), at_colors: .Some(false), longest: .Some(4.0) }
+    assert b.lines() == ["Settings that Coven doesn't have: 1 (names without @ in colour)", "Settings that turn off only some of a provider's emotes: 1 (FFZ)"]
+    assert set(r#"{"appearance":{"messages":{"showTimestamps":false,"timestampFormat":"h:mm:ss"}},"emotes":{"enableGifAnimations":false}}"#).look == protocol.Theme { time: .Some("off") }
+}
+
+test "keys and looks are for this device, and never take the place of what the user chose here" {
+    let a = on_page()
+    a.import.brought = set("${OLD_LOOKS[0..OLD_LOOKS.len() - 1]},\"hotkeys\":{${old_key("a", "F6", "window", "openTab", "\"next\"")},${old_key("b", "F7", "split", "clearMessages")}}}")
+    a.prefs.keys = [OwnKey { does: "browser", key: "f7" }]
+    a.prefs.display.wheel = 0.5
+    let part = Part { topic: .Chatterino, page: IMPORT, words: "" }
+    let said = a.written(part)
+    for x in ["2 keys", "F6 and F7", "How chat looks", "scrolling speed"] { assert said.contains(x) }
+    do_import(mut a, .Start)
+    let sent = go_through(mut a, [])
+    assert a.prefs.keys == [OwnKey { does: "browser", key: "f7" }, OwnKey { does: "next_tab", key: "f6" }] && a.save_prefs
+    assert a.keyring.at(.F { n: 6 }, .{}) is .Some(k) && k.does == "next_tab"
+    assert a.prefs.display == Display { motion: .Front, off: ["bttv"], wheel: 0.5, alike: .Hide, anyone: true, on_top: true }
+    // Dark comes with Coven, so there is a theme of its own now, which is in use.
+    assert a.theme_name() == OLD_THEME && a.m.theme(OLD_THEME).emotes == .Some(1.5) && sent.contains(.SetThemes { themes: a.m.themes.clone() })
+    assert a.import.came == "New in Coven: 1 key and how chat looks." && a.import.stayed[0] == "Keys that you chose something else for in Coven: 1 (F7)"
+    let themes = a.m.themes.clone()
+    do_import(mut a, .Again)
+    do_import(mut a, .Start)
+    assert go_through(mut a, []).is_empty() && a.m.themes == themes && a.import.came.starts_with("There was nothing new")
+    // In a theme of the user's own only what it leaves out changes.
+    let c = on_page()
+    c.import.brought = set(OLD_LOOKS)
+    c.m.themes = protocol.Themes { own: [protocol.OwnTheme { theme: protocol.Theme { name: "Sea", emotes: .Some(0.5) } }], picked: protocol.Picked { theme: "Sea" } }
+    do_import(mut c, .Start)
+    let _ = go_through(mut c, [])
+    assert c.m.themes.own.len() == 1 && c.m.themes.own[0].theme.name == "Sea" && c.m.themes.own[0].theme.emotes == .Some(0.5) && c.m.themes.own[0].theme.longest == .Some(4.0)
+    // What is turned off stays behind.
+    let d = on_page()
+    d.import.brought = set(OLD_LOOKS)
+    do_import(mut d, .Switch { what: .Display })
+    do_import(mut d, .Start)
+    assert d.prefs.display == Display {} && d.m.themes.own.is_empty()
+}
+
+test "the page asks for a login only while there is none" {
+    let part = Part { topic: .Chatterino, page: IMPORT, words: "" }
+    let a = on_page()
+    a.m.accounts = []
+    assert a.written(part).contains("Logins don't move. Log in to Twitch again")
+    let me = protocol.Account { id: 1, platform: "twitch", login: "ada", name: "Ada" }
+    a.m.accounts = [me.clone()]
+    assert !a.written(part).contains("Log in")
+    me.broken = true
+    a.m.accounts = [me]
+    assert a.written(part).contains("Log in to Twitch again")
+}
+
+test "a message is copied with its time and name" {
+    provide { std.sys.Host } {
+        let a = App { m: joined(), device: "test", screen: .Chat }
+        let x = said(5, "ada", "hey")
+        x.sent_ms = std.sys.Clock.wall().ns / 1000000
+        a.m.hear(.Messages { channel: 1, rev: 6, fresh: false, messages: [x.clone()] })
+        let _ = on(mut a, .CopyLine { channel: 1, seq: 5 }, ui.Cmds.new<Msg>())
+        assert a.copy.is_empty()
+        a.tend_copy()
+        assert a.copy == "[${a.ink.clock(x.sent_ms)}] ada: hey" && a.copy_line.is_none()
+        let _ = on(mut a, .CopyLine { channel: 1, seq: 4000 }, ui.Cmds.new<Msg>())
+        a.copy = ""
+        a.tend_copy()
+        assert a.copy.is_empty()
+    }
+}
