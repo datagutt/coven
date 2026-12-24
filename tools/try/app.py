@@ -129,7 +129,7 @@ fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, s
             "composed" => w.input_with(mut a, .Commit { text: rest, composed: true }, draw, on)
             "say" => {
                 for x in a.writings { if x.channel == a.in_box { std.sys.Stdio.eprintln("box ${x.channel} '${x.field.value}' marked '${x.field.marked_line}' from ${x.field.selection.anchor} to ${x.field.selection.caret} lines ${x.page.lines.len()} high ${x.page.box_h} scroll ${x.scroll} sent ${x.sent.len()} at ${x.at}") } }
-                if a.in_box == 0 { std.sys.Stdio.eprintln("no box has the keyboard") }
+                if a.in_box == 0 { std.sys.Stdio.eprintln("no box has the keyboard, but ${w.focused().bits}, nothing pressed ${w.pressed().is_none()}, nor dragged ${w.drag_id().is_none()}, visible ${w.focus_visible()}, no caret ${w.eph.caret is .None}") }
             }
             _ => std.sys.Stdio.eprintln("? $line")
         }
