@@ -92,9 +92,9 @@ While you add a channel, *Or show* has splits that aren't one channel's chat:
 
 ## Coming from Chatterino
 
-In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters and your own commands. Press *Import* and they are added on all your devices, beside what you have. The keys you changed there and how chat looks come too, the keys for this device only. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
 
-What Coven can't do the same way stays behind, and the page says what and why. That goes for the split that follows what you watch in the browser. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
+What Coven can't do the same way stays behind, and the page says what and why. That goes for the split that follows what you watch in the browser. Logins don't move, so log in to Twitch in Coven if you haven't. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
 
 ## Highlights
 
@@ -106,9 +106,13 @@ Settings, *Ignores* takes a word and Enter, and messages with it are hidden from
 
 Settings, *Nicknames* shows somebody under another name wherever Coven names them. You still mention them by their real one.
 
+## How chat behaves
+
+Settings, *Chat* has what is only for this device: how fast the wheel scrolls, whether messages that nearly repeat another are dimmed or hidden, whether emotes move always, only while you are in Coven or never, and whether emotes from 7TV, BTTV and FFZ show. *Window* there keeps Coven above other windows, but not on Linux with Wayland. Right-click a message to copy it, also with its name and time.
+
 ## Themes
 
-Settings, *Colours and fonts* changes how Coven looks: colours, fonts, spacing and what a message shows, for everything or for one channel. Your themes are on all your devices. You can send one as text, or share it with the others on your server.
+Settings, *Colours and fonts* changes how Coven looks: colours, fonts, spacing and what a message shows, for everything or for one channel. That includes seconds in the time, how large emotes are, the colour of @names, and after how many lines a long message is shortened. Your themes are on all your devices. You can send one as text, or share it with the others on your server.
 
 A theme can also let what is behind the window shine through, blurred like frosted glass: *See-through*, under the theme's colours. It is off in the themes that come with Coven. Menus, cards and the message box stay solid, and so does everything while the Mac is set to reduce transparency. If you capture the window in OBS, use a solid theme: a capture of one window leaves out what is behind it, so your scene would show through the chat instead.
 
