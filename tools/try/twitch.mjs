@@ -15,6 +15,7 @@ export const users={me:{id:'1000',login:'coventester',display_name:'CovenTester'
 const names=['ada','bertil','cleo','dorthe','erik','freja'];
 names.forEach((n,i)=>users[n]={id:String(5000+i),login:n,display_name:n[0].toUpperCase()+n.slice(1),created_at:`201${i}-0${i+1}-12T10:00:00Z`});
 users.zork={id:'4000',login:'zork',display_name:'Zork',created_at:'2016-02-03T10:00:00Z'};
+for(const u of Object.values(users)) u.profile_image_url=`https://static-cdn.jtvnw.net/jtv_user_pictures/${u.login}-profile_image-300x300.png`;
 users.other={id:'3000',login:'other',display_name:'Other',created_at:'2016-02-03T10:00:00Z'};
 export const rooms={modded:'2000',other:'3000',coventester:'1000'}, byRoom={2000:'modded',3000:'other',1000:'coventester'};
 const many=Array.from({length:+(process.env.MANY??0)},(_,i)=>`many_${i}`); many.forEach((n,i)=>{rooms[n]=`${5000+i}`; byRoom[5000+i]=n});

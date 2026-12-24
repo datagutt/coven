@@ -1,4 +1,5 @@
-"""Draws the badges Kick has no pictures of and writes server/kick_badges.blood. Our own drawings, not Kick's.
+"""Draws the badges Kick has no pictures of, and those BetterTTV has only as SVG, and writes server/kick_badges.blood
+and server/bttv_badges.blood. Our own drawings, not theirs.
 Run it from the repository: python3 tools/badges/kick.py [FOLDER to also write the PNGs to]"""
 import base64, math, struct, sys, zlib
 SIZE, FINE = 36, 6
@@ -59,13 +60,16 @@ def png(shapes):
     def chunk(kind, body): return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
     return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', SIZE, SIZE, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows, 9)) + chunk(b'IEND', b'')
 
-out = '''/// The badges Kick draws itself and has no pictures of. Made by tools/badges/kick.py; don't edit.
-namespace coven_server
+# In BetterTTV's colours.
+def letter(color): return [tile(color), (box(10, 8, 25, 28, 5), WHITE), (box(10, 8, 16, 28), WHITE), (box(15, 12, 21, 16, 2), color), (box(15, 20, 21, 24, 2), color)]
+BTTV = {'developer': letter((213, 0, 20)), 'support_volunteer': letter((80, 105, 165)), 'emote_approver': letter((42, 178, 99)), 'translator': letter((230, 128, 34))}
 
-const KICK_ROLES: Vec<(str, str)> = [
-'''
-for name, shapes in BADGES.items():
-    b = png(shapes)
-    if len(sys.argv) > 1: open(f'{sys.argv[1]}/{name}.png', 'wb').write(b)
-    out += f'    ("{name}", "{base64.b64encode(b).decode()}")\n'
-open('server/kick_badges.blood', 'w').write(out + ']\n')
+def write(file, about, name, badges):
+    out = f"/// {about} Made by tools/badges/kick.py; don't edit.\nnamespace coven_server\n\nconst {name}: Vec<(str, str)> = [\n"
+    for role, shapes in badges.items():
+        b = png(shapes)
+        if len(sys.argv) > 1: open(f'{sys.argv[1]}/{role}.png', 'wb').write(b)
+        out += f'    ("{role}", "{base64.b64encode(b).decode()}")\n'
+    open(file, 'w').write(out + ']\n')
+write('server/kick_badges.blood', 'The badges Kick draws itself and has no pictures of.', 'KICK_ROLES', BADGES)
+write('server/bttv_badges.blood', "The badges of BetterTTV's team, which it only has as SVG.", 'BTTV_ROLES', BTTV)

@@ -39,6 +39,8 @@ pub struct Hub {
     images: str = ""
     offers: Offers = Offers.new()
     wardrobe: Wardrobe = Wardrobe {}
+    crowds: Crowds = Crowds {}
+    changes: Changes = Changes {}
     /// The channels whose emote lists are kept fresh.
     listed: Vec<Listed> = []
     /// The lists' task must be told about `listed`.
@@ -162,6 +164,7 @@ fn Hub.welcome(mut h: Hub, at: u64, token: str, now_ms: i64) needs { sql.Db } fa
             h.seats[at].out.push(.Filters { filters: filters_of(s.user_id)? })
             h.seats[at].out.push(.Ignores { ignores: ignores_of(s.user_id)? })
             h.seats[at].out.push(.Nicknames { nicknames: nicknames_of(s.user_id)? })
+            h.seats[at].out.push(.Notes { fresh: true, notes: notes_of(s.user_id)? })
             h.seats[at].out.push(.Blocks { blocked: h.blocks_of(s.user_id)? })
             h.seats[at].out.push(.Themes { themes: themes_of(s.user_id)? })
             h.seats[at].out.push(.Picks { picks: picks_of(s.user_id)? })
@@ -230,6 +233,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .SetFilters { filters } => h.set_filters(at, user, filters)?
         .SetIgnores { ignores } => h.set_ignores(at, user, ignores)?
         .SetNicknames { nicknames } => h.set_nicknames(at, user, nicknames)?
+        .SetNotes { notes } => h.set_notes(at, user, notes)?
         .Block { account, user_id, login, on } => h.block(at, user, account, user_id, login, on, now_ms)?
         .SetThemes { themes } => h.set_themes(at, user, themes)?
         .SetCommands { commands } => h.set_commands(at, user, commands)?
@@ -340,7 +344,7 @@ fn Hub.dress(h: Hub, channel: i64, l: Line, move what: Happening) -> Happening {
     match move what {
         .Said { platform_id, tags, message } => {
             let m = move message
-            m.emotes = h.offers.emotes(channel, m.text, l.tag("emotes"))
+            m.emotes = h.offers.emotes(channel, m.text, l.tag("emotes"), h.personal("twitch ${m.user_id}"))
             m.badges = h.offers.badges(channel, l.tag("badges"))
             .Said { platform_id, tags, message: move m }
         }
@@ -353,7 +357,7 @@ fn Hub.dress_kick(h: Hub, channel: i64, move what: Happening) -> Happening {
     match move what {
         .Said { platform_id, tags, message } => {
             let m = move message
-            h.offers.add_words([.SevenTv], channel, m.text, mut m.emotes)
+            h.offers.add_words([.SevenTv], channel, m.text, mut m.emotes, h.personal("kick ${m.user_id}"))
             .Said { platform_id, tags, message: move m }
         }
         w => w
@@ -362,12 +366,19 @@ fn Hub.dress_kick(h: Hub, channel: i64, move what: Happening) -> Happening {
 
 /// Takes a new list of emotes or badges, for messages from now on.
 pub fn Hub.offered(mut h: Hub, o: Offer) needs { sql.Db } fails { sql.Error } {
+    if o.crowd is .Some(c) { h.crowds.by.insert(o.source.key(), c.clone()); return }
     // The channel may have gone while its list was on the way.
     let wanted = o.channel == 0
     for r in h.listed { if r.channel == o.channel { wanted = true } }
     if !wanted { return }
-    h.offers.put(o)
-    if store_offer(o)? { h.pass_on(o) }
+    if o.source is .Ffz && o.channel != 0 {
+        let room = Offer { channel: o.channel, source: .FfzRoom, known: o.room.clone() }
+        h.offers.put(room)
+        let _ = store_offer(room)?
+    }
+    let fresh = h.freshen(o.clone())
+    h.offers.put(fresh)
+    if store_offer(fresh)? { h.pass_on(fresh) }
 }
 
 /// Stores what the reader heard and passes it on.

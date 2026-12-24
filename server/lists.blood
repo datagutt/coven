@@ -1,18 +1,22 @@
-/// Keeps the emote and badge lists fresh: one task that asks 7TV, BetterTTV, FrankerFaceZ and
-/// Twitch, and tells the hub what they offer.
+/// Keeps the emote and badge lists fresh: one task that asks 7TV, BetterTTV, FrankerFaceZ, Chatterino
+/// and Twitch, and tells the hub what they offer.
 namespace coven_server
 
 const REFRESH_NS: u64 = 1200000000000
 /// After a list couldn't be read. The hub keeps using the old one.
 const AGAIN_NS: u64 = 120000000000
+/// Who has which badge changes slowly.
+const CROWD_NS: u64 = 21600000000000
+const TWICE_NS: u64 = 60000000000
 /// A big 7TV channel is 3 MB.
 const MAX_LIST: u64 = 33554432
 
 /// A channel whose lists we want. `id` is its platform's number for it.
 @derive(std.Eq) pub struct Listed { channel: i64, id: str, login: str, platform: str = "twitch" }
 
-/// Hub to lists: the complete set of channels.
-pub struct Rooms { rooms: Vec<Listed> }
+/// Hub to lists: the complete set of channels, those whose list on 7TV has to be read now, and the accounts,
+/// such as `twitch 123`, whose personal emotes we want.
+pub struct Rooms { rooms: Vec<Listed>, now: Vec<i64> = [], people: Vec<str> = [] }
 
 struct Question { host: str, path: str, headers: str = "", body: str = "" }
 
@@ -24,6 +28,9 @@ fn question(source: Source, r: Listed) -> Question {
         .Ffz => Question { host: "api.frankerfacez.com", path: if all { "/v1/set/global" } else { "/v1/room/id/${r.id}" } }
         // Kick lists everybody's emotes with those of any channel; `kick` is its own.
         .Kick => Question { host: "kick.com", path: "/emotes/${if all { "kick" } else { r.login.clone() }}" }
+        .FfzRoom | .FfzBadges => Question { host: "api.frankerfacez.com", path: "/v1/badges/ids" }
+        .BttvBadges => Question { host: "api.betterttv.net", path: "/3/cached/badges/twitch" }
+        .ChatterinoBadges => Question { host: "api.chatterino.com", path: "/badges" }
         .Badges => Question { host: GQL_HOST.clone(), path: "/gql", headers: GQL_HEADERS.clone(), body: badge_question(r.login) }
     }
 }
@@ -32,6 +39,8 @@ fn question(source: Source, r: Listed) -> Question {
 fn lists(source: Source, r: Listed, rooms: Vec<Listed>) -> bool {
     match source {
         .SevenTv => true
+        .FfzRoom => false
+        .FfzBadges | .BttvBadges | .ChatterinoBadges => r.channel == 0
         .Kick => { for x in rooms { if x.platform == "kick" && (r.channel == 0 || r.channel == x.channel) { return true } }; false }
         // The others only know Twitch.
         _ => r.platform == "twitch"
@@ -49,19 +58,73 @@ fn ask(source: Source, r: Listed) -> Offer needs { wire.NativeWire, std.sys.Cloc
     if a.status == 404 { return Offer { channel: r.channel, source, known: [] } }
     if a.status != 200 { fail wire.Fault.Failed }
     let text = a.body.to_str() ?? fail wire.Fault.Failed
-    Offer { channel: r.channel, source, known: read_offer(source, r.channel == 0, text)? }
+    match source {
+        .SevenTv if r.channel != 0 => { let o = read_seven(text)?; o.channel = r.channel; return o }
+        .FfzBadges | .BttvBadges | .ChatterinoBadges => return Offer { channel: 0, source, known: [], crowd: .Some(read_crowd(source, text)?) }
+        _ => {}
+    }
+    Offer { channel: r.channel, source, known: read_offer(source, r.channel == 0, text)?, room: if source is .Ffz && r.channel != 0 { read_room_badges(text) } else { [] } }
+}
+
+/// The personal sets that 7TV has for an account of ours, and what is in them.
+fn ask_own(who: str) -> Vec<Worn> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let out: Vec<Worn> = []
+    let site = fetch.Site.new("7tv.io", 443, true)
+    defer fetch.Site.close(move site)
+    let (platform, id) = cut(who, " ")
+    let a = site.ask("/v3/users/$platform/$id", "", "", MAX_LIST)?
+    if a.status == 404 { return out }
+    if a.status != 200 { fail wire.Fault.Failed }
+    let u = std.json.decode<SevenUser>(a.body.to_str() ?? fail wire.Fault.Failed)?
+    let sets = if u.user is .Some(p) { p.emote_sets ?? [] } else { [] }
+    for s in sets {
+        if s.flags & 4 == 0 || !seven_id(s.id) { continue }
+        let b = site.ask("/v3/emote-sets/${s.id}", "", "", MAX_LIST)?
+        if b.status != 200 { fail wire.Fault.Failed }
+        let known = seven_set(std.json.decode<SevenSet>(b.body.to_str() ?? fail wire.Fault.Failed)?)
+        out.push(.Emotes { shift: .Set { id: s.id.clone(), known: .Some(known) } })
+        out.push(.Emotes { shift: .Has { who: [who.clone()], set: s.id.clone(), on: true } })
+    }
+    out
+}
+
+/// What the task has to read, and when each is due.
+struct Reading { rooms: Vec<Listed>, people: Vec<str> = [], due: Map<str, u64> = Map.new() }
+
+fn Reading.take(mut r: Reading, next: Rooms) {
+    r.rooms = [r.rooms[0].clone()]
+    for x in next.rooms { r.rooms.push(x.clone()) }
+    r.people = next.people.clone()
+    // 7TV may still give the old list the first time.
+    for c in next.now { r.due.insert("$c 7tv", 0); r.due.insert("$c twice", 0) }
+}
+
+/// The accounts' own emotes, when that is due; false when it isn't.
+fn Reading.read_own(mut r: Reading, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, mut soonest: u64) -> bool needs { wire.NativeWire, std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    for who in r.people {
+        let at = r.due.lookup("own $who") ?? 0
+        if at > now { soonest = std.num.min<u64>(soonest, at); continue }
+        let got: Option<Vec<Worn>> = try ask_own(who)
+        r.due.insert("own $who", now + if got.is_some() { REFRESH_NS } else { AGAIN_NS })
+        if move got is .Some(news) && !news.is_empty() {
+            if hub.send(.Worn(move news)) is .Err(e) { discard(move e) }
+            wake.wake()
+        }
+        return true
+    }
+    false
 }
 
 /// Runs until `asked` closes.
 pub fn keep_lists(asked: std.sync.Channel<Rooms>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, pictures: str)
     needs { wire.NativeWire, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let everywhere = Listed { channel: 0, id: "", login: "" }
-    let rooms: Vec<Listed> = [everywhere.clone()]
-    let due: Map<str, u64> = Map.new()
+    let all = Reading { rooms: [everywhere] }
     loop {
         while true {
             match asked.try_recv() {
-                .Ok(next) => { rooms = [everywhere.clone()]; for r in next.rooms { rooms.push(r.clone()) } }
+                .Ok(next) => all.take(next)
                 .Err(.Closed) => return
                 .Err(_) => break
             }
@@ -69,16 +132,17 @@ pub fn keep_lists(asked: std.sync.Channel<Rooms>, hub: std.sync.Channel<ToHub>, 
         // One question at a time, so a closing server never waits for more than one.
         let first: Option<(Source, Listed)> = .None
         let soonest = std.sys.Clock.now() + REFRESH_NS
-        for r in rooms { for s in SOURCES {
-            if !lists(s, r, rooms) { continue }
-            let at = due.lookup("${r.channel} ${s.key()}") ?? 0
+        for r in all.rooms { for s in SOURCES {
+            if !lists(s, r, all.rooms) { continue }
+            let at = all.due.lookup("${r.channel} ${s.key()}") ?? 0
             if at < soonest { soonest = at; first = .Some((s, r.clone())) }
         } }
         let now = std.sys.Clock.now()
         if soonest > now || first.is_none() {
+            if all.read_own(hub, wake, mut soonest) { continue }
             trim_pictures(pictures)
             match asked.recv_timeout(soonest - now) {
-                .Ok(next) => { rooms = [everywhere.clone()]; for r in next.rooms { rooms.push(r.clone()) } }
+                .Ok(next) => all.take(next)
                 .Err(.Closed) => return
                 .Err(_) => {}
             }
@@ -89,13 +153,13 @@ pub fn keep_lists(asked: std.sync.Channel<Rooms>, hub: std.sync.Channel<ToHub>, 
             let offer = ask(source, r)?
             if hub.send(.Offered(move offer)) is .Err(e) { discard(move e) }
             wake.wake()
-            REFRESH_NS
+            if all.due.remove("${r.channel} twice").is_some() { TWICE_NS } else if source is .FfzBadges | .BttvBadges | .ChatterinoBadges { CROWD_NS } else { REFRESH_NS }
         } catch {
             _ => {
                 std.sys.Stdio.eprintln("${source.key()}: no list for ${if r.channel == 0 { "all channels" } else { r.login.clone() }}, trying again in 2 minutes")
                 AGAIN_NS
             }
         }
-        due.insert("${r.channel} ${source.key()}", now + wait)
+        all.due.insert("${r.channel} ${source.key()}", now + wait)
     }
 }

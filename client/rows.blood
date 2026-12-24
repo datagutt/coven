@@ -146,6 +146,7 @@ pub struct Ink {
     /// The choices the rows were laid out for, and the long messages shown in full.
     display: Display = Display {}
     opened: Set<i64> = Set.new()
+    plates: Plates = Plates {}
 }
 
 pub fn Ink.set_size(mut k: Ink, size: f32) {
@@ -329,7 +330,7 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
         }
         if m.notice.is_empty() || !m.text.is_empty() {
             let side = std.f32.round(k.size * 1.15)
-            if s.badges { for b in m.badges { d.mark(Mark { layers: [Layer { key: b.image.clone(), w: side, h: side, name: b.title.clone() }], w: side, h: side }, 3.0) } }
+            if s.badges { for b in m.badges { let key = k.plates.picture(b); if !key.is_empty() { d.mark(Mark { layers: [Layer { key, w: side, h: side, name: b.title.clone() }], w: side, h: side }, 3.0) } } }
             let who = if m.name.is_empty() { m.login.clone() } else if called || plain(m.name) { m.name.clone() } else { "${m.name} (${m.login})" }
             let end = if m.kind is .Action || !s.colon { " " } else { ": " }
             d.text(mut k, sh, if m.to.is_some() { "$who " } else { "$who$end" }, NAME)
@@ -370,7 +371,8 @@ fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, wi
     // Among the mentions, and among whispers in their own split, all are as important.
     if !from.is_empty() || (x.to.is_some() && among == 0) { v = Verdict {} }
     k.color_for(if among != 0 { among } else { m.rooms[i].info.id }, v.marked, among != 0 || x.kind is .Notice, v.tint)
-    let notes = m.notes_on(m.rooms[i].info.id, x.seq)
+    let notes = m.note_after(i, x)
+    notes.append_move(m.notes_on(m.rooms[i].info.id, x.seq))
     let row = match m.veil.renamed(x) { .Some((y, called)) => build(mut k, sh, y, width, notes, called, from), .None => build(mut k, sh, x, width, notes, false, from) }
     row.marked = v.marked
     row.mention = v.mention

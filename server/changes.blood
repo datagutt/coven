@@ -1,0 +1,339 @@
+/// Changes to channels' emotes, as 7TV and BetterTTV tell of them: they work at once, and a line in the
+/// chat says who did what. Also the emotes that only one person can use, which 7TV calls personal.
+namespace coven_server
+
+/// Changes this close together become one line.
+const GATHER_MS: i64 = 2000
+/// 7TV's lists may be this much older than what it told us.
+const STALE_MS: i64 = 600000
+/// The most emotes a line names.
+const MOST_NAMED: u64 = 10
+/// Personal sets remembered before starting over.
+const MAX_SETS: u64 = 4000
+/// 7TV tells of someone's personal emotes when they write, so perhaps just after we got the message.
+const JUST_MS: i64 = 10000
+const JUST_ROWS: i64 = 200
+/// What an app calls the list with an account's personal emotes.
+const PERSONAL: str = "7tv-own"
+
+/// What became of a list. `place` is a set on 7TV, and a channel such as `twitch 123` on BetterTTV, which
+/// doesn't say who it was. `gone` has pictures, and `renamed` those with their new names.
+pub struct Change { source: Source, place: str, by: str = "", added: Vec<Known> = [], gone: Vec<str> = [], renamed: Vec<(str, str)> = [] }
+
+/// Listener to hub.
+pub enum Shift {
+    Changed(Change)
+    /// There is a personal set, with these emotes if that was said.
+    Set { id: str, known: Option<Vec<Known>> }
+    /// Someone has a personal set, or no longer. `who` is as in `Worn`.
+    Has { who: Vec<str>, set: str, on: bool }
+    /// A streamer, by 7TV's number, uses another set in one of their channels.
+    Switched { owner: str, by: str, name: str }
+    /// Someone has a badge of BetterTTV Pro.
+    Pro { who: str, badge: str }
+}
+
+/// A line that is being gathered.
+struct Telling { channel: i64, source: Source, by: str, since: i64, added: Vec<str> = [], gone: Vec<str> = [], renamed: Vec<(str, str)> = [], set: str = "" }
+
+pub struct Changes {
+    /// The time, for those who aren't told.
+    now: i64 = 0
+    news: Vec<Shift> = []
+    tellings: Vec<Telling> = []
+    /// Changes a list that is on its way may not have yet, and when they came.
+    recent: Vec<(i64, Change)> = []
+    /// By our channel: its set on 7TV, and its streamer there.
+    sets: Map<i64, (str, str)> = Map.new()
+    /// When and by whom a streamer's set was switched, and what the new one is called.
+    switched: Map<str, (i64, str, str)> = Map.new()
+    /// Channels whose list on 7TV must be read now.
+    again: Vec<i64> = []
+    /// Personal sets, and who has which, such as `twitch 123`.
+    personal: Map<str, Vec<Known>> = Map.new()
+    owners: Map<str, Vec<str>> = Map.new()
+}
+
+// ---- Reading what they say
+
+@derive(std.Json) struct SevenActor { display_name: str = "" }
+@derive(std.Json) struct SevenDiff { key: str = "", value: Option<SevenEmote> = .None, old_value: Option<SevenEmote> = .None }
+@derive(std.Json) struct SevenNewSet { id: str = "", flags: u64 = 0 }
+@derive(std.Json) struct SevenChanged { id: str = "", actor: Option<SevenActor> = .None, object: Option<SevenNewSet> = .None, pushed: Option<Vec<SevenDiff>> = .None, pulled: Option<Vec<SevenDiff>> = .None, updated: Option<Vec<SevenDiff>> = .None }
+@derive(std.Json) struct SevenChangeNews { d: SevenChangeBody }
+@derive(std.Json) struct SevenChangeBody { body: SevenChanged }
+@derive(std.Json) struct SevenSetName { name: str = "" }
+@derive(std.Json) struct SevenPart { key: str = "", value: Option<SevenSetName> = .None }
+@derive(std.Json) struct SevenLink { key: str = "", value: Option<Vec<SevenPart>> = .None }
+@derive(std.Json) struct SevenMoved { id: str = "", actor: Option<SevenActor> = .None, updated: Option<Vec<SevenLink>> = .None }
+@derive(std.Json) struct SevenMovedNews { d: SevenMovedBody }
+@derive(std.Json) struct SevenMovedBody { body: SevenMoved }
+
+/// 7TV's ids of sets and people, which go into what we ask it.
+fn seven_id(id: str) -> bool { made_of(id, 24, 26) { b => is_word(b) } }
+
+fn actor_of(a: Option<SevenActor>) -> str { if a is .Some(x) { x.display_name.clone() } else { "" } }
+
+/// What 7TV said about emotes, or none when it said something else.
+pub fn read_shift(text: str) -> Option<Shift> {
+    if text.contains("\"type\":\"emote_set.") {
+        let news: Option<SevenChangeNews> = try std.json.decode<SevenChangeNews>(text)
+        let b = (news ?? return .None).d.body
+        // Sets for personal use are marked, by 4, and those 7TV gives to subscribers by 8.
+        if b.object is .Some(o) { return if o.flags & 12 != 0 && seven_id(o.id) { .Some(.Set { id: o.id.clone(), known: .None }) } else { .None } }
+        if !seven_id(b.id) { return .None }
+        let c = Change { source: .SevenTv, place: b.id.clone(), by: actor_of(b.actor) }
+        let added: Vec<SevenEmote> = []
+        for x in b.pushed ?? [] { if x.key == "emotes" && x.value is .Some(e) { added.push(e.clone()) } }
+        c.added = seven_set(SevenSet { emotes: .Some(move added) })
+        for x in b.pulled ?? [] { if x.key == "emotes" && x.old_value is .Some(e) { c.gone.push("7tv/${e.id}") } }
+        for x in b.updated ?? [] { if x.key == "emotes" && x.value is .Some(e) && !e.name.is_empty() { c.renamed.push(("7tv/${e.id}", e.name.clone())) } }
+        return if c.is_empty() { .None } else { .Some(.Changed(move c)) }
+    }
+    if text.contains("\"type\":\"user.update\"") {
+        let news: Option<SevenMovedNews> = try std.json.decode<SevenMovedNews>(text)
+        let b = (news ?? return .None).d.body
+        for x in b.updated ?? [] {
+            if x.key != "connections" { continue }
+            for p in x.value ?? [] { if p.key == "emote_set" { return .Some(.Switched { owner: b.id.clone(), by: actor_of(b.actor), name: if p.value is .Some(s) { s.name.clone() } else { "" } }) } }
+        }
+        return .None
+    }
+    if !text.contains("\"kind\":\"EMOTE_SET\"") { return .None }
+    let on = text.contains("\"type\":\"entitlement.create\"")
+    if !on && !text.contains("\"type\":\"entitlement.delete\"") { return .None }
+    let news: Option<SevenNews> = try std.json.decode<SevenNews>(text)
+    let o = (news ?? return .None).d.body.object ?? return .None
+    let who = people_of(o.user ?? return .None)
+    if o.kind != "EMOTE_SET" || who.is_empty() || !seven_id(o.ref_id) { return .None }
+    .Some(.Has { who, set: o.ref_id.clone(), on })
+}
+
+@derive(std.Json) struct BttvPro { url: str = "" }
+@derive(std.Json) struct BttvTold { channel: str = "", emote: Option<BttvEmote> = .None, emoteId: str = "", providerId: str = "", badge: Option<BttvPro> = .None }
+@derive(std.Json) struct BttvNews { name: str = "", data: BttvTold = BttvTold {} }
+
+/// What BetterTTV said, or none when it is nothing to us.
+pub fn read_bttv(text: str) -> Option<Shift> {
+    let news: Option<BttvNews> = try std.json.decode<BttvNews>(text)
+    let n = news ?? return .None
+    if n.name == "lookup_user" {
+        let url = if n.data.badge is .Some(b) { b.url.clone() } else { return .None }
+        let start = "https://cdn.betterttv.net/badges/pro/"
+        if !url.starts_with(start) || !url.ends_with(".webp") || !made_of(n.data.providerId, 1, 20, { b => is_digit(b) }) { return .None }
+        let badge = "bttv-pro/${url[start.len()..url.len() - ".webp".len()]}"
+        let (source, id) = cut(badge, "/")
+        return if picture_url(source, id).is_some() { .Some(.Pro { who: "twitch ${n.data.providerId}", badge }) } else { .None }
+    }
+    let (platform, number) = cut(n.data.channel, ":")
+    if platform != "twitch" { return .None }
+    let c = Change { source: .Bttv, place: "twitch $number" }
+    match n.name {
+        "emote_create" => if n.data.emote is .Some(e) { bttv_set(mut c.added, [e.clone()]) }
+        "emote_update" => if n.data.emote is .Some(e) && !e.code.is_empty() { c.renamed.push(("bttv/${e.id}", e.code.clone())) }
+        "emote_delete" => if !n.data.emoteId.is_empty() { c.gone.push("bttv/${n.data.emoteId}") }
+        _ => {}
+    }
+    if c.is_empty() { .None } else { .Some(.Changed(move c)) }
+}
+
+fn Change.is_empty(c: Change) -> bool { c.added.is_empty() && c.gone.is_empty() && c.renamed.is_empty() }
+
+// ---- What it means for us
+
+/// Makes the change in a list, and gives what wasn't so yet: the names that came, went and changed.
+fn Change.make(c: Change, mut known: Vec<Known>) -> Telling {
+    let t = Telling { channel: 0, source: c.source, by: c.by.clone(), since: 0 }
+    for image in c.gone {
+        for k in known { if k.image == image { t.gone.push(k.name.clone()) } }
+        known = [k.clone() for k in known if k.image != image]
+    }
+    for (image, name) in c.renamed { for i in 0..known.len() { if known[i].image == image && known[i].name != name { t.renamed.push((known[i].name.clone(), name.clone())); known[i].name = name.clone() } } }
+    for k in c.added {
+        let there = false
+        for x in known { if x.image == k.image && x.name == k.name { there = true } }
+        if !there { known.push(k.clone()); t.added.push(k.name.clone()) }
+    }
+    t
+}
+
+fn Telling.is_empty(t: Telling) -> bool { t.added.is_empty() && t.gone.is_empty() && t.renamed.is_empty() && t.set.is_empty() }
+
+/// `A, B and C`, or the first few and how many more.
+fn names_in(all: Vec<str>) -> str {
+    let shown = [all[i].clone() for i in 0..std.num.min<u64>(all.len(), MOST_NAMED)]
+    if all.len() > MOST_NAMED { shown.push("${all.len() - MOST_NAMED} more") }
+    if shown.len() < 2 { return std.text.join(shown, "") }
+    "${std.text.join(shown.slice(0, shown.len() - 1), ", ")} and ${shown[shown.len() - 1]}"
+}
+
+fn Telling.words(t: Telling) -> str {
+    let did: Vec<str> = []
+    if !t.set.is_empty() { did.push("switched to the emotes of \"${t.set}\"") }
+    let many = [(t.added.clone(), "added"), (t.gone.clone(), "removed"), (["${a} to ${b}" for (a, b) in t.renamed], "renamed")]
+    for (names, how) in many { if !names.is_empty() { did.push("$how the ${if names.len() == 1 { "emote" } else { "emotes" }} ${names_in(names)}") } }
+    let where = if t.source is .Bttv { "BetterTTV" } else { "7TV" }
+    if t.by.is_empty() { let s = names_in(did); "${std.text.upper(s[0..1])}${s[1..s.len()]} on $where." } else { "${t.by} ${names_in(did)} on $where." }
+}
+
+fn Offers.known(all: Offers, channel: i64, s: Source) -> Vec<Known> {
+    let m = all.by.get_view(offer_key(channel, s)) ?? return []
+    let out: Vec<Known> = []
+    for key in m.keys_view() { if m.lookup(key) is .Some(k) { out.push(k) } }
+    out
+}
+
+/// Everything the listener has to listen for: the channels, the sets they use on 7TV, and their streamers.
+fn Hub.whole_halls(h: Hub) -> Halls {
+    let sets: Vec<str> = []
+    let owners: Vec<str> = []
+    for r in h.listed { if h.changes.sets.lookup(r.channel) is .Some((set, owner)) {
+        if seven_id(set) && !sets.contains(set) { sets.push(set) }
+        if seven_id(owner) && !owners.contains(owner) { owners.push(owner) }
+    } }
+    Halls { rooms: h.halls(), sets, owners }
+}
+
+/// Takes note of whose set a new list of 7TV's is, and puts into it what 7TV told lately.
+fn Hub.freshen(mut h: Hub, move o: Offer) -> Offer {
+    let now_ms = h.changes.now
+    if o.source != .SevenTv && o.source != .Bttv || o.channel == 0 { return o }
+    if o.source is .SevenTv {
+        let (set, owner) = h.changes.sets.lookup(o.channel) ?? ("", "")
+        if set != o.set || owner != o.owner { h.changes.sets.insert(o.channel, (o.set.clone(), o.owner.clone())); h.wardrobe.moved = true }
+        if h.changes.switched.lookup(o.owner) is .Some((at, by, name)) && now_ms - at < STALE_MS && set != o.set && !set.is_empty() { h.gather(Telling { channel: o.channel, source: .SevenTv, by, since: now_ms, set: if name.is_empty() { "another set" } else { name } }) }
+    }
+    for (at, c) in h.changes.recent { if now_ms - at < STALE_MS && h.is_for(c, o.channel) { let _ = c.make(mut o.known) } }
+    o
+}
+
+fn Hub.is_for(h: Hub, c: Change, channel: i64) -> bool {
+    if c.source is .Bttv { return h.wardrobe.rooms.lookup(channel) == .Some(c.place.clone()) }
+    if h.changes.sets.lookup(channel) is .Some((set, _)) { set == c.place } else { false }
+}
+
+fn Hub.gather(mut h: Hub, move t: Telling) {
+    if t.is_empty() { return }
+    for i in 0..h.changes.tellings.len() {
+        let x = h.changes.tellings[i].clone()
+        if x.channel != t.channel || x.source != t.source || x.by != t.by || !x.set.is_empty() || !t.set.is_empty() { continue }
+        for n in t.added { x.added.push(n.clone()) }
+        for n in t.gone { x.gone.push(n.clone()) }
+        for n in t.renamed { x.renamed.push(n.clone()) }
+        h.changes.tellings[i] = move x
+        return
+    }
+    h.changes.tellings.push(move t)
+}
+
+/// Does what the listener told of, and writes the lines that are ready.
+pub fn Hub.tend_changes(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    h.changes.now = now_ms
+    let wrote: Vec<str> = []
+    for s in std.mem.replace(mut h.changes.news, []) {
+        match s {
+            .Changed(c) => {
+                if c.source is .SevenTv && h.changes.personal.lookup(c.place) is .Some(known) {
+                    if !c.make(mut known).is_empty() {
+                        h.changes.personal.insert(c.place.clone(), move known)
+                        for w in h.changes.owners.keys_view() { if (h.changes.owners.lookup(w) ?? []).contains(c.place) { wrote.push(w.clone()) } }
+                    }
+                    continue
+                }
+                h.changes.recent = [x.clone() for x in h.changes.recent if now_ms - x.0 < STALE_MS]
+                h.changes.recent.push((now_ms, c.clone()))
+                for r in h.listed {
+                    if !h.is_for(c, r.channel) { continue }
+                    let known = h.offers.known(r.channel, c.source)
+                    let t = c.make(mut known)
+                    if t.is_empty() { continue }
+                    let o = Offer { channel: r.channel, source: c.source, known }
+                    h.offers.put(o)
+                    if store_offer(o)? { h.pass_on(o) }
+                    t.channel = r.channel
+                    t.since = now_ms
+                    h.gather(move t)
+                }
+            }
+            .Set { id, known } => {
+                if h.changes.personal.len() >= MAX_SETS && !h.changes.personal.contains(id) { h.changes.personal = Map.new(); h.changes.owners = Map.new() }
+                if known.is_some() || !h.changes.personal.contains(id) { h.changes.personal.insert(id.clone(), known.clone() ?? []) }
+            }
+            .Has { who, set, on } => for w in who {
+                let has = h.changes.owners.lookup(w) ?? []
+                if has.contains(set) == on { continue }
+                if on { has.push(set.clone()) } else { has = [x.clone() for x in has if x != set] }
+                if h.changes.owners.len() >= MAX_WORN && !h.changes.owners.contains(w) { h.changes.owners = Map.new() }
+                h.changes.owners.insert(w.clone(), has)
+                wrote.push(w.clone())
+            }
+            .Switched { owner, by, name } => {
+                h.changes.switched.insert(owner.clone(), (now_ms, by.clone(), name.clone()))
+                for r in h.listed { if h.changes.sets.lookup(r.channel) is .Some((_, whose)) && whose == owner { h.changes.again.push(r.channel); h.relist = true } }
+            }
+            .Pro { who, badge } => {
+                if h.crowds.pros.len() >= MAX_WORN && !h.crowds.pros.contains(who) { h.crowds.pros = Map.new() }
+                h.crowds.pros.insert(who.clone(), badge.clone())
+            }
+        }
+    }
+    if !wrote.is_empty() { h.show_personal(wrote); h.dress_again(wrote, now_ms)? }
+    let ready = [t.clone() for t in h.changes.tellings if now_ms - t.since >= GATHER_MS]
+    if ready.is_empty() { return }
+    h.changes.tellings = [t.clone() for t in h.changes.tellings if now_ms - t.since < GATHER_MS]
+    let batch: Vec<Incoming> = []
+    for t in ready {
+        if h.live.contains(t.channel) && system_message(t.words(), now_ms) is .Said { message, .. } { batch.push(Incoming { channel: t.channel, what: .Said { platform_id: "", tags: "msg-id=emotes", message: message.clone() } }) }
+    }
+    for e in record(batch, now_ms)? { if e is .Messages { channel, .. } { h.tell_channel(channel, e) } }
+}
+
+// ---- Personal emotes
+
+/// The accounts whose personal emotes we want to know.
+fn Hub.own_people(h: Hub) -> Vec<str> { ["${k.platform} ${k.id}" for k in h.keys if (k.platform == "twitch" || k.platform == "kick") && made_of(k.id, 1, 20, { b => is_digit(b) })] }
+
+/// The emotes only this person can use.
+fn Hub.personal(h: Hub, who: str) -> Vec<Known> {
+    let out: Vec<Known> = []
+    for set in h.changes.owners.lookup(who) ?? return [] { for k in h.changes.personal.lookup(set) ?? [] { out.push(k.clone()) } }
+    out
+}
+
+/// The personal emotes of an account, for the app to offer.
+fn Hub.own_list(h: Hub, k: Key) -> protocol.EmoteList {
+    let emotes = protocol.pack_emotes([protocol.Word { name: x.name.clone(), image: x.image.clone(), w: x.w, h: x.h, over: x.over } for x in h.personal("${k.platform} ${k.id}")])
+    protocol.EmoteList { channel: 0, account: k.account, from: PERSONAL, mark: protocol.mark_of("$PERSONAL ${k.account}\n$emotes"), emotes }
+}
+
+/// Tells the apps of those whose own emotes changed.
+fn Hub.show_personal(mut h: Hub, who: Vec<str>) {
+    for i in 0..h.keys.len() {
+        if !who.contains("${h.keys[i].platform} ${h.keys[i].id}") { continue }
+        let list = h.own_list(h.keys[i])
+        for s in 0..h.seats.len() { if h.seats[s].session is .Some(me) && me.user_id == h.keys[i].user && h.seats[s].lists.len() > 0 { h.seats[s].out.push(.Emotes { list: list.clone() }) } }
+    }
+}
+
+@derive(sql.Row) struct Just { seq: i64, channel_id: i64, user_id: str, text: str, emotes: str }
+
+/// Puts the emotes that `who` have, as it now turns out, into what they wrote just now.
+fn Hub.dress_again(mut h: Hub, who: Vec<str>, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let since = now_ms - JUST_MS
+    let changed: Vec<(i64, i64, str)> = []
+    for r in sql"SELECT seq, channel_id, user_id, text, emotes FROM (SELECT * FROM messages ORDER BY seq DESC LIMIT $JUST_ROWS) WHERE sent_ms >= $since AND kind < 2 AND deleted = 0 ORDER BY seq".query_as<Just>()? {
+        let person = "${h.platform_of(r.channel_id)} ${r.user_id}"
+        if r.user_id.is_empty() || !who.contains(person) { continue }
+        let emotes = unpack<protocol.Emote>(r.emotes)
+        h.offers.add_words([], r.channel_id, r.text, mut emotes, h.personal(person))
+        let text = pack(emotes)
+        if text != r.emotes { changed.push((r.seq, r.channel_id, text)) }
+    }
+    for (seq, channel, text) in changed {
+        let rev = sql"SELECT rev FROM counter".scalar<i64>()? + 1
+        let _ = sql"UPDATE messages SET emotes = $text, rev = $rev WHERE seq = $seq".exec()?
+        let _ = sql"UPDATE counter SET rev = $rev".exec()?
+        let now = sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = $seq".query_as<Stored>()?
+        h.tell_channel(channel, .Messages { channel, rev, fresh: false, messages: [to_message(s) for s in now] })
+    }
+}

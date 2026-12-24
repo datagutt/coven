@@ -23,6 +23,9 @@ http.createServer((q,s)=>{console.log(q.method,q.url); const [,first,what]=q.url
  if(first==='do'){acts[what]?.(); return out(acts[what]?200:404,{})}
  if(q.url==='/api/v2/channels/'+kick.slug) return out(200,{id:12,user_id:13,slug:kick.slug,subscriber_badges:kick.badges||[],chatroom:{id:11}});
  if(q.url==='/api/v2/channels/'+kick.slug+'/livestream') return out(200,{data:{session_title:'Hello from Kick',created_at:'2026-12-24T01:00:00Z',viewers:77,category:{name:'Just Chatting'}}});
+ const [,,,,where,,who]=q.url.split('/'), at=names.findIndex((x,i)=>user(i).slug===(who||where));
+ if(who&&at>=0) return out(200,{...user(at),profile_pic:at===3?null:`https://files.kick.com/images/user/${user(at).id}/profile_image/conversion/87a305ea-3bc8-4e65-8772-9a453e8b9f3${at}-medium.webp`,following_since:at===1?null:'2024-02-03T10:00:00.000000Z',created_at:'2023-01-05T10:00:00.000000Z',subscribed_for:3});
+ if(at>=0) return out(200,{id:900+at,slug:where,followers_count:1234*(at+1)});
  out(404,{message:'Channel not found.'})})
 .on('upgrade',(q,sock)=>{console.log('UPGRADE',q.url); const c={sock,feeds:new Set()}; let buf=Buffer.alloc(0); sock.on('error',()=>{}); sock.on('close',()=>conns.delete(c));
  sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+crypto.createHash('sha1').update(q.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')+'\r\n\r\n');

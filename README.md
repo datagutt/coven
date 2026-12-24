@@ -96,13 +96,13 @@ A red dot says that a channel is live, in the title of its split and on its tab.
 
 Coven can tell you when a channel goes live: right-click a split's title, or choose channels or all of them in Settings, under *Notifications*. It has a sound of its own if you like. The chat gets a line when a stream starts and ends.
 
-**Streamer mode** hides from your viewers what isn't theirs to see. It comes on by itself while OBS, Streamlabs, Twitch Studio, XSplit, PRISM or vMix is open, and a crossed-out eye beside the gear says so. Then there are no notifications or sounds, and whispers, accounts, devices, links, whom you ignore and what AutoMod holds are covered until you press *Show*. Lines about timeouts, bans and deleted messages are left out. Each of these has a switch in Settings, and one more hides how many watch.
+**Streamer mode** hides from your viewers what isn't theirs to see. It comes on by itself while OBS, Streamlabs, Twitch Studio, XSplit, PRISM or vMix is open, and a crossed-out eye beside the gear says so. Then there are no notifications or sounds, and whispers, your notes about people, accounts, devices, links, whom you ignore and what AutoMod holds are covered until you press *Show*. Lines about timeouts, bans and deleted messages are left out. Each of these has a switch in Settings, and one more hides how many watch.
 
 ## Coming from Chatterino
 
-In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters and your own commands, and on this computer also which channels to tell you of when they go live, what stands in the titles of splits, and streamer mode. Press *Import* and they are added on all your devices, beside what you have. The keys you changed there and how chat looks come too, the keys for this device only. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them, and lines about moderators and marks on the scrollbar that you had turned off there are off here; *Chat* in Settings changes that.
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters, notes about people, which badges are shown and your own commands, and on this computer also which channels to tell you of when they go live, what stands in the titles of splits, and streamer mode. Press *Import* and they are added on all your devices, beside what you have. The keys you changed there and how chat looks come too, the keys for this device only. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them, and lines about moderators and marks on the scrollbar that you had turned off there are off here; *Chat* in Settings changes that.
 
-What Coven can't do the same way stays behind, and the page says what and why. That goes for the split that follows what you watch in the browser. Logins don't move, so log in to Twitch in Coven if you haven't. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
+What Coven can't do the same way stays behind, and the page says what and why. That goes for the split that follows what you watch in the browser, and the colours you gave people. Logins don't move, so log in to Twitch in Coven if you haven't. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
 
 ## Highlights
 
@@ -198,13 +198,19 @@ Then each person logs in under Settings in the app. The server keeps the login. 
 
 Point at a message for its buttons, right-click it for a menu, or click a name for the user card. Links open in your browser; right-click one to copy it.
 
+The user card shows somebody's picture, when the account was made, how many followers it has, since when they follow the channel, their badges, how long they have subscribed and what they wrote. From it you copy their name or ID, give them a nickname or block them on Twitch, and in your own Twitch channel make them a moderator or VIP. You can also write a note there that only you see, on all your devices. It then stands small after what they write; Settings, *Chat* turns that off. Coven asks only the platform itself, with your login on Twitch and YouTube, so without one the card says less. YouTube doesn't tell who follows a channel.
+
+Settings, *Chat* also has a switch for each kind of badge: the platform's, 7TV's, BetterTTV's, FrankerFaceZ's and Chatterino's.
+
 While you write, a list above the message box suggests emotes after `:` and two letters, people after `@`, and commands after `/` at the start, with what each does. It has only the commands that you can use in that chat. **Enter sends what you wrote**, unless you chose something in the list with the arrow keys. Tab takes the first. Tab also completes the start of any word without the list. After a name at the start of a message comes a comma, which you can turn off under Settings, Chat.
 
 Everywhere you have `/user NAME`, `/uptime`, `/popout` and `/clearmessages`, which empties the chat for you alone. Moderators have `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]` and `/unban NAME`. Twitch has more, such as `/me`, `/block NAME`, `/color COLOR` and, in your own channel, `/mods`, `/vips`, `/marker`, `/settitle TITLE` and `/setgame GAME`. The last two also work on Kick if the host allows it, see above. A command Coven doesn't know is refused, never said in chat.
 
 Under Settings, *Commands* you can make your own: `/hug` with the text `/me hugs {1}` says what you would otherwise type. They are on all your devices.
 
-The face beside the message box, or ⌘E, shows every emote you can write there: the channel's, those of 7TV, BetterTTV and FrankerFaceZ, your own from subscriptions, and emoji. Type to search, choose with a click or with the arrows and Enter, and hold Shift to choose several. Right-click one to make it a favourite; favourites and the last used are on all your devices. Someone who logged in to Twitch before Coven had this has to log in again in Settings to see their own emotes.
+The face beside the message box, or ⌘E, shows every emote you can write there: the channel's, those of 7TV, BetterTTV and FrankerFaceZ, your own from subscriptions and those that 7TV lets only you use, and emoji. Type to search, choose with a click or with the arrows and Enter, and hold Shift to choose several. Right-click one to make it a favourite; favourites and the last used are on all your devices. Someone who logged in to Twitch before Coven had this has to log in again in Settings to see their own emotes.
+
+When emotes are added or removed on 7TV or BetterTTV, they work right away, and a line in the chat says so. The line can be turned off under Settings, *Chat*. For the emotes that only you can use, the server asks 7TV about the Twitch and Kick accounts you logged in with.
 
 On Kick, the emotes for subscribers are shown to everybody, because Kick doesn't say whether you are one. On YouTube there are only emoji: it tells nobody outside which emoji a channel has.
 

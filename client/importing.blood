@@ -3,7 +3,7 @@
 namespace coven
 
 const IMPORT: str = "Import from Chatterino"
-const OLD_FILES: Vec<str> = ["window-layout.json", "settings.json", "commands.json"]
+const OLD_FILES: Vec<str> = ["window-layout.json", "settings.json", "commands.json", "user-data.json"]
 /// The server gives up on Kick sooner than this.
 const ADD_WAIT_NS: u64 = 30000000000
 /// How long the server gets to say no to rules and commands. It says nothing when it takes them.
@@ -63,6 +63,7 @@ pub struct ImportRun {
     people: bool = false
     nicknames: Vec<protocol.Nickname> = []
     commands: Vec<protocol.OwnCommand> = []
+    notes: Vec<protocol.Note> = []
     /// Chatterino's filters by the ids they have in Coven, and which of them are new.
     filters: Vec<(str, i64)> = []
     new: Vec<i64> = []
@@ -115,10 +116,10 @@ fn Import.read_files(mut m: Import) needs { std.sys.Fs } {
         let path = "${m.dir}/$f"
         if !((try std.sys.Fs.exists(path)) is .Ok(yes) && yes) { continue }
         let good = match (try std.sys.Fs.read_regular_bounded(path, OLD_FILE)) {
-            .Ok(b) => match f { "window-layout.json" => m.brought.take_layout(b.view_of()), "settings.json" => m.brought.take_settings(b.view_of()), _ => m.brought.take_commands(b.view_of()) }
+            .Ok(b) => match f { "window-layout.json" => m.brought.take_layout(b.view_of()), "settings.json" => m.brought.take_settings(b.view_of()), "user-data.json" => m.brought.take_people(b.view_of()), _ => m.brought.take_commands(b.view_of()) }
             .Err(_) => false
         }
-        if !good { m.problems.push("$f could not be read, so ${match f { "window-layout.json" => "tabs", "settings.json" => "highlights, ignored phrases, nicknames, filters, keys, display settings and what you set for streams", _ => "commands" }} stay behind.") }
+        if !good { m.problems.push("$f could not be read, so ${match f { "window-layout.json" => "tabs", "settings.json" => "highlights, ignored phrases, nicknames, filters, badges, keys, display settings and what you set for streams", "user-data.json" => "notes about people", _ => "commands" }} stay behind.") }
     }
 }
 
@@ -189,7 +190,7 @@ fn App.on_import(mut a: App, what: Importing) {
     }
 }
 
-fn Brought.is_empty(b: Brought) -> bool { b.tabs.is_empty() && b.highlights.is_empty() && b.ignores.is_empty() && b.people.is_none() && b.nicknames.is_empty() && b.commands.is_empty() && b.filters.is_empty() && b.streams.is_empty() && b.keys.is_empty() && b.shown_names().is_empty() }
+fn Brought.is_empty(b: Brought) -> bool { b.tabs.is_empty() && b.highlights.is_empty() && b.ignores.is_empty() && b.people.is_none() && b.nicknames.is_empty() && b.commands.is_empty() && b.filters.is_empty() && b.streams.is_empty() && b.keys.is_empty() && b.shown_names().is_empty() && b.notes.is_empty() && b.plates.is_none() }
 
 /// Only what the user wants.
 fn Brought.without(b: Brought, off: Vec<Bring>) -> Brought {
@@ -202,6 +203,8 @@ fn Brought.without(b: Brought, off: Vec<Bring>) -> Brought {
     if off.contains(.Streams) { out.streams = OldStreams {} }
     if off.contains(.Keys) { out.keys = [] }
     if off.contains(.Display) { out.shows = Display {}; out.look = protocol.Theme {} }
+    if off.contains(.Notes) { out.notes = [] }
+    if off.contains(.Badges) { out.plates = .None }
     if off.contains(.Filters) { for f in out.filters { out.unread.push(f.id.clone()) }; out.filters = []; out.own = false }
     out.behind = [x.clone() for x in b.behind if !off.contains(x.from)]
     out
@@ -254,6 +257,7 @@ fn ImportRun.step(mut r: ImportRun, mut m: Model, now: u64) -> bool {
         r.send_ignores(mut m)
         r.send_nicknames(mut m)
         r.send_commands(mut m)
+        r.send_notes(mut m)
         r.sent = true
         r.since = now
         return true
@@ -464,6 +468,9 @@ fn App.finish_import(mut a: App, move r: ImportRun) {
     }
     if r.keys > 0 { came.push(many(r.keys, "key")) }
     if r.looks { came.push("how chat looks") }
+    let notes = [n.user_id.clone() for n in r.notes if a.m.note_about(n.platform, n.user_id) == n.text].len()
+    if notes > 0 { came.push(many(notes, "note")) }
+    if r.sent && a.take_plates(r.want.plates) { came.push("which badges are shown") }
     if !r.done { stayed.push("You stopped it before the end. Import again to go on.") }
     let quiet: Vec<str> = []
     for (x, why) in r.refused {
@@ -538,7 +545,7 @@ fn draw_import(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let m = a.import
     say(mut v, "title", IMPORT, 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "why", "Adds your tabs, highlights, ignored phrases, nicknames, filters and commands to Coven, for all your devices, and what you set for streams to this one, and your keys and how chat looks. What you have in Coven stays, and Chatterino is left as it is.", 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "why", "Adds your tabs, highlights, ignored phrases, nicknames, filters, commands and notes about people to Coven, for all your devices. Your keys, how chat looks and what you set for streams come to this one. What you have in Coven stays, and Chatterino is left as it is.", 13.0, ui.FACE_REGULAR, l.muted)
     if a.lacks_twitch() { v.row("logins", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         say(mut v, "say", "Logins don't move. Log in to Twitch again in Coven.", 13.0, ui.FACE_REGULAR, l.text)
         chip(a, mut v, "accounts", ACCOUNTS, l.text, paging(.Open { page: ACCOUNTS }))
@@ -551,7 +558,7 @@ fn draw_import(a: App, mut v: ui.View<Msg>) {
         return
     }
     if m.dir.is_empty() {
-        say(mut v, "none", "Chatterino's files aren't where they usually are on this ${computer()}. If you have them somewhere else, choose ${OLD_FILES[0]}, ${OLD_FILES[1]} or ${OLD_FILES[2]} in Chatterino's Settings folder. Coven then reads all three.", 13.0, ui.FACE_REGULAR, l.text)
+        say(mut v, "none", "Chatterino's files aren't where they usually are on this ${computer()}. If you have them somewhere else, choose ${OLD_FILES[0]}, ${OLD_FILES[1]} or ${OLD_FILES[2]} in Chatterino's Settings folder. Coven then reads them all.", 13.0, ui.FACE_REGULAR, l.text)
         v.row("buttons", ui.Box {}) { mut v => button(a, mut v, "pick", "Choose a file", true, importing(.Pick)) }
         return
     }
@@ -573,6 +580,8 @@ fn draw_import(a: App, mut v: ui.View<Msg>) {
     draw_bring(a, mut v, .Keys, b.keys.len(), many(b.keys.len(), "key"), some_of([if chord_of(x.key) is .Some(c) { c.shown(key_system()) } else { "" } for x in b.keys]))
     let looks = b.shown_names()
     draw_bring(a, mut v, .Display, looks.len(), "How chat looks", some_of(looks))
+    draw_bring(a, mut v, .Notes, b.notes.len(), "${many(b.notes.len(), "note")} about people", some_of([old_name(x.text) for x in b.notes]))
+    if b.plates is .Some(p) { draw_bring(a, mut v, .Badges, 1, "Badges you turned off, on this ${computer()} only", p.words()) }
     v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
         if !b.is_empty() { button(a, mut v, "start", "Import", true, importing(.Start)) }
         button(a, mut v, "pick", "Choose another file", false, importing(.Pick))

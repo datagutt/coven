@@ -44,7 +44,7 @@ pub struct Code { text: str, invite: bool, expires_ms: i64 }
 pub struct Coming { url: str, code: str }
 
 /// The chatter whose card is open, with what is known of them so far.
-pub struct Person { channel: i64, user_id: str, card: Option<protocol.Card> = .None, made_ms: i64 = 0, follow: protocol.Follow = .Unknown }
+pub struct Person { channel: i64, user_id: str, card: Option<protocol.Card> = .None, made_ms: i64 = 0, follow: protocol.Follow = .Unknown, face: str = "", followers: Option<i64> = .None }
 
 /// A message that wasn't sent.
 pub struct Unsent { channel: i64, text: str, reply: i64, why: str }
@@ -83,6 +83,11 @@ pub struct Model {
     nicknames: Vec<protocol.Nickname> = []
     blocks: Vec<protocol.Blocked> = []
     veil: Veil = Veil {}
+    /// What the user wrote down about people, by who it is, such as `twitch 123`.
+    jotted: Map<str, protocol.Note> = Map.new()
+    /// The user wants no notes after messages, and no lines about changed emotes.
+    hide_notes: bool = false
+    hide_changes: bool = false
     /// Patterns that were tried: those to use, and those that take too long.
     good: Set<str> = Set.new()
     bad: Set<str> = Set.new()
@@ -522,6 +527,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Filters { filters } => m.take_filters(filters)
         .Ignores { ignores } => { m.ignores = ignores; m.veil_anew() }
         .Nicknames { nicknames } => { m.nicknames = nicknames; m.veil_anew() }
+        .Notes { fresh, notes } => m.take_notes(fresh, notes)
         .Blocks { blocked } => { m.blocks = blocked; m.veil_anew() }
         .Themes { themes } => { m.themes = themes; m.themes_rev += 1 }
         .Offered { themes } => m.offered = themes
@@ -559,10 +565,12 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
             m.person = .Some(move next)
             m.person_new = true
         }
-        .Profile { user_id, made_ms, follow } => if m.person is .Some(p) && p.user_id == user_id {
+        .Profile { user_id, made_ms, follow, face, followers } => if m.person is .Some(p) && p.user_id == user_id {
             let next = p.clone()
             next.made_ms = made_ms
             next.follow = follow
+            next.face = face
+            next.followers = followers
             m.person = .Some(move next)
             m.person_new = true
         }

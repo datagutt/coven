@@ -1,26 +1,36 @@
-/// Listens to 7TV's EventAPI, which tells what paint and badge people wear as they chat. 7TV learns
-/// which channels this server follows, as it does from the emote lists, and nothing about its users.
+/// Listens to 7TV's EventAPI, which tells what paint and badge people wear as they chat, what emotes only
+/// they can use, and which come and go in channels; and to BetterTTV, which tells the last. They learn
+/// which channels this server follows, as they do from the emote lists, and nothing about its users.
+/// Only `ask_own` in `lists.blood` tells 7TV a user's number.
 namespace coven_server
 
 const SEVEN_HOST: str = "events.7tv.io"
 const SEVEN_PORT: u64 = 443
 const SEVEN_TLS: bool = true
-const SEVEN_KINDS: [str; 3] = ["cosmetic.create", "entitlement.create", "entitlement.delete"]
-/// 7TV allows 500 subscriptions, which is `SEVEN_KINDS` for this many channels.
-const SEVEN_ROOMS: u64 = 166
+const SEVEN_KINDS: [str; 3] = ["cosmetic.*", "entitlement.*", "emote_set.*"]
+/// 7TV allows this many subscriptions: `SEVEN_KINDS` and changes to its emotes for 100 channels, or only
+/// `SEVEN_KINDS` for 166.
+const SEVEN_MOST: u64 = 500
+const BTTV_HOST: str = "sockets.betterttv.net"
+const BTTV_PORT: u64 = 443
+const BTTV_TLS: bool = true
+/// It says nothing for hours when nothing changes, so we dial again rather than wonder.
+const BTTV_PATIENCE_NS: u64 = 3600000000000
 const MAX_PAINT_IMAGE: u64 = 4194304
 /// An image becomes a gradient with this many colours, about one for each letter.
 const COLUMNS_OF: u64 = 12
 
-/// Hub to listener: every channel, as `twitch 22484632`.
-pub struct Halls { rooms: Vec<str> }
+/// Hub to listener: every channel, as `twitch 22484632`, and 7TV's numbers for the sets of emotes they use
+/// and for their streamers.
+@derive(std.Eq) pub struct Halls { rooms: Vec<str>, sets: Vec<str> = [], owners: Vec<str> = [] }
 
 /// Listener to hub.
 pub enum Worn {
     Paint { paint: protocol.Paint }
     /// A paint that is an image; the listener turns it into a `Paint` first.
     Image { id: str, path: str }
-    Badge { id: str, title: str }
+    Badge { id: str, title: str, moves: bool = false }
+    Emotes { shift: Shift }
     /// What someone wears now, "" for nothing. `who` has them on each platform, as `twitch 123`.
     On { who: Vec<str>, paint: str, badge: str }
     /// They took off the paint or badge `id`.
@@ -28,7 +38,9 @@ pub enum Worn {
 }
 
 @derive(std.Json) struct SevenStop { at: f64 = 0.0, color: i64 = 0 }
-@derive(std.Json) struct SevenCosmetic { name: str = "", tooltip: Option<str> = .None, function: str = "", color: Option<i64> = .None, repeat: bool = false, angle: f64 = 0.0, image_url: Option<str> = .None, stops: Option<Vec<SevenStop>> = .None }
+@derive(std.Json) struct SevenCosmetic { name: str = "", tooltip: Option<str> = .None, function: str = "", color: Option<i64> = .None, repeat: bool = false, angle: f64 = 0.0, image_url: Option<str> = .None, stops: Option<Vec<SevenStop>> = .None, host: Option<SevenFrames> = .None }
+@derive(std.Json) struct SevenFrame { frame_count: u64 = 1 }
+@derive(std.Json) struct SevenFrames { files: Option<Vec<SevenFrame>> = .None }
 @derive(std.Json) struct SevenStyle { paint_id: Option<str> = .None, badge_id: Option<str> = .None }
 @derive(std.Json) struct SevenConnection { id: str = "", platform: str = "" }
 @derive(std.Json) struct SevenPerson { style: Option<SevenStyle> = .None, connections: Option<Vec<SevenConnection>> = .None }
@@ -40,29 +52,40 @@ pub enum Worn {
 @derive(std.Json) struct SevenGreeting { d: SevenHello }
 @derive(std.Json) struct SevenOp { op: u64 }
 
-/// What 7TV said about paints and badges, or none when it said something else.
+/// Someone's numbers on the platforms, as `twitch 123`.
+fn people_of(p: SevenPerson) -> Vec<str> {
+    let who: Vec<str> = []
+    for c in p.connections ?? [] { if (c.platform == "TWITCH" || c.platform == "KICK") && !c.id.is_empty() { who.push("${std.text.lower(c.platform)} ${c.id}") } }
+    who
+}
+
+/// What 7TV said about paints, badges and emotes, or none when it said something else.
 pub fn read_worn(text: str) -> Option<Worn> {
-    // Most of what it says is emote sets, which are large.
+    if read_shift(text) is .Some(shift) { return .Some(.Emotes { shift }) }
     let named = false
-    for kind in SEVEN_KINDS { if text.contains("\"type\":\"$kind\"") { named = true } }
+    for kind in ["cosmetic.create", "entitlement.create", "entitlement.delete"] { if text.contains("\"type\":\"$kind\"") { named = true } }
     if !named { return .None }
     let news: Option<SevenNews> = try std.json.decode<SevenNews>(text)
     let n = news ?? return .None
     let o = n.d.body.object ?? return .None
     if n.d.type == "cosmetic.create" { return read_cosmetic(o) }
     let person = o.user ?? return .None
-    let who: Vec<str> = []
-    for c in person.connections ?? [] { if (c.platform == "TWITCH" || c.platform == "KICK") && !c.id.is_empty() { who.push("${std.text.lower(c.platform)} ${c.id}") } }
-    if who.is_empty() { return .None }
+    let who = people_of(person)
+    if who.is_empty() || o.kind == "EMOTE_SET" { return .None }
     if n.d.type == "entitlement.delete" { return .Some(.Off { who, id: o.ref_id.clone() }) }
     let style = person.style ?? SevenStyle {}
     .Some(.On { who, paint: style.paint_id ?? "", badge: style.badge_id ?? "" })
 }
 
+fn SevenCosmetic.moves(c: SevenCosmetic) -> bool {
+    if c.host is .Some(h) { for f in h.files ?? [] { if f.frame_count > 1 { return true } } }
+    false
+}
+
 fn read_cosmetic(o: SevenObject) -> Option<Worn> {
     let c = o.data ?? return .None
     if picture_url("7tv-badge", o.id) is .None { return .None }
-    if o.kind == "BADGE" { return .Some(.Badge { id: o.id.clone(), title: if c.tooltip is .Some(t) && !t.is_empty() { t.clone() } else { c.name.clone() } }) }
+    if o.kind == "BADGE" { return .Some(.Badge { id: o.id.clone(), title: if c.tooltip is .Some(t) && !t.is_empty() { t.clone() } else { c.name.clone() }, moves: c.moves() }) }
     if o.kind != "PAINT" { return .None }
     if c.function == "URL" { return .Some(.Image { id: o.id.clone(), path: paint_path(c.image_url ?? "") ?? return .None }) }
     let stops = [protocol.Stop { at: s.at.to_f32(), color: rgba(s.color) } for s in c.stops ?? []]
@@ -111,34 +134,79 @@ fn fetch_paint(id: str, path: str) -> protocol.Paint needs { wire.NativeWire, st
     protocol.Paint { id: id.clone(), angle: 90.0, stops: image_stops(pictures.decode(a.body.view_of())?) }
 }
 
-/// A question about one channel: `op` 35 subscribes, 36 stops.
-fn seven_asks(op: u64, room: str) -> Vec<str> {
-    let (platform, id) = cut(room, " ")
-    ["{\"op\":$op,\"d\":{\"type\":\"$kind\",\"condition\":{\"ctx\":\"channel\",\"platform\":\"${std.text.upper(platform)}\",\"id\":\"$id\"}}}" for kind in SEVEN_KINDS]
+/// What to be told about, as far as 7TV allows: first what people wear and use, in all channels.
+fn Halls.asks(h: Halls) -> Vec<str> {
+    let out: Vec<str> = []
+    for room in h.rooms {
+        let (platform, id) = cut(room, " ")
+        for kind in SEVEN_KINDS { out.push("{\"type\":\"$kind\",\"condition\":{\"ctx\":\"channel\",\"platform\":\"${std.text.upper(platform)}\",\"id\":\"$id\"}}") }
+    }
+    for set in h.sets { out.push("{\"type\":\"emote_set.update\",\"condition\":{\"object_id\":\"$set\"}}") }
+    for owner in h.owners { out.push("{\"type\":\"user.update\",\"condition\":{\"object_id\":\"$owner\"}}") }
+    if out.len() > SEVEN_MOST { out.slice(0, SEVEN_MOST) } else { out }
+}
+
+/// What to stop (false) and to begin (true) to get from `inside` to `want`.
+fn steps_to(mut inside: Set<str>, want: Vec<str>) -> Vec<(bool, str)> {
+    let out: Vec<(bool, str)> = []
+    let wanted: Set<str> = Set.new()
+    for w in want { let _ = wanted.insert(w.clone()) }
+    for g in [x.clone() for x in inside.items_view() if !wanted.contains(x)] { let _ = inside.remove(g); out.push((false, g.clone())) }
+    for w in want { if inside.insert(w.clone()) { out.push((true, w.clone())) } }
+    out
+}
+
+/// BetterTTV's connection, if there is one, and what to do about it.
+linear struct Bttv { ears: Vec<Ear>, inside: Set<str>, due: u64, pause: u64 }
+
+fn Bttv.hang_up(mut b: Bttv) needs { wire.NativeWire } { if (try b.ears.swap_remove(0)) is .Ok(e) { Ear.close(move e) } }
+
+/// Listens to BetterTTV for `ms`, in the channels on Twitch.
+fn Bttv.tend(mut b: Bttv, halls: Halls, ms: u64, mut news: Vec<Worn>) needs { wire.NativeWire, std.sys.Clock, std.sys.Random } {
+    let want = ["{\"name\":\"twitch:${r["twitch ".len()..r.len()]}\"}" for r in halls.rooms if r.starts_with("twitch ")]
+    let now = std.sys.Clock.now()
+    if b.ears.is_empty() {
+        if want.is_empty() || now < b.due { return }
+        b.due = now + b.pause * 1000000
+        b.pause = std.num.min<u64>(b.pause * 2, LONGEST_PAUSE_MS)
+        let ear: Option<Ear> = try Ear.dial(0, TwitchApp { id: "", secret: "", port: BTTV_PORT, tls: BTTV_TLS }, BTTV_HOST, "/ws", false)
+        if move ear is .Some(e) { b.ears.push_linear(move e) } else { return }
+        b.inside = Set.new()
+    }
+    let said: Vec<str> = []
+    let fine: Option<()> = try {
+        // Nothing may be asked before it answered, and then it only speaks when something happens.
+        if b.ears[0].opened { b.ears[0].patience = BTTV_PATIENCE_NS; for (on, q) in steps_to(mut b.inside, want) { b.ears[0].ws.send_text("{\"name\":\"${if on { "join" } else { "part" }}_channel\",\"data\":$q}", event_mask()?)? } }
+        b.ears[0].listen(ms, mut said)?
+    }
+    if fine.is_none() { b.hang_up() }
+    if !said.is_empty() { b.pause = FIRST_PAUSE_MS }
+    for text in said { if read_bttv(text) is .Some(shift) { news.push(.Emotes { shift }) } }
+}
+
+fn tell_worn(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, move news: Vec<Worn>) needs { std.sys.Net } {
+    if news.is_empty() { return }
+    if hub.send(.Worn(move news)) is .Err(e) { discard(move e) }
+    wake.wake()
 }
 
 /// Images that are still to be fetched, and when.
 struct Unfetched { id: str, path: str, due: u64 }
 
 /// One connection, from dialling until it breaks or `asked` closes.
-fn follow_seven(asked: std.sync.Channel<Halls>, mut rooms: Vec<str>, mut images: Vec<Unfetched>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, mut worked: bool)
+fn follow_seven(asked: std.sync.Channel<Halls>, mut halls: Halls, mut bttv: Bttv, mut images: Vec<Unfetched>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, mut worked: bool)
     needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random } fails { wire.Fault, http.WsError, std.os.Errno } {
     let ear = Ear.dial(0, TwitchApp { id: "", secret: "", port: SEVEN_PORT, tls: SEVEN_TLS }, SEVEN_HOST, "/v3", false)?
     defer Ear.close(move ear)
     let inside: Set<str> = Set.new()
+    let fresh = true
     loop {
-        while true { match asked.try_recv() { .Ok(next) => rooms = next.rooms.clone(), .Err(.Closed) => return, .Err(_) => break } }
-        if worked {
-            let gone = [r.clone() for r in inside.items_view() if !rooms.contains(r)]
-            for r in gone { let _ = inside.remove(r); for q in seven_asks(36, r) { ear.ws.send_text(q, event_mask()?)? } }
-            for r in rooms {
-                if inside.len() >= SEVEN_ROOMS || !inside.insert(r.clone()) { continue }
-                for q in seven_asks(35, r) { ear.ws.send_text(q, event_mask()?)? }
-            }
-        }
+        while true { match asked.try_recv() { .Ok(next) => { halls = next.clone(); fresh = true }, .Err(.Closed) => return, .Err(_) => break } }
+        if worked && fresh { fresh = false; for (on, q) in steps_to(mut inside, halls.asks()) { ear.ws.send_text("{\"op\":${if on { "35" } else { "36" }},\"d\":$q}", event_mask()?)? } }
         let said: Vec<str> = []
         ear.listen(ROUND_MS, mut said)?
         let news: Vec<Worn> = []
+        bttv.tend(halls, 1, mut news)
         for text in said {
             if read_worn(text) is .Some(x) {
                 if x is .Image { id, path } { images.push(Unfetched { id: id.clone(), path: path.clone(), due: 0 }) } else { news.push(x) }
@@ -157,10 +225,7 @@ fn follow_seven(asked: std.sync.Channel<Halls>, mut rooms: Vec<str>, mut images:
             }
         }
         if fetch_one(mut images) is .Some(p) { news.push(.Paint { paint: p }) }
-        if !news.is_empty() {
-            if hub.send(.Worn(move news)) is .Err(e) { discard(move e) }
-            wake.wake()
-        }
+        tell_worn(hub, wake, move news)
     }
 }
 
@@ -178,16 +243,26 @@ fn fetch_one(mut images: Vec<Unfetched>) -> Option<protocol.Paint> needs { wire.
 
 /// Runs until `asked` closes.
 pub fn listen_seven(asked: std.sync.Channel<Halls>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random } {
-    let rooms: Vec<str> = []
+    let halls = Halls { rooms: [] }
     let images: Vec<Unfetched> = []
+    let bttv = Bttv { ears: Vec.new_linear<Ear>(), inside: Set.new(), due: 0, pause: FIRST_PAUSE_MS }
     let pause = FIRST_PAUSE_MS
     while !asked.is_closed() {
-        while rooms.is_empty() { match (try asked.recv()) { .Ok(next) => rooms = next.rooms.clone(), .Err(_) => return } }
+        while halls.rooms.is_empty() { match (try asked.recv()) { .Ok(next) => halls = next.clone(), .Err(_) => break } }
+        if halls.rooms.is_empty() { break }
         let worked = false
-        let fine: Option<()> = try follow_seven(asked, mut rooms, mut images, hub, wake, mut worked)
-        if fine.is_some() { return }
+        let fine: Option<()> = try follow_seven(asked, mut halls, mut bttv, mut images, hub, wake, mut worked)
+        if fine.is_some() { break }
         pause = if worked { FIRST_PAUSE_MS } else { std.num.min<u64>(pause * 2, LONGEST_PAUSE_MS) }
-        // Everybody's server loses 7TV at once when it restarts.
-        if asked.recv_timeout(pause * 1000000) is .Ok(next) { rooms = next.rooms.clone() }
+        // Everybody's server loses 7TV at once when it restarts. BetterTTV goes on meanwhile.
+        let until = std.sys.Clock.now() + pause * 1000000
+        while std.sys.Clock.now() < until {
+            match asked.recv_timeout(ROUND_MS * 1000000) { .Ok(next) => halls = next.clone(), .Err(.Closed) => break, .Err(_) => {} }
+            let news: Vec<Worn> = []
+            bttv.tend(halls, 1, mut news)
+            tell_worn(hub, wake, move news)
+        }
     }
+    let Bttv { ears, .. } = move bttv
+    for e in move ears { Ear.close(move e) }
 }

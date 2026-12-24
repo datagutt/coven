@@ -1,0 +1,57 @@
+namespace coven_server
+
+fn a_note(who: str, text: str) -> protocol.Note { protocol.Note { platform: "twitch", user_id: who.clone(), login: "ada", text: text.clone() } }
+
+test "a note is kept, told to the user's other devices, and gone without text" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = watching()?
+        // Kaia's second device.
+        h.ask(0, .AddDevice, 1000)?
+        let code = if h.seats[0].out[0] is .Code { code, .. } { code.clone() } else { "" }
+        h.seats.push(Seat { id: 3 })
+        h.ask(2, .Claim { version: protocol.VERSION, code, user: "", device: "two" }, 1000)?
+        for at in 0..3u64 { let _ = heard(mut h, at) }
+        h.ask(0, .SetNotes { notes: [a_note("5000", "Kind"), a_note("5001", "Loud")] }, 2000)?
+        assert heard(mut h, 0).is_empty() && heard(mut h, 1).is_empty()
+        assert heard(mut h, 2)[0].starts_with("{\"Notes\":{\"fresh\":false,\"notes\":[{\"platform\":\"twitch\",\"user_id\":\"5000\"")
+        h.ask(2, .SetNotes { notes: [a_note("5000", " "), a_note("5001", "Loud, but kind")] }, 2000)?
+        assert notes_of(1)? == [a_note("5001", "Loud, but kind")] && notes_of(2)?.is_empty()
+        assert heard(mut h, 0)[0].contains("Loud, but kind")
+        // What it doesn't take, the device hears.
+        let long = ""
+        for _ in 0..protocol.MOST_NOTE + 1 { long.push("é") }
+        for bad in [a_note("", "x"), a_note("1", long), protocol.Note { platform: "elsewhere", user_id: "1", text: "x" }] {
+            h.ask(0, .SetNotes { notes: [bad.clone()] }, 3000)?
+            let got = heard(mut h, 0)
+            assert got.len() == 2 && got[0].starts_with("{\"Failed\"") && got[1].contains("Loud, but kind")
+        }
+        assert notes_of(1)?.len() == 1
+    }
+}
+
+test "someone's picture is only ever taken from where the platforms keep them" {
+    assert face_of("https://static-cdn.jtvnw.net/jtv_user_pictures/020b0710-fd65-4bdb-9c43-9e4f47b579e7-profile_image-300x300.png") == "face/020b0710-fd65-4bdb-9c43-9e4f47b579e7-profile_image-70x70.png"
+    assert face_of("https://static-cdn.jtvnw.net/user-default-pictures-uv/75305d54-c7cc-40d1-bb9c-91fbe85943c7-profile_image-300x300.png").starts_with("no-face/7530")
+    assert face_of("https://files.kick.com/images/user/723/profile_image/conversion/87a305ea-3bc8-4e65-8772-9a453e8b9f37-medium.webp") == "kick-face/723-87a305ea-3bc8-4e65-8772-9a453e8b9f37"
+    assert face_of("https://yt3.ggpht.com/ytc/AIdro_nFYiPyeN9vQtmeZOV_BZxRckV4=s88-c-k-c0x00ffffff-no-rj") == "youtube-face/ytc.AIdro_nFYiPyeN9vQtmeZOV_BZxRckV4"
+    for bad in ["", "https://example.com/a.png", "https://static-cdn.jtvnw.net/jtv_user_pictures/../x-300x300.png", "https://files.kick.com/images/user/1/x", "https://yt3.ggpht.com/a/b/c=s88"] { assert face_of(bad).is_empty() }
+}
+
+test "on Kick a card asks its website, without an account" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = watching()?
+        h.ask(1, .Add { platform: "kick", name: "xqc" }, 1000)?
+        h.hear(.Heard { platform: "kick", heard: [("xqc", .Said { platform_id: "a", tags: "", message: protocol.Message { seq: 0, kind: .Chat, user_id: "723", login: "train", name: "Train", text: "hi", sent_ms: 1000 } })] }, 1000)?
+        let _ = heard(mut h, 1)
+        h.ask(1, .Card { channel: 2, user_id: "723" }, 2000)?
+        assert h.errands.len() == 1 && h.errands[0].platform == "kick" && h.errands[0].task is .Look { room, whom, .. } && room == "xqc" && whom == Whom { id: "723", login: "train" }
+        let _ = heard(mut h, 1)
+        done(mut h, .Profile { made_ms: 5, follow: .Since { ms: 7 }, face: "", followers: .Some(2069703) }, 2000)?
+        assert heard(mut h, 1)[0].contains("\"followers\":2069703")
+        // Kick not answering is no news.
+        h.ask(1, .Card { channel: 2, user_id: "723" }, 2000)?
+        let _ = heard(mut h, 1)
+        done(mut h, .Unreached, 2000)?
+        assert heard(mut h, 1).is_empty()
+    }
+}
