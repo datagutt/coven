@@ -287,6 +287,17 @@ A YouTube stream with its chat turned off says "joining" for as long as it lasts
 
 A Kick streamer's number is never mistaken for the same number on Twitch, which has a test of its own.
 
+## TikTok live chat, reading: not possible for a plain client, so not built
+
+Tried on 24 December 2026 from a Mac, without an account, with the User-Agent `coven` and six requests in all.
+
+- The address that says whether a creator is live, `www.tiktok.com/api-live/user/room`, refused all five channels asked for: 403 with nothing in it.
+- The page `www.tiktok.com/@NAME/live` answered with "Please wait..." and a puzzle that a browser has to solve. We don't solve those, so we stopped there.
+- So we learned neither who is live nor the number of a room, and without that number there is no chat to ask for.
+- TikTok-Live-Connector and TikTokLive, the two best known libraries, don't get chat from TikTok alone either. Their code gets the start of every chat from Euler Stream, a company that signs requests and so learns which channels are read.
+
+Not covered: asking TikTok's chat address itself without a signature, other networks and countries, and whether a client that calls itself a browser gets further, which we don't do.
+
 ## Resource use
 
 Measured on 23 December 2026 on an M3 Pro, release builds, with made-up chat. "Before" is commit 89b75e0. The database held 300,000 messages in 16 channels.
