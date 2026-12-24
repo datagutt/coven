@@ -60,6 +60,8 @@ p2='client/theme.blood'; t=open(p2).read(); assert 'NativeLook.dark() != 0' in t
 assert 'NativeLook.solid() != 0' in t
 open(p2,'w').write(t.replace('a.mac_dark = NativeLook.dark() != 0\n','').replace('a.mac_solid = NativeLook.solid() != 0\n',''))
 r('        if a.restyle(mut sh)','        a.mac_dark = !((try std.sys.Fs.exists("$dir/light")) is .Ok(yes) && yes)\n        a.mac_solid = (try std.sys.Fs.exists("$dir/solid")) is .Ok(yes) && yes\n        if a.restyle(mut sh)')
+# `set away` acts as if the user was in another app.
+r('a.prefs.display.still(looking)','a.prefs.display.still(!((try std.sys.Fs.exists("$dir/away")) is .Ok(yes) && yes))')
 # The user's clipboard is theirs, and a file dialog would open a window.
 r('if a.fetch_plugin(sh) { changed = true }','if a.pick_sound { a.pick_sound = false; let _ = a.took_sound(read_file("$dir/chosen").trim()); changed = true }\n        if a.paste_plugin || a.pick_plugin { a.paste_plugin = false; a.pick_plugin = false; a.add_plugin((try std.sys.Fs.read_text("$dir/plugin")).ok() ?? ""); changed = true }')
 r('if a.tend_import(','if a.import.pick { a.import.pick = false; a.import.picking = true; let _ = a.took_old(read_file("$dir/chosen").trim()) }\n        if a.tend_import(')
@@ -141,7 +143,7 @@ fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, s
             // `key left cmd shift` and the like.
             "key" => {
                 let m = ui.Mods { cmd: p.contains("cmd"), shift: p.contains("shift"), opt: p.contains("opt"), ctrl: p.contains("ctrl") }
-                let key: ui.KeyIn = match p[1] { "left" => .Left, "right" => .Right, "up" => .Up, "down" => .Down, "home" => .Home, "end" => .End, "backspace" => .Backspace, "delete" => .Delete, "enter" => .Enter, "tab" => .Tab, _ => .Char { ch: p[1].byte(0).to_u32() } }
+                let key: ui.KeyIn = if chord_of(p[1]) is .Some(c) { c.key } else { .Char { ch: p[1].byte(0).to_u32() } }
                 w.input_with(mut a, .Key { key, mods: m }, draw, on)
             }
             // What an input method shows, and what it makes of that.

@@ -66,6 +66,9 @@ pub struct ImportRun {
     /// Chatterino's filters by the ids they have in Coven, and which of them are new.
     filters: Vec<(str, i64)> = []
     new: Vec<i64> = []
+    /// How many keys came, and whether something about how chat looks did.
+    keys: u64 = 0
+    looks: bool = false
     late: Brought = Brought {}
     lost: bool = false
     done: bool = false
@@ -112,7 +115,7 @@ fn Import.read_files(mut m: Import) needs { std.sys.Fs } {
             .Ok(b) => match f { "window-layout.json" => m.brought.take_layout(b.view_of()), "settings.json" => m.brought.take_settings(b.view_of()), _ => m.brought.take_commands(b.view_of()) }
             .Err(_) => false
         }
-        if !good { m.problems.push("$f could not be read, so ${match f { "window-layout.json" => "tabs", "settings.json" => "highlights, ignored phrases, nicknames and filters", _ => "commands" }} stay behind.") }
+        if !good { m.problems.push("$f could not be read, so ${match f { "window-layout.json" => "tabs", "settings.json" => "highlights, ignored phrases, nicknames, filters, keys and display settings", _ => "commands" }} stay behind.") }
     }
 }
 
@@ -174,14 +177,16 @@ fn App.on_import(mut a: App, what: Importing) {
             let want = a.import.brought.without(a.import.off)
             if want.is_empty() { a.m.failed = "Turn on something to import first."; return }
             a.take_sounds(mut want)
-            a.import.run = .Some(ImportRun { want, before: [t.id for t in a.m.tabs] })
+            let run = ImportRun { want, before: [t.id for t in a.m.tabs] }
+            a.take_choices(mut run)
+            a.import.run = .Some(run)
         }
         .Stop => if a.import.run is .Some(r) { let last = r.clone(); a.finish_import(last) }
         .Again => { a.import.came = ""; a.import.seen = false; a.import.read = false }
     }
 }
 
-fn Brought.is_empty(b: Brought) -> bool { b.tabs.is_empty() && b.highlights.is_empty() && b.ignores.is_empty() && b.people.is_none() && b.nicknames.is_empty() && b.commands.is_empty() && b.filters.is_empty() }
+fn Brought.is_empty(b: Brought) -> bool { b.tabs.is_empty() && b.highlights.is_empty() && b.ignores.is_empty() && b.people.is_none() && b.nicknames.is_empty() && b.commands.is_empty() && b.filters.is_empty() && b.keys.is_empty() && b.shown_names().is_empty() }
 
 /// Only what the user wants.
 fn Brought.without(b: Brought, off: Vec<Bring>) -> Brought {
@@ -191,6 +196,8 @@ fn Brought.without(b: Brought, off: Vec<Bring>) -> Brought {
     if off.contains(.Ignores) { out.ignores = []; out.people = .None }
     if off.contains(.Nicknames) { out.nicknames = [] }
     if off.contains(.Commands) { out.commands = [] }
+    if off.contains(.Keys) { out.keys = [] }
+    if off.contains(.Display) { out.shows = Display {}; out.look = protocol.Theme {} }
     if off.contains(.Filters) { for f in out.filters { out.unread.push(f.id.clone()) }; out.filters = []; out.own = false }
     out.behind = [x.clone() for x in b.behind if !off.contains(x.from)]
     out
@@ -447,6 +454,8 @@ fn App.finish_import(mut a: App, r: ImportRun) {
     let filters = [f.id for f in a.m.filters.kept.list if r.new.contains(f.id)].len()
     if filters > 0 { came.push(many(filters, "filter")) }
     if commands > 0 { came.push(many(commands, "command")) }
+    if r.keys > 0 { came.push(many(r.keys, "key")) }
+    if r.looks { came.push("how chat looks") }
     if !r.done { stayed.push("You stopped it before the end. Import again to go on.") }
     let quiet: Vec<str> = []
     for (x, why) in r.refused {
@@ -503,6 +512,8 @@ fn Brought.notes(b: Brought) -> Vec<str> {
     let out: Vec<str> = []
     if !b.tabs.is_empty() && b.loses_filters() { out.push("Splits show more messages in Coven where a filter stays behind.") }
     if !b.sounds.is_empty() { out.push("Sound files stay on this ${computer()}, so your other devices play the usual sound.") }
+    if !b.keys.is_empty() { out.push("Keys stay on this ${computer()}, and go before what Coven uses them for.") }
+    if !b.look.is_empty() { out.push("How messages look becomes part of your theme.") }
     let blind: Vec<str> = []
     for f in b.filters { if !unknown_in(f.text).is_empty() { blind.push(f.name.clone()) } }
     if !blind.is_empty() { out.push("Filters that ask for something Coven can't know may work differently here: ${some_of(blind)}.") }
@@ -516,11 +527,11 @@ fn draw_import(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let m = a.import
     say(mut v, "title", IMPORT, 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "why", "Adds your tabs, highlights, ignored phrases, nicknames, filters and commands to Coven, for all your devices. What you have in Coven stays, and Chatterino is left as it is.", 13.0, ui.FACE_REGULAR, l.muted)
-    v.row("logins", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+    say(mut v, "why", "Adds your tabs, highlights, ignored phrases, nicknames, filters and commands to Coven, for all your devices, and your keys and how chat looks. What you have in Coven stays, and Chatterino is left as it is.", 13.0, ui.FACE_REGULAR, l.muted)
+    if a.lacks_twitch() { v.row("logins", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         say(mut v, "say", "Logins don't move. Log in to Twitch again in Coven.", 13.0, ui.FACE_REGULAR, l.text)
         chip(a, mut v, "accounts", ACCOUNTS, l.text, paging(.Open { page: ACCOUNTS }))
-    }
+    } }
     if m.run is .Some(r) { draw_import_run(a, mut v, r); return }
     if !m.came.is_empty() {
         say(mut v, "came", m.came, 13.0, ui.FACE_SEMIBOLD, l.text)
@@ -546,6 +557,9 @@ fn draw_import(a: App, mut v: ui.View<Msg>) {
     draw_bring(a, mut v, .Nicknames, b.nicknames.len(), many(b.nicknames.len(), "nickname"), some_of([x.name.clone() for x in b.nicknames]))
     draw_bring(a, mut v, .Filters, b.filters.len(), many(b.filters.len(), "filter"), some_of([x.name.clone() for x in b.filters]))
     draw_bring(a, mut v, .Commands, b.commands.len(), many(b.commands.len(), "command"), some_of(["/${x.name}" for x in b.commands]))
+    draw_bring(a, mut v, .Keys, b.keys.len(), many(b.keys.len(), "key"), some_of([if chord_of(x.key) is .Some(c) { c.shown(key_system()) } else { "" } for x in b.keys]))
+    let looks = b.shown_names()
+    draw_bring(a, mut v, .Display, looks.len(), "How chat looks", some_of(looks))
     v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
         if !b.is_empty() { button(a, mut v, "start", "Import", true, importing(.Start)) }
         button(a, mut v, "pick", "Choose another file", false, importing(.Pick))
