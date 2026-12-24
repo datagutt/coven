@@ -4,7 +4,7 @@ const TOKEN: str = "s3cr3tt0ken"
 
 /// What `settings.json` looks like, with logins of both platforms and an uploader's key. None is real.
 fn old_settings() -> str {
-    r##"{"accounts":{"uid1":{"username":"ada","userID":"1","clientID":"s3cr3tt0ken-c","oauthToken":"s3cr3tt0ken-a"},"current":"ada"},"kickAccounts":{"uid2":{"username":"ada","authToken":"s3cr3tt0ken-k","refreshToken":"s3cr3tt0ken-r"}},"external":{"imageUploader":{"headers":"Authorization: s3cr3tt0ken-u"}},"appearance":{"tabDirection":3},"highlighting":{"highlights":[{"pattern":"coven","showInMentions":true,"alert":true,"sound":true,"regex":false,"case":false,"soundUrl":"","color":"#4b282828"},{"pattern":"^x$","regex":true,"case":false}],"users":[]},"ignore":{"phrases":[{"pattern":"!drop!","regex":false,"isBlock":true,"replaceWith":"***","caseSensitive":false}]},"nicknames":[{"name":"zork","replace":"Boss","isRegex":false,"isCaseSensitive":false}]}"##
+    r##"{"accounts":{"uid1":{"username":"ada","userID":"1","clientID":"s3cr3tt0ken-c","oauthToken":"s3cr3tt0ken-a"},"current":"ada"},"kickAccounts":{"uid2":{"username":"ada","authToken":"s3cr3tt0ken-k","refreshToken":"s3cr3tt0ken-r"}},"external":{"imageUploader":{"headers":"Authorization: s3cr3tt0ken-u"}},"appearance":{"tabDirection":3},"highlighting":{"highlights":[{"pattern":"coven","showInMentions":true,"alert":true,"sound":true,"regex":false,"case":false,"soundUrl":"","color":"#4b282828"},{"pattern":"^x$","regex":true,"case":false}],"users":[]},"ignore":{"phrases":[{"pattern":"!drop!","regex":false,"isBlock":true,"replaceWith":"***","caseSensitive":false}]},"nicknames":[{"name":"zork","replace":"Boss","isRegex":false,"isCaseSensitive":false}],"moderation":{"actions":[{"pattern":"/ban {user.name}","icon":""},{"pattern":"/timeout {user.name} 300","icon":""}]},"timeouts":{"timeoutButtons":[["m",5],["s",30]]}}"##
 }
 
 const OLD_COMMANDS: str = r#"{"commands":[{"name":"/hug","func":"/me hugs {1}","showInMsgContextMenu":false},{"name":"/w2","func":"/w {1} hi","showInMsgContextMenu":false}]}"#
@@ -82,8 +82,10 @@ test "everything comes over beside what was there, and a second time nothing doe
     assert a.m.rules == [protocol.Rule { text: "coven", color: "#2828284b" }, protocol.Rule { text: "^x$", how: .Regex, sound: .None }] && a.m.ignores.phrases == [protocol.Ignore { text: "!drop!", how: .Within }] && a.m.nicknames == [protocol.Nickname { name: "zork", shown: "Boss" }]
     assert sent.contains(.SetIgnores { ignores: a.m.ignores.clone() }) && sent.contains(.SetNicknames { nicknames: a.m.nicknames.clone() })
     assert sent.contains(.SetRules { rules: a.m.rules.clone() }) && sent.contains(.SetCommands { commands: a.m.own.clone() })
-    assert a.import.came == "New in Coven: 3 tabs, 3 channels, 2 highlights, 1 ignored phrase, 1 nickname and 2 commands."
+    assert a.import.came == "New in Coven: 3 tabs, 3 channels, 2 highlights, 1 ignored phrase, 1 nickname, 2 commands, 1 button and your lengths for a timeout."
     assert a.import.stayed.is_empty()
+    // The ban was here already, and those one starts with stay.
+    assert a.m.modding.times == [30, 300] && a.m.modding.buttons.len() == 5 && a.m.modding.buttons[4].text == "/timeout {user} 300" && sent.contains(.SetModding { modding: a.m.modding.clone() })
     let tabs = a.m.tabs.clone()
     do_import(mut a, .Again)
     do_import(mut a, .Start)
@@ -206,6 +208,7 @@ test "only what is wanted, and never more than fits" {
     do_import(mut a, .Switch { what: .Tabs })
     do_import(mut a, .Switch { what: .Commands })
     do_import(mut a, .Switch { what: .Nicknames })
+    do_import(mut a, .Switch { what: .Buttons })
     a.m.rules = [protocol.Rule { text: "r$i" } for i in 0..protocol.MAX_RULES - 1]
     a.m.ignores.phrases = [protocol.Ignore { text: "p$i" } for i in 0..299u64]
     a.import.brought.ignores.push(protocol.Ignore { text: "over" })
@@ -223,7 +226,7 @@ test "only what is wanted, and never more than fits" {
     for r in go_through(mut b, []) { assert std.json.encode(r).len() < 65536 }
     assert b.m.own[0].text == "mine" && b.m.own.len() > 30 && b.m.own.len() < 61 && b.import.stayed.len() == 2
     do_import(mut b, .Again)
-    for k in [Bring.Tabs, Bring.Highlights, Bring.Ignores, Bring.Nicknames, Bring.Commands] { do_import(mut b, .Switch { what: k }) }
+    for k in [Bring.Tabs, Bring.Highlights, Bring.Ignores, Bring.Nicknames, Bring.Commands, Bring.Buttons] { do_import(mut b, .Switch { what: k }) }
     do_import(mut b, .Start)
     assert b.import.run.is_none() && !b.m.failed.is_empty()
 }
@@ -365,4 +368,13 @@ test "filters that there is no room for stay behind" {
     let _ = go_through(mut a, [])
     assert a.m.filters.kept.list.len() == protocol.MAX_FILTERS && a.m.filters.kept.own
     assert a.import.stayed.len() == 1 && a.import.stayed[0].starts_with("Filters that there was no more room for: 12 (n98")
+}
+
+test "lengths one chose stay, and there are never more buttons than fit" {
+    let a = on_page()
+    a.m.modding.times = [120]
+    a.m.modding.buttons = [protocol.ModButton { text: "b$i" } for i in 0..protocol.MAX_BUTTONS - 1]
+    do_import(mut a, .Start)
+    let _ = go_through(mut a, [])
+    assert a.m.modding.times == [120] && a.m.modding.buttons.len() == protocol.MAX_BUTTONS && a.import.stayed == ["Buttons over the 20 Coven has room for: 1 (/timeout {user} 300)"]
 }

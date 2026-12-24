@@ -211,8 +211,9 @@ test "commands say the same in Coven" {
         ("/timeout {1} 600 {2+}", "/timeout {1;} 600 {2+}"), ("a {{1} b", "a {{1} b"), ("a {me} {0} { 1 } {", "a {{me} {{0} {{ 1 } {{"), ("at 10:30:45", "at 10:30:45")
         ("/w {1} hi {1}", "/w {1} hi {1;}"), ("/w {1;ada} hi", "/w {1;ada} hi"), ("/w ada {1}", "/w ada {1;}")
     ] { assert old_command(old) == new }
-    for old in ["/poll", "is {stream.game} on", "{channel.id}", "a {{{1}", "{1;}", "{ hi", "a\nb", "{user.name;you}", "hi :joy:", "/{1}", "{100}", "x".repeat(501)] { assert old_command(old).starts_with("! ") }
-    assert old_command("{1} {input.text}") == "! with {input.text}, which Coven doesn't have"
+    for old in ["/poll", "is {my.id} on", "{channel.id}", "a {{{1}", "{1;}", "{ hi", "a\nb", "{user.name;you}", "hi :joy:", "/{1}", "{100}", "x".repeat(501)] { assert old_command(old).starts_with("! ") }
+    assert old_command("{1} {element.copytext}") == "! with {element.copytext}, which Coven doesn't have"
+    assert old_command("{input.text} {msg-id} {msg.id} {user.id} {stream.game}") == "{input} {msg.id} {msg.id} {user.id} {stream.game}"
 }
 
 test "filled in, a command is what Chatterino would send" {
@@ -225,8 +226,8 @@ test "filled in, a command is what Chatterino would send" {
 
 test "commands by name" {
     let b = Brought {}
-    assert b.take_commands(std.bytes.of_str(r#"{"commands":[{"name":"/hug","func":"/me hugs {1}","showInMsgContextMenu":false},{"name":"/hug","func":"again"},{"name":"hi","func":"hello"},{"name":"/two words","func":"x"},{"name":"/w2","func":"/w {1} hi"},{"name":"/empty","func":""}]}"#))
-    assert b.commands == [protocol.OwnCommand { name: "hug", text: "/me hugs {1;}" }, protocol.OwnCommand { name: "w2", text: "/w {1} hi" }]
+    assert b.take_commands(std.bytes.of_str(r#"{"commands":[{"name":"/hug","func":"/me hugs {1}","showInMsgContextMenu":false},{"name":"/hug","func":"again"},{"name":"hi","func":"hello"},{"name":"/two words","func":"x"},{"name":"/w2","func":"/w {1} hi","showInMsgContextMenu":true},{"name":"/empty","func":""}]}"#))
+    assert b.commands == [protocol.OwnCommand { name: "hug", text: "/me hugs {1;}" }, protocol.OwnCommand { name: "w2", text: "/w {1} hi", menu: true }]
     assert b.lines() == ["Commands that don't start with /, as Coven's do: 1 (hi)", "Commands with a name or text that Coven's can't have: 1 (/two words)"]
 }
 
@@ -236,4 +237,13 @@ test "filters come over by id, and those with a mistake stay behind" {
     assert b.filters == [OldFilter { id: "0b8a3c6e-0000-0000-0000-000000000001", name: "Mods", text: "author.badges contains \"moderator\"" }, OldFilter { id: "2", name: "Filter", text: "flags.highlighted" }]
     assert b.own && b.unread == ["3", "4"] && b.lines() == ["Filters with a mistake in them: 2 (Broken and Empty)"]
     assert !b.loses_filters()
+}
+
+test "moderation buttons and timeout lengths come over as Coven writes them" {
+    let b = Brought {}
+    assert b.take_settings(std.bytes.of_str(r#"{"moderation":{"actions":[{"pattern":"/timeout {user.name} 300","icon":""},{"pattern":".ban {user.name}","icon":"file:///x.png"},{"pattern":"/note {user.name} {1}","icon":""},{"pattern":"/nope {user.name}","icon":""},{"pattern":"/w {1} x","icon":""},{"pattern":" ","icon":""},{"pattern":"hi {user.name}"},{"pattern":"/timeout {channel.id} 5"},7]},"timeouts":{"timeoutButtons":[["s",1],["m",5],["m",5],["w",1],["w",3],["x",4],["d",-1],["h"],"m",["h",1]]}}"#))
+    b.check_buttons([protocol.OwnCommand { name: "note", text: "hm" }])
+    assert [x.text.clone() for x in b.buttons] == ["/timeout {user} 300", "/ban {user}", "/note {user} {1;}", "hi {user}"]
+    assert b.times == [1, 300, 604800, 3600]
+    assert b.lines() == ["Pictures on buttons, which have a word or a sign in Coven: 1 (/ban {user.name})", "Buttons with something that Coven's can't have: 1 (/w {1} x)", "Buttons with {channel.id}, which Coven doesn't have: 1 (/timeout {channel.id} 5)", "Buttons with /nope, which Coven doesn't have: 1 (/nope {user})"]
 }
