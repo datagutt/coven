@@ -1,0 +1,288 @@
+/// The lines that tell what moderators did, such as "ada was timed out for 10 minutes". They are stored
+/// like messages, so they are there after a restart, on every device and further up in the history.
+///
+/// Twitch tells everybody that someone was timed out, but only moderators by whom and why, over
+/// another connection. So those two are kept apart from the line, and only put into it for users who
+/// moderate there. Kick tells everybody by whom.
+namespace coven_server
+
+/// What the same thing done to the same person within this time makes one line. Often several moderators
+/// act at once.
+const FOLD_MS: i64 = 5000
+/// How far up a line to fold with may be.
+const FOLD_LINES: i64 = 20
+/// How far apart Twitch's two ways of telling may put the same thing.
+const APART_MS: i64 = 3000
+/// Twitch may tell why before it tells what. This long we wait for the rest.
+const TALE_MS: i64 = 15000
+const MAX_TALES: u64 = 1000
+const MOD_EVENT: str = "channel.moderate"
+/// The last thing Twitch wants for that event. A login that has it has all the others.
+const MOD_LOG: str = "moderator:read:vips"
+/// How the tags of such a line begin. The rest is an `Act`.
+const ACT_TAG: str = "act="
+
+const ACT_TABLES: str = "CREATE TABLE acts(seq INTEGER PRIMARY KEY, doer TEXT NOT NULL, why TEXT NOT NULL);"
+
+/// Something a moderator did.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Act {
+    what: protocol.Modded
+    /// Whom it was done to.
+    user: str = ""
+    name: str = ""
+    seconds: i64 = 0
+    /// The platform's id of the message that was removed, and how it began.
+    of: str = ""
+    text: str = ""
+    /// Who did it, when everybody may know.
+    by: str = ""
+    /// How often, and when first and last.
+    times: u64 = 1
+    since: i64
+    at: i64
+}
+
+/// Such as "10 minutes": in the biggest unit that says it exactly.
+fn span(seconds: i64) -> str {
+    let (n, unit) = if seconds % 86400 == 0 { (seconds / 86400, "day") } else if seconds % 3600 == 0 { (seconds / 3600, "hour") } else if seconds % 60 == 0 { (seconds / 60, "minute") } else { (seconds, "second") }
+    "$n $unit${if n == 1 { "" } else { "s" }}"
+}
+
+fn Act.words(a: Act, doer: str, why: str) -> str {
+    let out = match a.what {
+        .Timeout => if a.seconds > 0 { "${a.name} was timed out for ${span(a.seconds)}" } else { "${a.name} was timed out" }
+        .Ban => "${a.name} was banned"
+        .Unban => "${a.name} was unbanned"
+        .Removed => "The messages from ${a.name} were removed"
+        .Clear => "The chat was cleared"
+        .Delete => "A message from ${a.name} was deleted"
+    }
+    let by = if doer.is_empty() { a.by.clone() } else { doer.clone() }
+    if !by.is_empty() { out.push(" by $by") }
+    if a.times > 1 { out.push(", ${a.times} times") }
+    let more = if a.what is .Delete { a.text.clone() } else { why.trim().clone() }
+    if more.is_empty() { out.push(".") } else { out.push(": $more") }
+    out
+}
+
+/// The beginning of a message, enough to know it by.
+fn short_text(text: str) -> str { if text.len() <= 80 { text.clone() } else { "${text[0..text.floor_char_boundary(80)]}…" } }
+
+fn Act.of_tags(tags: str) -> Option<Act> {
+    if !tags.starts_with(ACT_TAG) { return .None }
+    try std.json.decode<Act>(tags[ACT_TAG.len()..tags.len()])
+}
+
+fn modded_in(tags: str) -> Option<protocol.Modded> { if Act.of_tags(tags) is .Some(a) { .Some(a.what) } else { .None } }
+
+/// The line for an act, without its place.
+fn Act.line(a: Act) -> protocol.Message { protocol.Message { seq: 0, kind: .System, notice: a.words("", ""), sent_ms: a.since, modded: .Some(a.what) } }
+
+fn Act.tags(a: Act) -> str { "$ACT_TAG${std.json.encode(a)}" }
+
+/// Whether `later` belongs in the line of `a`.
+fn Act.folds(a: Act, later: Act) -> bool { a.what == later.what && !(a.what is .Delete) && a.user == later.user && later.at - a.at <= FOLD_MS && later.at >= a.at }
+
+/// Whether it is the very same thing, told again.
+fn Act.has(a: Act, other: Act) -> bool { a.what == other.what && a.user == other.user && a.of == other.of && (a.what is .Delete || (other.at >= a.since && other.at <= a.at)) }
+
+fn Act.fold(mut a: Act, later: Act) {
+    a.times += later.times
+    a.at = later.at
+    a.seconds = later.seconds
+    a.by = later.by.clone()
+}
+
+/// What Twitch says when it clears a chat, or what one person wrote there.
+fn act_of(l: Line, now_ms: i64) -> Act {
+    let at = std.num.parse_i64(l.tag("tmi-sent-ts")) ?? now_ms
+    let user = l.tag("target-user-id")
+    if user.is_empty() { return Act { what: .Clear, since: at, at } }
+    let seconds = std.num.parse_i64(l.tag("ban-duration")) ?? 0
+    Act { what: if seconds > 0 { .Timeout } else { .Ban }, user, name: l.text(), seconds, since: at, at }
+}
+
+@derive(sql.Row) struct Lined { seq: i64, tags: str }
+
+/// The newest lines about acts among the last `within` messages of a channel, newest first.
+fn acts_near(tx: sql.Tx, channel: i64, within: i64) -> Vec<(i64, Act)> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<(i64, Act)> = []
+    for l in tx.query_as<Lined>(sql"SELECT seq, tags FROM messages WHERE channel_id = $channel ORDER BY seq DESC LIMIT $within")? { if Act.of_tags(l.tags) is .Some(a) { out.push((l.seq, a)) } }
+    out
+}
+
+/// What somebody was called when they last wrote in a channel.
+fn last_name(tx: sql.Tx, channel: i64, user: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    tx.scalar_opt<str>(sql"SELECT name FROM messages WHERE channel_id = $channel AND user_id = $user AND kind < 2 AND name <> '' ORDER BY seq DESC LIMIT 1")?
+}
+
+/// Stores an act as a line numbered `next`, or in one that is there. Returns that, or none when it
+/// was told before.
+fn put_act(tx: sql.Tx, channel: i64, next: i64, a: Act) -> Option<protocol.Message> needs { sql.Db } fails { sql.Error } {
+    for (seq, old) in acts_near(tx, channel, FOLD_LINES)? {
+        if old.has(a) { return .None }
+        if !old.folds(a) { continue }
+        let both = old.clone()
+        both.fold(a)
+        let m = both.line()
+        m.seq = seq
+        let _ = tx.exec(sql"UPDATE messages SET tags = ${both.tags()}, notice = ${m.notice}, rev = $next WHERE seq = $seq")?
+        return .Some(m)
+    }
+    let a = a.clone()
+    // Chat only gives the name in small letters.
+    if last_name(tx, channel, a.user)? is .Some(name) { a.name = name }
+    let m = a.line()
+    m.seq = next
+    let _ = insert_message(tx, next, next, channel, "", a.tags(), m)?
+    .Some(m)
+}
+
+/// What to say when a platform only tells that messages are gone.
+fn gone(tx: sql.Tx, channel: i64, user: str, now_ms: i64) -> Act needs { sql.Db } fails { sql.Error } {
+    if user.is_empty() { return Act { what: .Clear, since: now_ms, at: now_ms } }
+    let name = last_name(tx, channel, user)? ?? ""
+    Act { what: .Removed, user: user.clone(), name, since: now_ms, at: now_ms }
+}
+
+fn expire_acts() needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM acts WHERE seq NOT IN (SELECT seq FROM messages)".exec()? }
+
+/// Adds a line to what was said earlier.
+fn Sorted.add(mut s: Sorted, a: Act) {
+    let last = s.said.len()
+    for i in (if last > FOLD_LINES.to_u64() { last - FOLD_LINES.to_u64() } else { 0 })..last {
+        let old = Act.of_tags(s.said[i].1) ?? continue
+        if old.has(a) { return }
+        if !old.folds(a) { continue }
+        old.fold(a)
+        s.said[i] = ("", old.tags(), old.line())
+        return
+    }
+    let a = a.clone()
+    for i in 0..last { let m = s.said[last - 1 - i].2; if m.user_id == a.user && !m.name.is_empty() { a.name = m.name.clone(); break } }
+    s.said.push(("", a.tags(), a.line()))
+}
+
+// ---- What only moderators hear ----
+
+/// Who did something and why, of which the line isn't here yet.
+pub struct Tale { channel: i64, act: Act, doer: str, why: str, born: i64 }
+
+@derive(std.Json) struct DoneTo { user_id: str = "", reason: Option<str> = .None, message_id: str = "" }
+@derive(std.Json) struct ModEvent { broadcaster_user_id: str, moderator_user_name: Option<str> = .None, action: str, timeout: Option<DoneTo> = .None, ban: Option<DoneTo> = .None, delete: Option<DoneTo> = .None, shared_chat_timeout: Option<DoneTo> = .None, shared_chat_ban: Option<DoneTo> = .None, shared_chat_delete: Option<DoneTo> = .None }
+@derive(std.Json) struct ModPayload { event: ModEvent }
+@derive(std.Json) struct ModMeta { message_timestamp: str = "" }
+@derive(std.Json) struct ModMessage { metadata: ModMeta = ModMeta {}, payload: ModPayload }
+
+/// Reads one of Twitch's `channel.moderate` events: the channel's number and what was done. None when we
+/// have no line for that.
+fn read_tale(body: str, now_ms: i64) -> Option<(str, Tale)> {
+    let .Ok(m) = (try std.json.decode<ModMessage>(body)) else { return .None }
+    let e = m.payload.event.clone()
+    let (what, whom): (protocol.Modded, Option<DoneTo>) = match e.action {
+        "timeout" => (.Timeout, e.timeout.clone())
+        "shared_chat_timeout" => (.Timeout, e.shared_chat_timeout.clone())
+        "ban" => (.Ban, e.ban.clone())
+        "shared_chat_ban" => (.Ban, e.shared_chat_ban.clone())
+        "delete" => (.Delete, e.delete.clone())
+        "shared_chat_delete" => (.Delete, e.shared_chat_delete.clone())
+        "clear" => (.Clear, .Some(DoneTo {}))
+        _ => return .None
+    }
+    let to = whom ?? return .None
+    let told = millis_of(m.metadata.message_timestamp)
+    let at = if told > 0 { told } else { now_ms }
+    .Some((e.broadcaster_user_id.clone(), Tale { channel: 0, act: Act { what, user: to.user_id.clone(), of: to.message_id.clone(), since: at, at }, doer: e.moderator_user_name ?? "", why: short_reason(to.reason ?? ""), born: now_ms }))
+}
+
+/// Twitch allows 500 characters, on more than one line.
+fn short_reason(why: str) -> str { let one = why.replace("\n", " ").replace("\r", " "); if one.len() <= 500 { one } else { "${one[0..one.floor_char_boundary(500)]}…" } }
+
+/// Whether one of the user's accounts hears what moderators do in a channel.
+fn Hub.oversees(h: Hub, user: i64, channel: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let room = h.room(channel)
+    for k in h.keys { if k.user == user && k.platform == "twitch" && k.allows(MOD_LOG) && k.can_moderate(room) { return has_channel(user, channel)? } }
+    false
+}
+
+/// Takes one of Twitch's events about what a moderator did. The same comes over the connection of every
+/// account that moderates there.
+fn Hub.hear_act(mut h: Hub, body: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let (room, tale) = read_tale(body, now_ms) ?? return
+    for r in h.listed { if r.platform == "twitch" && r.id == room { tale.channel = r.channel } }
+    if tale.channel == 0 || h.tales.len() >= MAX_TALES { return }
+    h.tales.push(tale)
+    h.match_tales(now_ms)?
+}
+
+/// Puts what only moderators know with the lines it belongs to, as far as those are here.
+fn Hub.match_tales(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    if h.tales.is_empty() { return }
+    for t in std.mem.replace(mut h.tales, []) {
+        match tell_why(t)? {
+            .Some(told) => if told > 0 { h.confide(t.channel, told)? }
+            .None => if now_ms - t.born < TALE_MS { h.tales.push(t.clone()) }
+        }
+    }
+}
+
+@derive(sql.Row) struct Why { doer: str, why: str }
+
+/// Returns the line that a tale belongs to, or 0 when it had it already, or none when there is no such line yet.
+fn tell_why(t: Tale) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql.tx_write() { mut tx: sql.Tx =>
+        for (seq, a) in acts_near(tx, t.channel, 500)? {
+            let same = a.what == t.act.what && a.user == t.act.user && a.of == t.act.of && (a.what is .Delete || (t.act.at >= a.since - APART_MS && t.act.at <= a.at + APART_MS))
+            if !same { continue }
+            if tx.query_opt<Why>(sql"SELECT doer, why FROM acts WHERE seq = $seq")? is .Some(old) && old.doer == t.doer && old.why == t.why { return .Some(0) }
+            let _ = tx.exec(sql"INSERT INTO acts(seq, doer, why) VALUES($seq, ${t.doer}, ${t.why}) ON CONFLICT(seq) DO UPDATE SET doer = excluded.doer, why = excluded.why")?
+            // So that a moderator's device that is away gets the line again.
+            let rev = tx.scalar<i64>(sql"SELECT rev FROM counter")? + 1
+            let _ = tx.exec(sql"UPDATE messages SET rev = $rev WHERE seq = $seq")?
+            let _ = tx.exec(sql"UPDATE counter SET rev = $rev")?
+            return .Some(seq)
+        }
+        .None
+    }?
+}
+
+@derive(sql.Row) struct KnownAct { tags: str, doer: str, why: str }
+
+/// What a line says to those who moderate there, or none when that is nothing more.
+fn whole_story(seq: i64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let k = sql"SELECT m.tags AS tags, a.doer AS doer, a.why AS why FROM acts a JOIN messages m ON m.seq = a.seq WHERE a.seq = $seq".query_opt<KnownAct>()? ?? return .None
+    if Act.of_tags(k.tags) is .Some(a) { .Some(a.words(k.doer, k.why)) } else { .None }
+}
+
+/// Sends a line again, whole, to those who may know.
+fn Hub.confide(mut h: Hub, channel: i64, seq: i64) needs { sql.Db } fails { sql.Error } {
+    let notice = whole_story(seq)? ?? return
+    let s = sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = $seq".query_opt<Stored>()? ?? return
+    let rev = sql"SELECT rev FROM messages WHERE seq = $seq".scalar<i64>()?
+    let m = to_message(s)
+    m.notice = move notice
+    let users: Vec<i64> = []
+    for u in h.key_users() { if h.oversees(u, channel)? { users.push(u) } }
+    for i in 0..h.seats.len() { if h.seats[i].opened.contains(channel) && h.seats[i].session is .Some(s) && users.contains(s.user_id) { h.seats[i].out.push(.Messages { channel, rev, fresh: false, messages: [m.clone()] }) } }
+}
+
+/// Does that for lines everybody was just told of.
+fn Hub.confide_all(mut h: Hub, channel: i64, messages: Vec<protocol.Message>) needs { sql.Db } fails { sql.Error } { for m in messages { if m.modded.is_some() { h.confide(channel, m.seq)? } } }
+
+/// A piece of history as this user may see it.
+fn Hub.for_user(h: Hub, user: i64, move e: protocol.Event) -> protocol.Event needs { sql.Db } fails { sql.Error } {
+    match move e {
+        .Messages { channel, rev, fresh, messages } => .Messages { channel, rev, fresh, messages: h.whole(user, channel, move messages)? }
+        .Older { channel, messages, more } => .Older { channel, messages: h.whole(user, channel, move messages)?, more }
+        .Newer { channel, messages, more } => .Newer { channel, messages: h.whole(user, channel, move messages)?, more }
+        .Around { channel, seq, messages, more, newer } => .Around { channel, seq, messages: h.whole(user, channel, move messages)?, more, newer }
+        other => other
+    }
+}
+
+fn Hub.whole(h: Hub, user: i64, channel: i64, move messages: Vec<protocol.Message>) -> Vec<protocol.Message> needs { sql.Db } fails { sql.Error } {
+    if !messages.any({ m => m.modded.is_some() }) || !h.oversees(user, channel)? { return messages }
+    for i in 0..messages.len() { if messages[i].modded.is_some() { if whole_story(messages[i].seq)? is .Some(notice) { messages[i].notice = notice } } }
+    messages
+}

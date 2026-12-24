@@ -55,6 +55,7 @@ test "subs, gifts and raids are told once" {
         ("App\\Events\\StreamHostEvent", "{\"chatroom_id\":11,\"optional_message\":null,\"number_viewers\":87,\"host_username\":\"erik\"}", "erik is raiding with 87 viewers.")
         ("KicksGifted", "{\"gift_transaction_id\":\"7\",\"message\":\"\",\"sender\":{\"id\":77,\"username\":\"Bertil\",\"username_color\":\"#FF9D00\"},\"gift\":{\"gift_id\":\"rage_quit\",\"name\":\"Rage Quit\",\"amount\":500}}", "Bertil sent Rage Quit for 500 Kicks.")
         ("RewardRedeemedEvent", "{}", "")
+        ("RewardRedeemedEvent", "{\"reward_title\":\"Hydrate; now\",\"user_id\":77,\"channel_id\":5,\"username\":\"Bertil_K\",\"user_input\":\"\",\"reward_background_color\":\"#000000\"}", "Bertil_K redeemed Hydrate; now.")
     ]
     for (event, data, notice) in said { assert kick_message(event, data)?.notice == notice }
 }
@@ -63,9 +64,12 @@ test "moderation, and never a whole chat by mistake" {
     let r = kick_room()
     assert kick_happening(r, "App\\Events\\MessageDeletedEvent", "{\"id\":\"x\",\"message\":{\"id\":\"26ee2a94\"},\"aiModerated\":false,\"violatedRules\":[]}", 5)? is .Some(.Deleted { platform_id }) && platform_id == "26ee2a94"
     let banned = "{\"id\":\"x\",\"user\":{\"id\":77,\"username\":\"Bertil_K\",\"slug\":\"bertil-k\"},\"banned_by\":{\"id\":0,\"username\":\"ada\",\"slug\":\"ada\"},\"permanent\":false,\"duration\":5,\"expires_at\":\"2026-12-24T00:23:16+00:00\"}"
-    assert kick_happening(r, "App\\Events\\UserBannedEvent", banned, 5)? is .Some(.Cleared { user_id }) && user_id == "77"
+    assert kick_happening(r, "App\\Events\\UserBannedEvent", banned, 5)? is .Some(.Cleared { user_id, why }) && user_id == "77" && why is .Some(a) && a.words("", "") == "Bertil_K was timed out for 5 minutes by ada."
+    let always = banned.replace("false", "true").replace(":5,", ":null,")
+    assert kick_happening(r, "App\\Events\\UserBannedEvent", always, 5)? is .Some(.Cleared { why, .. }) && why is .Some(a) && a.words("", "") == "Bertil_K was banned by ada."
+    assert kick_happening(r, "App\\Events\\UserUnbannedEvent", "{\"id\":\"x\",\"user\":{\"id\":77,\"username\":\"Bertil_K\",\"slug\":\"bertil-k\"},\"unbanned_by\":{\"id\":0,\"username\":\"ada\",\"slug\":\"ada\"},\"permanent\":true}", 5)? is .Some(.Did { act }) && act.words("", "") == "Bertil_K was unbanned by ada."
     assert kick_happening(r, "App\\Events\\UserBannedEvent", "{\"user\":{\"username\":\"x\"}}", 5)?.is_none()
-    assert kick_happening(r, "App\\Events\\ChatroomClearEvent", "{\"id\":\"x\"}", 5)? is .Some(.Cleared { user_id }) && user_id == ""
+    assert kick_happening(r, "App\\Events\\ChatroomClearEvent", "{\"id\":\"x\"}", 5)? is .Some(.Cleared { user_id, .. }) && user_id == ""
 }
 
 test "every badge we draw for Kick is a picture" {

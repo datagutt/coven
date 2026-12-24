@@ -1,0 +1,56 @@
+/// The line where the user stopped reading. It is put down when a tab is opened or the app comes back,
+/// and stays there while they read. It takes no room, so it moves nothing.
+namespace coven
+
+/// What was read in a channel when the user came, and the newest message there was then.
+@derive(Copy) pub struct Stop { read: i64, upto: i64 }
+
+pub struct Stops {
+    at: Map<i64, Stop> = Map.new()
+    /// The channels the user was looking at last time.
+    seen: Vec<i64> = []
+}
+
+/// Notes where reading stopped in the channels that the user isn't looking at, or only now is.
+fn App.note_stops(mut a: App, looking: bool) {
+    let shown = [id for id in a.m.shown() if id > 0]
+    for id in shown {
+        if a.stops.seen.contains(id) { continue }
+        let i = a.m.at(id) ?? continue
+        let r = a.m.rooms[i]
+        // Without news the old line stays. Somebody who never read here has none.
+        if r.unread() && r.info.read > 0 { a.stops.at.insert(id, Stop { read: r.info.read, upto: r.shown }) }
+    }
+    a.stops.seen = if looking && a.screen is .Chat { shown } else { [] }
+}
+
+/// The first message after what was read, or 0 when there is none, or none when it isn't loaded.
+fn Model.stop_in(m: Model, id: i64, s: Stop) -> Option<i64> {
+    let i = m.at(id) ?? return .Some(0)
+    let r = m.rooms[i]
+    let (n, _) = place(r.messages, s.read + 1)
+    if n == 0 && r.more { return .None }
+    // Coven's own lines are no news.
+    while n < r.messages.len() && r.messages[n].kind is .System { n += 1 }
+    .Some(if n < r.messages.len() && r.messages[n].seq <= s.upto { r.messages[n].seq } else { 0 })
+}
+
+/// Finds the row that the line goes above, in split `n`.
+fn App.place_stop(mut a: App, n: u64) -> bool {
+    let first: i64 = 0
+    if a.shows_between(.Stops) {
+        for id in a.panes[n].all() {
+            let s = a.stops.at.lookup(id) ?? continue
+            let seq = a.m.stop_in(id, s) ?? { first = 0; break }
+            if seq > 0 && (first == 0 || seq < first) { first = seq }
+        }
+    }
+    let at = if first == 0 { 0 } else { a.panes[n].rows.find(first) }
+    let stop = if at == 0 || at >= a.panes[n].rows.rows.len() { 0 } else { a.panes[n].rows.rows[at].seq }
+    if stop == a.panes[n].rows.stop { return false }
+    a.panes[n].rows.stop = stop
+    a.panes[n].rows.stale = true
+    true
+}
+
+fn draw_stop(mut v: ui.View<Msg>, l: Look) { v.rect("stop", ui.Box { h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(l.accent) }) }) }

@@ -42,7 +42,7 @@ write('settings.json', {
   accounts: { uid1: { username: 'someone', userID: '1', clientID: token('client'), oauthToken: token('twitch') }, current: 'someone' },
   kickAccounts: { uid2: { username: 'someone', authToken: token('kick'), refreshToken: token('refresh') } },
   external: { imageUploader: { headers: `Authorization: ${token('uploader')}` } },
-  appearance: { tabDirection: 1 },
+  appearance: { tabDirection: 1, messages: { hideDeletionActions: true } },
   highlighting: {
     highlights: [mark('coven'), mark('good game', { sound: true }), mark('quiet', { alert: false }), mark('^gg+$', { regex: true }), mark('GG', { case: true }), mark('@someone')],
     users: [mark('friend')], badges: [{ name: 'broadcaster', displayName: 'Broadcaster' }], blacklist: [{ pattern: 'nightbot', regex: false }],

@@ -87,13 +87,21 @@ While you add a channel, *Or show* has splits that aren't one channel's chat:
 
 ## Coming from Chatterino
 
-In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them; *Tabs* under *Chat* in Settings changes that.
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters and your own commands. Press *Import* and they are added on all your devices, beside what you have. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them, and lines about moderators and marks on the scrollbar that you had turned off there are off here; *Chat* in Settings changes that.
 
 What Coven can't do the same way stays behind, and the page says what and why. That goes for the split that follows what you watch in the browser. Logins don't move: log in to Twitch again in Coven. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
 
 ## Highlights
 
 Settings, *Highlights* takes a word and Enter. *More* finds parts of words, patterns (regex), chatters and badges too, and gives each its own colour and sound. Your name, answers to you, subs, first messages and the rest that Coven highlights by itself are in the same list, to change or turn off. The list is on all your devices. Sound files stay on the device where you chose them; others play their usual sound.
+
+## Between the messages
+
+Coven says in the chat who was timed out or banned and for how long, and whose message was deleted. Where you moderate on Twitch you also see who did it and why; on Kick everybody sees who. Before a message it says what is special about it: a first message, bits, a reward, or which channel of a shared chat it is from. In a merged split, a message of a shared chat is there once. Twitch only tells the names of a channel's rewards to its owner.
+
+When you come back to a chat, a line shows where you stopped reading. The scrollbar has marks for that, and for highlights, mentions and subs. Settings, *Between the messages* under *Chat*, turns each of these off.
+
+If you logged in to Twitch before Coven could do this, log in once more to see who did what and why, and the names of rewards.
 
 ## Hide, replace and rename
 

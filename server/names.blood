@@ -1,0 +1,125 @@
+/// Names that Twitch leaves out of its chat: of the channel that a message of a shared chat was written
+/// in, and of a channel point reward. They go into the message's tags, so the history has them too. A
+/// message that comes before its name gets it a moment later.
+namespace coven_server
+
+/// Twitch tells a reward's name only to the channel's owner.
+const REWARDS: str = "channel:read:redemptions"
+/// How long after a question the same one may be asked again.
+const NAMES_MS: i64 = 600000
+/// How far back a new name is put into messages.
+const NAMED_BACK: i64 = 300
+const MAX_NAMES: u64 = 5000
+
+/// By `source ID` or `reward ID`. `asked` has when Twitch was asked.
+pub struct Names { known: Map<str, str> = Map.new(), asked: Map<str, i64> = Map.new() }
+
+/// What a name is called in the tags.
+fn name_tag(key: str) -> str { if key.starts_with("source ") { "source-name" } else { "reward-title" } }
+
+/// What a message lacks a name for.
+fn nameless(tags: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let room = ""
+    let source = ""
+    for pair in std.text.split_views(tags, ";") {
+        let at = pair.find("=") ?? continue
+        let value = pair[at + 1..pair.len()].clone()
+        if value.is_empty() { continue }
+        match pair[0..at] {
+            "room-id" => room = value
+            "source-room-id" => source = value
+            "custom-reward-id" => out.push("reward $value")
+            "source-name" => return []
+            "reward-title" => return []
+            _ => {}
+        }
+    }
+    if !source.is_empty() && source != room { out.push("source $source") }
+    out
+}
+
+@derive(std.Json) struct RewardRow { id: str, title: str }
+@derive(std.Json) struct RewardPage { data: Vec<RewardRow> }
+
+/// Asks for the names of channels, or of all rewards of the account's own channel.
+fn Desk.names(mut d: Desk, e: Errand, rooms: Vec<str>) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    if rooms.is_empty() {
+        let r = d.helix(e.token, "channel_points/custom_rewards?broadcaster_id=${e.me}", "")?
+        if r.status != 200 { return no(r) }
+        return .Names { names: [("reward ${x.id}", x.title.clone()) for x in std.json.decode<RewardPage>(body_of(r))?.data] }
+    }
+    let r = d.helix(e.token, "users?${std.text.join(["id=${escaped(id)}" for id in rooms], "&")}", "")?
+    if r.status != 200 { return no(r) }
+    .Names { names: [("source ${p.id}", p.login.clone()) for p in std.json.decode<People>(body_of(r))?.data] }
+}
+
+/// Puts the names a message lacks into its tags, and asks for those we don't know.
+fn Hub.name(mut h: Hub, channel: i64, move what: Happening, now_ms: i64) -> Happening needs { sql.Db } fails { sql.Error } {
+    let .Said { tags, platform_id, message } = what else { return what }
+    let more = ""
+    for key in nameless(tags) {
+        let name = h.name_of(key)
+        if name.is_empty() { h.ask_name(channel, key, now_ms)? } else { more.push(";${name_tag(key)}=$name") }
+    }
+    if more.is_empty() { return what }
+    .Said { tags: "$tags$more", platform_id: platform_id.clone(), message: message.clone() }
+}
+
+fn Hub.name_of(h: Hub, key: str) -> str {
+    for r in h.listed { if r.platform == "twitch" && key == "source ${r.id}" { return r.login.clone() } }
+    h.names_known.known.lookup(key) ?? ""
+}
+
+/// Asks with a login of someone who has the channel. For a reward it must be the channel's own.
+fn Hub.ask_name(mut h: Hub, channel: i64, key: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let room = h.room(channel)
+    let reward = key.starts_with("reward ")
+    // Rewards come all at once.
+    let about = if reward { "rewards $room" } else { key.clone() }
+    if now_ms - (h.names_known.asked.lookup(about) ?? (0 - NAMES_MS)) < NAMES_MS { return }
+    for i in 0..h.keys.len() {
+        let k = h.keys[i]
+        if k.platform != "twitch" || k.refresh.is_empty() || !h.has_app(k) || (reward && (k.id != room || !k.allows(REWARDS))) || !has_channel(k.user, channel)? { continue }
+        if h.names_known.asked.len() >= MAX_NAMES { h.names_known.asked = Map.new() }
+        h.names_known.asked.insert(about, now_ms)
+        let user = k.user
+        h.run(i, Errand { task: .Names { rooms: if reward { [] } else { [key[7..key.len()].clone()] } }, user, seat: 0, channel, born: now_ms })
+        return
+    }
+}
+
+@derive(sql.Row) struct Tagged { seq: i64, tags: str }
+
+/// Takes names, and puts them into the messages that came before them.
+fn Hub.take_names(mut h: Hub, names: Vec<(str, str)>) needs { sql.Db } fails { sql.Error } {
+    if h.names_known.known.len() + names.len() > MAX_NAMES { h.names_known.known = Map.new() }
+    // They are someone else's words, and mustn't add tags of their own.
+    for (key, name) in names { h.names_known.known.insert(key.clone(), name.replace(";", ",").replace("\n", " ")) }
+    for r in h.listed.clone() {
+        if r.platform != "twitch" { continue }
+        let e: Option<protocol.Event> = h.name_late(r.channel)?
+        if e is .Some(news) { h.tell_channel(r.channel, news) }
+    }
+}
+
+fn Hub.name_late(h: Hub, channel: i64) -> Option<protocol.Event> needs { sql.Db } fails { sql.Error } {
+    let late: Vec<(i64, str)> = []
+    for t in sql"SELECT seq, tags FROM messages WHERE channel_id = $channel ORDER BY seq DESC LIMIT $NAMED_BACK".query_as<Tagged>()? {
+        let more = ""
+        for key in nameless(t.tags) { if h.names_known.known.lookup(key) is .Some(name) { more.push(";${name_tag(key)}=$name") } }
+        if !more.is_empty() { late.push((t.seq, "${t.tags}$more")) }
+    }
+    if late.is_empty() { return .None }
+    late.reverse()
+    sql.tx_write() { mut tx: sql.Tx =>
+        let rev = tx.scalar<i64>(sql"SELECT rev FROM counter")? + 1
+        let messages: Vec<protocol.Message> = []
+        for (seq, tags) in late {
+            let _ = tx.exec(sql"UPDATE messages SET tags = $tags, rev = $rev WHERE seq = $seq")?
+            if tx.query_opt<Stored>(sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = $seq")? is .Some(s) { messages.push(to_message(s)) }
+        }
+        let _ = tx.exec(sql"UPDATE counter SET rev = $rev")?
+        .Some(protocol.Event.Messages { channel, rev, fresh: false, messages: move messages })
+    }?
+}

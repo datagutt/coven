@@ -80,6 +80,9 @@ pub struct Hub {
     silences: Vec<Silence> = []
     /// What was said before the server read a channel, from elsewhere.
     earlier: Earlier = Earlier {}
+    /// Who did what, until the line about it is here.
+    tales: Vec<Tale> = []
+    names_known: Names = Names {}
 }
 
 /// Starts from the stored channels. Anything sent since the last `mark_alive` was missed.
@@ -181,7 +184,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .Hello { .. } | .Claim { .. } => h.refuse(at, .BadToken)
         .Open { channel, after } => if has_channel(user, channel)? {
             let _ = h.seats[at].opened.insert(channel)
-            h.seats[at].out.push(catch_up(channel, after)?)
+            h.seats[at].out.push(h.for_user(user, catch_up(channel, after)?)?)
             h.show_remarks(at, user, channel, after)
             // It may have come in, or turned out to be offline, between being added and opened.
             if h.live.contains(channel) { h.seats[at].out.push(.Live { channel, live: true }) } else if h.off.contains(channel) { h.seats[at].out.push(.Offline { channel }) }
@@ -190,7 +193,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .Close { channel } => { let _ = h.seats[at].opened.remove(channel) }
         .Older { channel, before } => if has_channel(user, channel)? {
             let (messages, more) = page(channel, before)?
-            h.seats[at].out.push(.Older { channel, messages, more })
+            h.seats[at].out.push(h.for_user(user, .Older { channel, messages, more })?)
         }
         .Add { platform, name } => {
             if !READS.contains(platform) { h.seats[at].out.push(.Failed { what: "Coven can't read ${protocol.platform_name(platform)} yet." }); return }
@@ -251,10 +254,10 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .Search { id, text, channels, before } => h.search(at, user, id, text, channels, before)?
         .Mentions { id, before } => h.look_out(at, user, id, before)?
         .Streams => h.streams(at, user, now_ms)?
-        .Around { channel, seq } => if has_channel(user, channel)? { h.seats[at].out.push(around(channel, seq)?) }
+        .Around { channel, seq } => if has_channel(user, channel)? { h.seats[at].out.push(h.for_user(user, around(channel, seq)?)?) }
         .Newer { channel, after } => if has_channel(user, channel)? {
             let (messages, more) = page_after(channel, after)?
-            h.seats[at].out.push(.Newer { channel, messages, more })
+            h.seats[at].out.push(h.for_user(user, .Newer { channel, messages, more })?)
         }
         .AddPlugin { text } => h.add_plugin(at, user, text)
         .SetPlugin { id, on, channels, writes, moderates, rights } => h.set_plugin(at, user, protocol.Plugin { id, name: "", about: "", on, channels, writes, moderates, rights })?
@@ -359,7 +362,7 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
     match move n {
         .Lines { lines } => for l in lines {
             if h.names.lookup("twitch ${l.channel()}") is .Some(id) { h.heed(id, l, now_ms); h.note_removal(id, l) }
-            if h.names.lookup("twitch ${l.channel()}") is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.pin("twitch", h.dress(id, l, move what)) }) }
+            if h.names.lookup("twitch ${l.channel()}") is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.name(id, h.pin("twitch", h.dress(id, l, move what)), now_ms)? }) }
         }
         .Heard { platform, heard } => for (name, what) in move heard { if h.names.lookup("$platform $name") is .Some(id) { batch.push(Incoming { channel: id, what: if platform == "kick" { h.pin(platform, h.dress_kick(id, move what)) } else { h.pin(platform, move what) } }) } }
         .In { platform, name, id: number } => if h.names.lookup("$platform $name") is .Some(id) {
@@ -407,10 +410,11 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
     let writers = h.youtube_writers(batch)
     for e in record(batch, now_ms)? {
         match e {
-            .Messages { channel, messages, .. } => { h.tell_channel(channel, e); h.offer(channel, messages, now_ms) }
+            .Messages { channel, messages, .. } => { h.tell_channel(channel, e); h.confide_all(channel, messages)?; h.offer(channel, messages, now_ms) }
             .Cleared { channel, .. } => h.tell_channel(channel, e)
             _ => {}
         }
     }
+    h.match_tales(now_ms)?
     for u in writers { h.tell_accounts(u)? }
 }

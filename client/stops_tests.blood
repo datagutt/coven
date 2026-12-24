@@ -1,0 +1,60 @@
+namespace coven
+
+/// Looks at the chat for a moment, as the window does.
+fn glance(mut a: App, sh: ui.Window, looking: bool) needs { ui.WindowHost, std.sys.Clock } { a.note_stops(looking); let _ = a.arrange(sh, 400.0, 300.0); a.attend(looking) }
+
+fn say_now(mut a: App, channel: i64, seqs: Vec<i64>) { a.m.hear(heard_now(channel, seqs)) }
+
+test "the line stands where reading stopped, and stays there while one reads" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(400.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = talking()
+        a.screen = .Chat
+        // Nobody has read here before, so there is no line.
+        glance(mut a, sh, true)
+        assert a.panes[0].rows.stop == 0 && a.m.rooms[0].info.read == 5
+        say_now(mut a, 1, [6])
+        glance(mut a, sh, true)
+        assert a.panes[0].rows.stop == 0
+        // The user looks away, and first comes something that isn't news.
+        glance(mut a, sh, false)
+        a.m.hear(.Messages { channel: 1, rev: 0, fresh: false, messages: [line_of(7, .Ban, "b was banned.")] })
+        glance(mut a, sh, false)
+        assert a.panes[0].rows.stop == 0
+        for s in [8i64, 9] { say_now(mut a, 1, [s]); glance(mut a, sh, false); assert a.panes[0].rows.stop == 8 }
+        let h = ui.engine.points(a.panes[0].rows.list.rows.total())
+        for s in [10i64, 11] { glance(mut a, sh, true); say_now(mut a, 1, [s]); assert a.panes[0].rows.stop == 8 }
+        assert h == ui.engine.points(a.panes[0].rows.list.rows.top(a.panes[0].rows.find(10)))
+        // Looking away and back without news leaves it.
+        glance(mut a, sh, true)
+        glance(mut a, sh, false)
+        glance(mut a, sh, true)
+        assert a.panes[0].rows.stop == 8
+        // Another tab, and back.
+        a.m.choose(2)
+        glance(mut a, sh, true)
+        say_now(mut a, 1, [12, 13])
+        a.m.choose(1)
+        glance(mut a, sh, true)
+        assert a.panes[0].rows.stop == 12
+        a.switch_between(.Stops)
+        glance(mut a, sh, true)
+        assert a.panes[0].rows.stop == 0
+    }
+}
+
+test "a line whose place isn't loaded waits, and in a merged split it is at the first news" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(400.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = merged()
+        a.m.rooms[0].info.read = 60
+        a.m.rooms[1].info.read = 150
+        glance(mut a, sh, true)
+        assert a.panes[0].rows.stop == 0
+        a.m.hear(.Older { channel: 1, messages: heard(50, 99), more: true })
+        glance(mut a, sh, true)
+        assert a.panes[0].rows.stop == 61
+    }
+}

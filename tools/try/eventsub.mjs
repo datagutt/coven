@@ -5,6 +5,8 @@
 // why=blocked_term), /try/flood?n=60, /try/decide (another moderator denies the oldest),
 // /try/expire (forgets all without a word, as Twitch does), /try/move (asks clients to reconnect),
 // /try/drop, /try/revoke, and /try/old (the login lacks AutoMod's scope from the next check on).
+// /try/mod?what=timeout&who=ada&seconds=600&why=... has another moderator act in `modded` (or ban, delete, clear, with
+// `first=1` before chat says so, and what=delete with id=MESSAGE).
 // /try/whisper?who=ada&text=... has somebody whisper to the user.
 import crypto from 'crypto';
 export function eventsub({ port, home, find, users, say, allowed }) {
@@ -21,8 +23,10 @@ export function eventsub({ port, home, find, users, say, allowed }) {
     held.set(e.message_id, e); tell('automod.message.hold', e);
   };
   const decide = (e, status, by) => { held.delete(e.message_id); tell('automod.message.update', { ...e, status, moderator_user_id: by.id, moderator_user_login: by.login, moderator_user_name: by.display_name }); if (status === 'approved') say(home(), find(e.user_id), e.message.text); };
+  // What channel.moderate says. The rest of its fields are null.
+  const acted = (what, who, by, more = {}) => tell('channel.moderate', { broadcaster_user_id: '2000', broadcaster_user_login: home(), broadcaster_user_name: home(), source_broadcaster_user_id: null, source_broadcaster_user_login: null, source_broadcaster_user_name: null, moderator_user_id: by.id, moderator_user_login: by.login, moderator_user_name: by.display_name, followers: null, slow: null, warn: null, unban: null, ban: null, timeout: null, delete: null, action: what, ...(who ? { [what]: { user_id: who.id, user_login: who.login, user_name: who.display_name, ...more } } : {}) });
   return {
-    hold,
+    hold, acted,
     upgrade(q, sock) {
       const u = new URL(q.url, 'http://x'); const old = socks.get(u.searchParams.get('from'));
       const c = { id: old ? old.id : crypto.randomUUID(), sock, subs: old ? old.subs : [], every: +u.searchParams.get('keepalive_timeout_seconds') || 10, quiet: Date.now(), asked: 0 };
