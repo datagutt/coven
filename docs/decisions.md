@@ -22,4 +22,5 @@ Settled on 23 and 24 December 2026.
 | The mascot and icon is a black cat in a witch's hat | Picked by the owner. "Chat" is French for cat. The drawing is `client/icon.svg`. |
 | Plugins are JavaScript files that run in a sandbox on the server, with [PsychoScript](https://github.com/anomalyco/psychoscript) | They work on every device, get only the rights the user gives them and never see a login. PsychoScript has a version in Blood under the MIT licence; its 199 core tests pass with Blood 0.0.21. |
 | The app keeps drawing while its window is covered, at most 15 times a second | Streamers capture it with OBS. It stops only while minimised or hidden. |
+| The server's target, for one person or a small group with about 20 channels: 1 shared CPU, 256 MB and 10 GB of disk, using under 64 MB and 5% of a core in normal use | The smallest cheap VPS should do. Agreed with the owner. |
 | The domain is coven.im | Picked by the owner. The Mac app's id is `im.coven.desktop` to match. |

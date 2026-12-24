@@ -22,8 +22,8 @@ pub fn KickApp.page(k: KickApp) -> str {
 @derive(std.Json) struct KickToken { access_token: str, refresh_token: str, expires_in: i64 }
 @derive(std.Json) struct KickMe { user_id: i64, name: str }
 @derive(std.Json) struct KickMes { data: Vec<KickMe> }
-@derive(std.Json) struct KickRoom { broadcaster_user_id: i64, slug: str }
-@derive(std.Json) struct KickRooms { data: Vec<KickRoom> }
+@derive(std.Json) struct KickPlace { broadcaster_user_id: i64, slug: str }
+@derive(std.Json) struct KickRooms { data: Vec<KickPlace> }
 @derive(std.Json) struct KickSay { broadcaster_user_id: i64, content: str, r#type: str = "user" }
 @derive(std.Json) struct KickAnswer { broadcaster_user_id: i64, content: str, r#type: str = "user", reply_to_message_id: str }
 @derive(std.Json) struct KickSent { is_sent: bool }
@@ -81,10 +81,14 @@ fn kick_no(r: fetch.Reply) -> Answer {
 /// Kick's number for a channel's streamer.
 fn KickDesk.number(mut d: KickDesk, token: str, name: str) -> Result<i64, Answer> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
     if d.numbers.lookup(name) is .Some(n) { return .Ok(n) }
-    let r = d.public(token, "channels?slug=${escaped(name)}", "")?
-    if r.status != 200 { return .Err(kick_no(r)) }
-    // Nothing may be said or done in a channel other than the one asked for.
-    for c in std.json.decode<KickRooms>(body_of(r))?.data { if c.slug == name { d.numbers.insert(name.clone(), c.broadcaster_user_id); return .Ok(c.broadcaster_user_id) } }
+    // As in `look_up`, `a_b` may be at `a-b`.
+    for spelt in [name.clone(), name.replace("_", "-")] {
+        let r = d.public(token, "channels?slug=${escaped(spelt)}", "")?
+        if r.status != 200 { return .Err(kick_no(r)) }
+        // Nothing may be said or done in a channel other than the one asked for.
+        for c in std.json.decode<KickRooms>(body_of(r))?.data { if c.slug == spelt { d.numbers.insert(name.clone(), c.broadcaster_user_id); return .Ok(c.broadcaster_user_id) } }
+        if spelt == name.replace("_", "-") { break }
+    }
     .Err(.Refused { why: "Kick has no channel called $name." })
 }
 

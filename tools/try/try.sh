@@ -17,14 +17,15 @@
 # was covered, minimised or in full screen, and `unset` undoes it. A second click soon after the first counts as a
 # right-click. The pretend Twitch has the channels `modded`, where its user is a moderator, and
 # `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log` has the requests,
-# and `DIR/kick.log` those to a pretend Kick, which has an API but no chat.
+# and `DIR/kick.log` those to a pretend Kick, which has the API. Another has the chat of `kicker`;
+# kick_chat.mjs says how to make things happen there.
 # CHANNELS='modded coventester' up shows those channels instead; the user owns `coventester`.
 # tools.mjs has the mod tools. The pretend YouTube has `@streaming` and `@resting`, which the app can
 # add; youtube.mjs says how to give it trouble.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)
-ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); kick=$((base + 3)); tube=$((base + 4)); }
+ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); kick=$((base + 3)); tube=$((base + 4)); kick_chat=$((base + 5)); }
 case ${2:-} in
 build)
   [ -f "$dir/port" ] || echo $((20000 + RANDOM % 20000)) > "$dir/port"; ports
@@ -36,6 +37,7 @@ build)
   sed -i.bak "s/secret: env(\"COVEN_TWITCH_SECRET\", \"\") }/secret: env(\"COVEN_TWITCH_SECRET\", \"\"), api: \"localhost\", auth: \"localhost\", events: \"localhost\", port: $api, tls: false }/" server/main.blood
   sed -i.bak "s/back: \"\$url\$KICK_BACK\" }/back: \"\$url\$KICK_BACK\", api: \"localhost\", auth: \"localhost\", port: $kick, tls: false }/" server/main.blood
   sed -i.bak "s/Site.new(TUBE_HOST, 443, true)/Site.new(\"localhost\", $tube, false)/" server/youtube_reader.blood
+  sed -i.bak "s/COVEN_KICK_CHAT\", KICK_CHAT) }/COVEN_KICK_CHAT\", KICK_CHAT), site: \"localhost\", pusher: \"localhost\", port: $kick_chat, tls: false }/" server/main.blood
   rm -f server/*.bak; blood pkg lock > /dev/null 2>&1
   blood build coven_server.main --release -o "$dir/server" 2>&1 | grep -v '^  '
   blood build coven.main --release -o "$dir/app" 2>&1 | grep -v '^  ' ;;
@@ -44,10 +46,11 @@ up)
   rm -rf chat.db* token home *.log; mkdir home
   IRC_PORT=$irc API_PORT=$api node "$here/twitch.mjs" > twitch.log 2>&1 & echo $! >> pids
   KICK_PORT=$kick node "$here/kick.mjs" > kick.log 2>&1 & echo $! >> pids
+  KICK_PORT=$kick_chat node "$here/kick_chat.mjs" > kick_chat.log 2>&1 & echo $! >> pids
   COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret COVEN_KICK_ID=kickid COVEN_KICK_SECRET=kicksecret ./server > server.log 2>&1 & echo $! >> pids
   TUBE_PORT=$tube node "$here/youtube.mjs" > youtube.log 2>&1 & echo $! >> pids
   for _ in $(seq 40); do grep -q listening server.log && break; sleep 0.25; done
-  node "$here/join.mjs" "$port" "$(sed -n 's#.*/i/\([^ ]*\).*#\1#p' server.log | head -1)" ${CHANNELS:-modded other} || exit 1
+  node "$here/join.mjs" "$port" "$(sed -n 's#.*/i/\([^ ]*\).*#\1#p' server.log | head -1)" ${CHANNELS:-modded other https://kick.com/kicker} || exit 1
   (umask 077; python3 -c "import json; json.dump({'host':'localhost','port':$port,'tls':False,'token':open('token').read()},open('home/account.json','w'))")
   COVEN_HOME=$dir/home ./app > app.log 2>&1 & echo $! >> pids
   sleep 2; "$here/try.sh" "$dir" do 'size 1000 720' 1 ;;

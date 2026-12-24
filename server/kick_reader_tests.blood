@@ -1,0 +1,133 @@
+namespace coven_server
+
+fn kick_room() -> KickRoom { KickRoom { name: "ada", room: 11, channel: 12, owner: 13, badges: [(1, 101), (3, 103), (12, 112)] } }
+
+/// What `data` says when it comes as `event`.
+fn kick_message(event: str, data: str) -> protocol.Message fails { std.json.Bad } {
+    if kick_happening(kick_room(), event, data, 5)? is .Some(.Said { message, .. }) { message.clone() } else { protocol.Message { seq: 0, kind: .System, sent_ms: 0 } }
+}
+
+test "what Kick's website says about a channel" {
+    let r = read_kick_channel("ada", "{\"id\":668,\"user_id\":676,\"slug\":\"ada\",\"livestream\":null,\"subscriber_badges\":[{\"id\":97968,\"channel_id\":668,\"months\":1,\"badge_image\":{\"srcset\":\"\",\"src\":\"x\"}}],\"chatroom\":{\"id\":669,\"channel_id\":668}}")?
+    assert r.room == 669 && r.owner == 676 && r.badges == [(1, 97968)] && r.feeds() == ["chatrooms.669.v2", "chatroom_669", "channel_668"]
+    assert (try { let _ = read_kick_channel("ada", "<html>Just a moment...")? }).is_err()
+}
+
+test "emotes become words of their own" {
+    let (text, emotes) = kick_text("hé[emote:37226:KEKW][emote:37226:KEKW] a\nb [emote:39:POLICE]!")
+    assert text == "hé KEKW KEKW a b POLICE !"
+    assert shown(emotes) == "kick-emote/37226@4+4 kick-emote/37226@9+4 kick-emote/39@18+6"
+    for odd in ["[emote:", "[emote:x:KEKW]", "[emote:1:]", "[emote:1:a b]", "[emote:../1:a]", "x [emote:1"] {
+        let (same, none) = kick_text(odd)
+        assert same == odd && none.is_empty()
+    }
+}
+
+test "a recorded message, an answer and a renewed sub" {
+    let data = """
+    {"id":"01a2a568-cf33-71c2-b6e2-9651c8c465a4","chatroom_id":11,"content":"[emote:5747996:collectiblesGoldenKEKW]","type":"message","created_at":"2026-12-24T00:17:19+00:00","sender":{"id":77,"username":"Bertil_K","slug":"bertil-k","identity":{"color":"#FFA600","badges":[{"type":"moderator","text":"Moderator","sort_order":12},{"type":"subscriber","text":"Subscriber","count":10,"sort_order":9},{"type":"something_new","text":"New"}],"badges_v2":[{"name":"kicks_gifter","badge_type":"channel","image_url":"https://content.kick.com/public/chat/badges/kicks-gifter_1.png","selected":true,"sort_order":4},{"name":"level","badge_type":"global","image_url":"https://ext.cdn.kick.com/chat/badges/51_e5f3239c-b268-48b9-8ce9-3a270fc07b91.png","metadata":{"level":51},"selected":true,"sort_order":1},{"name":"Bad","image_url":"https://example.com/chat/badges/x.png","selected":true},{"name":"Off","image_url":"https://ext.cdn.kick.com/chat/badges/Off.png","selected":false}]}},"metadata":{"message_ref":"x"}}
+    """
+    let m = kick_message("App\\Events\\ChatMessageEvent", data)?
+    assert m.kind is .Chat && m.user_id == "77" && m.login == "bertil-k" && m.name == "Bertil_K" && m.color == "#FFA600" && m.sent_ms == 1798071439000
+    assert m.text == "collectiblesGoldenKEKW" && m.emotes.len() == 1
+    assert [b.image.clone() for b in m.badges] == ["kick/moderator", "kick-sub/103", "kick-own/kicks-gifter_1", "kick-badge/51_e5f3239c-b268-48b9-8ce9-3a270fc07b91"]
+    assert [b.title.clone() for b in m.badges] == ["Moderator", "Subscriber, 10 months", "kicks_gifter", "Level 51"]
+    for b in m.badges { let (source, id) = cut(b.image, "/"); assert picture_url(source, id).is_some() || kick_role(id).is_some() }
+    let answer = """
+    {"id":"b","chatroom_id":11,"content":"always","type":"reply","created_at":"2026-12-24T00:17:21+00:00","sender":{"id":78,"username":"cleo","slug":"cleo","identity":{"color":"#6F87FF","badges":[],"badges_v2":[]}},"metadata":{"original_sender":{"id":77,"username":"Bertil_K"},"original_message":{"id":"a","content":"so [emote:39:POLICE]"}},"thread_parent_id":"a"}
+    """
+    assert kick_message("App\\Events\\ChatMessageEvent", answer)?.reply == .Some(protocol.Reply { name: "Bertil_K", text: "so POLICE" })
+    let renewed = """
+    {"id":"c","chatroom_id":11,"content":"hello","type":"celebration","created_at":"2026-12-24T00:20:38+00:00","sender":{"id":78,"username":"cleo","slug":"cleo","identity":{"color":"#FF2C56","badges":[],"badges_v2":[]}},"metadata":{"celebration":{"id":"chceleb_1","type":"subscription_renewed","total_months":10,"created_at":"2026-12-24T00:20:38+00:00"}}}
+    """
+    let n = kick_message("App\\Events\\ChatMessageEvent", renewed)?
+    assert n.kind is .Notice && n.notice == "cleo has been subscribed for 10 months." && n.text == "hello"
+    assert kick_message("App\\Events\\ChatMessageEvent", "{\"id\":\"d\",\"content\":\"x\",\"sender\":{\"id\":1,\"username\":\"a\",\"slug\":\"a\",\"identity\":{\"color\":null,\"badges\":null}},\"metadata\":null}")?.text == "x"
+}
+
+test "subs, gifts and raids are told once" {
+    let said: Vec<(str, str, str)> = [
+        ("App\\Events\\SubscriptionEvent", "{\"chatroom_id\":11,\"username\":\"cleo\",\"months\":8}", "cleo subscribed for 8 months.")
+        ("App\\Events\\SubscriptionEvent", "{\"chatroom_id\":11,\"username\":\"cleo\",\"months\":1}", "cleo subscribed.")
+        ("GiftedSubscriptionsEvent", "{\"chatroom_id\":11,\"gifted_usernames\":[\"dorthe\"],\"gifter_username\":\"Ada\",\"gifted_total\":1,\"gifter_total\":499,\"chunk_details\":null}", "Ada gave a sub to dorthe.")
+        ("GiftedSubscriptionsEvent", "{\"chatroom_id\":11,\"gifted_usernames\":[\"dorthe\",\"erik\"],\"gifter_username\":\"Ada\",\"gifted_total\":50,\"chunk_details\":{\"chunk_index\":0,\"total_chunks\":2,\"correlation_id\":\"x\"}}", "Ada gave 50 subs to this chat.")
+        ("GiftedSubscriptionsEvent", "{\"chatroom_id\":11,\"gifted_usernames\":[\"freja\"],\"gifter_username\":\"Ada\",\"gifted_total\":50,\"chunk_details\":{\"chunk_index\":1,\"total_chunks\":2,\"correlation_id\":\"x\"}}", "")
+        ("App\\Events\\StreamHostEvent", "{\"chatroom_id\":11,\"optional_message\":null,\"number_viewers\":87,\"host_username\":\"erik\"}", "erik is raiding with 87 viewers.")
+        ("KicksGifted", "{\"gift_transaction_id\":\"7\",\"message\":\"\",\"sender\":{\"id\":77,\"username\":\"Bertil\",\"username_color\":\"#FF9D00\"},\"gift\":{\"gift_id\":\"rage_quit\",\"name\":\"Rage Quit\",\"amount\":500}}", "Bertil sent Rage Quit for 500 Kicks.")
+        ("RewardRedeemedEvent", "{}", "")
+    ]
+    for (event, data, notice) in said { assert kick_message(event, data)?.notice == notice }
+}
+
+test "moderation, and never a whole chat by mistake" {
+    let r = kick_room()
+    assert kick_happening(r, "App\\Events\\MessageDeletedEvent", "{\"id\":\"x\",\"message\":{\"id\":\"26ee2a94\"},\"aiModerated\":false,\"violatedRules\":[]}", 5)? is .Some(.Deleted { platform_id }) && platform_id == "26ee2a94"
+    let banned = "{\"id\":\"x\",\"user\":{\"id\":77,\"username\":\"Bertil_K\",\"slug\":\"bertil-k\"},\"banned_by\":{\"id\":0,\"username\":\"ada\",\"slug\":\"ada\"},\"permanent\":false,\"duration\":5,\"expires_at\":\"2026-12-24T00:23:16+00:00\"}"
+    assert kick_happening(r, "App\\Events\\UserBannedEvent", banned, 5)? is .Some(.Cleared { user_id }) && user_id == "77"
+    assert kick_happening(r, "App\\Events\\UserBannedEvent", "{\"user\":{\"username\":\"x\"}}", 5)?.is_none()
+    assert kick_happening(r, "App\\Events\\ChatroomClearEvent", "{\"id\":\"x\"}", 5)? is .Some(.Cleared { user_id }) && user_id == ""
+}
+
+test "every badge we draw for Kick is a picture" {
+    for (role, _) in KICK_ROLES { assert picture_type(kick_role(role) ?? []) == .Some("image/png") }
+    assert kick_role("../x").is_none() && picture_url("kick-badge", "../../x").is_none()
+}
+
+test "feeds are followed once each and left with their channel" {
+    let feeds: Map<str, str> = Map.new()
+    let w = KickWatch { wanted: ["ada", "a_da", "new"] }
+    w.rooms.insert("ada", kick_room())
+    let same = kick_room()
+    same.name = "a_da"
+    w.rooms.insert("a_da", move same)
+    let first = kick_asks(mut feeds, w)
+    assert first.len() == 3 && std.json.encode(first[0]) == "{\"event\":\"pusher:subscribe\",\"data\":{\"channel\":\"chatrooms.11.v2\"}}"
+    assert kick_asks(mut feeds, w).is_empty()
+    w.wanted = ["a_da"]
+    // The other spelling takes over.
+    let second = kick_asks(mut feeds, w)
+    assert second.len() == 6 && second[0].event == "pusher:unsubscribe" && feeds.lookup("chatrooms.11.v2") == .Some("a_da")
+    w.wanted = []
+    assert kick_asks(mut feeds, w).len() == 3 && feeds.is_empty()
+}
+
+test "a Kick channel gets 7TV's emotes and nothing of Twitch's" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        h.ask(0, .Add { platform: "twitch", name: "ada" }, 1000)?
+        h.ask(0, .Add { platform: "kick", name: "https://kick.com/Ada" }, 1000)?
+        assert h.wanted_on("kick") == ["ada"] && h.wanted_on("twitch") == ["ada"]
+        h.hear(.In { platform: "kick", name: "ada", id: "13" }, 1000)?
+        assert h.live.contains(2) && !h.live.contains(1) && h.listed.len() == 1
+        // Kick's number must never be used on Twitch.
+        assert h.room(2) == "ada" && h.room(1) == ""
+        h.offered(Offer { channel: 2, source: .SevenTv, known: [emote("Pog", "7tv/p", false)] })?
+        h.offered(Offer { channel: 0, source: .Bttv, known: [emote("so", "bttv/s", false)] })?
+        let what = kick_happening(kick_room(), "App\\Events\\ChatMessageEvent", "{\"id\":\"a\",\"content\":\"so Pog [emote:39:Pog]\",\"sender\":{\"id\":7,\"username\":\"x\",\"slug\":\"x\"}}", 2000)?
+        if what is .Some(w) { h.hear(.Heard { platform: "kick", heard: [("ada", w.clone())] }, 2000)? }
+        let m = page(2, 99)?.0
+        assert m.len() == 1 && shown(m[0].emotes) == "kick-emote/39@7+3 7tv/p@3+3"
+        h.ask(0, .Remove { channel: 2 }, 3000)?
+        assert h.listed.is_empty() && h.wanted_on("kick").is_empty()
+    }
+}
+
+test "a number on Kick that is someone else's on Twitch gives nobody anything" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        // Kaia moderates 22484632 on Twitch.
+        let h = logged_in(["22484632"])?
+        h.ask(0, .Add { platform: "kick", name: "ada" }, 13000)?
+        h.hear(.In { platform: "kick", name: "ada", id: "22484632" }, 13000)?
+        assert h.listed.len() == 2 && h.accounts_of(1)?[0].mods == [1]
+        h.errands = []
+        h.keys[0].scopes = .Some(set_of([AUTOMOD]))
+        h.keys[0].subscribed = Subscribed { session: "s" }
+        h.resubscribe = true
+        h.subscribe(14000)?
+        // Once for the channel on Twitch.
+        assert !h.errands.is_empty() && h.errands.len() == h.keys[0].events().len()
+    }
+}

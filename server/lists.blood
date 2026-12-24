@@ -8,8 +8,8 @@ const AGAIN_NS: u64 = 120000000000
 /// A big 7TV channel is 3 MB.
 const MAX_LIST: u64 = 33554432
 
-/// A channel whose lists we want. `id` is Twitch's number for it.
-@derive(std.Eq) pub struct Listed { channel: i64, id: str, login: str }
+/// A channel whose lists we want. `id` is its platform's number for it.
+@derive(std.Eq) pub struct Listed { channel: i64, id: str, login: str, platform: str = "twitch" }
 
 /// Hub to lists: the complete set of channels.
 pub struct Rooms { rooms: Vec<Listed> }
@@ -19,7 +19,7 @@ struct Question { host: str, path: str, headers: str = "", body: str = "" }
 fn question(source: Source, r: Listed) -> Question {
     let all = r.channel == 0
     match source {
-        .SevenTv => Question { host: "7tv.io", path: if all { "/v3/emote-sets/global" } else { "/v3/users/twitch/${r.id}" } }
+        .SevenTv => Question { host: "7tv.io", path: if all { "/v3/emote-sets/global" } else { "/v3/users/${r.platform}/${r.id}" } }
         .Bttv => Question { host: "api.betterttv.net", path: if all { "/3/cached/emotes/global" } else { "/3/cached/users/twitch/${r.id}" } }
         .Ffz => Question { host: "api.frankerfacez.com", path: if all { "/v1/set/global" } else { "/v1/room/id/${r.id}" } }
         .Badges => Question { host: GQL_HOST.clone(), path: "/gql", headers: GQL_HEADERS.clone(), body: badge_question(r.login) }
@@ -56,6 +56,8 @@ pub fn keep_lists(asked: std.sync.Channel<Rooms>, hub: std.sync.Channel<ToHub>, 
         let first: Option<(Source, Listed)> = .None
         let soonest = std.sys.Clock.now() + REFRESH_NS
         for r in rooms { for s in SOURCES {
+            // The others only know Twitch.
+            if r.platform != "twitch" && s != .SevenTv { continue }
             let at = due.lookup("${r.channel} ${s.key()}") ?? 0
             if at < soonest { soonest = at; first = .Some((s, r.clone())) }
         } }

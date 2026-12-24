@@ -1,0 +1,179 @@
+/// Turns what Kick's chat service sends into what happened. Pure, so it is tested on recorded chat.
+namespace coven_server
+
+/// A Kick channel. Kick numbers its chat room, the channel and its owner apart.
+pub struct KickRoom {
+    /// What the hub calls it.
+    name: str
+    room: u64
+    channel: u64
+    owner: u64
+    /// The channel's own subscriber badges: from how many months on, and the picture's number.
+    badges: Vec<(u64, u64)> = []
+}
+
+@derive(std.Json) struct KickPicture { id: u64, months: u64 = 0 }
+@derive(std.Json) struct KickChatroom { id: u64 }
+@derive(std.Json) struct KickChannel { id: u64, user_id: u64, chatroom: KickChatroom, subscriber_badges: Option<Vec<KickPicture>> = .None }
+
+/// Reads what Kick's website says about a channel.
+pub fn read_kick_channel(name: str, body: str) -> KickRoom fails { std.json.Bad } {
+    let c = std.json.decode<KickChannel>(body)?
+    KickRoom { name: name.clone(), room: c.chatroom.id, channel: c.id, owner: c.user_id, badges: [(b.months, b.id) for b in c.subscriber_badges ?? []] }
+}
+
+/// The feeds of the chat service that tell about a channel: nearly everything, gifted subs, and
+/// gifts.
+pub fn KickRoom.feeds(r: KickRoom) -> [str; 3] { ["chatrooms.${r.room}.v2", "chatroom_${r.room}", "channel_${r.channel}"] }
+
+@derive(std.Json) struct KickBadge { type: str = "", text: str = "", count: u64 = 0 }
+@derive(std.Json) struct KickLevel { level: u64 = 0 }
+@derive(std.Json) struct KickMedal { name: str = "", image_url: str = "", selected: bool = false, metadata: Option<KickLevel> = .None }
+@derive(std.Json) struct KickLooks { color: Option<str> = .None, badges: Option<Vec<KickBadge>> = .None, badges_v2: Option<Vec<KickMedal>> = .None }
+@derive(std.Json) struct KickUser { id: u64 = 0, username: str = "", slug: str = "", username_color: str = "", identity: Option<KickLooks> = .None }
+@derive(std.Json) struct KickParent { content: str = "" }
+@derive(std.Json) struct KickParty { total_months: u64 = 0 }
+@derive(std.Json) struct KickExtra { original_sender: Option<KickUser> = .None, original_message: Option<KickParent> = .None, celebration: Option<KickParty> = .None }
+@derive(std.Json) struct KickMessage { id: str, content: str = "", created_at: str = "", sender: KickUser, metadata: Option<KickExtra> = .None }
+@derive(std.Json) struct KickId { id: str }
+@derive(std.Json) struct KickDeleted { message: KickId }
+@derive(std.Json) struct KickBanned { user: KickUser }
+@derive(std.Json) struct KickSub { username: str, months: u64 = 0 }
+@derive(std.Json) struct KickPart { chunk_index: u64 = 0 }
+@derive(std.Json) struct KickGiftedSubs { gifter_username: str = "", gifted_usernames: Vec<str> = [], gifted_total: u64 = 0, chunk_details: Option<KickPart> = .None }
+@derive(std.Json) struct KickRaid { host_username: str, number_viewers: u64 = 0 }
+@derive(std.Json) struct KickGift { name: str = "", amount: u64 = 0 }
+@derive(std.Json) struct KickGifted { gift_transaction_id: str = "", message: str = "", sender: KickUser, gift: KickGift }
+
+/// Kick writes an emote as `[emote:37226:KEKW]`. Its name goes into the text instead, as a word of
+/// its own like everybody else's emotes.
+pub fn kick_text(content: str) -> (str, Vec<protocol.Emote>) {
+    let text = ""
+    let emotes: Vec<protocol.Emote> = []
+    // Our layout puts a message on one line.
+    let rest = content.replace("\n", " ")
+    loop {
+        let at = rest.find("[emote:") ?? break
+        let inside = rest[at + 7..rest.len()].clone()
+        let (mark, after) = cut(inside, "]")
+        let (id, name) = cut(mark, ":")
+        let real = picture_url("kick-emote", id).is_some() && made_of(name, 1, 100) { b => is_word(b) }
+        if !real { text.push(rest[0..at + 7]); rest = move inside; continue }
+        text.push(rest[0..at])
+        if !text.is_empty() && !text.ends_with(" ") { text.push(" ") }
+        add_emote(mut emotes, "kick-emote/$id", 28, 28, false, name.len(), text.len())
+        text.push(name)
+        if !after.is_empty() && !after.starts_with(" ") { text.push(" ") }
+        rest = move after
+    }
+    text.push(rest)
+    (text, emotes)
+}
+
+/// Where Kick keeps the badges it has pictures of.
+const KICK_SHELVES: [(str, str); 2] = [("kick-badge", "https://ext.cdn.kick.com/chat/badges/"), ("kick-own", "https://content.kick.com/public/chat/badges/")]
+
+fn kick_badges(looks: KickLooks, own: Vec<(u64, u64)>) -> Vec<protocol.Badge> {
+    let out: Vec<protocol.Badge> = []
+    for b in looks.badges ?? [] {
+        let title = match b.type { "subscriber" => "Subscriber, ${months(b.count)}", "sub_gifter" => "Gave ${subs(b.count)}", _ => b.text.clone() }
+        let image = "kick/${b.type}"
+        if b.type == "subscriber" {
+            let best: u64 = 0
+            for (from, id) in own { if from <= b.count && from >= best { best = from; image = "kick-sub/$id" } }
+        }
+        if image.starts_with("kick/") && kick_role(b.type).is_none() { continue }
+        out.push(protocol.Badge { image, title })
+    }
+    for m in looks.badges_v2 ?? [] {
+        if !m.selected || !m.image_url.ends_with(".png") { continue }
+        for (source, shelf) in KICK_SHELVES {
+            if !m.image_url.starts_with(shelf) { continue }
+            let id = m.image_url[shelf.len()..m.image_url.len() - 4].clone()
+            let level = if m.metadata is .Some(x) { x.level } else { 0 }
+            if picture_url(source, id).is_some() { out.push(protocol.Badge { image: "$source/$id", title: if level > 0 { "Level $level" } else { m.name.clone() } }) }
+        }
+    }
+    out
+}
+
+fn months(n: u64) -> str { if n == 1 { "1 month" } else { "$n months" } }
+fn subs(n: u64) -> str { if n == 1 { "a sub" } else { "$n subs" } }
+
+fn kick_said(r: KickRoom, u: KickUser, id: str, kind: protocol.Kind, content: str, move notice: str, sent_ms: i64) -> Happening {
+    let (text, emotes) = kick_text(content)
+    let looks = if u.identity is .Some(l) { l.clone() } else { KickLooks {} }
+    let color = if looks.color is .Some(c) { c.clone() } else { u.username_color.clone() }
+    .Said { platform_id: id.clone(), tags: "", message: protocol.Message {
+        seq: 0, kind, user_id: if u.id == 0 { "" } else { "${u.id}" }, login: u.slug.clone(), name: u.username.clone(), color
+        text, notice, sent_ms, emotes, badges: kick_badges(looks, r.badges)
+    } }
+}
+
+/// What an event on one of a channel's feeds means, or none when it is nothing we show.
+pub fn kick_happening(r: KickRoom, event: str, data: str, now_ms: i64) -> Option<Happening> fails { std.json.Bad } {
+    match event {
+        "App\\Events\\ChatMessageEvent" => {
+            let m = std.json.decode<KickMessage>(data)?
+            let extra = m.metadata ?? KickExtra {}
+            let sent = millis_of(m.created_at)
+            let sent_ms = if sent > 0 { sent } else { now_ms }
+            // Someone who renewed their sub, and what they say about it.
+            if extra.celebration is .Some(c) { return .Some(kick_said(r, m.sender, m.id, .Notice, m.content, "${m.sender.username} has been subscribed for ${months(c.total_months)}.", sent_ms)) }
+            let what = kick_said(r, m.sender, m.id, .Chat, m.content, "", sent_ms)
+            if extra.original_sender is .Some(who) && extra.original_message is .Some(parent) {
+                if what is .Said { platform_id, tags, message } {
+                    let answer = message.clone()
+                    answer.reply = .Some(protocol.Reply { name: who.username.clone(), text: kick_text(parent.content).0 })
+                    return .Some(.Said { platform_id: platform_id.clone(), tags: tags.clone(), message: answer })
+                }
+            }
+            .Some(what)
+        }
+        "App\\Events\\MessageDeletedEvent" => .Some(.Deleted { platform_id: std.json.decode<KickDeleted>(data)?.message.id.clone() })
+        "App\\Events\\UserBannedEvent" => {
+            let u = std.json.decode<KickBanned>(data)?.user.id
+            // An empty id would clear the whole chat.
+            if u == 0 { .None } else { .Some(.Cleared { user_id: "$u" }) }
+        }
+        "App\\Events\\ChatroomClearEvent" => .Some(.Cleared { user_id: "" })
+        "App\\Events\\SubscriptionEvent" => {
+            let s = std.json.decode<KickSub>(data)?
+            .Some(kick_notice("${s.username} subscribed${if s.months > 1 { " for ${months(s.months)}" } else { "" }}.", now_ms))
+        }
+        "GiftedSubscriptionsEvent" => {
+            let g = std.json.decode<KickGiftedSubs>(data)?
+            // A big gift comes in parts that each know the total.
+            if g.chunk_details is .Some(part) && part.chunk_index > 0 { return .None }
+            let who = if g.gifter_username.is_empty() { "Someone" } else { g.gifter_username.clone() }
+            let n = std.num.max<u64>(g.gifted_total, g.gifted_usernames.len())
+            .Some(kick_notice("$who gave ${subs(n)} to ${if g.gifted_usernames.len() == 1 && n == 1 { g.gifted_usernames[0].clone() } else { "this chat" }}.", now_ms))
+        }
+        "App\\Events\\StreamHostEvent" => {
+            let h = std.json.decode<KickRaid>(data)?
+            let n = h.number_viewers
+            .Some(kick_notice("${h.host_username} is raiding with ${if n == 1 { "1 viewer" } else { "$n viewers" }}.", now_ms))
+        }
+        "KicksGifted" => {
+            let g = std.json.decode<KickGifted>(data)?
+            .Some(kick_said(r, g.sender, g.gift_transaction_id, .Notice, g.message, "${g.sender.username} sent ${g.gift.name} for ${if g.gift.amount == 1 { "1 Kick" } else { "${g.gift.amount} Kicks" }}.", now_ms))
+        }
+        _ => .None
+    }
+}
+
+/// Something Kick says that nobody wrote.
+fn kick_notice(text: str, now_ms: i64) -> Happening { .Said { platform_id: "", tags: "", message: protocol.Message { seq: 0, kind: .Notice, notice: text.clone(), sent_ms: now_ms } } }
+
+/// The picture of a badge Kick draws itself, or none when we have none either.
+pub fn kick_role(role: str) -> Option<Vec<u8>> {
+    for (name, text) in KICK_ROLES {
+        if name != role { continue }
+        let room: [u8; 1024] = [0; 1024]
+        let n: Option<u64> = try std.enc.base64_decode_into(text, .Standard, mut room)
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(room[0..n ?? return .None])
+        return .Some(std.bytes.Bytes.into_vec(move out))
+    }
+    .None
+}

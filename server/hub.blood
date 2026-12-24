@@ -6,7 +6,7 @@ namespace coven_server
 const TRIES: u64 = 10
 
 /// The platforms that have a reader.
-const READS: Vec<str> = ["twitch", "youtube"]
+const READS: Vec<str> = ["twitch", "kick", "youtube"]
 
 pub struct Seat {
     id: u64
@@ -91,7 +91,7 @@ fn Hub.refresh_channels(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Er
     h.off = move off
     h.rejoin = true
     let listed: Vec<Listed> = []
-    for r in h.listed { if h.names.lookup("twitch ${r.login}") == .Some(r.channel) { listed.push(r.clone()) } else { h.offers.drop(r.channel); forget_offers(r.channel)? } }
+    for r in h.listed { if h.names.lookup("${r.platform} ${r.login}") == .Some(r.channel) { listed.push(r.clone()) } else { h.offers.drop(r.channel); forget_offers(r.channel)? } }
     h.relist = listed.len() != h.listed.len()
     h.listed = move listed
 }
@@ -269,6 +269,18 @@ fn Hub.dress(h: Hub, channel: i64, l: Line, move what: Happening) -> Happening {
     }
 }
 
+/// Adds 7TV's emotes to a message that already has Kick's own.
+fn Hub.dress_kick(h: Hub, channel: i64, move what: Happening) -> Happening {
+    match move what {
+        .Said { platform_id, tags, message } => {
+            let m = move message
+            h.offers.add_words([.SevenTv], channel, m.text, mut m.emotes)
+            .Said { platform_id, tags, message: move m }
+        }
+        w => w
+    }
+}
+
 /// Takes a new list of emotes or badges, for messages from now on.
 pub fn Hub.offered(mut h: Hub, o: Offer) needs { sql.Db } fails { sql.Error } {
     // The channel may have gone while its list was on the way.
@@ -286,11 +298,11 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
         .Lines { lines } => for l in lines {
             if h.names.lookup("twitch ${l.channel()}") is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.dress(id, l, move what) }) }
         }
-        .Heard { platform, heard } => for (name, what) in move heard { if h.names.lookup("$platform $name") is .Some(id) { batch.push(Incoming { channel: id, what }) } }
+        .Heard { platform, heard } => for (name, what) in move heard { if h.names.lookup("$platform $name") is .Some(id) { batch.push(Incoming { channel: id, what: if platform == "kick" { h.dress_kick(id, move what) } else { what } }) } }
         .In { platform, name, id: number } => if h.names.lookup("$platform $name") is .Some(id) {
-            let r = Listed { channel: id, id: number, login: name }
-            // The lists are of emotes on Twitch.
-            if platform == "twitch" && !h.listed.contains(r) && made_of(r.id, 1, 20, { b => is_digit(b) }) { h.listed.push(move r); h.relist = true }
+            let r = Listed { channel: id, id: number, login: name, platform: platform.clone() }
+            // Others have no lists.
+            if (platform == "twitch" || platform == "kick") && !h.listed.contains(r) && made_of(r.id, 1, 20, { b => is_digit(b) }) { h.listed.push(move r); h.relist = true }
             // Now we know the channel's number, and so who can moderate it.
             for u in h.key_users() { if has_channel(u, id)? { h.tell_accounts(u)? } }
             // A stream that starts now had no chat to miss.

@@ -14,7 +14,7 @@ if (process.argv[2] === 'browse') {
   process.exit(0);
 }
 // `kickmod` is where the user is a moderator.
-const rooms = { kickmod: 2000, kickother: 3000 }, grants = new Map(), codes = new Map();
+const rooms = { kickmod: 2000, kickother: 3000, kicker: 13 }, grants = new Map(), codes = new Map();
 let n = 0, busy = 0;
 const tokens = () => { n++; const t = { access_token: `access.${n}`, refresh_token: `refresh/${n}` }; grants.set(t.access_token, t); grants.set(t.refresh_token, t); return { ...t, token_type: 'Bearer', expires_in: 7200, refresh_expires_in: 2592000, scope: '' } };
 const drop = t => { const g = grants.get(t); if (g) { grants.delete(g.access_token); grants.delete(g.refresh_token) } return !!g };
