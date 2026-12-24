@@ -138,11 +138,14 @@ fn Hub.log_out(mut h: Hub, user: i64, account: i64, now_ms: i64) needs { sql.Db 
     let k = h.key(account) ?? return
     if h.keys[k].user != user { return }
     let _ = sql"DELETE FROM accounts WHERE id = $account".exec()?
+    forget_blocks(account)?
     // Except on Twitch either token ends both, and this one is always there.
     let token = if h.keys[k].platform != "twitch" { h.keys[k].refresh.clone() } else { h.keys[k].token.clone() }
     if !token.is_empty() && !h.shares_login(user, h.keys[k].platform, h.keys[k].id, h.keys[k].app, account) { h.errands.push(Errand { task: .Revoke, platform: h.keys[k].platform.clone(), token, user, seat: 0, born: now_ms }) }
     let _ = try h.keys.swap_remove(k)
     h.tell_accounts(user)?
+    let blocked = h.blocks_of(user)?
+    h.tell_user(user, .Blocks { blocked })
 }
 
 /// Has something done with an account, once it has a token.
@@ -382,6 +385,7 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
             if mods is .Some(rooms) { h.keys[k].mods = set_of(rooms) }
             h.keys[k].scopes = .Some(set_of(scopes))
             h.tell_accounts(h.keys[k].user)?
+            h.read_blocks(k, now_ms)
         }
         .Fine => match e.task {
             .Ban { whom, seconds, .. } => h.tell_seat(e.seat, .Done { what: if seconds == 0 { "${whom.login} is banned." } else { "${whom.login} is timed out for ${long(seconds)}." } })
@@ -396,6 +400,8 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
         .Found { found } => h.found(e, found)
         .Extra { extra } => h.tell_seat(e.seat, .Extra { channel: e.channel, extra: extra.clone() })
         .Described { about } => if e.plugin is .Some(p) { h.describe_channel(e.user, e.channel, p, about)? }
+        .Blocks { people } => h.keep_blocks(e.account, e.user, people)?
+        .Shunned { who, on } => { h.tell_seat(e.seat, .Done { what: if e.task is .Chore { chore, .. } { chore_done(chore) } else { "" } }); h.shunned(e.account, e.user, who, on)? }
         .Told { text } => h.tell_seat(e.seat, .Answered { channel: e.channel, by: protocol.platform_name(e.platform), text: [protocol.Bit { text: text.clone() }], asked: true })
         .Refused { why } => h.undone(e, why)
         .TooLate => if e.task is .Review { message, .. } { h.settle(message)?; h.tell_seat(e.seat, .Failed { what: "It is too late: someone else decided, or Twitch gave up on this message." }) }
@@ -450,4 +456,5 @@ fn Hub.keep(mut h: Hub, user: i64, platform: str, g: Grant, now_ms: i64) needs {
     key.scopes = .Some(set_of(g.scopes))
     if h.key(account) is .Some(k) { key.subscribed = h.keys[k].subscribed.clone(); h.keys[k] = move key } else { h.keys.push(move key) }
     h.tell_accounts(user)?
+    if h.key(account) is .Some(k) { h.read_blocks(k, now_ms) }
 }

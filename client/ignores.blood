@@ -1,0 +1,310 @@
+/// What the user doesn't want to see: phrases that hide a message or are cut out of it, chatters, and
+/// people blocked on Twitch. It goes before everything else, so highlights see what is left. The server
+/// keeps every message as it was, and a search finds it. Nothing here draws.
+namespace coven
+
+/// A text that grows past this by replacing isn't changed any further.
+const MOST_CHANGED: u64 = 4000
+
+/// A phrase that is ready to be looked for. Without a `finder` it is a whole name, in `low`.
+struct Phrase { it: protocol.Ignore, finder: Option<finder.Finder>, low: str }
+
+/// Everything about ignoring and nicknames, ready to be used.
+pub struct Veil {
+    hiding: Vec<Phrase> = []
+    changing: Vec<Phrase> = []
+    nicks: Vec<Nick> = []
+    /// A chatter's name counts for some of them.
+    by_name: bool = false
+    /// Who is blocked on Twitch, by number and, for replies, by name in small letters.
+    blocked: Set<str> = Set.new()
+    blocked_names: Set<str> = Set.new()
+    /// What can't be used, and why.
+    broken: Vec<(str, str)> = []
+    /// There are patterns that were never tried, and aren't used until they were.
+    untried: bool = false
+    /// The emotes that are written in what replaces phrases, by channel, and the lists they are from.
+    emotes: Map<i64, Map<str, Choice>> = Map.new()
+    lists: u64 = 0
+}
+
+/// What the user sees of a message.
+enum Seen { Hidden, Same, Changed { message: protocol.Message } }
+
+/// Gets the lists ready. Patterns are used only if they are in `good`, and those in `bad` never are.
+fn Veil.of(ignores: protocol.Ignores, nicknames: Vec<protocol.Nickname>, blocks: Vec<protocol.Blocked>, good: Set<str>, bad: Set<str>) -> Veil {
+    let v = Veil {}
+    if ignores.blocked { for b in blocks { let _ = v.blocked.insert(b.user_id.clone()); for n in [b.login.clone(), b.name.clone()] { let _ = v.blocked_names.insert(std.text.lower(n)) } } }
+    for p in ignores.phrases {
+        if p.chatter && p.how != .Regex {
+            v.by_name = true
+            v.hiding.push(Phrase { it: p.clone(), finder: .None, low: if p.exact { p.text.clone() } else { std.text.lower(p.text) } })
+            continue
+        }
+        let f = v.ready(p.text, p.how, p.exact, good, bad) ?? continue
+        if p.chatter { v.by_name = true }
+        let x = Phrase { it: p.clone(), finder: .Some(f), low: "" }
+        if p.hide || p.chatter { v.hiding.push(move x) } else { v.changing.push(move x) }
+    }
+    for n in nicknames {
+        let f = if n.pattern { Option<finder.Finder>.Some(v.ready(n.name, .Regex, n.exact, good, bad) ?? continue) } else { Option<finder.Finder>.None }
+        v.nicks.push(Nick { it: n.clone(), finder: f, low: if n.exact { n.name.clone() } else { std.text.lower(n.name) } })
+    }
+    v
+}
+
+const TOO_SLOW: str = "This pattern takes too long, so it isn't used."
+
+fn Veil.ready(mut v: Veil, text: str, how: protocol.How, exact: bool, good: Set<str>, bad: Set<str>) -> Option<finder.Finder> {
+    match finder.Finder.of(text, how, exact) {
+        .Ok(f) => {
+            if how != .Regex || good.contains(text) { return .Some(f) }
+            if bad.contains(text) { v.broken.push((text.clone(), TOO_SLOW)) } else { v.untried = true }
+            .None
+        }
+        .Err(why) => { v.broken.push((text.clone(), why)); .None }
+    }
+}
+
+/// Why a phrase or nickname isn't used, or "".
+fn Veil.wrong(v: Veil, text: str) -> str { for (t, why) in v.broken { if t == text { return why.clone() } }; "" }
+
+fn Phrase.found(p: Phrase, text: str) -> bool { if p.finder is .Some(f) { f.found_in(text) } else { false } }
+
+fn Phrase.names(p: Phrase, login: str, name: str) -> bool {
+    if p.finder is .Some(f) { return f.found_in(login) || f.found_in(name) }
+    if p.it.exact { p.low == login || p.low == name } else { p.low == std.text.lower(login) || p.low == std.text.lower(name) }
+}
+
+fn Veil.hides(v: Veil, channel: i64, x: protocol.Message) -> bool {
+    for p in v.hiding {
+        if p.it.channel != 0 && p.it.channel != channel { continue }
+        if if p.it.chatter { p.names(x.login, x.name) } else { (!x.text.is_empty() && p.found(x.text)) || (!x.notice.is_empty() && p.found(x.notice)) } { return true }
+    }
+    false
+}
+
+/// Whether what a message answers is hidden. Of who said it we know only the name.
+fn Veil.hides_quote(v: Veil, channel: i64, r: protocol.Reply, blocks: bool) -> bool {
+    if blocks && !v.blocked_names.is_empty() && v.blocked_names.contains(std.text.lower(r.name)) { return true }
+    for p in v.hiding {
+        if p.it.channel != 0 && p.it.channel != channel { continue }
+        if if p.it.chatter { p.names(r.name, r.name) } else { p.found(r.text) } { return true }
+    }
+    false
+}
+
+// ---- Putting something else
+
+/// A place where an emote stands: from which byte, how long, and which of the emotes.
+struct Stand { at: u64, len: u64, which: u64 }
+
+/// A text that is being changed, with its emotes.
+struct Changing { text: str, stands: Vec<Stand>, emotes: Vec<protocol.Emote> }
+
+fn Changing.of(text: str, emotes: Vec<protocol.Emote>) -> Changing {
+    let stands: Vec<Stand> = []
+    for i in 0..emotes.len() { for at in emotes[i].at { if at + emotes[i].len <= text.len() { stands.push(Stand { at, len: emotes[i].len, which: i }) } } }
+    Changing { text: text.clone(), stands, emotes: emotes.clone() }
+}
+
+fn Changing.is_free(c: Changing, from: u64, to: u64) -> bool { for s in c.stands { if s.at < to && from < s.at + s.len { return false } }; true }
+
+/// Puts `new` in place of the bytes from `lo` to `hi`. An emote that was touched is gone, unless its
+/// name still stands there; and words that came with `new` may be emotes in `known`.
+fn Changing.put(mut c: Changing, lo: u64, hi: u64, new: str, known: Option<Map<str, Choice>>) {
+    let kept: Vec<Stand> = []
+    let lost: Vec<(str, u64)> = []
+    for s in c.stands {
+        if s.at + s.len <= lo { kept.push(Stand { at: s.at, len: s.len, which: s.which }) }
+        else if s.at >= hi { kept.push(Stand { at: s.at - hi + lo + new.len(), len: s.len, which: s.which }) }
+        else { lost.push((c.text[s.at..s.at + s.len].clone(), s.which)) }
+    }
+    c.stands = move kept
+    c.text = "${c.text[0..lo]}$new${c.text[hi..c.text.len()]}"
+    // The words around it, which may have become others.
+    let from = lo
+    let to = lo + new.len()
+    while from > 0 && c.text.byte(from - 1) != ' ' { from -= 1 }
+    while to < c.text.len() && c.text.byte(to) != ' ' { to += 1 }
+    for (name, which) in lost {
+        let at = from
+        while std.text.find_sub_in(c.text, at, to, name) is .Some(n) {
+            at = n + name.len()
+            if finder.joins(finder.before(c.text, n)) || finder.joins(finder.after(c.text, at)) || !c.is_free(n, at) { continue }
+            c.stands.push(Stand { at: n, len: name.len(), which })
+            break
+        }
+    }
+    if known is .Some(all) {
+        let at = from
+        while at < to {
+            let end = at
+            while end < to && c.text.byte(end) != ' ' { end += 1 }
+            if end > at && c.is_free(at, end) && all.lookup(c.text[at..end]) is .Some(e) {
+                c.stands.push(Stand { at, len: end - at, which: c.emotes.len() })
+                c.emotes.push(protocol.Emote { image: e.image.clone(), w: e.w, h: e.h, over: e.over, len: end - at, at: [] })
+            }
+            at = end + 1
+        }
+    }
+}
+
+/// The emotes with their new places.
+fn Changing.placed(c: Changing) -> Vec<protocol.Emote> {
+    let out: Vec<protocol.Emote> = []
+    for i in 0..c.emotes.len() {
+        let at: Vec<u64> = [s.at for s in c.stands if s.which == i]
+        at.sort()
+        if !at.is_empty() { out.push(protocol.Emote { at, ..c.emotes[i].clone() }) }
+    }
+    out
+}
+
+/// Changes every place where the phrase is, from the one at `hit` on.
+fn Phrase.change(p: Phrase, mut c: Changing, hit: (u64, u64), known: Option<Map<str, Choice>>) {
+    let f = match p.finder { .Some(f) => f, .None => return }
+    let grouped = p.it.how is .Regex && p.it.with.contains("\\")
+    let next: Option<(u64, u64)> = .Some(hit)
+    while next is .Some((lo, hi)) {
+        // A pattern can find nothing at all, and then there is nothing to change.
+        if hi == lo {
+            if lo >= c.text.len() { return }
+            next = f.next(c.text, lo + std.text.decode_char(c.text, lo).len)
+            if next is .Some(n) && n.0 == lo { return }
+            continue
+        }
+        let new = if grouped { finder.filled(p.it.with, c.text, f.groups(c.text, lo) ?? []) } else { p.it.with.clone() }
+        // Of the spaces around a word that is cut out, one is enough.
+        let end = if new.is_empty() && (lo == 0 || c.text.byte(lo - 1) == ' ') && hi < c.text.len() && c.text.byte(hi) == ' ' { hi + 1 } else { hi }
+        c.put(lo, end, new, known)
+        if c.text.len() > MOST_CHANGED { return }
+        next = f.next(c.text, lo + new.len())
+    }
+}
+
+/// `text` with everything put that is to be, or none when that changes nothing.
+fn Veil.reword(v: Veil, channel: i64, text: str, emotes: Vec<protocol.Emote>) -> Option<Changing> {
+    let c = Changing { text: "", stands: [], emotes: [] }
+    let changed = false
+    for p in v.changing {
+        if p.it.channel != 0 && p.it.channel != channel { continue }
+        let f = match p.finder { .Some(f) => f, .None => continue }
+        let hit = (if changed { f.next(c.text, 0) } else { f.next(text, 0) }) ?? continue
+        if !changed { c = Changing.of(text, emotes); changed = true }
+        p.change(mut c, hit, v.emotes.lookup(channel))
+    }
+    if changed && c.text != text { .Some(c) } else { .None }
+}
+
+// ---- Messages
+
+/// Whether the user wants to see people here whom they have blocked.
+fn Model.spares(m: Model, i: u64) -> bool {
+    if m.ignores.spare is .Nowhere { return false }
+    for a in m.accounts {
+        if a.platform != "twitch" { continue }
+        if a.login == m.rooms[i].info.name || (m.ignores.spare is .Moderator && a.mods.contains(m.rooms[i].info.id)) { return true }
+    }
+    false
+}
+
+/// What the user sees of a message. What Coven itself says is left alone, and their own is never hidden.
+fn Model.see(m: Model, i: u64, x: protocol.Message) -> Seen {
+    if x.kind is .System { return .Same }
+    let v = m.veil
+    let info = m.rooms[i].info
+    let blocks = !v.blocked.is_empty() && info.platform == "twitch" && !m.spares(i)
+    if (blocks && v.blocked.contains(x.user_id)) || v.hides(info.id, x) { if !m.sieve.own(info.platform, std.text.lower(x.login)) { return .Hidden } }
+    let quote: Option<protocol.Reply> = .None
+    if x.reply is .Some(r) {
+        if v.hides_quote(info.id, r, blocks) && !m.sieve.own(info.platform, std.text.lower(r.name)) { quote = .Some(protocol.Reply { name: "", text: "" }) }
+        else if v.reword(info.id, r.text, []) is .Some(c) { quote = .Some(protocol.Reply { name: r.name.clone(), text: c.text.clone() }) }
+    }
+    let words = v.reword(info.id, x.text, x.emotes)
+    if quote.is_none() && words.is_none() { return .Same }
+    let y = x.clone()
+    if words is .Some(c) { y.text = c.text.clone(); y.emotes = c.placed() }
+    if quote.is_some() { y.reply = quote }
+    .Changed { message: y }
+}
+
+/// The message as the user sees it, also when it is hidden from the chat.
+fn Model.reworded(m: Model, i: u64, x: protocol.Message) -> protocol.Message { if m.see(i, x) is .Changed { message } { message.clone() } else { x.clone() } }
+
+/// Judges everything here again, because the lists, or who is blocked, changed.
+fn Model.veil_anew(mut m: Model) {
+    let lists = m.veil.emotes.clone()
+    let rev = m.veil.lists
+    m.veil = Veil.of(m.ignores, m.nicknames, m.blocks, m.good, m.bad)
+    m.veil.emotes = lists
+    m.veil.lists = rev
+    for i in 0..m.rooms.len() { m.sift(.Some(i)) }
+}
+
+/// Tries patterns before they are used, and finds the emotes in what replaces phrases. False when there
+/// was nothing to do.
+fn Model.tend_veil(mut m: Model) -> bool needs { std.sys.Clock } {
+    if m.veil.untried {
+        let all: Vec<(str, bool)> = [(p.text.clone(), p.exact) for p in m.ignores.phrases if p.how is .Regex]
+        for n in m.nicknames { if n.pattern { all.push((n.name.clone(), n.exact)) } }
+        for (text, exact) in all {
+            if m.good.contains(text) || m.bad.contains(text) { continue }
+            if finder.Finder.of(text, .Regex, exact) is .Ok(f) { let _ = if f.heavy(text) { m.bad.insert(text.clone()) } else { m.good.insert(text.clone()) } }
+        }
+        m.veil_anew()
+        return true
+    }
+    if m.veil.lists == m.lists.rev || m.veil.changing.is_empty() { return false }
+    m.veil.lists = m.lists.rev
+    let words: Set<str> = Set.new()
+    for p in m.veil.changing { for w in std.text.split(p.it.with, " ") { if !w.is_empty() { let _ = words.insert(w.clone()) } } }
+    let found: Map<i64, Map<str, Choice>> = Map.new()
+    if !words.is_empty() { for i in 0..m.rooms.len() {
+        let id = m.rooms[i].info.id
+        // Without them there are only emoji, which need no list.
+        if !m.lists.asked.contains(id) { continue }
+        let here: Map<str, Choice> = Map.new()
+        for c in m.usable(id) { if !c.image.is_empty() && words.contains(c.name) { here.insert(c.name.clone(), c.clone()) } }
+        if !here.is_empty() { found.insert(id, move here) }
+    } }
+    if found == m.veil.emotes { return false }
+    m.veil.emotes = found
+    for i in 0..m.rooms.len() { m.sift(.Some(i)) }
+    true
+}
+
+// ---- Changing the lists
+
+/// Tells the server and judges everything again; false when it can't be, and `failed` says why.
+fn Model.put_ignores(mut m: Model, next: protocol.Ignores) -> bool {
+    m.failed = if m.online { next.wrong() } else { "This can't be changed while the server is out of reach." }
+    if !m.failed.is_empty() { return false }
+    m.ignores = next.clone()
+    m.ask(.SetIgnores { ignores: next.clone() })
+    m.veil_anew()
+    true
+}
+
+/// Puts `new` where `old` was. Without `old` it is added, and without `new` the old one goes.
+fn Model.put_ignore(mut m: Model, old: Option<protocol.Ignore>, new: Option<protocol.Ignore>) -> bool {
+    if new is .Some(p) {
+        m.failed = p.wrong()
+        if m.failed.is_empty() && (!p.chatter || p.how is .Regex) && finder.Finder.of(p.text, p.how, p.exact) is .Err(why) { m.failed = why }
+        if !m.failed.is_empty() { return false }
+    }
+    let next = m.ignores.clone()
+    next.phrases = swapped(m.ignores.phrases, old, new)
+    m.put_ignores(next)
+}
+
+fn swapped<T: std.Eq + std.Clone>(all: Vec<T>, old: Option<T>, new: Option<T>) -> Vec<T> {
+    let next: Vec<T> = []
+    let placed = false
+    for x in all {
+        if !placed && old == .Some(x.clone()) { placed = true; if new is .Some(n) { next.push(n.clone()) } }
+        else if new != .Some(x.clone()) { next.push(x.clone()) }
+    }
+    if !placed && new is .Some(n) { next.push(n.clone()) }
+    next
+}

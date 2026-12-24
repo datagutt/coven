@@ -1,7 +1,7 @@
 namespace coven_server
 
 test "commands about one's own account, and questions" {
-    assert read_command("/block @Zork") == .Ok(.Do { chore: .Shun { who: "zork", on: true } })
+    assert read_command("/block @Zork") == .Ok(.Do { chore: .Shun { who: "zork", on: true, id: "" } })
     assert read_command("/color HotPink") == .Ok(.Do { chore: .Color { color: "hot_pink" } }) && read_command("/color #FF69b4") == .Ok(.Do { chore: .Color { color: "#ff69b4" } })
     assert read_command("/marker") == .Ok(.Do { chore: .Marker { text: "" } })
     for bad in ["/block", "/color", "/color pinkish", "/color #ff69b", "/marker ${"x".repeat(141)}"] { assert read_command(bad).is_err() }
@@ -10,8 +10,8 @@ test "commands about one's own account, and questions" {
 test "how Twitch is asked for them" {
     provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
         let zork = "200 {\"data\":[{\"id\":\"9\",\"login\":\"zork\",\"display_name\":\"Zork\"}]}"
-        let (shun, a) = try_task(.Chore { room: "22", chore: .Shun { who: "zork", on: true } }, [zork, "204 "])?
-        assert a is .Fine && shun[1].starts_with("PUT /helix/users/blocks?target_user_id=9 ")
+        let (shun, a) = try_task(.Chore { room: "22", chore: .Shun { who: "zork", on: true, id: "" } }, [zork, "204 "])?
+        assert a is .Shunned { who, on } && who.id == "9" && on && shun[1].starts_with("PUT /helix/users/blocks?target_user_id=9 ")
         let (color, b) = try_task(.Chore { room: "22", chore: .Color { color: "#ff69b4" } }, ["204 "])?
         assert b is .Fine && color[0].starts_with("PUT /helix/chat/color?user_id=7&color=%23ff69b4 ")
         // The last page of VIPs is an empty one.
@@ -30,8 +30,8 @@ test "anybody may block and change their colour, but only the broadcaster asks w
         let _ = heard(mut h, 0)
         h.ask(0, .Send { channel: 1, account: 1, text: "/block spam", reply: 0 }, 20000)?
         assert h.errands.len() == 1
-        done(mut h, .Fine, 20000)?
-        assert heard(mut h, 0) == ["{\"Done\":{\"what\":\"spam is blocked.\"}}"]
+        done(mut h, .Shunned { who: Person { id: "9", login: "spam", display_name: "spam" }, on: true }, 20000)?
+        assert heard(mut h, 0)[0] == "{\"Done\":{\"what\":\"spam is blocked.\"}}"
         h.ask(0, .Send { channel: 1, account: 1, text: "/mods", reply: 0 }, 20000)?
         let _ = h.keys[0].mods.insert("22484632")
         h.ask(0, .Send { channel: 1, account: 1, text: "/mods", reply: 0 }, 20000)?
