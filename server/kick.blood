@@ -37,7 +37,8 @@ pub fn KickRoom.feeds(r: KickRoom) -> [str; 3] { ["chatrooms.${r.room}.v2", "cha
 @derive(std.Json) struct KickMessage { id: str, content: str = "", created_at: str = "", sender: KickUser, metadata: Option<KickExtra> = .None, thread_parent_id: Option<str> = .None }
 @derive(std.Json) struct KickId { id: str }
 @derive(std.Json) struct KickDeleted { message: KickId }
-@derive(std.Json) struct KickBanned { user: KickUser }
+@derive(std.Json) struct KickBanned { user: KickUser, banned_by: Option<KickUser> = .None, unbanned_by: Option<KickUser> = .None, permanent: bool = false, duration: Option<i64> = .None }
+@derive(std.Json) struct KickRedeemed { reward_title: str = "", username: str = "", user_input: Option<str> = .None }
 @derive(std.Json) struct KickSub { username: str, months: u64 = 0 }
 @derive(std.Json) struct KickPart { chunk_index: u64 = 0 }
 @derive(std.Json) struct KickGiftedSubs { gifter_username: str = "", gifted_usernames: Vec<str> = [], gifted_total: u64 = 0, chunk_details: Option<KickPart> = .None }
@@ -109,11 +110,13 @@ fn kick_facts(looks: KickLooks, what: str, bits: u64) -> protocol.Facts {
 fn months(n: u64) -> str { if n == 1 { "1 month" } else { "$n months" } }
 fn subs(n: u64) -> str { if n == 1 { "a sub" } else { "$n subs" } }
 
-fn kick_said(r: KickRoom, u: KickUser, id: str, kind: protocol.Kind, content: str, move notice: str, sent_ms: i64, what: str = "", kicks: u64 = 0) -> Happening {
+fn kick_said(r: KickRoom, u: KickUser, id: str, kind: protocol.Kind, content: str, move notice: str, sent_ms: i64, what: str = "", kicks: u64 = 0, reward: str = "") -> Happening {
     let (text, emotes) = kick_text(content)
     let looks = if u.identity is .Some(l) { l.clone() } else { KickLooks {} }
     let color = if looks.color is .Some(c) { c.clone() } else { u.username_color.clone() }
-    .Said { platform_id: id.clone(), tags: tags_for(kick_facts(looks, what, kicks)), message: protocol.Message {
+    let facts = kick_facts(looks, what, kicks)
+    facts.title = reward.clone()
+    .Said { platform_id: id.clone(), tags: tags_for(facts), message: protocol.Message {
         seq: 0, kind, user_id: if u.id == 0 { "" } else { "${u.id}" }, login: u.slug.clone(), name: u.username.clone(), color
         text, notice, sent_ms, emotes, badges: kick_badges(looks, r.badges)
     } }
@@ -141,9 +144,18 @@ pub fn kick_happening(r: KickRoom, event: str, data: str, now_ms: i64) -> Option
         }
         "App\\Events\\MessageDeletedEvent" => .Some(.Deleted { platform_id: std.json.decode<KickDeleted>(data)?.message.id.clone() })
         "App\\Events\\UserBannedEvent" => {
-            let u = std.json.decode<KickBanned>(data)?.user.id
+            let b = std.json.decode<KickBanned>(data)?
             // An empty id would clear the whole chat.
-            if u == 0 { .None } else { .Some(.Cleared { user_id: "$u" }) }
+            if b.user.id == 0 { .None } else { .Some(.Cleared { user_id: "${b.user.id}", why: .Some(b.act(if b.permanent || (b.duration ?? 0) <= 0 { .Ban } else { .Timeout }, b.banned_by, now_ms)) }) }
+        }
+        "App\\Events\\UserUnbannedEvent" => {
+            let b = std.json.decode<KickBanned>(data)?
+            if b.user.id == 0 { .None } else { .Some(.Did { act: b.act(.Unban, b.unbanned_by, now_ms) }) }
+        }
+        "RewardRedeemedEvent" => {
+            let e = std.json.decode<KickRedeemed>(data)?
+            if e.username.is_empty() || e.reward_title.is_empty() { return .None }
+            .Some(kick_said(r, KickUser { username: e.username.clone(), slug: std.text.lower(e.username) }, "", .Notice, e.user_input ?? "", "${e.username} redeemed ${e.reward_title}.", now_ms, "", 0, e.reward_title))
         }
         "App\\Events\\ChatroomClearEvent" => .Some(.Cleared { user_id: "" })
         "App\\Events\\SubscriptionEvent" => {
@@ -169,6 +181,11 @@ pub fn kick_happening(r: KickRoom, event: str, data: str, now_ms: i64) -> Option
         }
         _ => .None
     }
+}
+
+/// Kick counts the length of a timeout in minutes.
+fn KickBanned.act(b: KickBanned, what: protocol.Modded, by: Option<KickUser>, now_ms: i64) -> Act {
+    Act { what, user: "${b.user.id}", name: b.user.username.clone(), seconds: if what is .Timeout { (b.duration ?? 0) * 60 } else { 0 }, by: if by is .Some(who) { who.username.clone() } else { "" }, since: now_ms, at: now_ms }
 }
 
 /// Something Kick says that nobody wrote.

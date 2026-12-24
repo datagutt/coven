@@ -1,0 +1,31 @@
+namespace coven_server
+
+fn shared(id: str, extra: str) -> str { "@id=$id;room-id=22484632;source-room-id=77;source-id=o$id;user-id=9;tmi-sent-ts=20000$extra :ada!x@x PRIVMSG #forsen :hi" }
+
+fn sources() -> Vec<str> needs { sql.Db } fails { sql.Error } { [if m.facts is .Some(f) { "${f.source}/${f.title}" } else { "" } for m in page(1, std.i64.MAX)?.0 if m.facts.is_some()] }
+
+test "a message from another channel, or one that redeems something, gets the name as soon as it is known" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = logged_in(["22484632"])?
+        h.ask(0, .Open { channel: 1, after: 0 }, 20000)?
+        let _ = heard(mut h, 0)
+        h.errands = []
+        h.hear(lines([shared("a", ""), shared("b", "")]), 20000)?
+        assert sources()? == ["/", "/"] && h.errands.len() == 1 && h.errands[0].task is .Names { rooms } && rooms == ["77"]
+        let _ = heard(mut h, 0)
+        done(mut h, .Names { names: [("source 77", "else;first-msg=1")] }, 20100)?
+        assert sources()? == ["else,first-msg=1/", "else,first-msg=1/"] && heard(mut h, 0).len() == 1
+        h.hear(lines([shared("c", ""), "@id=d;room-id=22484632;source-room-id=22484632;source-id=d;user-id=9;tmi-sent-ts=20000 :ada!x@x PRIVMSG #forsen :hi"]), 20200)?
+        assert sources()?[2] == "else,first-msg=1/" && sources()?[3] == "/" && h.errands.is_empty()
+        // Only the channel's owner can ask for a reward's name.
+        let redeemed = "@id=e;room-id=22484632;custom-reward-id=r1;user-id=9;tmi-sent-ts=20300 :ada!x@x PRIVMSG #forsen :glass"
+        h.keys[0].scopes = .Some(set_of([REWARDS]))
+        h.hear(lines([redeemed.clone()]), 20300)?
+        assert h.errands.is_empty()
+        h.keys[0].id = "22484632"
+        h.hear(lines([redeemed.replace("id=e", "id=f")]), 20400)?
+        assert h.errands.len() == 1 && h.errands[0].task is .Names { rooms } && rooms.is_empty()
+        done(mut h, .Names { names: [("reward r1", "Hydrate")] }, 20500)?
+        assert sources()?.slice(4, 6) == ["/Hydrate", "/Hydrate"]
+    }
+}

@@ -1,0 +1,110 @@
+namespace coven_server
+
+fn silence(user: str, seconds: i64, at: i64) -> str { "@${if seconds > 0 { "ban-duration=$seconds;" } else { "" }}room-id=22484632;target-user-id=$user;tmi-sent-ts=$at :tmi.twitch.tv CLEARCHAT #forsen :u$user" }
+
+fn old_silence(who: str, at: i64) -> str { "@ban-duration=60;historical=1;target-user-id=$who;tmi-sent-ts=$at;rm-received-ts=$at :tmi.twitch.tv CLEARCHAT #xqc :u$who" }
+
+/// What the channel says of moderators to a user, without the messages.
+fn said_of(h: Hub, user: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let (messages, more) = page(1, std.i64.MAX)?
+    if h.for_user(user, .Older { channel: 1, messages, more })? is .Older { messages: all, .. } { [m.notice.clone() for m in all if m.modded.is_some()] } else { [] }
+}
+
+/// Twitch's own example of the event, as recorded, with other people in it.
+fn told_act(action: str, whom: str, at: str) -> Overheard {
+    .Event { account: 1, kind: MOD_EVENT, body: "{\"metadata\":{\"message_id\":\"n\",\"message_type\":\"notification\",\"message_timestamp\":\"$at\",\"subscription_type\":\"channel.moderate\",\"subscription_version\":\"2\"},\"payload\":{\"subscription\":{\"id\":\"s\",\"cost\":0},\"event\":{\"broadcaster_user_id\":\"22484632\",\"broadcaster_user_login\":\"forsen\",\"broadcaster_user_name\":\"Forsen\",\"source_broadcaster_user_id\":null,\"moderator_user_id\":\"5\",\"moderator_user_login\":\"modded\",\"moderator_user_name\":\"Modded\",\"action\":\"$action\",\"followers\":null,\"warn\":null,\"unban\":null,\"$action\":$whom}}}" }
+}
+
+const TEN: str = "2026-12-24T10:00:00.250959069Z"
+
+/// As `logged_in`, with a login that hears what moderators do.
+fn overseeing() -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let h = logged_in(["22484632"])?
+    h.keys[0].scopes = .Some(set_of([MOD_LOG]))
+    for at in 0..2u64 { h.ask(at, .Open { channel: 1, after: 0 }, 12000)?; let _ = heard(mut h, at) }
+    h
+}
+
+test "timeouts, bans and cleared chats are lines, and the same thing at once is one" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = overseeing()?
+        let t: i64 = 1798106400000
+        h.hear(lines([silence("9", 600, t), silence("9", 600, t), silence("9", 1209600, t + 4000), silence("8", 1, t + 4000), silence("9", 0, t + 4100)]), t)?
+        assert said_of(h, 2)? == ["u9 was timed out for 14 days, 2 times.", "u8 was timed out for 1 second.", "u9 was banned."]
+        // Later it is news again, and everybody at once is one line.
+        h.hear(lines([silence("9", 5400, t + 20000), "@room-id=22484632;tmi-sent-ts=${t + 21000} :tmi.twitch.tv CLEARCHAT #forsen", "@room-id=22484632;tmi-sent-ts=${t + 22000} :tmi.twitch.tv CLEARCHAT #forsen"]), t + 20000)?
+        let all = said_of(h, 2)?
+        assert all.len() == 5 && all[3] == "u9 was timed out for 90 minutes." && all[4] == "The chat was cleared, 2 times."
+        // A device that was away gets the line that grew.
+        let (last, _) = page(1, std.i64.MAX)?
+        h.hear(lines([silence("7", 60, t + 30000)]), t + 30000)?
+        let rev = sql"SELECT rev FROM counter".scalar<i64>()?
+        h.hear(lines([silence("7", 60, t + 31000)]), t + 31000)?
+        assert catch_up(1, rev)? is .Messages { messages, .. } && messages.len() == 1 && messages[0].notice.ends_with("2 times.") && messages[0].seq > last[last.len() - 1].seq
+    }
+}
+
+test "a removed message is named, and one that was gone already isn't told of again" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let _ = record([Incoming { channel: 1, what: said_by("ada", "m1", "bad;historical=1;first-msg=1 \"thing\"", DAY) }, Incoming { channel: 1, what: said_by("ada", "m2", "å" .repeat(60), DAY) }], DAY)?
+        let _ = record([Incoming { channel: 1, what: .Deleted { platform_id: "m1" } }, Incoming { channel: 1, what: .Deleted { platform_id: "m1" } }, Incoming { channel: 1, what: .Deleted { platform_id: "m2" } }, Incoming { channel: 1, what: .Deleted { platform_id: "other" } }], DAY)?
+        let m = page(1, 99)?.0
+        assert m.len() == 4 && m[2].notice == "A message from ada was deleted: bad;historical=1;first-msg=1 \"thing\"" && m[2].facts.is_none() && m[2].modded == .Some(.Delete)
+        assert m[3].notice == "A message from ada was deleted: ${"å".repeat(40)}…"
+        // YouTube only says that someone's messages are gone.
+        let _ = record([Incoming { channel: 1, what: said_by("kaia", "m3", "hi", DAY) }, Incoming { channel: 1, what: .Cleared { user_id: "kaia" } }, Incoming { channel: 1, what: .Cleared { user_id: "stranger" } }], DAY)?
+        let after = page(1, 99)?.0
+        assert after.len() == 6 && after[5].notice == "The messages from kaia were removed."
+    }
+}
+
+test "only those who moderate there hear by whom and why, in whichever order Twitch tells" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = overseeing()?
+        let t = millis_of(TEN)
+        // First the line, then the event, over two connections.
+        h.hear(lines([silence("9", 600, t)]), t)?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        let why = told_act("timeout", "{\"user_id\":\"9\",\"user_login\":\"u9\",\"user_name\":\"u9\",\"reason\":\"spam\\nagain\",\"expires_at\":\"2026-12-24T10:10:00Z\"}", TEN)
+        for _ in 0..2u64 { h.overheard(why, t + 100)? }
+        let got = heard(mut h, 0)
+        assert got.len() == 1 && got[0].contains("u9 was timed out for 10 minutes by Modded: spam again") && heard(mut h, 1).is_empty() && h.tales.is_empty()
+        assert said_of(h, 1)? == ["u9 was timed out for 10 minutes by Modded: spam again"] && said_of(h, 2)? == ["u9 was timed out for 10 minutes."]
+        // First the event. A second time for the same person keeps the reason.
+        h.overheard(told_act("ban", "{\"user_id\":\"8\",\"user_login\":\"u8\",\"user_name\":\"u8\",\"reason\":null}", TEN), t + 200)?
+        assert heard(mut h, 0).is_empty() && h.tales.len() == 1
+        h.hear(lines([silence("8", 0, t + 90), silence("9", 60, t + 2000)]), t + 2100)?
+        assert h.tales.is_empty() && said_of(h, 1)? == ["u9 was timed out for 1 minute by Modded, 2 times: spam again", "u8 was banned by Modded."]
+        for e in heard(mut h, 1) { assert !e.contains("Modded") && !e.contains("spam") }
+        // One about a line that never comes is forgotten, and an old line isn't taken for it.
+        h.overheard(told_act("timeout", "{\"user_id\":\"9\",\"reason\":\"\"}", "2026-12-24T11:00:00Z"), t + 3600000)?
+        assert h.tales.len() == 1
+        h.hear(lines([silence("7", 1, t + 3700000)]), t + 3700000)?
+        assert h.tales.is_empty()
+        // Without the permission, or without moderating there, a user hears no more than others.
+        h.keys[0].scopes = .Some(set_of([AUTOMOD]))
+        assert said_of(h, 1)?[1] == "u8 was banned."
+    }
+}
+
+test "the login that hears it asks Twitch for it, and an older one is told what it lacks" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = overseeing()?
+        assert h.keys[0].events() == [(MOD_EVENT, "2")]
+        h.keys[0].scopes = .Some(set_of([AUTOMOD]))
+        assert !h.keys[0].events().any({ e => e.0 == MOD_EVENT }) && h.keys[0].missing().contains("who timed someone out and why")
+        for (scope, _) in USES { assert SCOPES.split(" ").contains(scope) }
+    }
+}
+
+test "lines from before the server read a chat are among its messages, and none is there twice" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = curious(true, "xqc")?
+        comes_in(mut h, NOW)?
+        // The last of these is still coming from Twitch itself when the service has it too.
+        h.hear(lines([old("n1", "9", NOW + 10, "new"), old_silence("5", NOW + 20)]), NOW + 100)?
+        give(mut h, .Some([old("a", "7", NOW - 9000, "a"), old_silence("7", NOW - 8000), old_silence("7", NOW - 7000), old("b", "8", NOW - 6000, "b"), "@login=u8;target-msg-id=b;tmi-sent-ts=${NOW - 5000} :tmi.twitch.tv CLEARMSG #xqc :b", old("n1", "9", NOW + 10, "new"), old_silence("5", NOW + 20)]), NOW)?
+        let all = page(1, std.i64.MAX)?.0
+        assert [if m.modded.is_some() { m.notice.clone() } else { "${m.text}${if m.deleted { " (gone)" } else { "" }}" } for m in all] == ["a (gone)", "u7 was timed out for 1 minute, 2 times.", "b (gone)", "A message from u8 was deleted: b", "new", "u5 was timed out for 1 minute."]
+    }
+}

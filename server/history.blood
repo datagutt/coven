@@ -17,8 +17,10 @@ pub enum Happening {
     /// `platform_id` is the platform's own id, or "" when it has none.
     Said { platform_id: str, tags: str, message: protocol.Message }
     Deleted { platform_id: str }
-    /// Everything `user_id` said, or everybody when it is "".
-    Cleared { user_id: str }
+    /// Everything `user_id` said, or everybody when it is "". `why` is what the platform says of it.
+    Cleared { user_id: str, why: Option<Act> = .None }
+    /// Something else a moderator did.
+    Did { act: Act }
 }
 
 pub struct Incoming { channel: i64, what: Happening }
@@ -46,7 +48,7 @@ fn to_message(s: Stored) -> protocol.Message {
         seq: s.seq, kind, user_id: s.user_id.clone(), login: s.login.clone(), name: s.name.clone(), color: s.color.clone()
         text: s.text.clone(), notice: s.notice.clone(), sent_ms: s.sent_ms, deleted: s.deleted, badges: unpack<protocol.Badge>(s.badges), emotes: unpack<protocol.Emote>(s.emotes)
         reply: if s.reply.is_empty() { .None } else { try std.json.decode<protocol.Reply>(s.reply) }, fetched: s.fetched
-        facts: facts_of(s.tags)
+        facts: facts_of(s.tags), modded: modded_in(s.tags)
     }
 }
 
@@ -79,10 +81,13 @@ pub fn record(batch: Vec<Incoming>, now_ms: i64) -> Vec<protocol.Event> needs { 
                             mark_deleted(tx, s.seq, rev)?
                             let marked = to_message(s)
                             marked.deleted = true
+                            let act = Act { what: .Delete, user: s.user_id.clone(), name: s.name.clone(), of: platform_id.clone(), text: short_text(s.text), since: now_ms, at: now_ms }
                             news.push(move marked)
+                            if put_act(tx, channel, rev + 1, act)? is .Some(line) { rev += 1; news.push(line) }
                         }
                     }
-                    .Cleared { user_id } => {
+                    .Did { act } => if put_act(tx, channel, rev + 1, act)? is .Some(line) { rev += 1; news.push(line) }
+                    .Cleared { user_id, why } => {
                         let since = now_ms - CLEAR_MS
                         let next = rev + 1
                         let hit = if user_id.is_empty() { said_since(tx, channel, since)? }
@@ -94,6 +99,8 @@ pub fn record(batch: Vec<Incoming>, now_ms: i64) -> Vec<protocol.Event> needs { 
                             rev = next
                             out.push(.Cleared { channel, rev, user_id: user_id.clone(), since_ms: since })
                         }
+                        let act: Option<Act> = if why.is_some() { why.clone() } else if hit.is_empty() { .None } else { .Some(gone(tx, channel, user_id, now_ms)?) }
+                        if act is .Some(a) && put_act(tx, channel, rev + 1, a)? is .Some(line) { rev += 1; news.push(line) }
                     }
                 }
             }
@@ -163,6 +170,7 @@ pub fn expire(now_ms: i64, keep: Option<i64>) -> i64 needs { sql.Db } fails { sq
     }
     drop_parts()?
     expire_whispers(before)?
+    expire_acts()?
     gone
 }
 

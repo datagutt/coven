@@ -39,9 +39,9 @@ fn give(mut h: Hub, raw: Option<Vec<str>>, at: i64) needs { sql.Db } fails { sql
     h.tend_earlier(at + DRESS_MS + SETTLE_MS)?
 }
 
-/// The channel as a new client sees it.
+/// The channel as a new client sees it, without the lines about moderators.
 fn chat() -> str needs { sql.Db } fails { sql.Error } {
-    std.text.join(["${if m.deleted { "(" } else { "" }}${m.text}${m.notice}${if m.deleted { ")" } else { "" }}" for m in page(1, std.i64.MAX)?.0], " | ")
+    std.text.join(["${if m.deleted { "(" } else { "" }}${m.text}${m.notice}${if m.deleted { ")" } else { "" }}" for m in page(1, std.i64.MAX)?.0 if m.modded.is_none()], " | ")
 }
 
 test "nothing is asked while it is off" {
@@ -74,15 +74,15 @@ test "a channel that is added gets the last messages, before what is said from t
         h.recalled(Recalled { gap: 1, lines: .Some(move all) }, NOW + DRESS_MS)
         h.tend_earlier(NOW + DRESS_MS + SETTLE_MS)?
         assert chat()? == "you just had to be there | @zork Rolls 78 (1-99) | yuhnestor subscribed at Tier 1. | (gone) | back | new | newer"
-        let m = page(1, std.i64.MAX)?.0
+        let m = [x.clone() for x in page(1, std.i64.MAX)?.0 if x.modded.is_none()]
         assert m[1].kind is .Action && m[1].reply is .Some(r) && r.text == "!roll 67" && m[2].facts is .Some(f) && f.what == "resub" && m[0].sent_ms == 1798114331377
         // They count as read, and are known as fetched, also later; the last two aren't.
         let got = heard(mut h, 0)
-        assert got.len() == 2 && got[0] == "{\"Read\":{\"channel\":1,\"seq\":5}}" && got[1].contains("\"fetched\":true") && !got[1].contains("newer")
+        assert got.len() == 2 && got[0] == "{\"Read\":{\"channel\":1,\"seq\":6}}" && got[1].contains("\"fetched\":true") && !got[1].contains("newer")
         assert [x.fetched for x in m] == [true, true, true, true, true, false, false]
         assert channels_of(1, h.live)?[0].newest == ROOM + 2
         // A client that was away gets them too.
-        assert catch_up(1, ROOM + 2)? is .Messages { messages, .. } && messages.len() == 5
+        assert catch_up(1, ROOM + 2)? is .Messages { messages, .. } && messages.len() == 6
     }
 }
 

@@ -191,8 +191,11 @@ fn Hub.fill(mut h: Hub, move g: Gap, now_ms: i64) needs { sql.Db } fails { sql.E
         if l.channel() != g.name { continue }
         let at = sent_at(l)
         match l.command {
-            "CLEARMSG" => if !l.tag("target-msg-id").is_empty() { heard.gone.push(l.tag("target-msg-id")) }
-            "CLEARCHAT" => { let who = l.tag("target-user-id"); let until = std.num.max<i64>(at, heard.wiped.lookup(who) ?? 0); heard.wiped.insert(move who, until) }
+            "CLEARMSG" => if !l.tag("target-msg-id").is_empty() {
+                heard.gone.push(l.tag("target-msg-id"))
+                if at >= oldest && at <= newest { heard.add(Act { what: .Delete, name: l.tag("login"), of: l.tag("target-msg-id"), text: short_text(l.text()), since: at, at }) }
+            }
+            "CLEARCHAT" => { if at >= oldest && at <= newest { heard.add(act_of(l, at)) }; let who = l.tag("target-user-id"); let until = std.num.max<i64>(at, heard.wiped.lookup(who) ?? 0); heard.wiped.insert(move who, until) }
             _ => {
                 if at < oldest || at > newest || l.tag("id").is_empty() { continue }
                 let what = twitch_happening(l, at) ?? continue
@@ -227,10 +230,12 @@ fn store_earlier(g: Gap, heard: Sorted) -> (Vec<protocol.Event>, i64) needs { sq
         let seq = g.first
         // One we had from before the gap is among them, so none is missing in between.
         let whole = false
+        let known = acts_near(tx, channel, 2 * ROOM)?
         for (id, tags, said) in heard.said {
+            if Act.of_tags(tags) is .Some(a) && known.any({ k => k.1.has(a) }) { continue }
             let m = said.clone()
             let gone = heard.gone.contains(id)
-            if !(m.kind is .Notice) { for who in ["", m.user_id.clone()] { if m.sent_ms <= (heard.wiped.lookup(who) ?? 0) { gone = true } } }
+            if !(m.kind is .Notice | .System) { for who in ["", m.user_id.clone()] { if m.sent_ms <= (heard.wiped.lookup(who) ?? 0) { gone = true } } }
             m.deleted = m.deleted || gone
             m.seq = seq
             if seq < g.first + ROOM && insert_message(tx, seq, rev, channel, id, tags, m)? { seq += 1; m.facts = facts_of(tags); news.push(move m); continue }
