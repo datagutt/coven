@@ -281,6 +281,10 @@ Run on 24 December 2026 with the app driven by a script, against the made-up Twi
 - Logged in to Twitch and Kick. Each split wrote as the account of its own platform, and Kick got the message for the right channel.
 - Merged a Kick, a YouTube and a Twitch channel in one split, with platform icons instead of letters. Subs, gifted subs, a raid, Kicks and a deleted message all showed there.
 
+- The Docker image, with one CPU and 256 MB, read 12 Twitch, 5 Kick and 2 YouTube channels for 80 seconds without logging in: 1,459 messages, 33 MB of memory and 2.1% of a core on average. That is within [the target](decisions.md).
+
+A YouTube stream with its chat turned off says "joining" for as long as it lasts, though the server's log says why.
+
 A Kick streamer's number is never mistaken for the same number on Twitch, which has a test of its own.
 
 ## Resource use
