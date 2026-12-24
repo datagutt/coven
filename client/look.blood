@@ -101,6 +101,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'f' }, cmd, .Find { what: .Open { everywhere: false } })
         v.key(.Char { ch: 'e' }, cmd, .Emotes { what: .Switch { channel: 0 } })
         v.key(.Char { ch: 'w' }, cmd, .Close { channel: 0 })
+        v.key(.Char { ch: 'r' }, cmd, .AnswerLast)
         v.key(.PageUp, .{}, .Page { screens: -0.9 })
         v.key(.PageDown, .{}, .Page { screens: 0.9 })
         if !a.typing { v.key(.Home, .{}, .Page { screens: -ALL }); v.key(.End, .{}, .Page { screens: ALL }) }
@@ -271,7 +272,6 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
     let f = a.panes[i].frame
     let r = a.m.at(f.channel) ?? return
     let to = a.aim(f.channel)
-    let to_name = if a.m.at(to) is .Some(t) { a.m.rooms[t].info.name.clone() } else { "" }
     let here = f.channel == a.m.current && a.panes.len() > 1
     v.col_at("split", f.channel.to_u64(), ui.Box { h: .Fixed(f.h) }) { mut v =>
         let head = v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true } })
@@ -298,7 +298,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
             }
             // Scrolling up looks for older messages that aren't hidden.
             v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(Msg.Wheel { channel: f.channel, dy }), _ => .Pass } }
-            draw_box(a, mut v, to, to_name)
+            draw_box(a, mut v, to)
             return
         }
         v.stack("messages", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(a.look_at(f.channel).bg) }) }) { mut v =>
@@ -316,7 +316,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
         v.on_input() { move e =>
             match e.kind { .Wheel { dx, dy, .. } => wheel(channel, dx, dy), .Move => if pointing { .Send(Msg.Point { channel }) } else { .Pass }, _ => .Pass }
         }
-        draw_box(a, mut v, to, to_name)
+        draw_box(a, mut v, to)
     }
     let over = a.over == f.channel
     v.on_input() { move e => around(f.channel, over, e) }
@@ -363,6 +363,7 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
             let channel = if row.from == 0 { a.panes[i].frame.channel } else { row.from }
             let l = if row.from == 0 { split } else { a.look_at(channel) }
             let speaks = a.speaks(channel)
+            let replies = has_replies(a.m.platform(channel))
             let found = row.seq == a.panes[i].rows.mark
             let st = v.style(ui.Style { opacity: if row.deleted { if s.gone is .Struck { 0.75 } else { s.fade } } else { 1.0 }, bg: if found { .Some(l.found) } else if row.marked { .Some(l.marked) } else if row.notice { .Some(l.event) } else if s.stripes && row.odd { .Some(l.stripe) } else if row.from != 0 { .Some(l.bg) } else { .None } })
             let mine = v.scope_id().index(row.seq.to_u64())
@@ -402,7 +403,7 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                             if run.style_ix == NAME && !row.user_id.is_empty() {
                                 v.on_click(.Look { channel, user_id: row.user_id.clone() })
                                 if slides { drags(a, mut v, channel, row, .Look { channel, user_id: row.user_id.clone() }) }
-                                v.on_input() { move e => asks_menu(channel, row.seq, e) }
+                                v.on_input() { move e => on_name(channel, row.seq, speaks, replies, e) }
                             }
                         }
                     }

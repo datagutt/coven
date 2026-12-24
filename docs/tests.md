@@ -569,3 +569,26 @@ Measured in a release build on an M3 Pro, with 5,000 messages loaded, 5,000 diff
 | Tab without a list | 1.3 to 3.4 ms |
 
 Not covered: the real Twitch, Kick or YouTube; Kick's popout page, whose address was not opened; a real keyboard, and writing with an input method; plugins' commands in the scripted app (only in tests); the user's own commands reaching a second device (only in the server's tests).
+## The message box: passed in the scripted app
+
+Run on 24 December 2026 with `tools/try`, against the made-up Twitch, with one channel, three splits and two merged channels, at 1000x720, 500x600 and 340x400, in Dark and Light. No window was opened.
+
+- Text wrapped and the box grew to six lines, then scrolled with the caret and the wheel. With the chat scrolled up, the message being read stayed where it was; at the end, the newest stayed in view.
+- Pasted line breaks became spaces, and what was typed right after pasting came after it.
+- Moving, selecting, deleting, copying, undo, ↑ and ↓, ⌃Enter, a double and a triple click, and a drag over two lines did what they do on a Mac. Made-up input method events showed underlined text and then the finished text.
+- What was being written was there after the app was stopped and started.
+- The second "hi" in a row was sent with an invisible character, and arrived. A message Twitch refused came back into the box with the reason above it.
+- The box said that the account was timed out, with the time left, or banned, and which modes the chat was in. In slow mode it counted down.
+- A right-click on a name wrote it, ⌘R answered the last mention and then the one before, and Escape stopped answering. In merged channels the box moved to the channel of the mention, with its text. A double click copied a word.
+- Escape now closes the right-click menu, which it didn't, and the next key is written in the box.
+- With both turned on, emotes showed as pictures except at the caret, and macOS marked misspelled English and Norwegian words in one text, but no emotes.
+
+From key to picture beside 50 messages a second in two splits, 100 letters three times. Other work kept the Mac busy, so compare only roughly:
+
+| | Median, ms | 95%, ms | Worst, ms |
+|---|---|---|---|
+| Before, one line | 4.1 to 4.4 | 5.3 to 10.2 | 9.9 to 22.6 |
+| Now | 4.5 to 4.6 | 7.1 to 8.1 | 8.0 to 9.3 |
+| Now, with pictures and spelling, in a longer text | 4.7 to 5.3 | 5.8 to 7.6 | 6.7 to 8.1 |
+
+Not covered: a real keyboard, dead keys, a real input method, VoiceOver, the shape of the pointer, and a real Twitch account, so whether Twitch still accepts the invisible character. Chat modes and timeouts are only known on Twitch. 

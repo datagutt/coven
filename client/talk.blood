@@ -1,7 +1,8 @@
 /// Writing, answering and moderating: the message box, the buttons on a message and user cards.
 namespace coven
 
-const BOX: f32 = 38.0
+/// Around the text in the message box.
+const BOX_ROOM: f32 = 5.0
 const QUOTE: f32 = 26.0
 const CARD: f32 = 330.0
 /// How long the chat stays put after the pointer moved over it, so a message doesn't slide away
@@ -10,7 +11,7 @@ const HOLD_NS: u64 = 2000000000
 const DONE_NS: u64 = 4000000000
 
 /// The message being answered.
-pub struct Quote { seq: i64, name: str, text: str }
+pub struct Quote { seq: i64, name: str, text: str, sent_ms: i64 = 0 }
 
 /// A user card in words.
 pub struct Told { name: str = "", color: ui.Color = ui.Color.clear(), login: str = "", facts: Vec<str> = [], lines: Vec<(str, str, bool)> = [] }
@@ -26,7 +27,7 @@ fn App.speaks(a: App, channel: i64 = 0) -> bool { a.speaker(if channel == 0 { a.
 fn App.foot(a: App, channel: i64) -> f32 {
     let to = a.aim(channel)
     if !a.speaks(to) { return 0.0 }
-    BOX + (if a.quotes.contains(to) { QUOTE } else { 0.0 }) + a.strip_height(channel)
+    a.box_h(to) + 2.0 * BOX_ROOM + (if a.quotes.contains(to) { QUOTE } else { 0.0 }) + a.note_h(to) + a.strip_height(channel)
 }
 
 /// Where the message box of a channel is in the window's tree, for giving it the keyboard.
@@ -39,21 +40,31 @@ fn App.box_id(a: App, channel: i64) -> ui.Id {
 /// Where the box for adding a channel is.
 fn App.add_id(_a: App) -> ui.Id { ui.Id.root().child("window").child("root").child("adding").child("add") }
 
+/// Empties the box, unless `keep`, once what stood in it was done.
+fn App.done(mut a: App, channel: i64, typed: str, keep: bool) {
+    let n = a.hand(channel)
+    a.writings[n].send(typed, keep)
+    a.adopt(n)
+}
+
 /// Sends what was typed. It stays when it can't be sent, because nothing may be sent late.
-fn App.say(mut a: App, channel: i64) {
+fn App.say(mut a: App, channel: i64, keep: bool = false) {
     let typed = a.typed.lookup(channel) ?? ""
     if typed.trim().is_empty() { return }
     let text = match a.filled(channel, typed) { .Ok(t) => t, .Err(why) => { a.m.failed = why; return } }
-    if a.opens_panel(channel, text) { let _ = a.typed.remove(channel); return }
-    if a.does(channel, text) is .Some(why) { if why.is_empty() { let _ = a.typed.remove(channel) }; a.m.failed = why; return }
+    if a.opens_panel(channel, text) { a.done(channel, typed, keep); return }
+    if a.does(channel, text) is .Some(why) { if why.is_empty() { a.done(channel, typed, keep) }; a.m.failed = why; return }
     let who = a.speaker(channel) ?? return
-    if !a.m.online { a.m.failed = "Not sent: the server is out of reach."; return }
+    if !a.m.online { let n = a.hand(channel); a.writings[n].why = "The server is out of reach."; return }
     let most = protocol.max_text(a.m.platform(channel))
-    if text.trim().char_count() > most { a.m.failed = "Not sent: ${protocol.platform_name(a.m.platform(channel))} allows $most characters."; return }
+    if text.trim().char_count() > most { let n = a.hand(channel); a.writings[n].why = "${protocol.platform_name(a.m.platform(channel))} allows $most characters."; return }
     let reply = if a.quotes.lookup(channel) is .Some(q) { q.seq } else { 0 }
     a.m.failed = ""
-    a.m.ask(.Send { channel, account: a.m.accounts[who].id, text, reply })
-    let _ = a.typed.remove(channel)
+    let sent = a.varied(channel, text)
+    a.m.ask(.Send { channel, account: a.m.accounts[who].id, text: sent.clone(), reply })
+    let n = a.hand(channel)
+    a.writings[n].prior = std.mem.replace(mut a.writings[n].last, Said { text: sent.trim().clone(), account: a.m.accounts[who].id, at: a.now })
+    a.done(channel, typed, keep)
     let _ = a.quotes.remove(channel)
     a.newest(channel)
 }
@@ -63,15 +74,18 @@ fn App.quote(mut a: App, channel: i64, seq: i64) {
     let (at, here) = place(a.m.rooms[i].messages, seq)
     if !here { return }
     let x = a.m.rooms[i].messages[at].clone()
-    a.quotes.insert(channel, Quote { seq, name: if x.name.is_empty() { x.login.clone() } else { x.name.clone() }, text: x.text.clone() })
+    a.quotes.insert(channel, Quote { seq, name: if x.name.is_empty() { x.login.clone() } else { x.name.clone() }, text: x.text.clone(), sent_ms: x.sent_ms })
 }
 
-/// Gives back messages that weren't sent, unless the user is already writing another.
+/// Gives back messages that weren't sent. When the user is already writing another, the arrow up has it.
 fn App.take_back(mut a: App) {
     for u in std.mem.replace(mut a.m.unsent, []) {
+        let n = a.hand(u.channel)
+        a.writings[n].why = u.why.clone()
+        a.writings[n].last = std.mem.replace(mut a.writings[n].prior, Said {})
         if !(a.typed.lookup(u.channel) ?? "").is_empty() || !(a.typed.lookup(a.aim(u.channel)) ?? "").is_empty() { continue }
         a.aim_at(u.channel)
-        a.typed.insert(u.channel, u.text.clone())
+        a.typed.insert(u.channel, without_mark(u.text))
         if u.reply != 0 { a.quote(u.channel, u.reply) }
     }
 }
@@ -103,6 +117,8 @@ fn App.moderate(mut a: App, channel: i64, act: protocol.Act) {
 /// done. False when nothing changed.
 fn App.wait(mut a: App) -> bool needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
+    a.now = now
+    a.m.wait_out(now)
     let changed = a.tend_slide(now)
     if a.pane(a.on_strip).is_none() { a.on_strip = 0 }
     if a.pointed != 0 {
@@ -148,9 +164,10 @@ fn App.tell_person(mut a: App) -> bool needs { std.sys.Clock } {
     true
 }
 
-fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64, name: str) {
+fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64) {
     let who = a.speaker(channel) ?? return
     draw_held(a, mut v, channel)
+    draw_note(a, mut v, channel)
     draw_suggestions(a, mut v, channel)
     let l = a.look
     if a.quotes.lookup(channel) is .Some(q) {
@@ -160,24 +177,18 @@ fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64, name: str) {
             small(a, mut v, "stop", "×", false, 14.0, .StopReply { channel })
         }
     }
-    let bar = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.xy(6.0, 5.0) })
-    v.row("box", ui.Box { h: .Fixed(BOX), gap: 4.0, align: .Center, style: bar }) { mut v =>
+    let bar = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.xy(6.0, BOX_ROOM) })
+    v.row("box", ui.Box { h: .Fixed(a.box_h(channel) + 2.0 * BOX_ROOM), gap: 6.0, align: .Center, style: bar }) { mut v =>
         draw_aim(a, mut v, channel)
         let several: u64 = 0
         for c in a.m.accounts { if !c.broken && c.platform == a.m.accounts[who].platform { several += 1 } }
         if several > 1 { small(a, mut v, "as", a.m.accounts[who].name, true, 12.0, .NextAccount { channel }) }
         let text = a.typed.lookup(channel) ?? ""
-        let st = v.style(ui.Style {
-            pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("say")
-            bg: .Some(l.bg), color: .Some(if text.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
-        })
-        v.field("say", "Message $name as ${a.m.accounts[who].name}", text, ui.FieldSpec { h: .Fixed(28.0), style: st }) { move typed => Msg.Write { channel, text: typed } }
-        v.on_key(.Enter, .{}, .Say { channel })
-        v.on_key(.Tab, .{}, .Suggest { what: .Key { channel, key: .Tab } })
-        v.on_key(.Tab, ui.Mods { shift: true }, .Suggest { what: .Key { channel, key: .Back } })
-        if a.suggests(channel) { for (key, press) in [(ui.KeyIn.Up, Press.Up), (ui.KeyIn.Down, Press.Down), (ui.KeyIn.Escape, Press.Escape)] { v.on_key(key, .{}, .Suggest { what: .Key { channel, key: press } }) } }
+        draw_writing(a, mut v, channel)
         let n = text.char_count()
         let most = protocol.max_text(a.m.platform(channel))
+        let wait = if a.writing_of(channel) is .Some(i) { a.writings[i].wait } else { 0 }
+        if wait > 0 { v.text("wait", countdown(wait), v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(l.muted) })) }
         if n > most - 100 {
             let left = v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(if n > most { l.warn } else { l.muted }) })
             v.text("left", "$n/$most", left)

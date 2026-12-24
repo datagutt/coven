@@ -36,6 +36,9 @@ The server keeps everything in `coven.db` in the folder you start it from, and u
 | Tab, ⇧Tab | Complete an emote, a name or a command, and go to the next or the one before |
 | ↑, ↓, Enter, Esc | In the list above the message box: choose, take, close |
 | Enter, Esc | Send; stop answering, close the search, the user card or the mod tools, or go to the newest message |
+| ⌃Enter | Send, and keep the text in the box |
+| ↑, ↓ in the message box | What you sent before in this channel, and back to what you were writing |
+| ⌘R | Answer the last one who mentioned you; again for the one before |
 
 A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merged channels it looks through all of them. Click a message to see it in its chat.
 
@@ -103,6 +106,8 @@ Under Settings, *Commands* you can make your own: `/hug` with the text `/me hugs
 The face beside the message box, or ⌘E, shows every emote you can write there: the channel's, those of 7TV, BetterTTV and FrankerFaceZ, your own from subscriptions, and emoji. Type to search, choose with a click or with the arrows and Enter, and hold Shift to choose several. Right-click one to make it a favourite; favourites and the last used are on all your devices. Someone who logged in to Twitch before Coven had this has to log in again in Settings to see their own emotes.
 
 On Kick, the emotes for subscribers are shown to everybody, because Kick doesn't say whether you are one. On YouTube there are only emoji: it tells nobody outside which emoji a channel has.
+
+Right-click a name to put it in the message box, or with Shift held to answer that message. Double-click a word to copy it. The message box is edited as any text on a Mac, and grows to six lines. What you hadn't sent is there again when the app starts. It says when you are timed out or banned, and on Twitch when only some may write, or how long slow mode makes you wait. Twitch refuses the same message twice within 30 seconds, so Coven adds something nobody sees to the second. Under Settings, *Chat*, you can turn that off, and have emotes shown as pictures and spelling checked while you write.
 
 On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and commands only find people who have written in that chat while Coven kept it. Kick doesn't say where an account is a moderator, so every Kick chat has the buttons, and Kick refuses where it isn't.
 

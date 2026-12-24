@@ -37,9 +37,7 @@ pub struct Picker {
     typed: str = ""
     /// Where in the box the next one goes.
     at: u64 = 0
-    /// Where the cursor last was in which channel's box, and the channel whose box has the keyboard.
-    caret_in: i64 = 0
-    caret: u64 = 0
+    /// The channel whose box has the keyboard.
     writing: i64 = 0
     all: Vec<Choice> = []
     cells: Vec<Cell> = []
@@ -263,8 +261,7 @@ fn App.switch_picker(mut a: App, channel: i64, mut cmds: ui.Cmds<Msg>) {
     }
     if !(a.screen is .Chat) || a.pane(to).is_none() || !a.speaks(to) { return }
     a.m.choose(to)
-    let end = (a.typed.lookup(to) ?? "").len()
-    let p = Picker { channel: to, at: if a.picker.caret_in == to { std.num.min<u64>(a.picker.caret, end) } else { end }, caret_in: a.picker.caret_in, caret: a.picker.caret, writing: to, used: a.m.lists.picks.used.clone(), rev: std.u64.MAX, opened: true }
+    let p = Picker { channel: to, at: a.caret(to), writing: to, used: a.m.lists.picks.used.clone(), rev: std.u64.MAX, opened: true }
     a.picker = move p
 }
 
@@ -275,12 +272,12 @@ fn App.close_picker(mut a: App, mut cmds: ui.Cmds<Msg>) {
     if channel != 0 && a.speaks(channel) { cmds.focus(a.box_id(channel)) }
 }
 
-fn App.shut_picker(mut a: App) { a.picker = Picker { caret_in: a.picker.caret_in, caret: a.picker.caret, writing: a.picker.writing } }
+fn App.shut_picker(mut a: App) { a.picker = Picker { writing: a.picker.writing } }
 
 fn picker_field() -> ui.Id { ui.Id.root().child("window").child("picker_place").child("picker").child("top").child("find") }
 
 /// Whether the user turned to something else, so that the picker is in the way.
-fn leaves_picker(msg: Msg) -> bool { msg is .Choose { .. } | .ChooseTab { .. } | .ChooseNth { .. } | .Turn { .. } | .Settings | .Write { .. } | .Say { .. } | .Close { .. } | .StartAdding { .. } | .OpenMenu { .. } | .Find { .. } }
+fn leaves_picker(msg: Msg) -> bool { msg is .Choose { .. } | .ChooseTab { .. } | .ChooseNth { .. } | .Turn { .. } | .Settings | .Box { .. } | .Close { .. } | .StartAdding { .. } | .OpenMenu { .. } | .Find { .. } }
 
 fn App.pick(mut a: App, what: Picking, mut cmds: ui.Cmds<Msg>) {
     match what {
@@ -344,7 +341,6 @@ fn App.watch_box(mut a: App, mut w: ui.Scene<Msg>) -> bool {
     let to = a.picker.channel
     for p in a.panes { let id = a.aim(p.frame.channel); if focus == a.box_id(id) { to = id } }
     a.picker.writing = to
-    if w.eph.caret is .Some(c) && to != 0 && c.field == a.box_id(to) { a.picker.caret_in = to; a.picker.caret = c.at.to_u64() }
     let dy = std.mem.replace(mut a.picker.turned, 0.0)
     if dy == 0.0 || a.picker.channel == 0 { return false }
     // Another one is under the pointer now, and its next move says which.
@@ -383,7 +379,7 @@ fn App.tend_picker(mut a: App, sh: ui.Window) -> bool needs { ui.WindowHost, std
 /// Above the box, inside the window; true when it changed size.
 fn App.place_picker(mut a: App, _sh: ui.Window, i: u64) -> bool needs { ui.WindowHost } {
     let f = a.panes[i].frame
-    let bottom = a.top + f.y + f.h - BOX - 4.0
+    let bottom = a.top + f.y + f.h - a.box_h(a.picker.channel) - 2.0 * BOX_ROOM - 4.0
     let w = std.f32.min(PICKER_W * a.widen, a.window_w - 8.0)
     let h = std.f32.min(PICKER_H, bottom - STRIP - 4.0)
     a.picker.x = std.f32.round(std.num.clamp<f32>(a.left + f.x + f.w - w - 4.0, 4.0, std.f32.max(4.0, a.window_w - w - 4.0)))

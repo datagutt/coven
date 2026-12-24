@@ -1,0 +1,80 @@
+/// Emotes as pictures in a message box, for those who want that.
+namespace coven
+
+/// How far back in a chat an emote is looked for.
+const EMOTES_FROM: u64 = 200
+
+/// The picture that stands for the word from byte `from` up to `to`, as high as a line.
+@derive(std.Eq) pub struct Boxed { from: u64, to: u64, key: str, w: f32, h: f32 }
+
+/// The words of `text` that the caret or the selection isn't at, with where they start.
+fn words_apart(text: str, lo: u64, hi: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..text.len() + 1 {
+        if i < text.len() && text.byte(i) != ' ' { continue }
+        if i > from && (hi < from || lo > i) { out.push((from, i)) }
+        from = i + 1
+    }
+    out
+}
+
+/// Notes what can be written in box number `n`, when that changed.
+fn App.know_emotes(mut a: App, n: u64) {
+    if a.writings[n].usable_rev == .Some(a.m.lists.rev) { return }
+    a.writings[n].usable_rev = .Some(a.m.lists.rev)
+    a.writings[n].usable = Map.new()
+    // One that lies on top of another is a word here, where it would be alone.
+    for c in a.m.usable(a.writings[n].channel) { if !c.image.is_empty() && !c.over { a.writings[n].usable.insert(c.name.clone(), c.clone()) } }
+}
+
+/// The emotes in a text, among those the user can write and those that were written in the channel lately.
+fn App.boxed_emotes(a: App, channel: i64, text: str, lo: u64, hi: u64, high: f32) -> Vec<Boxed> {
+    let out: Vec<Boxed> = []
+    let r = a.m.at(channel) ?? return out
+    let words = words_apart(text, lo, hi)
+    if words.is_empty() { return out }
+    let known: Map<str, (u64, u64)> = Map.new()
+    let n = a.m.rooms[r].messages.len()
+    for i in (n - std.num.min<u64>(n, EMOTES_FROM))..n {
+        let m = a.m.rooms[r].messages[i]
+        for e in 0..m.emotes.len() {
+            // One that lies on top of another is a word here, where it would be alone.
+            if m.emotes[e].over || m.emotes[e].at.is_empty() { continue }
+            let at = m.emotes[e].at[0]
+            known.insert(m.text[at..at + m.emotes[e].len].clone(), (i, e))
+        }
+    }
+    for (from, to) in words {
+        let (i, e) = match known.lookup(text[from..to]) {
+            .Some(x) => x
+            // One that is a picture stays one when the chat has moved on.
+            .None => { if a.writing_of(channel) is .Some(k) && a.writings[k].usable.lookup(text[from..to]) is .Some(c) { let s = std.f32.min(1.0, high / std.f32.max(1.0, c.h.to_f32())); out.push(Boxed { from, to, key: c.image.clone(), w: c.w.to_f32() * s, h: c.h.to_f32() * s }) } else if a.shown_as(channel, text[from..to]) is .Some(b) { out.push(Boxed { from, to, ..b }) }; continue }
+        }
+        let x = a.m.rooms[r].messages[i].emotes[e]
+        let scale = std.f32.min(1.0, high / std.f32.max(1.0, x.h.to_f32()))
+        out.push(Boxed { from, to, key: x.image.clone(), w: x.w.to_f32() * scale, h: x.h.to_f32() * scale })
+    }
+    out
+}
+
+/// The picture that stands for `word` in the box as it is.
+fn App.shown_as(a: App, channel: i64, word: str) -> Option<Boxed> {
+    let i = a.writing_of(channel) ?? return .None
+    let p = a.writings[i].page
+    for b in p.emotes { if p.text[b.from..b.to] == word { return .Some(b.clone()) } }
+    .None
+}
+
+/// Draws the pictures of line `n`, whose top is at `y`.
+fn draw_boxed(a: App, mut v: ui.View<Msg>, p: Written, n: u64, y: f32) {
+    for i in 0..p.emotes.len() {
+        let e = p.emotes[i]
+        if e.from < p.lines[n].from || e.from >= p.lines[n].to { continue }
+        let id = a.gallery.image(e.key)
+        // Padding can't lift one out over the top, so it is left out when its line is only partly there.
+        let top = BOX_PAD_Y + y + (p.high - e.h) / 2.0
+        if id.is_none() || top < 0.0 || top > p.box_h + 2.0 * BOX_PAD_Y { continue }
+        v.col_ix(i, ui.Box { h: .Hug, pad: ui.Insets { left: BOX_PAD_X + p.x_of(n, e.from), top, right: 0.0, bottom: 0.0, specified: true } }) { mut v => v.image("image", ui.Size { w: e.w, h: e.h }, id) }
+    }
+}

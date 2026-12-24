@@ -1,0 +1,106 @@
+/// Marks misspelled words in a message box, which macOS finds, for those who want that.
+namespace coven
+
+extern service NativeSpell {
+    /// Has macOS check `text`. Only the answer to the last one is kept.
+    fn ask(id: i64, text: [u8]) = "coven_spell_ask"
+    /// The id and where each misspelled word starts and ends, with spaces between.
+    fn answer(mut out: [u8]) -> u64 = "coven_spell_answer"
+}
+
+const SPELL_ANSWER: u64 = 8192
+
+/// The misspelled words in `text`. `asked` is what macOS was last asked about.
+pub struct Spelled { text: str = "", wrong: Vec<(u64, u64)> = [], asked: str = "", id: i64 = 0 }
+
+/// Checks what is written in the box with the keyboard; false when no other words are marked than before.
+pub fn App.spell(mut a: App) -> bool needs { NativeSpell } {
+    let i = a.writing_of(a.in_box) ?? return false
+    if !a.prefs.spelling {
+        let had = !a.writings[i].spelled.wrong.is_empty()
+        if !a.writings[i].spelled.asked.is_empty() { a.writings[i].spelled = Spelled {} }
+        return had
+    }
+    if a.writings[i].spelled.asked != a.writings[i].field.value {
+        a.spell_id += 1
+        a.writings[i].spelled.id = a.spell_id
+        a.writings[i].spelled.asked = a.writings[i].field.value.clone()
+        NativeSpell.ask(a.spell_id, std.bytes.of_str(a.writings[i].field.value))
+    }
+    let out = std.buf.filled<u8>(SPELL_ANSWER, 0)
+    let n = { let into: [u8] = std.buf.slice_mut(mut out, 0, SPELL_ANSWER); NativeSpell.answer(mut into) }
+    n > 0 && a.spelled(std.text.from_utf8_lossy(std.buf.slice(out, 0, n)))
+}
+
+/// Takes macOS's answer. Emotes and the names of people in the chat are no mistakes.
+fn App.spelled(mut a: App, answer: str) -> bool {
+    let all = [(std.num.parse_u64(x) ?? 0) for x in std.text.split(answer, " ")]
+    let i: u64 = for k in 0..a.writings.len() { if a.writings[k].spelled.id.to_u64() == all[0] { break k } } else { return false }
+    let text = a.writings[i].spelled.asked.clone()
+    let wrong: Vec<(u64, u64)> = []
+    if all.len() > 2 {
+        let known = a.said_here(a.writings[i].channel)
+        for k in 0..(all.len() - 1) / 2 {
+            let from = all[1 + 2 * k]
+            let to = all[2 + 2 * k]
+            if to <= text.len() && from < to && spellable(text, from, to) && !known.contains(std.text.lower(text[from..to])) { wrong.push((from, to)) }
+        }
+    }
+    a.writings[i].spelled.text = text
+    a.writings[i].spelled.wrong = wrong
+    true
+}
+
+/// Whether this is a word people spell: no command, name, link or tag, nor written like an emote, as in
+/// `KEKW` and `monkaS`.
+fn spellable(text: str, from: u64, to: u64) -> bool {
+    let start = from
+    let end = to
+    while start > 0 && text.byte(start - 1) != ' ' { start -= 1 }
+    while end < text.len() && text.byte(end) != ' ' { end += 1 }
+    let whole = text[start..end]
+    if whole.starts_with("@") || whole.starts_with("#") || whole.starts_with("/") || whole.contains("://") || whole.contains(".") && !whole.ends_with(".") { return false }
+    for k in start..end { let c = text.byte(k); if (c >= '0' && c <= '9') || c == '_' || (k > start && c >= 'A' && c <= 'Z' && text.byte(k - 1) > '@') { return false } }
+    true
+}
+
+/// The emotes and the names in a channel's last messages, in small letters.
+fn App.said_here(a: App, channel: i64) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let r = a.m.at(channel) ?? return out
+    let _ = out.insert(std.text.lower(a.m.rooms[r].info.name))
+    let n = a.m.rooms[r].messages.len()
+    for i in (n - std.num.min<u64>(n, EMOTES_FROM))..n {
+        let m = a.m.rooms[r].messages[i]
+        let _ = out.insert(std.text.lower(m.login))
+        let _ = out.insert(std.text.lower(m.name))
+        for e in m.emotes { if !e.at.is_empty() { let _ = out.insert(std.text.lower(m.text[e.at[0]..e.at[0] + e.len])) } }
+    }
+    out
+}
+
+/// The marked words that are still there, while macOS looks at what was written since. The one the cursor is
+/// at may not be finished.
+fn Writing.misspelled(w: Writing) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let text = w.page.text
+    let s = w.field.selection
+    for (from, to) in w.spelled.wrong {
+        if to > text.len() || (s.start() <= to && s.end() >= from) || (to < text.len() && text.byte(to) >= 'a' && text.byte(to) <= 'z') { continue }
+        if !text.is_char_boundary(from) || !text.is_char_boundary(to) || text[from..to] != w.spelled.text[from..to] { continue }
+        out.push((from, to))
+    }
+    out
+}
+
+/// Underlines the marked words of line `n`, whose top is at `y`.
+fn draw_misspelled(a: App, mut v: ui.View<Msg>, w: Writing, n: u64, y: f32) {
+    let p = w.page
+    for (from, to) in w.misspelled() {
+        let lo = std.num.max<u64>(from, p.lines[n].from)
+        let hi = std.num.min<u64>(to, p.lines[n].to)
+        if lo >= hi || p.emotes.any(|e| e.from == lo) { continue }
+        let x = p.x_of(n, lo)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(BOX_PAD_X + x, BOX_PAD_Y + y + p.high - 2.0, p.x_of(n, hi) - x, 1.5), fill: a.look.warn })
+    }
+}
