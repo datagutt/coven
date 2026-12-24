@@ -19,11 +19,12 @@
 # `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log` has the requests,
 # and `DIR/kick.log` those to a pretend Kick, which has an API but no chat.
 # CHANNELS='modded coventester' up shows those channels instead; the user owns `coventester`.
-# tools.mjs has the mod tools.
+# tools.mjs has the mod tools. "Add from clipboard" and "Add from a file" in Settings both take
+# DIR/home/plugin instead, and plugins fetch from the pretend web in web.mjs, whatever the host.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)
-ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); kick=$((base + 3)); }
+ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); kick=$((base + 3)); web=$((base + 4)); }
 case ${2:-} in
 build)
   [ -f "$dir/port" ] || echo $((20000 + RANDOM % 20000)) > "$dir/port"; ports
@@ -34,6 +35,7 @@ build)
   sed -i.bak "s/\"irc.chat.twitch.tv\"/\"localhost\"/; s/TWITCH_PORT: u64 = 6697/TWITCH_PORT: u64 = $irc/; s/TWITCH_PORT, true, 10000/TWITCH_PORT, false, 10000/" server/reader.blood
   sed -i.bak "s/secret: env(\"COVEN_TWITCH_SECRET\", \"\") }/secret: env(\"COVEN_TWITCH_SECRET\", \"\"), api: \"localhost\", auth: \"localhost\", events: \"localhost\", port: $api, tls: false }/" server/main.blood
   sed -i.bak "s/back: \"\$url\$KICK_BACK\" }/back: \"\$url\$KICK_BACK\", api: \"localhost\", auth: \"localhost\", port: $kick, tls: false }/" server/main.blood
+  sed -i.bak "s/WEB_PORT: u64 = 443/WEB_PORT: u64 = $web/; s/WEB_TLS: bool = true/WEB_TLS: bool = false/; s/WEB_AT: str = \"\"/WEB_AT: str = \"127.0.0.1\"/" server/plugin_web.blood
   rm -f server/*.bak; blood pkg lock > /dev/null 2>&1
   blood build coven_server.main --release -o "$dir/server" 2>&1 | grep -v '^  '
   blood build coven.main --release -o "$dir/app" 2>&1 | grep -v '^  ' ;;
@@ -42,6 +44,7 @@ up)
   rm -rf chat.db* token home *.log; mkdir home
   IRC_PORT=$irc API_PORT=$api node "$here/twitch.mjs" > twitch.log 2>&1 & echo $! >> pids
   KICK_PORT=$kick node "$here/kick.mjs" > kick.log 2>&1 & echo $! >> pids
+  WEB_PORT=$web node "$here/web.mjs" > web.log 2>&1 & echo $! >> pids
   COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret COVEN_KICK_ID=kickid COVEN_KICK_SECRET=kicksecret ./server > server.log 2>&1 & echo $! >> pids
   for _ in $(seq 40); do grep -q listening server.log && break; sleep 0.25; done
   node "$here/join.mjs" "$port" "$(sed -n 's#.*/i/\([^ ]*\).*#\1#p' server.log | head -1)" ${CHANNELS:-modded other} || exit 1
@@ -56,6 +59,6 @@ browse)
 twitch) ports; curl -s "http://localhost:$api$3" ;;
 down)
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,24p' "$0" ;;
+*) sed -n '2,26p' "$0" ;;
 esac
 exit 0

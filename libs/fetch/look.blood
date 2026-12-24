@@ -1,0 +1,50 @@
+/// Gets the start of a page that somebody else chose, from an address the caller has checked.
+namespace fetch
+
+/// `location` is where the server sends us instead; it is not followed.
+pub struct Page { status: u64, kind: str, location: str, body: std.bytes.Bytes }
+
+/// Asks `host`, which must be at `address`, for `path` and returns at most `most` bytes of it.
+pub fn look(host: str, address: str, port: u64, tls: bool, path: str, most: u64, timeout_ms: u64) -> Page needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    let until = std.sys.Clock.now() + timeout_ms * 1000000
+    let w = wire.Wire.open(address, port, tls, timeout_ms, -1, host)?
+    defer wire.Wire.close(move w)
+    w.send("GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: coven\r\nAccept: */*\r\nConnection: close\r\n\r\n")?
+    let rx = std.bytes.Bytes.new()
+    let closed = false
+    loop {
+        if read_head(rx.view_of(), true)? is .Some(h) {
+            let (body, whole) = read_some(rx.view_of(), h, most)?
+            if whole || (closed && h.open) { return Page { status: h.status, kind: h.kind, location: h.location, body } }
+        } else if rx.len() > 65536 { fail .Failed }
+        let now = std.sys.Clock.now()
+        if now >= until { fail .Timeout }
+        if closed { fail .Closed }
+        match (try w.read(mut rx, (until - now) / 1000000 + 1)) { .Err(.Closed) => closed = true, .Err(f) => fail f, .Ok(_) => {} }
+    }
+}
+
+/// As much of the body as has arrived, up to `most`, and whether that is all we want.
+fn read_some(b: [u8], h: Head, most: u64) -> (std.bytes.Bytes, bool) fails { wire.Fault } {
+    let out = std.bytes.Bytes.new()
+    if !h.chunked {
+        let size = if h.open { most } else { std.num.min<u64>(h.length, most) }
+        out.push_bytes(b[h.size..std.num.min<u64>(b.len, h.size + size)])
+        return (out, out.len() == size)
+    }
+    let at = h.size
+    loop {
+        let from = at
+        let size: u64 = 0
+        while at < b.len && hex(b[at]) is .Some(d) { size = size * 16 + d; at += 1; if size > 1073741824 { fail .Failed } }
+        if at < b.len && at == from { fail .Failed }
+        while at < b.len && b[at] != '\n' { at += 1 }
+        if at >= b.len { return (out, false) }
+        if size == 0 { return (out, true) }
+        at += 1
+        out.push_bytes(b[at..std.num.min<u64>(b.len, at + std.num.min<u64>(size, most - out.len()))])
+        if out.len() == most { return (out, true) }
+        at += size + 2
+        if at > b.len { return (out, false) }
+    }
+}

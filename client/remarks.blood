@@ -1,0 +1,132 @@
+/// What the user's plugins did with messages: notes under them, highlighted and hidden ones, and
+/// answers to commands. The server runs the plugins; here it only shows.
+namespace coven
+
+/// Remarks kept for a channel, the oldest going first.
+const REMARKS: u64 = 1500
+
+/// Whether a message is hidden or marked, by the user's rules or by a plugin.
+fn Model.judge(m: Model, i: u64, x: protocol.Message) -> Verdict {
+    let v = m.sieve.judge(m.rooms[i].info, x)
+    for r in m.remarks_on(m.rooms[i].info.id, x.seq) {
+        if r.hide { return Verdict { hidden: true } }
+        if r.highlight && !v.hidden { v.marked = true }
+    }
+    v
+}
+
+/// What plugins did with one message.
+fn Model.remarks_on(m: Model, channel: i64, seq: i64) -> Vec<protocol.Remark> {
+    let out: Vec<protocol.Remark> = []
+    if m.remarks.lookup(channel) is .Some(all) {
+        let n = std.slice.partition_point(all.view_of()) { r => r.seq < seq }
+        while n < all.len() && all[n].seq == seq { out.push(all[n].clone()); n += 1 }
+    }
+    out
+}
+
+/// The lines plugins add under a message.
+fn Model.notes_on(m: Model, channel: i64, seq: i64) -> str {
+    let out = ""
+    for r in m.remarks_on(channel, seq) { if !r.note.is_empty() { out.push("\n${r.by}: ${r.note}") } }
+    out
+}
+
+/// Takes what plugins did in a channel.
+fn Model.remark(mut m: Model, channel: i64, fresh: bool, remarks: Vec<protocol.Remark>) {
+    let i = m.at(channel) ?? return
+    let old = m.remarks.remove(channel) ?? []
+    // Answers to commands were only ever here.
+    let next: Vec<protocol.Remark> = if fresh { [r.clone() for r in old if r.plugin < 0] } else { old.clone() }
+    for r in remarks {
+        let at = std.slice.partition_point(next.view_of()) { x => x.seq <= r.seq }
+        if at == next.len() { next.push(r.clone()) } else { let _ = try next.insert(at, r.clone()) }
+    }
+    if next.len() > REMARKS { next = next.slice(REMARKS / 3, next.len()) }
+    let same = next == old
+    m.remarks.insert(channel, move next)
+    if same { return }
+    if fresh { m.sift(.Some(i)); return }
+    for r in remarks {
+        m.edited(i, r.seq)
+        let (at, here) = place(m.rooms[i].messages, r.seq)
+        if !here { continue }
+        let v = m.judge(i, m.rooms[i].messages[at])
+        if v.marked { m.rooms[i].marked = std.num.max<i64>(m.rooms[i].marked, r.seq) }
+        // A tab isn't lit for a message nobody will see.
+        if v.hidden && m.rooms[i].shown == r.seq {
+            while at > 0 && m.judge(i, m.rooms[i].messages[at]).hidden { at -= 1 }
+            m.rooms[i].shown = m.rooms[i].messages[at].seq
+        }
+    }
+}
+
+/// Shows a plugin's answer to a command under the newest message of the split it was typed in.
+fn Model.answered(mut m: Model, channel: i64, by: str, text: str) {
+    let to: Option<(i64, i64)> = .None
+    for id in m.mates(channel) {
+        let i = m.at(id) ?? continue
+        if m.rooms[i].past.newer { continue }
+        let n = m.rooms[i].messages.len()
+        while n > 0 && m.judge(i, m.rooms[i].messages[n - 1]).hidden { n -= 1 }
+        if n == 0 { continue }
+        let seq = m.rooms[i].messages[n - 1].seq
+        if to.is_none() || (to is .Some(x) && x.1 < seq) { to = .Some((id, seq)) }
+    }
+    match to {
+        .Some((id, seq)) if m.shows(channel) => {
+            m.answers += 1
+            m.remark(id, false, [protocol.Remark { seq, plugin: 0 - m.answers, by: by.clone(), note: text.clone() }])
+        }
+        _ => m.done = "$by: $text"
+    }
+}
+
+/// Whether row `n` must stay as it is, because the user is reading or pointing there.
+fn Rows.reading(r: Rows, n: u64) -> bool {
+    if r.follow && !r.held { return false }
+    let at = r.list.shown()
+    n >= at.first && n < at.end
+}
+
+/// Puts the new version of a message in row `n`, or with none takes the row away. A change that
+/// would move what the user is reading waits until they have scrolled on.
+fn Rows.redo(mut r: Rows, n: u64, move row: Option<Row>) {
+    let seq = r.rows[n].seq
+    match move row {
+        .Some(next) => {
+            if next.h != r.rows[n].h {
+                if r.reading(n) {
+                    r.rows[n].deleted = next.deleted
+                    r.rows[n].marked = next.marked
+                    if !r.late.contains(seq) { r.late.push(seq) }
+                    return
+                }
+                r.slid = true
+            }
+            r.rows[n] = move next
+            let _ = r.list.resize(n, r.rows[n].h)
+        }
+        .None => {
+            if r.reading(n) { if !r.late.contains(seq) { r.late.push(seq) }; return }
+            let top = r.list.anchor.row
+            let within = if n == top { 0 } else { r.list.anchor.within }
+            if n + r.below >= r.rows.len() { r.below -= 1 }
+            let _ = try r.rows.remove(n)
+            r.slid = true
+            r.relist(if n < top { top - 1 } else { top }, within)
+        }
+    }
+}
+
+/// Lets the changes that waited happen where the user no longer reads.
+fn Rows.wake(mut r: Rows, mut m: Model, channels: Vec<i64>) {
+    if r.late.is_empty() { return }
+    let still: Vec<i64> = []
+    for seq in std.mem.replace(mut r.late, []) {
+        let n = r.find(seq)
+        if n < r.rows.len() && r.reading(n) { still.push(seq); continue }
+        for id in channels { if m.at(id) is .Some(i) && place(m.rooms[i].messages, seq).1 { m.edited(i, seq) } }
+    }
+    r.late = move still
+}

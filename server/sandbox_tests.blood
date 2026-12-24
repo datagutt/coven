@@ -1,0 +1,90 @@
+namespace coven_server
+
+/// Answers every fetch with the same page and remembers nothing.
+layer OnePage(page: str): ps.Host {
+    fn call(_name: str, args: Vec<ps.Value>) -> ps.Return { .Value { value: ps.str(if args[0] is .Str { value, .. } { page.replace("LINK", value) } else { "" }) } }
+    fn decide(_d: ps.Decision) -> ps.Verdict { .Allow }
+    fn derive(_d: ps.Derivation) -> ps.Derived { .Allow }
+    fn resolve(_ns: str, _path: Vec<str>) -> ps.Resolved { .Missing { failure: ps.failure("NotFound", "") } }
+    fn module(_name: str) -> ps.ModuleSource { .Missing { failure: ps.failure("ModuleNotFound", "") } }
+    fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { .Unhandled }
+}
+
+const ALL: Vec<str> = ["messages", "notes", "highlight", "hide", "alerts", "store"]
+const NO_PAGE: str = "{\"problem\":\"no web here\"}"
+
+/// Runs a plugin on one message, "hi there" from Bob, and says what it wants done or why it failed.
+fn on_message(code: str, text: str = "hi there", page: str = NO_PAGE, store: str = "", rights: Vec<str> = ALL) -> str needs { std.sys.Clock } {
+    let m = ShownMessage { channel: "forsen", platform: "twitch", login: "bob", name: "Bob", text: text.clone(), notice: "", reply: .Some(protocol.Reply { name: "Eve", text: "well?" }), time: 1700000000000 }
+    provide { OnePage(page) } { once(code, std.json.encode(Shown { rights: rights.clone(), message: .Some(m) }), store) }
+}
+
+fn on_command(code: str, name: str, text: str) -> str needs { std.sys.Clock } {
+    provide { OnePage(NO_PAGE) } { once(code, std.json.encode(Shown { rights: [], command: .Some(ShownCommand { name: name.clone(), text: text.clone(), channel: "forsen", platform: "twitch" }) }), "") }
+}
+
+fn once(code: str, event: str, store: str) -> str needs { ps.Host, std.sys.Clock } {
+    match (try { play(compile_plugin(code, RUN_JS)?, event, store)? }) { .Ok(did) => did, .Err(e) => "failed: ${e.why}" }
+}
+
+fn body(js: str) -> str { "export const spec = { name: 'x' };\nexport async function run(ctx) {\n$js\n}" }
+
+test "everything a plugin is given and can do, as docs/plugins.md has it" {
+    provide { std.sys.Clock.Live } {
+        assert on_message(body("const m = ctx.message; ctx.note([m.channel, m.platform, m.login, m.name, m.text, m.notice, m.reply.name, m.reply.text, m.time, String(ctx.command)].join('|'))")) == r#"{"note":"forsen|twitch|bob|Bob|hi there||Eve|well?|1700000000000|null"}"#
+        assert on_message(body("ctx.highlight(); ctx.hide(); ctx.alert('look')")) == r#"{"highlight":true,"hide":true,"alert":"look"}"#
+        assert on_message(body("ctx.store.n = (ctx.store.n ?? 0) + 1"), "hi", NO_PAGE, r#"{"n":4}"#) == r#"{"store":"{\"n\":5}"}"#
+        assert on_message(body("ctx.store.n"), "hi", NO_PAGE, r#"{"n":4}"#) == "{}"
+        assert on_command(body("const c = ctx.command; ctx.answer([c.name, c.text, c.channel, c.platform, String(ctx.message)].join('|'))"), "dice", "2d6 now") == r#"{"answer":"dice|2d6 now|forsen|twitch|null"}"#
+        let page = r#"{"problem":"","status":301,"kind":"text/html","location":"/b","text":"for LINK"}"#
+        assert on_message(body("const p = await ctx.fetch('https://a.example/x'); ctx.note([p.status, p.type, p.location, p.text].join('|'))"), "hi", page) == r#"{"note":"301|text/html|/b|for https://a.example/x"}"#
+        assert on_message(body("try { await ctx.fetch('https://a.example') } catch (e) { ctx.note(e.message) }")) == r#"{"note":"no web here"}"#
+    }
+}
+
+test "a plugin that goes wrong is stopped, and says where" {
+    provide { std.sys.Clock.Live } {
+        assert on_message(body("throw new Error('no idea')")) == "failed: no idea (line 3)"
+        assert on_message(body("ctx.note('lost'); nothing()")).starts_with("failed: ReferenceError") 
+        assert on_message(body("while (true) {}")).starts_with("failed: it worked for longer than 200 ms")
+        assert on_message(body("const a = []; while (true) a.push('x'.repeat(100000) + a.length)")).starts_with("failed: it ")
+        assert on_message(body("const f = () => f() + 1; f()")).starts_with("failed: RangeError")
+        assert on_message(body("await new Promise(() => {})")).starts_with("failed: ")
+        assert on_message(body("ctx.note('hi')"), "hi", NO_PAGE, "", ["messages"]).starts_with("failed: the spec doesn't ask for the right \"notes\"")
+        assert on_message("export const spec = {};\nexport function run() {\n  let = ;\n}").starts_with("failed: ") && on_message("export const spec = {};\nexport function run() {\n  let x = ;\n}").ends_with("(line 3)")
+        assert on_message("import fs from 'fs'") == "failed: a plugin can't import anything"
+        // Nothing of the computer it runs on.
+        assert on_message(body("ctx.note([typeof process, typeof Deno, typeof fetch, typeof WebSocket, new Date().getTimezoneOffset()].join())")) == r#"{"note":"undefined,undefined,undefined,undefined,0"}"#
+        assert on_message(body("const r = require; r('fs')")).contains("doesn't provide it")
+    }
+}
+
+test "runs don't see each other, and chance differs" {
+    provide { std.sys.Clock.Live } {
+        let code = "let n = 0;\n${body("n += 1; ctx.note(n + ' ' + Math.random())")}"
+        let (a, b) = (on_message(code), on_message(code))
+        assert a.starts_with("{\"note\":\"1 0.") && b.starts_with("{\"note\":\"1 0.") && a != b
+    }
+}
+
+test "the examples" {
+    provide { std.sys.Host } {
+        let doc = std.sys.Fs.read_text("docs/plugins.md")?.split("```js\n")[1].split("```")[0].clone()
+        assert read_spec(provide { ps.NoHost } { run_script(compile_plugin(doc, SPEC_JS)?, [])? })?.2.len() == 4
+        assert on_message(doc) == "{}" && on_message(doc, "why?", NO_PAGE, r#"{"count":1}"#) == r#"{"highlight":true,"store":"{\"count\":2}"}"#
+        assert on_command(doc, "questions", "") == r#"{"answer":"0 questions so far"}"#
+        let dice = std.sys.Fs.read_text("plugins/dice.js")?
+        let spec = provide { ps.NoHost } { run_script(compile_plugin(dice, SPEC_JS)?, [])? }
+        assert read_spec(spec)?.2 == [.Command { name: "dice", about: "throws dice, such as 2d6" }]
+        for _ in 0..20u64 { let one = on_command(dice, "dice", ""); assert one >= r#"{"answer":"1"}"# && one <= r#"{"answer":"6"}"# }
+        assert on_command(dice, "dice", "3d1000").contains(" = ") && on_command(dice, "dice", "99d6").contains("Throw up to 20")
+        let titles = std.sys.Fs.read_text("plugins/link-titles.js")?
+        assert read_spec(provide { ps.NoHost } { run_script(compile_plugin(titles, SPEC_JS)?, [])? })?.2.len() == 5
+        assert on_message(titles) == "{}" && on_message(titles, "see https://evil.example/a") == "{}"
+        let page = r#"{"problem":"","status":200,"kind":"","location":"","text":"<html><title>Cats &amp; dogs&#33;</title>"}"#
+        assert on_message(titles, "see https://github.com/a now", page) == r#"{"note":"Cats & dogs!"}"#
+        let video = r#"{"problem":"","status":200,"kind":"","location":"","text":"{\"title\":\"LINK\"}"}"#
+        assert on_message(titles, "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3", video).ends_with("url=https://youtu.be/dQw4w9WgXcQ\"}")
+        assert on_message(titles, "https://github.com/a") == "{}"
+    }
+}

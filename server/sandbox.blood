@@ -1,0 +1,210 @@
+/// Runs plugins' code. This is a process of its own, which the server starts with an empty
+/// environment, so a plugin that makes PsychoScript crash or eat memory doesn't take the server with
+/// it, and nothing secret is in the same memory.
+///
+/// It is told what to do on standard input and answers on standard output, a line of JSON each. What
+/// it answers is not to be trusted; `plugins.blood` checks it against the plugin's rights.
+namespace coven_server
+
+/// How long a plugin may work on one message or command, waiting for the web not counted.
+const RUN_MS: u64 = 200
+const PLUGIN_HEAP: u64 = 16777216
+/// The most data a plugin keeps, as JSON.
+const MAX_STORE: u64 = 16384
+/// The most of a page a plugin gets.
+const MAX_PAGE: u64 = 131072
+
+/// What the server tells the sandbox. `Load` says which plugin the next `Run`s are for.
+@derive(std.Json) enum ToSandbox {
+    /// Asks what a plugin is and wants.
+    Learn { code: str }
+    Load { code: str }
+    Run { event: str, store: str }
+    /// Answers `Fetch`: a page as JSON, or `{"problem": "…"}`.
+    Fetched { page: str }
+}
+
+@derive(std.Json, std.Show) enum FromSandbox {
+    Learned { spec: str }
+    Loaded
+    /// What the plugin wants done, as JSON.
+    Did { deeds: str }
+    /// Why it failed, in words for whoever wrote it.
+    Broke { why: str }
+    Fetch { url: str }
+}
+
+/// The plugin's own text starts on the first line, so that line numbers in errors are right.
+const HEAD_JS: str = "'use strict';const exports={};(()=>{"
+
+/// A line that turning a module into a script puts before it.
+const MARK: str = "exports.__esModule = true;\n"
+
+const SPEC_JS: str = r#"
+})();
+const s = exports.spec;
+if (!s || typeof s !== 'object') throw new Error('the file has no "export const spec = { … }"');
+if (typeof exports.run !== 'function') throw new Error('the file has no "export async function run(ctx) { … }"');
+const words = (what, list) => {
+  if (!Array.isArray(list) || list.some(x => typeof x !== 'string')) throw new Error(`"${what}" in the spec must be a list of texts`);
+  return list;
+};
+return JSON.stringify({
+  name: String(s.name ?? ''), about: String(s.about ?? ''), rights: words('rights', s.rights ?? []), hosts: words('hosts', s.hosts ?? []),
+  commands: Object.entries(s.commands ?? {}).map(([name, about]) => ({ name, about: String(about) })),
+});
+"#
+
+const RUN_JS: str = r#"
+})();
+const event = JSON.parse(__event), did = {};
+const may = (right, f) => event.rights.includes(right) ? f : () => { throw new Error(`the spec doesn't ask for the right "${right}"`); };
+const ctx = {
+  message: event.message, command: event.command, store: JSON.parse(__store || '{}'),
+  note: may('notes', text => { did.note = String(text); }),
+  highlight: may('highlight', () => { did.highlight = true; }),
+  hide: may('hide', () => { did.hide = true; }),
+  alert: may('alerts', text => { did.alert = String(text); }),
+  answer: text => { did.answer = String(text); },
+  fetch: async url => {
+    const page = JSON.parse(__fetch(String(url)));
+    if (page.problem) throw new Error(page.problem);
+    return { status: page.status, type: page.kind, location: page.location, text: page.text };
+  },
+};
+const before = JSON.stringify(ctx.store);
+return Promise.resolve(exports.run(ctx)).then(() => {
+  const store = JSON.stringify(ctx.store) ?? '{}';
+  if (store !== before) { may('store', () => {})(); did.store = store; }
+  return JSON.stringify(did);
+});
+"#
+
+/// Time as a plugin's limit sees it: it stands still while the server fetches something.
+layer WorkClock(waited: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() - std.sync.Shared.with(waited) { w => w.load(.SeqCst) } }
+    fn wall() -> std.time.Timestamp { std.sys.Clock.wall() }
+    // UTC, so that a plugin doesn't learn where the server is.
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+/// Why a plugin can't run, for whoever wrote it.
+struct Wrong { why: str }
+
+fn broken(e: ps.RunError) -> Wrong {
+    let why = match e.kind {
+        "TimeoutExceeded" => "it worked for longer than $RUN_MS ms"
+        "MemoryLimitExceeded" => "it used too much memory"
+        _ => {
+            // The rest is where each function was called.
+            let first = e.message.split("\n")[0].trim().clone()
+            let end = if first.ends_with(".") { first.len() - 1 } else { first.len() }
+            first[if first.starts_with("Error: ") { 7 } else { 0 }..end].clone()
+        }
+    }
+    Wrong { why: if e.located && e.line > 0 { "$why (line ${e.line})" } else { why } }
+}
+
+fn plugin_run(globals: Vec<ps.Global>) -> ps.RunSpec {
+    let spec = ps.run_spec_default()
+    spec.globals = globals.clone()
+    spec.limits.timeout_ms = .Some(RUN_MS)
+    spec.limits.max_heap_bytes = .Some(PLUGIN_HEAP)
+    spec.limits.max_result_bytes = .Some(65536)
+    spec.limits.max_output_bytes = .Some(4096)
+    spec
+}
+
+fn compile_plugin(code: str, tail: str) -> ps.Compiled fails { Wrong } {
+    if code.len() > protocol.MAX_PLUGIN { fail Wrong { why: "the file is bigger than ${protocol.MAX_PLUGIN} bytes" } }
+    let plain = ps.ps_lower_esm_to_cjs(code, false, 0)
+    if !plain.ok {
+        // Only the other way of reading it says on which line the mistake is.
+        let script = "\n$code".replace("\nexport ", "\n")
+        if ps.compile_script(ps.Script { name: "plugin", code: script[1..script.len()].clone() }, false, .None) is .Err(e) { fail broken(e) }
+        fail Wrong { why: plain.error }
+    }
+    if !plain.deps.is_empty() { fail Wrong { why: "a plugin can't import anything" } }
+    let from = if plain.code.starts_with(MARK) { MARK.len() } else { 0 }
+    match ps.compile_script(ps.Script { name: "plugin", code: "$HEAD_JS${plain.code[from..plain.code.len()]}$tail" }, false, .None) { .Ok(c) => c, .Err(e) => fail broken(e) }
+}
+
+fn run_script(c: ps.Compiled, globals: Vec<ps.Global>) -> str needs { ps.Host, std.sys.Clock } fails { Wrong } {
+    let done = provide { ps.InternalSecrets } { ps.run_pure_compiled(plugin_run(globals), c) }
+    match done.result {
+        .Done { value } => match value { .Str { value, .. } => value.clone(), _ => fail Wrong { why: "it returned nothing" } }
+        .Failed { error } => fail broken(error)
+    }
+}
+
+/// Runs a plugin on one event.
+fn play(c: ps.Compiled, event: str, store: str) -> str needs { ps.Host, std.sys.Clock } fails { Wrong } {
+    run_script(c, [.HostFn { name: "__fetch" }, .Value { name: "__event", value: ps.str(event) }, .Value { name: "__store", value: ps.str(store) }])?
+}
+
+/// Lines arriving from the server.
+struct Lines { rx: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+/// The next thing the server says, or none when it has gone.
+fn Lines.next(mut l: Lines) -> Option<ToSandbox> needs { std.sys.Stdio } {
+    let seen: u64 = 0
+    loop {
+        let b = l.rx.view_of()
+        while seen < b.len && b[seen] != '\n' { seen += 1 }
+        if seen < b.len {
+            let text = std.text.from_utf8_slice(b[0..seen]) ?? return .None
+            l.rx.consume(seen + 1)
+            return try std.json.decode<ToSandbox>(text)
+        }
+        if (try std.sys.Stdio.read_in(mut l.rx)) is .Ok(n) && n > 0 { continue }
+        return .None
+    }
+}
+
+fn tell_server(m: FromSandbox) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${std.json.encode(m)}\n"))
+}
+
+/// Has the server fetch what a plugin asks for.
+layer ByServer(lines: std.sync.Shared<std.sync.Mutex<Lines>>, waited: std.sync.Shared<std.sync.Atomic<u64>>): ps.Host needs { std.sys.Stdio, std.sys.Clock } {
+    fn call(_name: str, args: Vec<ps.Value>) -> ps.Return {
+        let url = if args.len() > 0 && args[0] is .Str { value, .. } { value.clone() } else { "" }
+        let from = std.sys.Clock.now()
+        tell_server(.Fetch { url })
+        let page = std.sync.Shared.with_mutex(lines) { mut l => l.next() }
+        let took = std.sys.Clock.now() - from
+        std.sync.Shared.with(waited) { w => { let _ = w.fetch_add(took, .SeqCst) } }
+        match page { .Some(.Fetched { page }) => .Value { value: ps.str(page) }, _ => .Interrupt }
+    }
+    fn decide(_d: ps.Decision) -> ps.Verdict { .Allow }
+    fn derive(_d: ps.Derivation) -> ps.Derived { .Allow }
+    fn resolve(_ns: str, _path: Vec<str>) -> ps.Resolved { .Missing { failure: ps.failure("NotFound", "not here") } }
+    fn module(_name: str) -> ps.ModuleSource { .Missing { failure: ps.failure("ModuleNotFound", "not here") } }
+    fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { .Unhandled }
+}
+
+/// The sandbox process: works until the server closes its end.
+pub fn run_sandbox() needs { std.sys.Stdio, std.sys.Clock } {
+    let lines = std.sync.Shared.new_mutex(Lines {})
+    let waited = std.sync.Shared.new_atomic<u64>(0)
+    let plugin: Result<ps.Compiled, Wrong> = .Err(Wrong { why: "nothing is loaded" })
+    provide { ByServer(lines, waited), WorkClock(waited) } {
+        while (std.sync.Shared.with_mutex(lines) { mut l => l.next() }) is .Some(m) {
+            match m {
+                .Learn { code } => {
+                    let spec = try { run_script(compile_plugin(code, SPEC_JS)?, [])? }
+                    tell_server(match spec { .Ok(spec) => .Learned { spec }, .Err(e) => .Broke { why: e.why } })
+                }
+                .Load { code } => { plugin = try { compile_plugin(code, RUN_JS)? }; tell_server(.Loaded) }
+                .Run { event, store } => {
+                    let did: Result<str, Wrong> = match plugin { .Ok(c) => try { play(c, event, store)? }, .Err(e) => .Err(Wrong { why: e.why.clone() }) }
+                    tell_server(match did { .Ok(deeds) => .Did { deeds }, .Err(e) => .Broke { why: e.why } })
+                }
+                .Fetched { .. } => {}
+            }
+        }
+    }
+    std.sync.Shared.release_mutex(move lines)
+    std.sync.Shared.release_atomic(move waited)
+}

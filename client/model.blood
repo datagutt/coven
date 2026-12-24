@@ -66,6 +66,14 @@ pub struct Model {
     accounts: Vec<protocol.Account> = []
     rules: Vec<protocol.Rule> = []
     sieve: Sieve = Sieve {}
+    plugins: Vec<protocol.Plugin> = []
+    /// The user just added one, and the one that came of it, or 0.
+    adding_plugin: bool = false
+    new_plugin: i64 = 0
+    /// What plugins did with messages, by channel and in the order of their `seq`, and how many commands
+    /// were answered.
+    remarks: Map<i64, Vec<protocol.Remark>> = Map.new()
+    answers: i64 = 0
     /// What to tell the user about even when they look elsewhere.
     alerts: Vec<Alert> = []
     /// Waiting for a login's code, or for the user to use it.
@@ -114,7 +122,7 @@ pub fn Room.unread(r: Room) -> bool { r.shown > r.info.read }
 
 /// How a channel's tab is lit, or none when `e` isn't about messages in one.
 pub fn Model.lit_by(m: Model, e: protocol.Event) -> Option<Lit> {
-    let id = match e { .Messages { channel, .. } => channel, .Cleared { channel, .. } => channel, _ => return .None }
+    let id = match e { .Messages { channel, .. } => channel, .Cleared { channel, .. } => channel, .Remarks { channel, .. } => channel, .Alerted { channel, .. } => channel, _ => return .None }
     .Some(if m.at(id) is .Some(i) { m.rooms[i].lit() } else { .Quiet })
 }
 
@@ -440,9 +448,13 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Read { channel, seq } => { if m.at(channel) is .Some(i) { m.rooms[i].info.read = std.num.max<i64>(m.rooms[i].info.read, seq) } }
         .Code { code, invite, expires_ms } => m.code = .Some(Code { text: code, invite, expires_ms })
         .Devices { devices } => m.devices = devices
-        .Failed { what } => { if !m.used(what) { m.failed = what }; m.adding = "" }
+        .Failed { what } => { if !m.used(what) { m.failed = what }; m.adding = ""; m.adding_plugin = false }
         .Accounts { accounts } => { m.accounts = accounts; m.sift(); m.recheck_held() }
         .Rules { rules } => { m.rules = rules; m.sift() }
+        .Plugins { plugins } => m.take_plugins(plugins)
+        .Remarks { channel, fresh, remarks } => m.remark(channel, fresh, remarks)
+        .Alerted { channel, seq, by, text } => { if m.at(channel) is .Some(i) { m.alerts.push(Alert { channel, seq, title: "$by in ${m.rooms[i].info.name}", text }) } }
+        .Answered { channel, by, text } => m.answered(channel, by, text)
         .Held { held } => m.hold(held)
         .Settled { id, .. } => m.settled(id)
         .LoginCode { url, code, .. } => if m.logging_in { m.coming = .Some(Coming { url, code }) }

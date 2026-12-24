@@ -124,13 +124,16 @@ static void receive(Conn *c) {
     });
 }
 
-uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, uint32_t tls, int32_t wake, uint64_t timeout_ms, uint32_t *status) {
-    char name[256], service[8];
+uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, const uint8_t *name, uint64_t name_len, uint64_t port, uint32_t tls, int32_t wake, uint64_t timeout_ms, uint32_t *status) {
+    char where[256], service[8];
+    struct { char s[256]; } whom; // a struct, so that the block below gets a copy
     *status = WIRE_FAILED;
-    if (host_len == 0 || host_len >= sizeof name || port == 0 || port > 65535) return 0;
-    memcpy(name, host, host_len);
-    name[host_len] = 0;
-    if (strlen(name) != host_len) return 0;
+    if (host_len == 0 || host_len >= sizeof where || name_len >= sizeof whom.s || port == 0 || port > 65535) return 0;
+    memcpy(where, host, host_len);
+    where[host_len] = 0;
+    memcpy(whom.s, name, name_len);
+    whom.s[name_len] = 0;
+    if (strlen(where) != host_len || strlen(whom.s) != name_len) return 0;
     snprintf(service, sizeof service, "%u", (unsigned)port);
 
     Conn *c = calloc(1, sizeof *c);
@@ -141,11 +144,12 @@ uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, 
     pthread_mutex_init(&c->lock, NULL);
     pthread_cond_init(&c->changed, NULL);
 
-    nw_endpoint_t to = nw_endpoint_create_host(name, service);
+    nw_endpoint_t to = nw_endpoint_create_host(where, service);
     nw_parameters_t how = nw_parameters_create_secure_tcp(
         tls ? ^(nw_protocol_options_t o) {
             sec_protocol_options_t sec = nw_tls_copy_sec_protocol_options(o);
             sec_protocol_options_set_min_tls_protocol_version(sec, tls_protocol_version_TLSv12);
+            if (whom.s[0]) sec_protocol_options_set_tls_server_name(sec, whom.s);
             sec_release(sec);
         } : NW_PARAMETERS_DISABLE_PROTOCOL,
         ^(nw_protocol_options_t o) {

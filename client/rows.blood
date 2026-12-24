@@ -77,6 +77,8 @@ pub struct Rows {
     /// How far the wheel turned since the last frame.
     turned: f32 = 0.0
     pull: Option<Pull> = .None
+    /// Messages that changed while the user was reading them, in a way that would move the others.
+    late: Vec<i64> = []
 }
 
 /// What laying out text needs to know about fonts and clocks, shared by all splits.
@@ -235,7 +237,7 @@ pub fn name_color(m: protocol.Message) -> ui.Color {
 
 fn plain(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
 
-fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32) -> Row needs { ui.WindowHost, std.sys.Clock } {
+fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: str = "") -> Row needs { ui.WindowHost, std.sys.Clock } {
     let d = Draft { doc: ui.tokens.RichDoc.new(), marks: [] }
     let color = name_color(m)
     k.meet(m, color)
@@ -261,17 +263,18 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32) -> Row need
             d.said(mut k, sh, m, if m.kind is .Action { TINTED } else { BODY })
         }
     }
+    if !notes.is_empty() { d.text(mut k, sh, notes, QUIET) }
     let lay = ui.tokens.RichLayout.new()
     let _ = ui.tokens.layout_rich(d.doc, pt64(width - 2.0 * PAD_X), Advances { map: k.advances, size: k.size }, mut lay)
     let Draft { doc, marks, tints } = move d
-    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + PAD_Y, doc: move doc, lay: move lay, marks: move marks, tints: move tints, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) }
+    Row { seq: m.seq, h: lay.total_height.to_f32() / 64.0 + PAD_Y, doc: move doc, lay: move lay, marks: move marks, tints: move tints, color, notice: m.kind is .Notice, deleted: m.deleted, user_id: if m.kind is .System { "" } else { m.user_id.clone() }, mixed: right_to_left(m.text) || right_to_left(notes) }
 }
 
 /// The row for a message, or none when the user's rules hide it.
 fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
-    let v = m.sieve.judge(m.rooms[i].info, m.rooms[i].messages[n])
+    let v = m.judge(i, m.rooms[i].messages[n])
     if v.hidden { return .None }
-    let row = build(mut k, sh, m.rooms[i].messages[n], width)
+    let row = build(mut k, sh, m.rooms[i].messages[n], width, m.notes_on(m.rooms[i].info.id, m.rooms[i].messages[n].seq))
     row.marked = v.marked
     .Some(move row)
 }
@@ -291,6 +294,7 @@ fn Rows.relist(mut r: Rows, top: u64, within: i64) {
 /// Follows what changed in `channel`, or in the split's size; false means nothing did.
 pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: i64, width: f32, height: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
     let i = m.at(channel) ?? return false
+    r.wake(mut m, [channel])
     let c = std.mem.replace(mut m.rooms[i].change, Change {})
     let rewrap = width != r.width || k.size != r.size
     let taller = height != r.height
@@ -331,7 +335,7 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
             let n = r.find(seq)
             let (from, here) = place(m.rooms[i].messages, seq)
             if !here || n >= r.rows.len() || r.rows[n].seq != seq { continue }
-            if row_for(mut k, sh, m, i, from, width) is .Some(row) { r.rows[n] = move row; let _ = r.list.resize(n, r.rows[n].h) }
+            r.redo(n, row_for(mut k, sh, m, i, from, width))
         }
     }
     let news = if c.added == 0 { 0 } else { r.rows.len() - r.find(m.rooms[i].messages[all - c.added].seq) }

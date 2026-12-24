@@ -22,9 +22,9 @@ fn print_invite(name: str, url: str) needs { sql.Db, std.sys.Clock, std.sys.Rand
 }
 
 /// Runs the hub and says why it ended, or "" when it was told to stop.
-fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, can_log_in: bool, kick_page: str, images: str) -> str
+fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, plugins: std.sync.Channel<Job>, can_log_in: bool, kick_page: str, images: str) -> str
     needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    try { run_hub(inbox, wakes, reader, lists, quick, slow, kick, ears, can_log_in, kick_page, images)?; "" } catch {
+    try { run_hub(inbox, wakes, reader, lists, quick, slow, kick, ears, plugins, can_log_in, kick_page, images)?; "" } catch {
         std.sys.IoError { kind, .. } => "network: ${kind.message()}"
         std.os.Errno { .. } => "no random numbers from the system"
         sql.Error.Busy => "another program is using the database"
@@ -34,13 +34,14 @@ fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Wake
 }
 
 fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, kick_app: KickApp) -> u8
-    needs { sql.Db, wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.sys.Fs }
+    needs { sql.Db, wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Dns }
     fails { sql.Error, std.sys.IoError, std.os.Errno, http.RouteConflict } {
     std.sys.Fs.make_dir_all(pictures)?
     if is_new()? { print_invite("", url)? }
     let signals = std.sys.Signals.open([.Term, .Int])?
     defer std.sys.Signals.close(move signals)?
     let config = http.ServerConfig { port, addr: if everywhere { http.ANY_ADDR } else { http.LOOPBACK } }
+    let program = std.sys.Process.self_path()?
     let words = secret(24)?
     let images = "$IMAGES/$words/"
     let .Ok(pool) = (try http.WorkerPool.new(http.WorkerConfig { workers: WORKERS, offload: http.OffloadOptions { max_in_flight: 512 } })) else { log("set BLOOD_THREADS to 16 or more"); return 1 }
@@ -54,12 +55,13 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     let slow = std.sync.Channel.unbounded<Errand>()
     let kick = std.sync.Channel.unbounded<Errand>()
     let ears = std.sync.Channel.unbounded<Ears>()
+    let plugins = std.sync.Channel.unbounded<Job>()
     let can_log_in = !app.id.is_empty() && !app.secret.is_empty()
     let wakes = std.sync.Channel.new<std.sys.Waker>(1)
     log("listening on port $port")
     let failed: str = scope {
         // Without its hub the server is no use, so it stops and Docker starts it again.
-        let hub = fork { let why = hub_task(to_hub, wakes, to_reader, to_lists, quick, slow, kick, ears, can_log_in, kick_app.page(), images); wakes.close(); handle.shutdown(); why }
+        let hub = fork { let why = hub_task(to_hub, wakes, to_reader, to_lists, quick, slow, kick, ears, plugins, can_log_in, kick_app.page(), images); wakes.close(); handle.shutdown(); why }
         match (try wakes.recv()) {
             .Err(_) => { server.close(); hub.join_ok() }
             .Ok(wake) => {
@@ -70,6 +72,9 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 let runner = fork { run_errands(slow, to_hub, wake, app) }
                 let kicker = fork { run_kick_errands(kick, to_hub, wake, kick_app) }
                 let listener = fork { listen_events(ears, to_hub, wake, app) }
+                let player = fork { run_plugins(plugins, to_hub, wake, program) }
+                let player2 = fork { run_plugins(plugins, to_hub, wake, program) }
+                let player3 = fork { run_plugins(plugins, to_hub, wake, program) }
                 let workers = fork { provide { http.SseHub.None, Pictures(pictures, words) } { pool.run() } }
                 let web = try {
                     provide { Web(to_hub, wake), http.Ticker.None, http.SseHub.None, http.WorkerLane.FromPool(pool), http.PipeLane.None } { server.run_on_signals(signals)?; "" }
@@ -84,6 +89,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 slow.close()
                 kick.close()
                 ears.close()
+                plugins.close()
                 if to_hub.send(.Stop) is .Err(e) { discard(move e) }
                 wake.wake()
                 reader.join_ok()
@@ -92,6 +98,9 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 runner.join_ok()
                 kicker.join_ok()
                 listener.join_ok()
+                player.join_ok()
+                player2.join_ok()
+                player3.join_ok()
                 workers.join_ok()
                 wake.release()
                 let why = hub.join_ok()
@@ -105,6 +114,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     slow.release()
     kick.release()
     ears.release()
+    plugins.release()
     wakes.close_drain() { move w => w.release() }
     empty(move to_hub)
     if !failed.is_empty() { log("stopped: $failed"); return 1 }
@@ -115,6 +125,8 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
 pub fn main() -> u8 fails { sql.Error, std.sys.IoError, std.os.Errno, http.RouteConflict } {
     provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
         let args = std.os.args()
+        // The server starts itself this way, to run plugins in.
+        if args.len() == 1 && args[0] == "sandbox" { run_sandbox(); return 0 }
         let url = env("COVEN_URL", "http://localhost:${env("COVEN_PORT", "8080")}")
         let port = std.num.parse_u64(env("COVEN_PORT", "8080")) ?? 0
         if port == 0 || port > 65535 { log("COVEN_PORT must be 1 to 65535"); return 2 }

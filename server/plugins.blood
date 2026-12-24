@@ -1,0 +1,445 @@
+/// The hub's side of plugins: whose they are, what they are shown, and what of the things they want
+/// done their user allowed. `sandbox.blood` runs their code and `plugin_runs.blood` looks after that.
+///
+/// Chat never waits for a plugin. Messages for one wait in a short line of its own, and are left
+/// out when it can't keep up.
+namespace coven_server
+
+/// `rights` are what the plugin's file asks for. `enabled` is only ever set together with the user's
+/// yes to exactly those.
+const PLUGINS: str = "CREATE TABLE plugins(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL, about TEXT NOT NULL, code TEXT NOT NULL, rights TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, channels TEXT NOT NULL DEFAULT '', problem TEXT NOT NULL DEFAULT '', store TEXT NOT NULL DEFAULT '');"
+
+const MAX_HOSTS: u64 = 10
+const MAX_COMMANDS: u64 = 5
+/// Messages waiting for one plugin, and how old they may get.
+const MAX_CALLS: u64 = 50
+const CALL_MS: i64 = 10000
+/// How many of one user's plugins may run at a time, so that others get their turn.
+const USER_RUNS: u64 = 2
+/// Each user's plugins may work a quarter of the time, and save up to 5 seconds of that.
+const WORK_SHARE: i64 = 4
+const MAX_WORK_NS: i64 = 5000000000
+/// Each minute, for all of a user's plugins together.
+const FETCHES: i64 = 30
+const ALERTS: i64 = 6
+/// Pages one run may fetch.
+const RUN_FETCHES: i64 = 3
+/// A failure counts ten times as much as a success makes up for. Past this a plugin is turned off.
+const TROUBLE: i64 = 50
+/// Remarks kept for each user and channel. They are only in memory, so a restart loses them.
+const MAX_REMARKS: u64 = 500
+const SAVE_MS: i64 = 10000
+
+/// Something a plugin has to answer. `seat` is where a command was typed, or 0.
+struct Call { channel: i64, seq: i64, seat: u64, born: i64, event: str }
+
+pub struct Plug {
+    user: i64
+    info: protocol.Plugin
+    code: str
+    /// Its data as JSON, or "", and whether the database has an older copy.
+    store: str
+    unsaved: bool = false
+    /// The channels it hears.
+    hears: Vec<i64> = []
+    waiting: Vec<Call> = []
+    /// What it does now. An answer to anything else comes from before it was changed.
+    now: Option<Call> = .None
+    turn: u64 = 0
+    /// Fetches the purse lent it for that.
+    lent: i64 = 0
+    trouble: i64 = 0
+}
+
+/// What a user's plugins may still use.
+struct Purse { user: i64, work_ns: i64 = MAX_WORK_NS, at: i64, fetches: i64 = FETCHES, alerts: i64 = ALERTS, since: i64 }
+
+pub struct Plugs {
+    list: Vec<Plug> = []
+    purses: Vec<Purse> = []
+    /// New plugins to look at. One at a time for each user.
+    learns: Vec<Job> = []
+    learning: Vec<i64> = []
+    /// Jobs the runners have now, and how many there have ever been.
+    busy: u64 = 0
+    turns: u64 = 0
+    /// By user and channel, such as `3 12`.
+    remarks: Map<str, Vec<protocol.Remark>> = Map.new()
+    /// The newest message plugins have been offered.
+    newest: i64 = 0
+    saved: i64 = 0
+}
+
+@derive(std.Json) struct SpecCommand { name: str, about: str }
+@derive(std.Json) struct Spec { name: str, about: str, rights: Vec<str>, hosts: Vec<str>, commands: Vec<SpecCommand> }
+
+@derive(std.Json) struct ShownMessage { channel: str, platform: str, login: str, name: str, text: str, notice: str, reply: Option<protocol.Reply>, time: i64 }
+@derive(std.Json) struct ShownCommand { name: str, text: str, channel: str, platform: str }
+@derive(std.Json) struct Shown { rights: Vec<str>, message: Option<ShownMessage> = .None, command: Option<ShownCommand> = .None }
+@derive(std.Json) struct Deeds { note: Option<str> = .None, highlight: bool = false, hide: bool = false, alert: Option<str> = .None, answer: Option<str> = .None, store: Option<str> = .None }
+
+/// The rights a spec can name; the others come from its hosts and commands.
+fn plain_right(name: str) -> Option<protocol.Right> {
+    match name { "messages" => .Some(.Messages), "notes" => .Some(.Notes), "highlight" => .Some(.Highlight), "hide" => .Some(.Hide), "alerts" => .Some(.Alerts), "store" => .Some(.Store), _ => .None }
+}
+
+fn right_names(rights: Vec<protocol.Right>) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in ["messages", "notes", "highlight", "hide", "alerts", "store"] { if plain_right(name) is .Some(r) && rights.contains(r) { out.push(name.clone()) } }
+    out
+}
+
+/// One line of at most `most` characters, whatever a plugin made of it.
+fn tidy(text: str, most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n == most { return "${out.trim()}…" }
+        let bad = c < ' ' || c == '\u{7f}' || c == '\u{2028}' || c == '\u{2029}' || (c >= '\u{202a}' && c <= '\u{202e}') || (c >= '\u{2066}' && c <= '\u{2069}')
+        if bad { out.push(" ") } else { std.text.push_char(mut out, c) }
+        n += 1
+    }
+    out.trim().clone()
+}
+
+/// What a plugin says it is: its name, what it is for and its rights.
+fn read_spec(json: str) -> (str, str, Vec<protocol.Right>) fails { Wrong } {
+    let s = (try std.json.decode<Spec>(json)).ok() ?? fail Wrong { why: "its spec isn't right" }
+    let name = tidy(s.name, 40)
+    if name.is_empty() { fail Wrong { why: "its spec has no name" } }
+    let rights: Vec<protocol.Right> = []
+    for r in s.rights {
+        let right = plain_right(r) ?? fail Wrong { why: "there is no right called \"${tidy(r, 40)}\"" }
+        if !rights.contains(right) { rights.push(right) }
+    }
+    if !rights.contains(.Messages) && (rights.contains(.Notes) || rights.contains(.Highlight) || rights.contains(.Hide)) { fail Wrong { why: "it needs the right \"messages\" to do something with them" } }
+    if s.hosts.len() > MAX_HOSTS { fail Wrong { why: "it names more than $MAX_HOSTS hosts" } }
+    for host in s.hosts {
+        if !web_host(host) { fail Wrong { why: "\"${tidy(host, 80)}\" isn't a host's name, such as example.com" } }
+        let right: protocol.Right = .Fetch { host: host.clone() }
+        if !rights.contains(right) { rights.push(move right) }
+    }
+    if s.commands.len() > MAX_COMMANDS { fail Wrong { why: "it has more than $MAX_COMMANDS commands" } }
+    for c in s.commands {
+        if !made_of(c.name, 1, 20, { b => is_digit(b) || (b >= 'a' && b <= 'z') }) { fail Wrong { why: "a command's name can only have a-z and 0-9, and \"${tidy(c.name, 40)}\" doesn't" } }
+        if OWN_COMMANDS.contains(c.name) || read_tool("/${c.name}", "") is .Some(_) { fail Wrong { why: "/${c.name} already means something else" } }
+        rights.push(.Command { name: c.name.clone(), about: tidy(c.about, 100) })
+    }
+    (name, tidy(s.about, protocol.MAX_NOTE), rights)
+}
+
+/// Commands `read_tool` doesn't know.
+const OWN_COMMANDS: Vec<str> = ["me", "ban", "unban", "timeout", "untimeout", "selfbot"]
+
+@derive(sql.Row) struct HeardChannel { channel_id: i64 }
+@derive(sql.Row) struct StoredPlugin { id: i64, user_id: i64, name: str, about: str, code: str, rights: str, enabled: bool, channels: str, problem: str, store: str }
+
+/// The stored plugins, as the server starts.
+fn stored_plugins() -> Plugs needs { sql.Db } fails { sql.Error } {
+    let p = Plugs { newest: sql"SELECT rev FROM counter".scalar<i64>()? }
+    for s in sql"SELECT id, user_id, name, about, code, rights, enabled, channels, problem, store FROM plugins ORDER BY id".query_as<StoredPlugin>()? {
+        let info = protocol.Plugin { id: s.id, name: s.name.clone(), about: s.about.clone(), rights: unpack<protocol.Right>(s.rights), on: s.enabled, channels: unpack<i64>(s.channels), problem: s.problem.clone() }
+        p.list.push(Plug { user: s.user_id, info, code: s.code.clone(), store: s.store.clone() })
+    }
+    p
+}
+
+fn Hub.plug(h: Hub, id: i64) -> Option<u64> {
+    for i in 0..h.plugs.list.len() { if h.plugs.list[i].info.id == id { return .Some(i) } }
+    .None
+}
+
+fn Hub.plugins_of(h: Hub, user: i64) -> Vec<protocol.Plugin> { [p.info.clone() for p in h.plugs.list if p.user == user] }
+
+fn Hub.tell_plugins(mut h: Hub, user: i64) { h.tell_user(user, .Plugins { plugins: h.plugins_of(user) }) }
+
+/// Follows a change in who has which channels, or in where plugins may listen.
+fn Hub.tune_plugins(mut h: Hub) needs { sql.Db } fails { sql.Error } {
+    for i in 0..h.plugs.list.len() {
+        let user = h.plugs.list[i].user
+        let chosen = h.plugs.list[i].info.channels.clone()
+        let hears: Vec<i64> = []
+        if h.plugs.list[i].info.on && h.plugs.list[i].info.rights.contains(.Messages) {
+            for c in sql"SELECT channel_id FROM user_channels WHERE user_id = $user".query_as<HeardChannel>()? { if chosen.contains(0) || chosen.contains(c.channel_id) { hears.push(c.channel_id) } }
+        }
+        h.plugs.list[i].hears = move hears
+    }
+}
+
+/// Forgets what plugin `i` was doing.
+fn Hub.settle_plugin(mut h: Hub, i: u64) { h.plugs.list[i].waiting = []; h.plugs.list[i].now = .None; h.plugs.list[i].turn = 0 }
+
+/// Stores what the user can see of plugin `i`.
+fn Hub.store_plugin(h: Hub, i: u64) needs { sql.Db } fails { sql.Error } {
+    let p = h.plugs.list[i].info.clone()
+    let channels = pack(p.channels)
+    let _ = sql"UPDATE plugins SET enabled = ${p.on}, channels = $channels, problem = ${p.problem} WHERE id = ${p.id}".exec()?
+}
+
+/// Takes back what a plugin did with messages.
+fn Hub.drop_remarks(mut h: Hub, user: i64, plugin: i64) {
+    let keys: Vec<str> = []
+    for key in h.plugs.remarks.keys_view() { if key.starts_with("$user ") { keys.push(key.clone()) } }
+    for key in keys {
+        let all = h.plugs.remarks.remove(key) ?? continue
+        let left = [r.clone() for r in all if r.plugin != plugin]
+        if left.len() == all.len() { h.plugs.remarks.insert(key.clone(), move left); continue }
+        let channel = std.num.parse_i64(cut(key, " ").1) ?? 0
+        for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user && h.seats[i].opened.contains(channel) { h.seats[i].out.push(.Remarks { channel, fresh: true, remarks: left.clone() }) } }
+        if !left.is_empty() { h.plugs.remarks.insert(key.clone(), move left) }
+    }
+}
+
+/// What a device needs when it opens a channel. Even nothing is news to one that was here before.
+fn Hub.show_remarks(mut h: Hub, at: u64, user: i64, channel: i64, after: i64) {
+    let remarks = h.plugs.remarks.lookup("$user $channel") ?? []
+    if after > 0 || !remarks.is_empty() { h.seats[at].out.push(.Remarks { channel, fresh: true, remarks }) }
+}
+
+fn Hub.add_plugin(mut h: Hub, at: u64, user: i64, text: str) {
+    let why = if h.plugs.learning.contains(user) { "The server is still looking at the last plugin." } else if text.trim().is_empty() { "There is no plugin there." } else if text.len() > protocol.MAX_PLUGIN { "This plugin is bigger than ${protocol.MAX_PLUGIN} bytes." } else { "" }
+    if !why.is_empty() { h.seats[at].out.push(.Failed { what: why }); return }
+    h.plugs.learning.push(user)
+    h.plugs.learns.push(.Learn { user, seat: h.seats[at].id, text: text.clone() })
+}
+
+fn Hub.set_plugin(mut h: Hub, at: u64, user: i64, id: i64, on: bool, channels: Vec<i64>, rights: Vec<protocol.Right>) needs { sql.Db } fails { sql.Error } {
+    let i = h.plug(id) ?? return
+    if h.plugs.list[i].user != user { return }
+    let where: Vec<i64> = []
+    for c in channels { if !where.contains(c) && (c == 0 || has_channel(user, c)?) { where.push(c) } }
+    h.plugs.list[i].info.channels = move where
+    let same = rights == h.plugs.list[i].info.rights
+    if on && !same { h.seats[at].out.push(.Failed { what: "This plugin has changed. Look at what it can do now, and turn it on again." }) }
+    let was = h.plugs.list[i].info.on
+    let next = on && same
+    if next && !was { h.plugs.list[i].info.problem = ""; h.plugs.list[i].trouble = 0 }
+    h.plugs.list[i].info.on = next
+    h.store_plugin(i)?
+    if was && !next { h.settle_plugin(i); h.drop_remarks(user, id) }
+    h.tune_plugins()?
+    h.tell_plugins(user)
+}
+
+fn Hub.remove_plugin(mut h: Hub, user: i64, id: i64) needs { sql.Db } fails { sql.Error } {
+    let i = h.plug(id) ?? return
+    if h.plugs.list[i].user != user { return }
+    let _ = sql"DELETE FROM plugins WHERE id = $id".exec()?
+    let _ = try h.plugs.list.remove(i)
+    h.drop_remarks(user, id)
+    h.tell_plugins(user)
+}
+
+/// Adds a plugin the sandbox has read, or puts it in the place of the user's one with that name.
+fn Hub.learned(mut h: Hub, user: i64, seat: u64, code: str, spec: Result<str, str>) needs { sql.Db } fails { sql.Error } {
+    h.plugs.learning = [u for u in h.plugs.learning if u != user]
+    let json = match spec { .Ok(s) => s.clone(), .Err(why) => { h.tell_seat(seat, .Failed { what: "This plugin can't be added: ${tidy(why, protocol.MAX_NOTE)}." }); return } }
+    let (name, about, rights) = match (try read_spec(json)) { .Ok(s) => s, .Err(e) => { h.tell_seat(seat, .Failed { what: "This plugin can't be added: ${e.why}." }); return } }
+    let packed = pack(rights)
+    for i in 0..h.plugs.list.len() {
+        let old = h.plugs.list[i].info.clone()
+        if h.plugs.list[i].user != user || old.name != name { continue }
+        let stays = old.on && old.rights == rights
+        let problem = if old.on && !stays { "It asks for something else now, so it is off until you turn it on again." } else { "" }
+        h.plugs.list[i].info = protocol.Plugin { id: old.id, name, about: about.clone(), rights, on: stays, channels: old.channels, problem }
+        h.plugs.list[i].code = code.clone()
+        h.plugs.list[i].trouble = 0
+        let _ = sql"UPDATE plugins SET about = $about, code = $code, rights = $packed WHERE id = ${old.id}".exec()?
+        h.store_plugin(i)?
+        h.settle_plugin(i)
+        if !stays { h.drop_remarks(user, old.id) }
+        h.tune_plugins()?
+        h.tell_plugins(user)
+        return
+    }
+    if h.plugins_of(user).len() >= protocol.MAX_PLUGINS { h.tell_seat(seat, .Failed { what: "You have ${protocol.MAX_PLUGINS} plugins, and that is the most. Remove one first." }); return }
+    let id = sql"INSERT INTO plugins(user_id, name, about, code, rights) VALUES($user, $name, $about, $code, $packed) RETURNING id".scalar<i64>()?
+    h.plugs.list.push(Plug { user, info: protocol.Plugin { id, name, about, rights }, code: code.clone(), store: "" })
+    h.tell_plugins(user)
+}
+
+/// Lines messages up for the plugins that hear this channel. Those that changed later are not new.
+fn Hub.offer(mut h: Hub, channel: i64, messages: Vec<protocol.Message>, now_ms: i64) {
+    let from = h.plugs.newest
+    for m in messages { h.plugs.newest = std.num.max<i64>(h.plugs.newest, m.seq) }
+    let (platform, name) = h.place(channel)
+    for i in 0..h.plugs.list.len() {
+        if !h.plugs.list[i].hears.contains(channel) { continue }
+        let rights = right_names(h.plugs.list[i].info.rights)
+        for m in messages {
+            if m.seq <= from || m.deleted || m.kind is .System { continue }
+            let shown = Shown { rights: rights.clone(), message: .Some(ShownMessage { channel: name.clone(), platform: platform.clone(), login: m.login.clone(), name: m.name.clone(), text: m.text.clone(), notice: m.notice.clone(), reply: m.reply.clone(), time: m.sent_ms }) }
+            if h.plugs.list[i].waiting.len() >= MAX_CALLS { h.skip(i) }
+            h.plugs.list[i].waiting.push(Call { channel, seq: m.seq, seat: 0, born: now_ms, event: std.json.encode(shown) })
+        }
+    }
+}
+
+/// Leaves out the oldest message waiting for plugin `i`.
+fn Hub.skip(mut h: Hub, i: u64) {
+    for k in 0..h.plugs.list[i].waiting.len() { if h.plugs.list[i].waiting[k].seat == 0 { let _ = try h.plugs.list[i].waiting.remove(k); break } }
+    if h.plugs.list[i].info.problem.is_empty() {
+        h.plugs.list[i].info.problem = "It can't keep up with the chat, so it skipped some messages."
+        h.tell_plugins(h.plugs.list[i].user)
+    }
+}
+
+/// Whether `text` was a command for one of the user's plugins, which then gets it.
+fn Hub.plugin_command(mut h: Hub, at: u64, user: i64, channel: i64, text: str, now_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if !text.trim().starts_with("/") { return false }
+    let (first, rest) = cut(text.trim().clone(), " ")
+    let name = first[1..first.len()].clone()
+    for i in 0..h.plugs.list.len() {
+        if h.plugs.list[i].user != user || !h.plugs.list[i].info.on { continue }
+        let mine = false
+        for r in h.plugs.list[i].info.rights { if r is .Command { name: own, .. } && own == name { mine = true } }
+        if !mine { continue }
+        if !has_channel(user, channel)? { return true }
+        let typed: u64 = 0
+        for c in h.plugs.list[i].waiting { if c.seat != 0 { typed += 1 } }
+        if typed >= 5 { h.seats[at].out.push(.Failed { what: "${h.plugs.list[i].info.name} is still busy." }); return true }
+        let (platform, place) = h.place(channel)
+        let shown = Shown { rights: right_names(h.plugs.list[i].info.rights), command: .Some(ShownCommand { name, text: rest.trim().clone(), channel: place, platform }) }
+        // Somebody waits for the answer, so it goes before the messages.
+        let _ = try h.plugs.list[i].waiting.insert(typed, Call { channel, seq: 0, seat: h.seats[at].id, born: now_ms, event: std.json.encode(shown) })
+        return true
+    }
+    false
+}
+
+/// A user's purse, with what has come into it since.
+fn Hub.purse(mut h: Hub, user: i64, now_ms: i64) -> u64 {
+    let k = h.plugs.purses.len()
+    for i in 0..k { if h.plugs.purses[i].user == user { k = i } }
+    if k == h.plugs.purses.len() { h.plugs.purses.push(Purse { user, at: now_ms, since: now_ms }) }
+    let p = h.plugs.purses[k].clone()
+    // The clock may have been set back.
+    let passed = std.num.max<i64>(now_ms - p.at, 0)
+    p.work_ns = std.num.min<i64>(p.work_ns + std.num.min<i64>(passed, 60000) * 1000000 / WORK_SHARE, MAX_WORK_NS)
+    p.at = now_ms
+    if now_ms - p.since >= 60000 || now_ms < p.since { p.since = now_ms; p.fetches = FETCHES; p.alerts = ALERTS }
+    h.plugs.purses[k] = move p
+    k
+}
+
+/// Hands the runners what they have room for, the plugin that has waited longest first.
+pub fn Hub.tend_plugins(mut h: Hub, now_ms: i64) -> Vec<Job> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Job> = []
+    if now_ms - h.plugs.saved >= SAVE_MS || now_ms < h.plugs.saved { h.plugs.saved = now_ms; h.save_plugins()? }
+    while h.plugs.busy < RUNNERS {
+        if (try h.plugs.learns.remove(0)) is .Ok(j) { h.plugs.busy += 1; out.push(move j); continue }
+        let next: Option<u64> = .None
+        for i in 0..h.plugs.list.len() {
+            while !h.plugs.list[i].waiting.is_empty() && now_ms - h.plugs.list[i].waiting[0].born > CALL_MS {
+                let seat = h.plugs.list[i].waiting[0].seat
+                if seat == 0 { h.skip(i); continue }
+                let _ = try h.plugs.list[i].waiting.remove(0)
+                h.tell_seat(seat, .Failed { what: "${h.plugs.list[i].info.name} is too busy to answer." })
+            }
+            if h.plugs.list[i].waiting.is_empty() || h.plugs.list[i].now.is_some() { continue }
+            let user = h.plugs.list[i].user
+            let running: u64 = 0
+            for p in h.plugs.list { if p.user == user && p.now.is_some() { running += 1 } }
+            let k = h.purse(user, now_ms)
+            if running >= USER_RUNS || h.plugs.purses[k].work_ns <= 0 { continue }
+            if next.is_none() || (next is .Some(n) && h.plugs.list[i].turn < h.plugs.list[n].turn) { next = .Some(i) }
+        }
+        let i = next ?? break
+        let .Ok(call) = (try h.plugs.list[i].waiting.remove(0)) else { break }
+        let k = h.purse(h.plugs.list[i].user, now_ms)
+        let fetches = std.num.min<i64>(h.plugs.purses[k].fetches, RUN_FETCHES)
+        h.plugs.purses[k].fetches -= fetches
+        h.plugs.turns += 1
+        h.plugs.busy += 1
+        h.plugs.list[i].turn = h.plugs.turns
+        h.plugs.list[i].lent = fetches
+        let hosts: Vec<str> = []
+        for r in h.plugs.list[i].info.rights { if r is .Fetch { host } { hosts.push(host.clone()) } }
+        out.push(.Play { plugin: h.plugs.list[i].info.id, turn: h.plugs.turns, code: h.plugs.list[i].code.clone(), hosts, event: call.event.clone(), store: h.plugs.list[i].store.clone(), fetches: fetches.to_u64() })
+        h.plugs.list[i].now = .Some(call)
+    }
+    out
+}
+
+/// Takes what a runner is done with.
+pub fn Hub.played(mut h: Hub, p: Played, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    h.plugs.busy = h.plugs.busy.saturating_sub(1)
+    match p {
+        .Learned { user, seat, code, spec } => h.learned(user, seat, code, spec)?
+        .Done { plugin, turn, did, fetched, busy_ns } => {
+            let i = h.plug(plugin) ?? return
+            let k = h.purse(h.plugs.list[i].user, now_ms)
+            h.plugs.purses[k].work_ns -= busy_ns.to_i64()
+            if h.plugs.list[i].turn != turn { return }
+            let call = std.mem.replace(mut h.plugs.list[i].now, .None) ?? return
+            // It was lent as many as it may do; the rest comes back.
+            let lent = h.plugs.list[i].lent
+            h.plugs.purses[k].fetches += std.num.max<i64>(lent - fetched.to_i64(), 0)
+            match did {
+                .Err(why) => h.plugin_failed(i, call, why)?
+                .Ok(json) => match (try std.json.decode<Deeds>(json)) {
+                    .Ok(d) => {
+                        if d.store is .Some(s) && s.len() > MAX_STORE { h.plugin_failed(i, call, "it wants to keep more than $MAX_STORE bytes")?; return }
+                        h.plugs.list[i].trouble = std.num.max<i64>(h.plugs.list[i].trouble - 1, 0)
+                        h.do_deeds(i, k, call, d)
+                    }
+                    .Err(_) => h.plugin_failed(i, call, "it crashed")?
+                }
+            }
+        }
+    }
+}
+
+fn Hub.plugin_failed(mut h: Hub, i: u64, call: Call, why: str) needs { sql.Db } fails { sql.Error } {
+    let (user, name) = (h.plugs.list[i].user, h.plugs.list[i].info.name.clone())
+    let problem = "It failed: ${tidy(why, protocol.MAX_NOTE)}."
+    if call.seat != 0 { h.tell_seat(call.seat, .Failed { what: "$name failed: ${tidy(why, protocol.MAX_NOTE)}." }) }
+    h.plugs.list[i].trouble += 10
+    let off = h.plugs.list[i].trouble >= TROUBLE
+    if !off && h.plugs.list[i].info.problem == problem { return }
+    h.plugs.list[i].info.problem = if off { "It kept failing, so it was turned off. $problem" } else { problem }
+    if off {
+        h.plugs.list[i].info.on = false
+        h.plugs.list[i].hears = []
+        h.settle_plugin(i)
+        h.drop_remarks(user, h.plugs.list[i].info.id)
+        h.tell_user(user, .Failed { what: "The plugin $name kept failing, so it was turned off. Settings says why." })
+    }
+    h.store_plugin(i)?
+    h.tell_plugins(user)
+}
+
+/// Does what plugin `i` asked for, as far as its user allowed that.
+fn Hub.do_deeds(mut h: Hub, i: u64, purse: u64, call: Call, d: Deeds) {
+    let (user, info) = (h.plugs.list[i].user, h.plugs.list[i].info.clone())
+    if d.store is .Some(s) && info.rights.contains(.Store) && s != h.plugs.list[i].store { h.plugs.list[i].store = s.clone(); h.plugs.list[i].unsaved = true }
+    if call.seat != 0 {
+        if d.answer is .Some(text) && !tidy(text, protocol.MAX_ANSWER).is_empty() { h.tell_seat(call.seat, .Answered { channel: call.channel, by: info.name.clone(), text: tidy(text, protocol.MAX_ANSWER) }) }
+        return
+    }
+    if d.alert is .Some(text) && info.rights.contains(.Alerts) && h.plugs.purses[purse].alerts > 0 {
+        h.plugs.purses[purse].alerts -= 1
+        h.tell_user(user, .Alerted { channel: call.channel, seq: call.seq, by: info.name.clone(), text: tidy(text, protocol.MAX_NOTE) })
+    }
+    let r = protocol.Remark {
+        seq: call.seq, plugin: info.id, by: info.name.clone(), note: if info.rights.contains(.Notes) { tidy(d.note ?? "", protocol.MAX_NOTE) } else { "" }
+        highlight: d.highlight && info.rights.contains(.Highlight), hide: d.hide && info.rights.contains(.Hide)
+    }
+    if r.note.is_empty() && !r.highlight && !r.hide { return }
+    let key = "$user ${call.channel}"
+    let all = h.plugs.remarks.remove(key) ?? []
+    if all.len() >= MAX_REMARKS { all = all.slice(MAX_REMARKS / 4, all.len()) }
+    all.push(r.clone())
+    h.plugs.remarks.insert(key, move all)
+    for s in 0..h.seats.len() { if h.seats[s].session is .Some(who) && who.user_id == user && h.seats[s].opened.contains(call.channel) { h.seats[s].out.push(.Remarks { channel: call.channel, fresh: false, remarks: [r.clone()] }) } }
+}
+
+/// Writes down the data plugins have changed. Not at once, because some change it with every message.
+pub fn Hub.save_plugins(mut h: Hub) needs { sql.Db } fails { sql.Error } {
+    for i in 0..h.plugs.list.len() {
+        if !h.plugs.list[i].unsaved { continue }
+        h.plugs.list[i].unsaved = false
+        let (id, store) = (h.plugs.list[i].info.id, h.plugs.list[i].store.clone())
+        let _ = sql"UPDATE plugins SET store = $store WHERE id = $id".exec()?
+    }
+}

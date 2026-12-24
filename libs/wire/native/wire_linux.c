@@ -103,19 +103,22 @@ static int dial(const struct addrinfo *a, int64_t deadline) {
     return fd;
 }
 
-uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, uint32_t tls, int32_t wake, uint64_t timeout_ms, uint32_t *status) {
-    char name[256], service[8];
+uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, const uint8_t *name, uint64_t name_len, uint64_t port, uint32_t tls, int32_t wake, uint64_t timeout_ms, uint32_t *status) {
+    char where[256], whom[256], service[8];
     *status = WIRE_FAILED;
     pthread_once(&ctx_once, make_ctx);
-    if ((tls && !ctx) || host_len == 0 || host_len >= sizeof name || port == 0 || port > 65535) return 0;
-    memcpy(name, host, host_len);
-    name[host_len] = 0;
-    if (strlen(name) != host_len) return 0;
+    if ((tls && !ctx) || host_len == 0 || host_len >= sizeof where || name_len >= sizeof whom || port == 0 || port > 65535) return 0;
+    memcpy(where, host, host_len);
+    where[host_len] = 0;
+    if (name_len == 0) { name = host; name_len = host_len; }
+    memcpy(whom, name, name_len);
+    whom[name_len] = 0;
+    if (strlen(where) != host_len || strlen(whom) != name_len) return 0;
     snprintf(service, sizeof service, "%u", (unsigned)port);
     int64_t deadline = now_ms() + (int64_t)timeout_ms;
 
     struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM}, *list = NULL;
-    if (getaddrinfo(name, service, &hints, &list) != 0) {
+    if (getaddrinfo(where, service, &hints, &list) != 0) {
         *status = WIRE_NO_ADDRESS;
         return 0;
     }
@@ -138,7 +141,7 @@ uint64_t coven_wire_open(const uint8_t *host, uint64_t host_len, uint64_t port, 
         return (uint64_t)(uintptr_t)c;
     }
     SSL *ssl = c ? SSL_new(ctx) : NULL;
-    if (!ssl || SSL_set_tlsext_host_name(ssl, name) != 1 || SSL_set1_host(ssl, name) != 1 || SSL_set_fd(ssl, fd) != 1) {
+    if (!ssl || SSL_set_tlsext_host_name(ssl, whom) != 1 || SSL_set1_host(ssl, whom) != 1 || SSL_set_fd(ssl, fd) != 1) {
         SSL_free(ssl);
         free(c);
         close(fd);

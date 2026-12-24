@@ -1,0 +1,142 @@
+/// Tasks that run plugins, each in a sandbox process of its own, and fetch pages for them. They hold
+/// no secrets and never touch the database.
+namespace coven_server
+
+/// How many plugins run at a time.
+const RUNNERS: u64 = 3
+/// A sandbox that says nothing for this long is stopped. Plugins stop themselves long before.
+const SILENT_NS: u64 = 3000000000
+/// How often a run may ask for a page, allowed or not.
+const MAX_ASKED: u64 = 50
+
+enum Job {
+    /// Reads what a plugin is; `text` is its code, or a link to it.
+    Learn { user: i64, seat: u64, text: str }
+    /// Runs a plugin once. `turn` comes back with the answer. `fetches` is how many it may do.
+    Play { plugin: i64, turn: u64, code: str, hosts: Vec<str>, event: str, store: str, fetches: u64 }
+}
+
+pub enum Played {
+    Learned { user: i64, seat: u64, code: str, spec: Result<str, str> }
+    /// `did` is what the plugin wants done or why it failed; `busy` how long it worked.
+    Done { plugin: i64, turn: u64, did: Result<str, str>, fetched: u64, busy_ns: u64 }
+}
+
+/// A sandbox process, started when it is needed. `loaded` is the plugin in it.
+linear struct Cage { program: str, args: Vec<str>, priv child: Vec<std.sys.IoChild>, priv rx: std.bytes.Bytes, priv loaded: str }
+
+fn Cage.new(program: str, args: Vec<str>) -> Cage { Cage { program: program.clone(), args: args.clone(), child: Vec.new_linear<std.sys.IoChild>(), rx: std.bytes.Bytes.new(), loaded: "" } }
+
+fn Cage.stop(mut c: Cage) needs { std.sys.Process } {
+    while (try c.child.pop_linear()) is .Ok(p) { std.sys.IoChild.abort(move p) }
+    c.rx.clear()
+    c.loaded = ""
+}
+
+fn Cage.close(move c: Cage) needs { std.sys.Process } {
+    c.stop()
+    let Cage { child, .. } = move c
+    for p in move child { std.sys.IoChild.abort(move p) }
+}
+
+fn Cage.start(mut c: Cage) needs { std.sys.Process } fails { std.sys.IoError } {
+    // Nothing of ours in its environment.
+    let how = std.sys.Command { program: c.program.clone(), args: c.args.clone(), cwd: "/", env: .Some(["BLOOD_THREADS=1"]), stdout: .Capture, stderr: .Null, timeout_ns: 0 }
+    c.child.push_linear(std.sys.spawn_io(how, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?)
+}
+
+/// Forgets a sandbox that died while it had nothing to do, which is no plugin's fault.
+fn Cage.check(mut c: Cage) needs { std.sys.Process } { if !c.child.is_empty() && !((try c.child[0].try_wait()) is .Ok(.None)) { c.stop() } }
+
+/// Says something to the sandbox and waits for what it says back.
+fn Cage.ask(mut c: Cage, m: ToSandbox) -> FromSandbox needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    if c.child.is_empty() { c.start()? }
+    let until = std.sys.Clock.now() + SILENT_NS
+    let text = "${std.json.encode(m)}\n"
+    let at: u64 = 0
+    while at < text.len() {
+        match (try c.child[0].write_some(std.bytes.of_str(text)[at..text.len()])) {
+            .Ok(n) => at += n
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) || std.sys.Clock.now() > until { fail e }
+                std.sys.Clock.sleep(std.time.millis(1))
+            }
+        }
+    }
+    let seen: u64 = 0
+    loop {
+        let b = c.rx.view_of()
+        while seen < b.len && b[seen] != '\n' { seen += 1 }
+        if seen < b.len {
+            let line = std.text.from_utf8_lossy(b[0..seen])
+            c.rx.consume(seen + 1)
+            return (try std.json.decode<FromSandbox>(line)).ok() ?? fail std.sys.io(.Invalid, "sandbox")
+        }
+        let now = std.sys.Clock.now()
+        // Far more than an honest one ever says.
+        if now >= until || c.rx.len() > 1048576 { fail std.sys.io(.TimedOut, "sandbox") }
+        if c.child[0].read_stdout_within(mut c.rx, until - now)? == 0 { fail std.sys.io(.BrokenPipe, "sandbox") }
+    }
+}
+
+/// `Cage.ask` for a sandbox that may have died or gone wild; then the next one starts afresh.
+fn Cage.try_ask(mut c: Cage, m: ToSandbox) -> FromSandbox needs { std.sys.Process, std.sys.Clock } {
+    match (try c.ask(m)) {
+        .Ok(a) => a
+        .Err(e) => { c.stop(); .Broke { why: if e.kind is .TimedOut { "it didn't stop" } else { "it crashed" } } }
+    }
+}
+
+fn learn_plugin(mut c: Cage, text: str) -> (str, Result<str, str>) needs { wire.NativeWire, std.sys.Process, std.sys.Clock, std.sys.Dns } {
+    let code = text.clone()
+    if text.trim().starts_with("https://") {
+        let waited: u64 = 0
+        match (try get_page(text.trim().clone(), .None, mut waited)) {
+            .Err(e) => return ("", .Err(e.why))
+            .Ok(p) => {
+                if p.status != 200 { return ("", .Err(if p.location.is_empty() { "the link answers with error ${p.status}" } else { "the link leads on to ${p.location}. Use that one" })) }
+                code = p.text.clone()
+            }
+        }
+    }
+    if code.len() > protocol.MAX_PLUGIN { return ("", .Err("it is bigger than ${protocol.MAX_PLUGIN} bytes")) }
+    c.check()
+    match c.try_ask(.Learn { code: code.clone() }) { .Learned { spec } => (code, .Ok(spec)), .Broke { why } => ("", .Err(why)), _ => { c.stop(); ("", .Err("it crashed")) } }
+}
+
+/// Runs a plugin once. Returns what it did, how many pages it fetched and how long it worked.
+fn play_plugin(mut c: Cage, code: str, hosts: Vec<str>, event: str, store: str, fetches: u64) -> (Result<str, str>, u64, u64) needs { wire.NativeWire, std.sys.Process, std.sys.Clock, std.sys.Dns } {
+    let from = std.sys.Clock.now()
+    let waited: u64 = 0
+    let fetched: u64 = 0
+    let asked: u64 = 0
+    c.check()
+    if c.loaded != code || c.child.is_empty() {
+        if c.try_ask(.Load { code: code.clone() }) is .Broke { why } { return (.Err(why), 0, std.sys.Clock.now() - from) }
+        c.loaded = code.clone()
+    }
+    let said = c.try_ask(.Run { event: event.clone(), store: store.clone() })
+    while said is .Fetch { url } {
+        asked += 1
+        // Asking on and on would never end.
+        if asked > MAX_ASKED { c.stop(); said = .Broke { why: "it fetched too much" }; break }
+        let page = if fetched >= fetches { Result<WebPage, Wrong>.Err(Wrong { why: "it can't fetch any more for now" }) } else { fetched += 1; try { get_page(url, .Some(hosts.clone()), mut waited)? } }
+        let page = match page { .Ok(p) => p, .Err(e) => WebPage { problem: e.why.clone() } }
+        said = c.try_ask(.Fetched { page: std.json.encode(page) })
+    }
+    let did: Result<str, str> = match said { .Did { deeds } => .Ok(deeds), .Broke { why } => .Err(why), _ => { c.stop(); .Err("it crashed") } }
+    (did, fetched, std.sys.Clock.now() - from - waited)
+}
+
+pub fn run_plugins(jobs: std.sync.Channel<Job>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, program: str) needs { wire.NativeWire, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Dns } {
+    let c = Cage.new(program, ["sandbox"])
+    defer Cage.close(move c)
+    while (try jobs.recv()) is .Ok(j) {
+        let played: Played = match j {
+            .Learn { user, seat, text } => { let (code, spec) = learn_plugin(mut c, text); .Learned { user, seat, code, spec } }
+            .Play { plugin, turn, code, hosts, event, store, fetches } => { let (did, fetched, busy_ns) = play_plugin(mut c, code, hosts, event, store, fetches); .Done { plugin, turn, did, fetched, busy_ns } }
+        }
+        if hub.send(.Played(played)) is .Err(e) { discard(move e) }
+        wake.wake()
+    }
+}

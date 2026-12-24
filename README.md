@@ -51,6 +51,10 @@ On Kick, a timeout lasts whole minutes, up to 7 days, there is no `/me`, and com
 
 Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, Shield Mode, announcements, shoutouts, clearing the chat, unban requests and blocked terms. In your own channel it also has polls, predictions, raids, ad breaks, moderators and VIPs. Twitch's commands for these work too, such as `/slow 30`, `/followers 10m`, `/shield`, `/announce TEXT`, `/warn NAME REASON` and `/raid NAME`. Polls and predictions are written `/poll 2m | Question | yes | no`. Someone who logged in before Coven had these tools has to log in again in Settings.
 
+## Plugins
+
+Plugins are small JavaScript files that your server runs for you: they add notes to messages, mark or hide them, notify you or answer commands of their own. Add one under Settings, which shows what it asks for. They can't write in chat or moderate, and never see a login. There are two in [plugins](plugins), and [Writing plugins](docs/plugins.md) says how to make one.
+
 ## Hosting
 
 To host it for other devices, use `compose.yaml`, which puts Caddy in front for HTTPS.
@@ -61,5 +65,6 @@ Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app 
 
 - [What we're building](docs/spec.md)
 - [Words we use](docs/glossary.md)
+- [Writing plugins](docs/plugins.md)
 - [Decisions, and why](docs/decisions.md)
 - [What the first tests showed](docs/tests.md)

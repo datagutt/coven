@@ -56,6 +56,7 @@ pub struct Hub {
     indexed_ms: i64 = 0
     misses: u64 = 0
     misses_since: i64 = 0
+    plugs: Plugs = Plugs {}
 }
 
 /// Starts from the stored channels. Anything sent since the last `mark_alive` was missed.
@@ -67,6 +68,8 @@ pub fn Hub.new() -> Hub needs { sql.Db } fails { sql.Error } {
     // Yesterday's lists serve until today's arrive.
     for o in stored_offers()? { h.offers.put(o) }
     h.keys = stored_keys()?
+    h.plugs = stored_plugins()?
+    h.tune_plugins()?
     h
 }
 
@@ -87,6 +90,7 @@ fn Hub.refresh_channels(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Er
     for r in h.listed { if h.names.lookup("twitch ${r.login}") == .Some(r.channel) { listed.push(r.clone()) } else { h.offers.drop(r.channel); forget_offers(r.channel)? } }
     h.relist = listed.len() != h.listed.len()
     h.listed = move listed
+    h.tune_plugins()?
 }
 
 pub fn Hub.seat(h: Hub, id: u64) -> Option<u64> {
@@ -113,6 +117,7 @@ fn Hub.welcome(mut h: Hub, at: u64, token: str, now_ms: i64) needs { sql.Db } fa
             h.seats[at].out.push(.Welcome { user: s.user.clone(), host: s.host, channels: channels_of(s.user_id, h.live)?, tabs: tabs_of(s.user_id)?, images: h.images.clone() })
             h.seats[at].out.push(.Accounts { accounts: h.accounts_of(s.user_id)? })
             h.seats[at].out.push(.Rules { rules: rules_of(s.user_id)? })
+            h.seats[at].out.push(.Plugins { plugins: h.plugins_of(s.user_id) })
             let held = h.held_for(s.user_id)?
             if !held.is_empty() { h.seats[at].out.push(.Held { held }) }
             h.seats[at].session = .Some(move s)
@@ -137,6 +142,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .Open { channel, after } => if has_channel(user, channel)? {
             let _ = h.seats[at].opened.insert(channel)
             h.seats[at].out.push(catch_up(channel, after)?)
+            h.show_remarks(at, user, channel, after)
         }
         .Close { channel } => { let _ = h.seats[at].opened.remove(channel) }
         .Older { channel, before } => if has_channel(user, channel)? {
@@ -189,7 +195,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .Login { platform } => h.log_in(at, user, platform, now_ms)?
         .StopLogin => h.stop_login(user)
         .Logout { account } => h.log_out(user, account, now_ms)?
-        .Send { channel, account, text, reply } => h.send(at, user, channel, account, text, reply, now_ms)?
+        .Send { channel, account, text, reply } => if !h.plugin_command(at, user, channel, text, now_ms)? { h.send(at, user, channel, account, text, reply, now_ms)? }
         .Moderate { channel, account, act } => h.moderate(at, user, channel, account, act, now_ms)?
         .Card { channel, user_id } => h.card(at, user, channel, user_id, now_ms)?
         .Use { channel, account, tool } => h.use_tool(at, user, channel, account, tool, now_ms)?
@@ -200,6 +206,9 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
             let (messages, more) = page_after(channel, after)?
             h.seats[at].out.push(.Newer { channel, messages, more })
         }
+        .AddPlugin { text } => h.add_plugin(at, user, text)
+        .SetPlugin { id, on, channels, rights } => h.set_plugin(at, user, id, on, channels, rights)?
+        .RemovePlugin { id } => h.remove_plugin(user, id)?
     }
 }
 
@@ -302,7 +311,8 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
     if batch.is_empty() { return }
     for e in record(batch, now_ms)? {
         match e {
-            .Messages { channel, .. } | .Cleared { channel, .. } => h.tell_channel(channel, e)
+            .Messages { channel, messages, .. } => { h.tell_channel(channel, e); h.offer(channel, messages, now_ms) }
+            .Cleared { channel, .. } => h.tell_channel(channel, e)
             _ => {}
         }
     }

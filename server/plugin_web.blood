@@ -1,0 +1,95 @@
+/// What plugins may fetch: https pages from the hosts their user approved, and only from addresses
+/// that are on the open internet, so that no plugin can look around the server's own network.
+namespace coven_server
+
+const WEB_PORT: u64 = 443
+const WEB_TLS: bool = true
+/// Where every host is, for trying things out; "" asks DNS.
+const WEB_AT: str = ""
+/// How long one run of a plugin may wait for the web, all together.
+const WEB_NS: u64 = 5000000000
+
+/// What a plugin gets of a page, or `problem`: why it gets none.
+@derive(std.Json) struct WebPage { problem: str = "", status: u64 = 0, kind: str = "", location: str = "", text: str = "" }
+
+/// A host's name as plugins must write it: small letters, no port, and not a bare address.
+fn web_host(name: str) -> bool {
+    if name.len() > 253 || !name.contains(".") { return false }
+    let parts = name.split(".")
+    for p in parts {
+        if p.is_empty() || p.len() > 63 || p.starts_with("-") || p.ends_with("-") || !made_of(p, 1, 63, { b => is_digit(b) || (b >= 'a' && b <= 'z') || b == '-' }) { return false }
+    }
+    // "1.2.3.4", and "1.2.0x7f", which some systems read as an address too.
+    !is_digit(parts[parts.len() - 1].byte(0))
+}
+
+/// Splits an https link into its host and the path to ask for, or says why we don't follow it.
+fn read_web_link(link: str) -> (str, str) fails { Wrong } {
+    if !link.starts_with("https://") { fail Wrong { why: "only https:// links can be fetched" } }
+    let rest = link[8..link.len()].clone()
+    let end = rest.len()
+    for i in 0..rest.len() { let b = rest.byte(i); if b == '/' || b == '?' || b == '#' { end = i; break } }
+    let host = rest[0..end].lower()
+    if !web_host(host) { fail Wrong { why: "\"$host\" isn't the name of a web server" } }
+    let path = std.bytes.Bytes.new()
+    if end == rest.len() || rest.byte(end) != '/' { path.push_byte('/') }
+    for i in end..rest.len() {
+        let b = rest.byte(i)
+        if b == '#' { break }
+        // Nothing that could end the line, and so add to what we ask.
+        if b > ' ' && b < 127 { path.push_byte(b) } else { path.push_byte('%'); path.push_byte(DIGITS.byte((b / 16).to_u64())); path.push_byte(DIGITS.byte((b % 16).to_u64())) }
+    }
+    if path.len() > 4000 { fail Wrong { why: "the link is too long" } }
+    (host, path.to_str() ?? "/")
+}
+
+const DIGITS: str = "0123456789ABCDEF"
+
+/// Whether an address is on the open internet, and not on this computer, its network or one of the
+/// ranges set aside for something else.
+fn is_public(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        .V4(v4) => {
+            let o = v4.octets()
+            let (a, b, c) = (o[0], o[1], o[2])
+            !(a == 0 || a == 10 || a == 127 || a >= 224 || (a == 100 && b >= 64 && b < 128) || (a == 169 && b == 254) || (a == 172 && b >= 16 && b < 32)
+                || (a == 192 && (b == 168 || (b == 0 && (c == 0 || c == 2)) || (b == 88 && c == 99))) || (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) || (a == 203 && b == 0 && c == 113))
+        }
+        .V6(v6) => {
+            let o = v6.octets()
+            // Of the public range, 2001:0-1ff::, 2001:db8::, 2002:: and 3fff:0-fff:: wrap other
+            // addresses or belong to nobody.
+            o[0] >= 0x20 && o[0] < 0x40 && !(o[0] == 0x20 && o[1] == 0x01 && (o[2] < 2 || (o[2] == 0x0d && o[3] == 0xb8))) && !(o[0] == 0x20 && o[1] == 0x02) && !(o[0] == 0x3f && o[1] == 0xff && o[2] < 0x10)
+        }
+    }
+}
+
+/// An address for `host` that may be asked. The connection then goes to this address and not to the
+/// name, which could lead elsewhere a moment later.
+fn web_address(host: str) -> str needs { std.sys.Dns } fails { Wrong } {
+    if !WEB_AT.is_empty() { return WEB_AT.clone() }
+    let all = (try std.sys.Dns.resolve(host)).ok() ?? fail Wrong { why: "no address found for $host" }
+    let found = ""
+    for a in all {
+        let ip = (try std.sys.IpAddr.parse(a)).ok() ?? continue
+        // The older kind of address works from more places.
+        if is_public(ip) && (found.is_empty() || (ip is .V4(_) && found.contains(":"))) { found = a.clone() }
+    }
+    if found.is_empty() { fail Wrong { why: "$host isn't on the open internet" } }
+    found
+}
+
+/// Gets the page at `link`. With `hosts`, only from one of those. `waited` counts the time it took.
+fn get_page(link: str, hosts: Option<Vec<str>>, mut waited: u64) -> WebPage needs { wire.NativeWire, std.sys.Clock, std.sys.Dns } fails { Wrong } {
+    let (host, path) = read_web_link(link)?
+    if hosts is .Some(list) && !list.contains(host) { fail Wrong { why: "the spec doesn't name the host $host" } }
+    if waited >= WEB_NS { fail Wrong { why: "it waited too long for the web" } }
+    let from = std.sys.Clock.now()
+    let address = web_address(host)?
+    let page = try { fetch.look(host, address, WEB_PORT, WEB_TLS, path, MAX_PAGE, (WEB_NS - waited) / 1000000)? }
+    waited += std.sys.Clock.now() - from
+    match page {
+        .Ok(p) => WebPage { status: p.status, kind: p.kind.clone(), location: p.location.clone(), text: std.text.from_utf8_lossy(p.body.view_of()) }
+        .Err(_) => fail Wrong { why: "$host didn't answer" }
+    }
+}

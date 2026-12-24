@@ -19,6 +19,8 @@ r('NativeWindow.open() != 0','!((try std.sys.Fs.exists("$dir/gone")) is .Ok(yes)
 r('NativeWindow.full() != 0','((try std.sys.Fs.exists("$dir/full")) is .Ok(yes) && yes)')
 # Pages are written to app.log, never opened.
 r('(try ui.desktop.open_url(a.browse)).is_err()','{ std.sys.Stdio.eprintln("browse ${a.browse}"); false }')
+# The user's clipboard is theirs, and a file dialog would open a window.
+r('if a.fetch_plugin(sh) { changed = true }','if a.paste_plugin || a.pick_plugin { a.paste_plugin = false; a.pick_plugin = false; a.add_plugin((try std.sys.Fs.read_text("$dir/plugin")).ok() ?? ""); changed = true }')
 r('pub fn main()','''fn number(s: str) -> f32 { (std.num.parse_f64(s) ?? 0.0).to_f32() }
 
 fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {

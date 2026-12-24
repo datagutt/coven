@@ -1,0 +1,166 @@
+namespace coven_server
+
+test "links and addresses plugins can't use" {
+    for (link, host, path) in [("https://A.example.com", "a.example.com", "/"), ("https://a.example/b?c=d#e", "a.example", "/b?c=d"), ("https://a.example?q=é \r\nHost: b", "a.example", "/?q=%C3%A9%20%0D%0AHost:%20b")] {
+        assert read_web_link(link)? == (host.clone(), path.clone())
+    }
+    for link in ["http://a.example/", "https://localhost/", "https://127.0.0.1/", "https://[::1]/", "https://0x7f.1/", "https://2130706433/", "https://a.example:8080/", "https://me@a.example/", "https://a.example\\@b.example/", "https://-a.example/", "https://a..example/", "file:///etc/passwd", ""] {
+        assert (try read_web_link(link)).is_err()
+    }
+    for a in ["0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.168.1.1", "192.0.2.1", "198.18.0.1", "224.0.0.1", "255.255.255.255", "::", "::1", "::ffff:127.0.0.1", "::ffff:8.8.8.8", "fe80::1", "fd00::1", "ff02::1", "64:ff9b::7f00:1", "2001::1", "2001:db8::1", "2002:7f00:1::"] {
+        assert !is_public(std.sys.IpAddr.parse(a)?)
+    }
+    for a in ["1.1.1.1", "100.128.0.1", "172.32.0.1", "192.167.1.1", "2606:4700::1111", "2a00:1450:400f::200e"] { assert is_public(std.sys.IpAddr.parse(a)?) }
+}
+
+/// One host on the open internet and one that points into our own network.
+layer TwoHosts: std.sys.Dns {
+    fn resolve(host: str) -> Vec<str> { if host == "both.example" { ["10.0.0.1", "2606:4700::1111", "1.1.1.1"] } else { ["127.0.0.1", "::1"] } }
+}
+
+test "a name is only followed to an open address" {
+    provide { TwoHosts } {
+        assert web_address("both.example")? == "1.1.1.1"
+        match (try web_address("sly.example")) { .Err(e) => assert e.why == "sly.example isn't on the open internet", .Ok(_) => assert false }
+    }
+}
+
+test "a sandbox that dies, talks nonsense or asks on and on is stopped, and the next one works" {
+    provide { std.sys.Host, wire.NativeWire } {
+        let loaded = r#"read a; echo '"Loaded"'; read b;"#
+        for (script, why) in [("exit 1", "it crashed"), ("$loaded exit 1", "it crashed"), ("$loaded echo hello", "it crashed"), (r#"while read a; do echo '{"Fetch":{"url":"https://b.example"}}'; done"#, "it fetched too much"), ("$loaded sleep 60", "it didn't stop")] {
+            let c = Cage.new("/bin/sh", ["-c", script.clone()])
+            defer Cage.close(move c)
+            let (did, _, _) = play_plugin(mut c, "code", ["a.example"], "{}", "", 2)
+            assert did == .Err(why.clone()) && c.child.is_empty()
+            c.args = ["-c", r#"read a; echo '"Loaded"'; read b; echo '{"Did":{"deeds":"{}"}}'"#]
+            assert play_plugin(mut c, "code", [], "{}", "", 2).0 == .Ok("{}")
+            // One that dies between two runs is replaced without a word.
+            while (try c.child[0].try_wait()) is .Ok(.None) { std.sys.Clock.sleep(std.time.millis(1)) }
+            assert play_plugin(mut c, "code", [], "{}", "", 2).0 == .Ok("{}")
+        }
+    }
+}
+
+fn spec_of(json: str) -> str { match (try read_spec(json)) { .Ok((name, _, rights)) => "$name ${rights.len()}", .Err(e) => e.why } }
+
+test "what a spec may ask for" {
+    assert spec_of(r#"{"name":" A\nb ","about":"","rights":["messages","notes","notes"],"hosts":["a.example"],"commands":[{"name":"x1","about":"y"}]}"#) == "A b 4"
+    assert spec_of(r#"{"name":"","about":"","rights":[],"hosts":[],"commands":[]}"#).contains("no name")
+    assert spec_of(r#"{"name":"a","about":"","rights":["send"],"hosts":[],"commands":[]}"#) == "there is no right called \"send\""
+    assert spec_of(r#"{"name":"a","about":"","rights":["notes"],"hosts":[],"commands":[]}"#).contains("needs the right \"messages\"")
+    for host in ["*.example", "127.0.0.1", "localhost", "a.example/x", "A.example"] { assert spec_of("{\"name\":\"a\",\"about\":\"\",\"rights\":[],\"hosts\":[\"$host\"],\"commands\":[]}").contains("isn't a host's name") }
+    for name in ["ban", "selfbot", "me", "timeout", "slow", "Dice", "", "a b"] { assert spec_of("{\"name\":\"a\",\"about\":\"\",\"rights\":[],\"hosts\":[],\"commands\":[{\"name\":\"$name\",\"about\":\"\"}]}") != "a 1" }
+    assert spec_of("nonsense") == "its spec isn't right"
+}
+
+const SPEC: str = r#"{"name":"P","about":"","rights":["messages","notes"],"hosts":[],"commands":[{"name":"dice","about":""}]}"#
+const MORE: str = r#"{"name":"P","about":"","rights":["messages","notes","hide"],"hosts":[],"commands":[]}"#
+
+/// A hub with two users who both read channel 1, and kaia's plugin, turned on for every channel.
+fn with_plugin() -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let _ = sql.migrate(migrations())?
+    let h = Hub.new()?
+    joined(mut h, "kaia", 1000)?
+    joined(mut h, "zork", 1000)?
+    for at in 0..2u64 { h.ask(at, .Add { platform: "twitch", name: "forsen" }, 1000)?; h.ask(at, .Open { channel: 1, after: 0 }, 1000)? }
+    h.hear(.In { platform: "twitch", name: "forsen", id: "22484632" }, 1000)?
+    h.ask(0, .AddPlugin { text: "code" }, 1000)?
+    assert h.tend_plugins(1000)?.len() == 1
+    h.played(.Learned { user: 1, seat: 1, code: "code", spec: .Ok(SPEC) }, 1000)?
+    h.ask(0, .SetPlugin { id: 1, on: true, channels: [0], rights: h.plugs.list[0].info.rights.clone() }, 1000)?
+    for at in 0..2u64 { let _ = heard(mut h, at) }
+    h
+}
+
+fn say(mut h: Hub, n: u64, now: i64) needs { sql.Db } fails { sql.Error } { h.hear(lines(["@id=m$n;user-id=7;tmi-sent-ts=2000 :x!x@x PRIVMSG #forsen :hi $n"]), now)? }
+
+/// Lets the one plugin that has work finish it with `did`.
+fn finish(mut h: Hub, did: Result<str, str>, now: i64) needs { sql.Db } fails { sql.Error } {
+    let jobs = h.tend_plugins(now)?
+    assert jobs.len() == 1
+    match jobs[0] { .Play { plugin, turn, .. } => h.played(.Done { plugin, turn, did: did.clone(), fetched: 0, busy_ns: 1000000 }, now)?, _ => assert false }
+}
+
+test "a plugin does what its user allowed, for its user alone" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin()?
+        say(mut h, 1, 2000)?
+        for at in 0..2u64 { assert heard(mut h, at).len() == 1 }
+        // It has no right to hide or alert, whatever comes out of the sandbox.
+        finish(mut h, .Ok(r#"{"note":" one\ntwo ","hide":true,"highlight":true,"alert":"x","store":"{}"}"#), 2000)?
+        assert heard(mut h, 0) == [r#"{"Remarks":{"channel":1,"fresh":false,"remarks":[{"seq":1,"plugin":1,"by":"P","note":"one two","highlight":false,"hide":false}]}}"#]
+        assert heard(mut h, 1).is_empty() && h.plugs.list[0].store.is_empty()
+        // They come again when the channel is opened, and not to others.
+        for at in 0..2u64 { h.ask(at, .Open { channel: 1, after: 0 }, 2000)? }
+        assert heard(mut h, 0)[1].contains("one two") && heard(mut h, 1).len() == 1
+        // Its command is not said aloud, and only the one who typed it hears the answer.
+        h.ask(0, .Send { channel: 1, account: 0, text: "/dice 2d6 ", reply: 0 }, 2000)?
+        finish(mut h, .Ok(r#"{"answer":"7"}"#), 2000)?
+        assert heard(mut h, 0) == [r#"{"Answered":{"channel":1,"by":"P","text":"7"}}"#]
+        h.ask(1, .Send { channel: 1, account: 0, text: "/dice 2d6", reply: 0 }, 2000)?
+        assert h.tend_plugins(2000)?.is_empty() && heard(mut h, 1)[0].contains("Unsent")
+        // Nobody else can turn it on or off, or remove it.
+        h.ask(1, .SetPlugin { id: 1, on: false, channels: [], rights: [] }, 2000)?
+        h.ask(1, .RemovePlugin { id: 1 }, 2000)?
+        assert h.plugs.list[0].info.on
+        // What it did goes when it does.
+        h.ask(0, .RemovePlugin { id: 1 }, 2000)?
+        assert heard(mut h, 0)[0] == r#"{"Remarks":{"channel":1,"fresh":true,"remarks":[]}}"#
+        say(mut h, 2, 3000)?
+        assert h.tend_plugins(3000)?.is_empty() && Hub.new()?.plugs.list.is_empty()
+    }
+}
+
+test "other rights need another yes, and a plugin survives a restart" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin()?
+        let old = h.plugs.list[0].info.rights.clone()
+        h.played(.Learned { user: 1, seat: 1, code: "better", spec: .Ok(SPEC) }, 2000)?
+        assert h.plugs.list[0].info.on && h.plugs.list[0].code == "better"
+        h.played(.Learned { user: 1, seat: 1, code: "worse", spec: .Ok(MORE) }, 2000)?
+        assert !h.plugs.list[0].info.on && h.plugs.list[0].info.problem.contains("something else")
+        // A yes to the rights it had before doesn't count.
+        h.ask(0, .SetPlugin { id: 1, on: true, channels: [1, 9], rights: old }, 2000)?
+        assert !h.plugs.list[0].info.on
+        h.ask(0, .SetPlugin { id: 1, on: true, channels: [1, 9], rights: h.plugs.list[0].info.rights.clone() }, 2000)?
+        h.plugs.list[0].store = "{\"a\":1}"
+        h.plugs.list[0].unsaved = true
+        h.save_plugins()?
+        let again = Hub.new()?
+        assert again.plugs.list[0].info == h.plugs.list[0].info && again.plugs.list[0].info.on && again.plugs.list[0].info.channels == [1] && again.plugs.list[0].store == "{\"a\":1}" && again.plugs.list[0].hears == [1]
+    }
+}
+
+test "a plugin that can't keep up skips messages, and one that keeps failing is turned off" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin()?
+        for n in 0..60u64 { say(mut h, n, 2000)? }
+        assert h.plugs.list[0].waiting.len() == 50 && h.plugs.list[0].info.problem.contains("skipped")
+        // Old ones are left out too, and never more than one runs at a time.
+        assert h.tend_plugins(2000)?.len() == 1 && h.tend_plugins(2000)?.is_empty()
+        assert h.tend_plugins(20000)?.is_empty() && h.plugs.list[0].waiting.is_empty()
+        h.ask(0, .SetPlugin { id: 1, on: false, channels: [0], rights: [] }, 20000)?
+        h.ask(0, .SetPlugin { id: 1, on: true, channels: [0], rights: h.plugs.list[0].info.rights.clone() }, 20000)?
+        // The answer to what it did before that is not for now.
+        let _ = heard(mut h, 0)
+        h.played(.Done { plugin: 1, turn: 1, did: .Ok("{\"note\":\"late\"}"), fetched: 0, busy_ns: 0 }, 20000)?
+        assert heard(mut h, 0).is_empty()
+        for n in 60..65u64 { assert h.plugs.list[0].info.on; say(mut h, n, 20000)?; finish(mut h, .Err("no\nidea"), 20000)? }
+        assert !h.plugs.list[0].info.on && h.plugs.list[0].info.problem == "It kept failing, so it was turned off. It failed: no idea."
+        assert std.text.join(heard(mut h, 0), "").contains("kept failing, so it was turned off. Settings")
+    }
+}
+
+test "a user's plugins get a share of the time and no more" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_plugin()?
+        say(mut h, 1, 2000)?
+        let jobs = h.tend_plugins(2000)?
+        assert jobs.len() == 1
+        h.played(.Done { plugin: 1, turn: 1, did: .Ok("{}"), fetched: 0, busy_ns: 6000000000 }, 2000)?
+        say(mut h, 2, 2000)?
+        assert h.tend_plugins(5000)?.is_empty()
+        assert h.tend_plugins(7000)?.len() == 1
+    }
+}
