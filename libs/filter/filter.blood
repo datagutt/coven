@@ -1,0 +1,279 @@
+/// Chatterino's language for choosing messages, such as `author.subbed && message.content contains
+/// "drop"`. What Chatterino takes means the same here. Pure, and it never stops the app: a filter
+/// has limits, and one that can't be understood says why and where.
+namespace filter
+
+/// The most characters in a filter, and how deep its parts may lie in each other.
+pub const MAX_LENGTH: u64 = 5000
+const MAX_DEPTH: u64 = 100
+/// The most bytes of text that adding can make.
+const MAX_ADDED: u64 = 20000
+
+/// Why something isn't a filter, and the bytes where that is.
+@derive(std.Eq, std.Show) pub struct Trouble { why: str, from: u64, to: u64 }
+
+@derive(std.Eq, std.Show) pub enum Value {
+    Text { of: str }
+    Number { n: i64 }
+    YesNo { yes: bool }
+    Color { rgb: Option<u32> }
+    /// Which of the filter's patterns.
+    Pattern { at: u64 }
+    Texts { of: Vec<str> }
+    List { of: Vec<Value> }
+}
+
+@derive(std.Eq, std.Show, Copy) enum Op { Add, Subtract, Multiply, Divide, Rest, Same, Differs, Less, More, AtMost, AtLeast, Contains, Starts, Ends, Match }
+
+enum Node {
+    Fixed { value: Value }
+    Ask { name: Name }
+    Items { of: Vec<Node> }
+    Not { of: Vec<Node> }
+    All { of: Vec<Node> }
+    Any { of: Vec<Node> }
+    Two { op: Op, left: Vec<Node>, right: Vec<Node> }
+    /// Whether a pattern, or a text that is always the same, is in what `of` gives.
+    Finds { of: Vec<Node>, at: u64 }
+    /// What a group of a pattern found; `group` gives its number.
+    Group { of: Vec<Node>, at: u64, group: Vec<Node> }
+}
+
+pub struct Filter {
+    priv root: Node
+    priv finders: Vec<finder.Finder>
+    /// The filter gives this, so only `YesNo` can choose messages.
+    type: Type
+}
+
+/// Reads a filter that says yes or no to a message.
+pub fn Filter.of(text: str) -> Result<Filter, Trouble> {
+    match Filter.of_any(text) {
+        .Ok(f) => if f.type == .YesNo { .Ok(move f) } else { .Err(Trouble { why: "This gives ${named(f.type)}, but a filter must say yes or no. Compare it with something${if f.type == .Number { ", like: > 5" } else if f.type == .Text { ", like: == \"text\"" } else { "." }}", from: 0, to: text.len() }) }
+        .Err(e) => .Err(move e)
+    }
+}
+
+/// Reads an expression of any type.
+fn Filter.of_any(text: str) -> Result<Filter, Trouble> {
+    if text.char_count() > MAX_LENGTH { return .Err(Trouble { why: "A filter can have $MAX_LENGTH characters.", from: 0, to: text.len() }) }
+    let (tokens, stray) = read_tokens(text)
+    if tokens.is_empty() && stray.is_none() { return .Err(Trouble { why: "Write what must be true of a message.", from: 0, to: 0 }) }
+    let p = Parser { tokens: move tokens, end: text.len() }
+    match (try p.whole()) {
+        .Ok(root) => .Ok(Filter { type: root.type, root: move root.node, finders: move p.finders })
+        // A character that means nothing is the likelier mistake.
+        .Err(e) => .Err(if stray is .Some(s) && s.from <= e.from { s.clone() } else { e.clone() })
+    }
+}
+
+/// Whether the filter lets a message through.
+pub fn Filter.passes(f: Filter, a: About) -> bool { yes(f.value(f.root, a)) }
+
+fn Filter.value(f: Filter, n: Node, a: About) -> Value {
+    match n {
+        .Fixed { value } => value.clone()
+        .Ask { name } => a.value(name)
+        .Items { of } => list_of([f.value(x, a) for x in of])
+        .Not { of } => .YesNo { yes: !yes(f.value(of[0], a)) }
+        .All { of } => { for x in of { if !yes(f.value(x, a)) { return .YesNo { yes: false } } }; .YesNo { yes: true } }
+        .Any { of } => { for x in of { if yes(f.value(x, a)) { return .YesNo { yes: true } } }; .YesNo { yes: false } }
+        .Finds { of, at } => .YesNo { yes: f.finders[at].found_in(text_of(f.value(of[0], a))) }
+        .Group { of, at, group } => {
+            let text = text_of(f.value(of[0], a))
+            let which = number_of(f.value(group[0], a)) ?? 0
+            let groups = f.finders[at].groups(text, 0) ?? return .Text { of: "" }
+            if which < 0 || which.to_u64() >= groups.len() { return .Text { of: "" } }
+            .Text { of: if groups[which.to_u64()] is .Some(s) { text[s.0..s.1].clone() } else { "" } }
+        }
+        // Long lists are always the same, so they aren't copied for every message.
+        .Two { op, left, right } => if left[0] is .Fixed { value: l } { if right[0] is .Fixed { value: r } { work(op, l, r) } else { work(op, l, f.value(right[0], a)) } }
+            else { let l = f.value(left[0], a); if right[0] is .Fixed { value: r } { work(op, l, r) } else { work(op, l, f.value(right[0], a)) } }
+    }
+}
+
+fn work(op: Op, l: Value, r: Value) -> Value {
+    match op {
+        .Add => if l is .Text { of } {
+            let out = of.clone()
+            if out.len() < MAX_ADDED { out.push(text_of(r)) }
+            .Text { of: out }
+        } else { sum(op, l, r) }
+        .Subtract | .Multiply | .Divide | .Rest => sum(op, l, r)
+        .Less => .YesNo { yes: (number_of(l) ?? 0) < (number_of(r) ?? 0) }
+        .More => .YesNo { yes: (number_of(l) ?? 0) > (number_of(r) ?? 0) }
+        .AtMost => .YesNo { yes: (number_of(l) ?? 0) <= (number_of(r) ?? 0) }
+        .AtLeast => .YesNo { yes: (number_of(l) ?? 0) >= (number_of(r) ?? 0) }
+        .Same => .YesNo { yes: same(l, r) }
+        .Differs => .YesNo { yes: !same(l, r) }
+        .Contains | .Starts | .Ends => .YesNo { yes: has(op, l, r) }
+        .Match => .YesNo { yes: false }
+    }
+}
+
+/// Numbers have 32 bits, as Chatterino's do.
+fn sum(op: Op, l: Value, r: Value) -> Value {
+    let a = number_of(l) ?? 0
+    let b = number_of(r) ?? 0
+    let n = match op {
+        .Add => a + b
+        .Subtract => a - b
+        .Multiply => a * b
+        .Divide => if b == 0 { 0 } else { a / b }
+        _ => if b == 0 { 0 } else { a % b }
+    }
+    .Number { n: n.to_i32().to_i64() }
+}
+
+fn has(op: Op, l: Value, r: Value) -> bool {
+    match l {
+        .Texts { of } => {
+            let want = text_of(r)
+            match op {
+                .Contains => { for x in of { if alike(x, want) { return true } }; false }
+                .Starts => !of.is_empty() && alike(of[0], want)
+                _ => !of.is_empty() && alike(of[of.len() - 1], want)
+            }
+        }
+        // Next to other values, texts are told apart by capital letters too.
+        .List { of } => match op {
+            .Contains => { for x in of { if twin(x, r) { return true } }; false }
+            .Starts => !of.is_empty() && twin(of[0], r)
+            _ => !of.is_empty() && twin(of[of.len() - 1], r)
+        }
+        _ => {
+            let text = std.text.lower(text_of(l))
+            let want = std.text.lower(text_of(r))
+            match op { .Contains => text.contains(want), .Starts => text.starts_with(want), _ => text.ends_with(want) }
+        }
+    }
+}
+
+/// Whether two texts are the same but for capital letters.
+fn alike(a: str, b: str) -> bool {
+    let n = std.num.min<u64>(a.len(), b.len())
+    for i in 0..n {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x >= 128 || y >= 128 { return std.text.lower(a) == std.text.lower(b) }
+        if small(x) != small(y) { return false }
+    }
+    a.len() == b.len()
+}
+
+fn small(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+/// Whether two values are equal when nothing is turned into something else but yes and no into 1 and 0.
+fn twin(l: Value, r: Value) -> bool {
+    match (l, r) {
+        (.Number { n }, .YesNo { yes: y }) => n == (if y { 1 } else { 0 })
+        (.YesNo { yes: y }, .Number { n }) => n == (if y { 1 } else { 0 })
+        _ => l == r
+    }
+}
+
+/// What `==` says. The right side is first turned into what the left side is.
+fn same(l: Value, r: Value) -> bool {
+    match l {
+        .Text { of: a } => match r {
+            .Text { of: b } => alike(a, b)
+            .Texts { of: b } => b.len() == 1 && b[0] == a
+            .List { .. } | .Pattern { .. } => false
+            _ => a == text_of(r)
+        }
+        .Number { n: a } => match r {
+            .Number { n: b } => a == b
+            .YesNo { yes: b } => a == (if b { 1 } else { 0 })
+            .Text { of: b } => read_number(b) == .Some(a)
+            _ => false
+        }
+        .YesNo { yes: a } => match r { .YesNo { .. } | .Number { .. } | .Text { .. } => a == yes(r), _ => false }
+        .Color { rgb: a } => match r {
+            .Color { rgb: b } => a == b
+            .Text { of: b } => { let c = color_of(b); c.is_some() && a == c }
+            _ => false
+        }
+        .Texts { of: a } => match r {
+            .Texts { of: b } => a == b
+            .Text { of: b } => a.len() == 1 && a[0] == b
+            _ => false
+        }
+        .List { .. } | .Pattern { .. } => l == r
+    }
+}
+
+fn yes(v: Value) -> bool {
+    match v {
+        .YesNo { yes: y } => y
+        .Number { n } => n != 0
+        .Text { of } => !of.is_empty() && of != "0" && !alike(of, "false")
+        _ => false
+    }
+}
+
+fn number_of(v: Value) -> Option<i64> {
+    match v { .Number { n } => .Some(n), .YesNo { yes: y } => .Some(if y { 1 } else { 0 }), .Text { of } => read_number(of), _ => .None }
+}
+
+fn read_number(text: str) -> Option<i64> {
+    let read: Option<i64> = try std.num.parse_i64(text.trim())
+    let n = read ?? return .None
+    if n >= -2147483648 && n <= 2147483647 { .Some(n) } else { .None }
+}
+
+fn text_of(v: Value) -> str {
+    match v {
+        .Text { of } => of.clone()
+        .Number { n } => "$n"
+        .YesNo { yes: y } => if y { "true" } else { "false" }
+        .Color { rgb } => hex(rgb ?? 0)
+        .Texts { of } => if of.len() == 1 { of[0].clone() } else { "" }
+        .List { .. } | .Pattern { .. } => ""
+    }
+}
+
+fn hex(rgb: u32) -> str {
+    let out = "#"
+    for i in 0..6u32 {
+        let d = ((rgb >> (20 - i * 4)) & 15).to_u64()
+        out.push("0123456789abcdef"[d..d + 1])
+    }
+    out
+}
+
+/// `#rrggbb`, `#rgb` or one of the usual names.
+fn color_of(text: str) -> Option<u32> {
+    if text.starts_with("#") {
+        let digits = text[1..text.len()]
+        if digits.len() != 6 && digits.len() != 3 { return .None }
+        let n: u32 = 0
+        for i in 0..digits.len() {
+            let b = small(digits.byte(i))
+            let d = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { return .None }
+            n = n * 16 + d.to_u32()
+            if digits.len() == 3 { n = n * 16 + d.to_u32() }
+        }
+        return .Some(n)
+    }
+    for (name, rgb) in COLORS { if alike(text, name) { return .Some(rgb) } }
+    .None
+}
+
+const COLORS: [(str, u32); 20] = [
+    ("black", 0x000000), ("white", 0xffffff), ("gray", 0x808080), ("grey", 0x808080), ("silver", 0xc0c0c0)
+    ("red", 0xff0000), ("green", 0x008000), ("blue", 0x0000ff), ("yellow", 0xffff00), ("orange", 0xffa500)
+    ("purple", 0x800080), ("pink", 0xffc0cb), ("brown", 0xa52a2a), ("cyan", 0x00ffff), ("magenta", 0xff00ff)
+    ("lime", 0x00ff00), ("navy", 0x000080), ("teal", 0x008080), ("maroon", 0x800000), ("olive", 0x808000)
+]
+
+/// A list of nothing but texts is compared without telling capital letters apart.
+fn list_of(of: Vec<Value>) -> Value {
+    let texts: Vec<str> = []
+    for v in of { if v is .Text { of: t } { texts.push(t.clone()) } else { return .List { of: of.clone() } } }
+    .Texts { of: texts }
+}
+
+/// A type for people.
+fn named(t: Type) -> str {
+    match t { .Text => "text", .Number => "a number", .YesNo => "yes or no", .Color => "a color", .Pattern => "a pattern", .Texts | .List | .Group => "a list" }
+}
