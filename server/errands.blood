@@ -3,7 +3,7 @@
 namespace coven_server
 
 /// What we ask users to allow.
-const SCOPES: str = "user:write:chat user:read:moderated_channels moderator:manage:banned_users moderator:manage:chat_messages moderator:read:followers"
+const SCOPES: str = "user:write:chat user:read:moderated_channels moderator:manage:banned_users moderator:manage:chat_messages moderator:read:followers moderator:manage:chat_settings moderator:manage:announcements moderator:manage:shoutouts moderator:manage:warnings moderator:manage:shield_mode moderator:manage:unban_requests moderator:manage:blocked_terms channel:manage:raids channel:manage:polls channel:manage:predictions channel:manage:moderators channel:manage:vips channel:edit:commercial"
 /// Nobody wants to say something this long after they pressed Enter.
 pub const PROMPT_MS: i64 = 10000
 const MAX_ANSWER: u64 = 1048576
@@ -29,6 +29,9 @@ pub enum Task {
     Unban { room: str, whom: Whom }
     Delete { room: str, message: str }
     Look { room: str, whom: Whom, mod: bool }
+    /// Both are in `tools.blood`.
+    Tool { room: str, tool: protocol.Tool }
+    Inspect { room: str, part: protocol.Part, after: str }
 }
 
 pub struct Errand {
@@ -74,6 +77,7 @@ pub enum Answer {
     /// Twitch said no, in its words.
     Refused { why: str }
     Profile { made_ms: i64, follow: protocol.Follow }
+    Found { found: protocol.Found }
     /// Twitch couldn't be asked, or didn't answer.
     Unreached
 }
@@ -123,6 +127,8 @@ fn body_of(r: fetch.Reply) -> str { r.body.to_str() ?? "" }
 
 /// What an answer that isn't a success means.
 fn no(r: fetch.Reply) -> Answer {
+    // Logins made before Coven used a tool lack its permission, and a new token would lack it too.
+    if r.status == 401 && body_of(r).contains("scope") { return .Refused { why: "This login lacks a permission Coven needs for that. Log in again in Settings." } }
     if r.status == 401 { return .Denied }
     if r.status == 429 { return .Refused { why: "Twitch wants fewer requests for now. Try again in a minute." } }
     if r.status >= 500 { return .Unreached }
@@ -229,7 +235,7 @@ fn Desk.run(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.C
             if r.status == 204 { .Fine } else { no(r) }
         }
         .Delete { room, message } => {
-            // Without a message Twitch would empty the whole chat.
+            // Without a message Twitch would empty the whole chat. That is a task of its own, `Tool.Clear`.
             if message.is_empty() { return .Refused { why: "That message can't be deleted." } }
             let r = d.helix(e.token, "moderation/chat?broadcaster_id=$room&moderator_id=${e.me}&message_id=${escaped(message)}", "", "DELETE")?
             if r.status == 204 { .Fine } else { no(r) }
@@ -250,10 +256,12 @@ fn Desk.run(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.C
             }
             .Profile { made_ms: millis_of(people.data[0].created_at), follow }
         }
+        .Tool { room, tool } => d.use_tool(e, room, tool)?
+        .Inspect { room, part, after } => d.look_up(e, room, part, after)
     }
 }
 
-fn Errand.prompt(e: Errand) -> bool { match e.task { .Send { .. } | .Ban { .. } | .Unban { .. } | .Delete { .. } => true, _ => false } }
+fn Errand.prompt(e: Errand) -> bool { match e.task { .Send { .. } | .Ban { .. } | .Unban { .. } | .Delete { .. } | .Tool { .. } => true, _ => false } }
 
 /// Runs until `todo` closes.
 pub fn run_errands(todo: std.sync.Channel<Errand>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, app: TwitchApp) needs { wire.NativeWire, std.sys.Net, std.sys.Clock } {

@@ -1,0 +1,51 @@
+// The pretend Twitch's mod tools. The user moderates `modded` and owns `coventester`. OLD_LOGIN=1
+// makes the first login lack the permissions they need, as one from before Coven asked for them.
+import crypto from 'crypto';
+const old='user:write:chat user:read:moderated_channels moderator:manage:banned_users moderator:manage:chat_messages moderator:read:followers';
+let asked='', granted=process.env.OLD_LOGIN?old:'', first=!!process.env.OLD_LOGIN;
+export const wants=scopes=>asked=scopes;
+export const grant=()=>{granted=first?old:asked; first=false};
+const modes={}, shield={}, terms={}, polls={}, predictions={}, raids={}, shouted={};
+const mode=r=>modes[r]??={slow_mode:false,slow_mode_wait_time:null,follower_mode:false,follower_mode_duration:null,subscriber_mode:false,emote_mode:false,unique_chat_mode:false};
+const term=t=>({id:crypto.randomUUID(),text:t,created_at:new Date().toISOString(),expires_at:null});
+const pleas=['ada','cleo','ghost'].map((n,i)=>({id:'plea-'+n,moderator_id:null,user_id:n==='ghost'?'7777':String(5000+i*2),user_login:n,user_name:n[0].toUpperCase()+n.slice(1),text:['I was having a bad day and I am sorry about what I wrote. I have read the rules now and it will not happen again, so please let me back in.','unban pls','My brother did it'][i],status:'pending',created_at:`2026-12-${20+i}T10:00:00Z`,resolution_text:null}));
+const page=(all,P)=>{const n=+P.get('first')||20, at=+P.get('after')||0; return {data:all.slice(at,at+n),pagination:at+n<all.length?{cursor:String(at+n)}:{}}};
+// Answers [status, body], or nothing when the request isn't for one of these.
+export function answer(p,method,P,b,{all,find,say,me}){
+ const room=P.get('broadcaster_id')||P.get('from_broadcaster_id')||b.broadcaster_id, key=method+' '+p.replace('/helix/','');
+ const chat={2000:'modded',1000:'coventester'}[room];
+ const T={ // scope, who may, what happens
+  'GET chat/settings':[null,'mod',()=>[200,{data:[mode(room)]}]],
+  'PATCH chat/settings':['moderator:manage:chat_settings','mod',()=>{const m=mode(room);
+   if('slow_mode_wait_time' in b&&(b.slow_mode_wait_time<3||b.slow_mode_wait_time>120)) return [400,{message:'slow_mode_wait_time is out of range'}];
+   Object.assign(m,b); if(!m.slow_mode) m.slow_mode_wait_time=null; if(!m.follower_mode) m.follower_mode_duration=null; return [200,{data:[m]}]}],
+  'GET moderation/shield_mode':['moderator:manage:shield_mode','mod',()=>[200,{data:[{is_active:!!shield[room]}]}]],
+  'PUT moderation/shield_mode':['moderator:manage:shield_mode','mod',()=>{shield[room]=b.is_active; return [200,{data:[{is_active:b.is_active}]}]}],
+  'POST chat/announcements':['moderator:manage:announcements','mod',()=>{if(b.message.includes('dropme')) return [400,{message:'The message failed review.'}];
+   all(chat,`@badges=;color=#ff8552;display-name=${me.display_name};emotes=;id=${crypto.randomUUID()};login=${me.login};msg-id=announcement;msg-param-color=${(b.color||'primary').toUpperCase()};room-id=${room};system-msg=;tmi-sent-ts=${Date.now()};user-id=${me.id} :tmi.twitch.tv USERNOTICE #${chat} :${b.message}`); return [204]}],
+  'POST chat/shoutouts':['moderator:manage:shoutouts','mod',()=>{if(shouted[room]) return [429,{message:'cooldown'}]; shouted[room]=1; return [204]}],
+  'POST moderation/warnings':['moderator:manage:warnings','mod',()=>[200,{data:[b.data]}]],
+  'GET moderation/unban_requests':['moderator:manage:unban_requests','mod',()=>[200,page(pleas.filter(x=>x.status===P.get('status')),P)]],
+  'PATCH moderation/unban_requests':['moderator:manage:unban_requests','mod',()=>{const x=pleas.find(x=>x.id===P.get('unban_request_id')); if(!x||x.status!=='pending') return [404,{message:'The unban request was not found.'}]; x.status=P.get('status'); return [200,{data:[x]}]}],
+  'GET moderation/blocked_terms':['moderator:manage:blocked_terms','mod',()=>[200,page(terms[room]??=Array.from({length:70},(_,i)=>term(`bad phrase ${70-i}`)),P)]],
+  'POST moderation/blocked_terms':['moderator:manage:blocked_terms','mod',()=>{const t=term(b.text); (terms[room]??=[]).unshift(t); return [200,{data:[t]}]}],
+  'DELETE moderation/blocked_terms':['moderator:manage:blocked_terms','mod',()=>{terms[room]=(terms[room]??[]).filter(t=>t.id!==P.get('id')); return [204]}],
+  'POST raids':['channel:manage:raids','own',()=>{if(raids[room]) return [409,{message:'The broadcaster is already in the process of raiding another channel.'}]; raids[room]=1; return [200,{data:[{created_at:new Date().toISOString(),is_mature:false}]}]}],
+  'DELETE raids':['channel:manage:raids','own',()=>{if(!raids[room]) return [404,{message:'The broadcaster doesn\'t have a pending raid to cancel.'}]; delete raids[room]; return [204]}],
+  'POST channels/commercial':['channel:edit:commercial','own',()=>[200,{data:[{length:b.length,message:'',retry_after:480}]}]],
+  'POST moderation/moderators':['channel:manage:moderators','own',()=>[204]], 'DELETE moderation/moderators':['channel:manage:moderators','own',()=>[204]],
+  'POST channels/vips':['channel:manage:vips','own',()=>[204]], 'DELETE channels/vips':['channel:manage:vips','own',()=>[422,{message:'The user is not a VIP in the broadcaster\'s channel.'}]],
+  'GET polls':['channel:manage:polls','own',()=>{const x=polls[room]; if(x?.status==='ACTIVE') x.choices.forEach((c,i)=>c.votes+=2-i%2); return [200,{data:x?[x]:[],pagination:{}}]}],
+  'POST polls':['channel:manage:polls','own',()=>{if(polls[room]?.status==='ACTIVE') return [400,{message:'A poll is already running.'}]; polls[room]={id:'poll-'+Date.now(),title:b.title,choices:b.choices.map((c,i)=>({id:'c'+i,title:c.title,votes:0,channel_points_votes:0})),status:'ACTIVE',duration:b.duration}; return [200,{data:[polls[room]]}]}],
+  'PATCH polls':['channel:manage:polls','own',()=>{polls[room].status=b.status; return [200,{data:[polls[room]]}]}],
+  'GET predictions':['channel:manage:predictions','own',()=>{const x=predictions[room]; if(x?.status==='ACTIVE') x.outcomes.forEach((c,i)=>{c.users+=1; c.channel_points+=250*(i+1)}); return [200,{data:x?[x]:[],pagination:{}}]}],
+  'POST predictions':['channel:manage:predictions','own',()=>{predictions[room]={id:'pred-'+Date.now(),winning_outcome_id:null,title:b.title,outcomes:b.outcomes.map((c,i)=>({id:'o'+i,title:c.title,users:0,channel_points:0,top_predictors:null,color:'BLUE'})),status:'ACTIVE',prediction_window:b.prediction_window}; return [200,{data:[predictions[room]]}]}],
+  'PATCH predictions':['channel:manage:predictions','own',()=>{const x=predictions[room]; if(b.status==='RESOLVED'&&!b.winning_outcome_id) return [400,{message:'winning_outcome_id is required'}]; x.status=b.status; x.winning_outcome_id=b.winning_outcome_id||null; return [200,{data:[x]}]}],
+ }[key];
+ if(key==='DELETE moderation/chat'&&!P.get('message_id')){all(chat,`@room-id=${room};tmi-sent-ts=${Date.now()} :tmi.twitch.tv CLEARCHAT #${chat}`); console.log('!!! CHAT WIPE'); return [204]}
+ if(!T) return;
+ const [scope,who,go]=T;
+ if(scope&&!granted.split(' ').includes(scope)) return [401,{error:'Unauthorized',status:401,message:`Missing scope: ${scope}`}];
+ if(who==='own'?room!==me.id:!chat) return [who==='own'?401:403,{message:'The ID in broadcaster_id must match the user ID in the access token.'}];
+ return go();
+}

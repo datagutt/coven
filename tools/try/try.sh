@@ -10,7 +10,8 @@
 # cmdshift KEY, size W H, shot FILE.png (twice the size in points). A second click soon after the
 # first counts as a right-click. The pretend Twitch has the channels `modded`, where its user is a
 # moderator, and `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log`
-# has the requests.
+# has the requests. CHANNELS='modded coventester' up shows those channels instead; the user owns
+# `coventester`. tools.mjs has the mod tools.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)
@@ -33,7 +34,7 @@ up)
   IRC_PORT=$irc API_PORT=$api node "$here/twitch.mjs" > twitch.log 2>&1 & echo $! >> pids
   COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret ./server > server.log 2>&1 & echo $! >> pids
   for _ in $(seq 40); do grep -q listening server.log && break; sleep 0.25; done
-  node "$here/join.mjs" "$port" "$(sed -n 's#.*/i/\([^ ]*\).*#\1#p' server.log | head -1)" modded other || exit 1
+  node "$here/join.mjs" "$port" "$(sed -n 's#.*/i/\([^ ]*\).*#\1#p' server.log | head -1)" ${CHANNELS:-modded other} || exit 1
   (umask 077; python3 -c "import json; json.dump({'host':'localhost','port':$port,'tls':False,'token':open('token').read()},open('home/account.json','w'))")
   COVEN_HOME=$dir/home ./app > app.log 2>&1 & echo $! >> pids
   sleep 2; "$here/try.sh" "$dir" do 'size 1000 720' 1 ;;
@@ -42,6 +43,6 @@ do)
   for _ in $(seq 60); do [ -e "$dir/home/cmd" ] || break; sleep 0.05; done; sleep "${4:-0.4}" ;;
 down)
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,16p' "$0" ;;
+*) sed -n '2,18p' "$0" ;;
 esac
 exit 0

@@ -132,6 +132,7 @@ pub enum Msg {
     StopLogin
     Logout { account: i64 }
     Browse { url: str }
+    Panel { msg: PanelMsg }
 }
 
 @derive(std.Eq, Copy) pub enum Field { Link, Name, Add }
@@ -178,6 +179,8 @@ pub fn App.hear(mut a: App, n: FromNet) -> bool {
                 a.name = ""
                 if a.screen is .SignIn { a.screen = .Chat }
             }
+            // They follow every sign-in, and a new login may see more.
+            .Accounts { .. } => { a.m.hear(event.clone()); a.inspect() }
             _ => { a.m.hear(event.clone()); a.take_back() }
         }
     }
@@ -221,6 +224,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if channel == 0 && had_menu { return move cmds }
             if channel == 0 && a.adding.is_some() { a.adding = .None; return move cmds }
             if channel == 0 && a.m.person.is_some() { a.m.person = .None; return move cmds }
+            if channel == 0 && a.m.panel.is_some() { a.m.panel = .None; return move cmds }
             if channel == 0 && a.quotes.contains(a.m.current) { let _ = a.quotes.remove(a.m.current); return move cmds }
             if a.pane(if channel == 0 { a.m.current } else { channel }) is .Some(i) { a.panes[i].rows.latest() }
         }
@@ -274,6 +278,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .StopLogin => { a.m.logging_in = false; a.m.coming = .None; a.m.ask(.StopLogin) }
         .Logout { account } => a.m.ask(.Logout { account })
         .Browse { url } => a.browse = url.clone()
+        .Panel { msg: m } => a.on_panel(m, mut cmds)
     }
     move cmds
 }
@@ -323,6 +328,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         let n = a.panes.len() - 1
         if a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, f.h - HEAD - a.foot(f.channel)) { changed = true }
     }
+    if a.tend_panel() { changed = true }
     changed
 }
 

@@ -1,0 +1,524 @@
+/// The mod tools of one channel, opened from its split's head: chat modes, unban requests, blocked
+/// terms and, for the broadcaster, votes, raids and roles. A page asks the server for what it shows
+/// when it is opened, and only running votes are asked for again.
+namespace coven
+
+const PANEL_W: f32 = 400.0
+const PANEL_H: f32 = 440.0
+const LABEL: f32 = 97.0
+/// How often running votes are counted again.
+const VOTES_NS: u64 = 5000000000
+
+@derive(std.Eq, Copy) pub enum Sheet { Chat, Requests, Terms, Votes, Channel }
+
+/// What a form in the panel starts. `Role` makes someone a moderator or a VIP, or ends that.
+@derive(std.Eq, Copy) pub enum Form { Announce, Shoutout, Term, Raid, Role { mod: bool, on: bool }, Poll, Prediction }
+
+pub enum PanelMsg {
+    /// Opens the panel of a channel, or closes it.
+    Open { channel: i64 }
+    Close
+    Turn { sheet: Sheet }
+    Write { key: str, text: str }
+    /// How long a vote will last.
+    Length { seconds: u64 }
+    Use { tool: protocol.Tool }
+    Submit { form: Form }
+    /// Asks the user whether they are sure.
+    Ask { tool: protocol.Tool }
+    Back
+    /// The next page of a list.
+    More
+    /// Opens the user card of someone who may never have written here.
+    About { plea: protocol.Plea }
+    /// Starts writing a warning.
+    Warn { channel: i64, login: str }
+}
+
+/// What isn't known yet is none.
+pub struct Panel {
+    channel: i64
+    sheet: Sheet = .Chat
+    modes: Option<protocol.Modes> = .None
+    shield: Option<bool> = .None
+    requests: Option<Vec<protocol.Plea>> = .None
+    terms: Option<Vec<protocol.Term>> = .None
+    /// Asks for the list's next page, or "" when there is none.
+    next: str = ""
+    polls: Option<Vec<protocol.Vote>> = .None
+    predictions: Option<Vec<protocol.Vote>> = .None
+    /// Why something can't be shown.
+    whys: Vec<(protocol.Part, str)> = []
+    /// The requests and terms that are done with. They keep their place, so that the next one
+    /// doesn't slide under the pointer.
+    gone: Vec<str> = []
+    pressed: str = ""
+    /// The days of `requests`.
+    days: Vec<str> = []
+    typed: Map<str, str> = Map.new()
+    /// What was typed for the tool in use, emptied when it works.
+    sent: Vec<str> = []
+    seconds: u64 = 120
+    asking: Option<protocol.Tool> = .None
+    counted: u64 = 0
+    /// How many tools the server hasn't answered for.
+    busy: u64 = 0
+    /// Why the last one failed. It is told at the panel's foot, since the window's own banner
+    /// would push the buttons away from under the pointer.
+    trouble: str = ""
+}
+
+fn running(all: Option<Vec<protocol.Vote>>) -> bool { if all is .Some(v) { !v.is_empty() && !(v[0].stage is .Over) } else { false } }
+
+fn parts_of(s: Sheet) -> Vec<protocol.Part> { match s { .Chat => [.Modes, .Shield], .Requests => [.Requests], .Terms => [.Terms], .Votes => [.Poll, .Prediction], .Channel => [] } }
+
+fn Panel.text(p: Panel, key: str) -> str { (p.typed.lookup(key) ?? "").trim().clone() }
+
+fn Panel.why(p: Panel, part: protocol.Part) -> str { for w in p.whys { if w.0 == part { return w.1.clone() } }; "" }
+
+/// The account of a channel's own broadcaster, if the user has it.
+fn Model.owner(m: Model, channel: i64) -> Option<i64> {
+    let i = m.at(channel) ?? return .None
+    for c in m.accounts { if !c.broken && c.mods.contains(channel) && c.platform == m.rooms[i].info.platform && c.login == m.rooms[i].info.name { return .Some(c.id) } }
+    .None
+}
+
+/// Takes what the server says about the open panel's channel.
+fn Model.found(mut m: Model, channel: i64, move found: protocol.Found) {
+    let p = std.mem.replace(mut m.panel, .None) ?? return
+    if p.channel == channel {
+        let part: Option<protocol.Part> = match found { .Modes { .. } => .Some(.Modes), .Shield { .. } => .Some(.Shield), .Requests { .. } => .Some(.Requests), .Terms { .. } => .Some(.Terms), .Poll { .. } => .Some(.Poll), .Prediction { .. } => .Some(.Prediction), .Nothing { part, .. } => .Some(part), _ => .None }
+        if part is .Some(x) { p.whys = [w.clone() for w in p.whys if w.0 != x] }
+        match move found {
+            .Modes { modes } => p.modes = .Some(modes)
+            .Shield { on } => p.shield = .Some(on)
+            .Requests { requests, next } => { p.requests = .Some(requests); if p.sheet is .Requests { p.next = next }; p.days = [] }
+            .Terms { terms, next } => { p.terms = .Some(terms); if p.sheet is .Terms { p.next = next } }
+            .Poll { votes } => p.polls = .Some(votes)
+            .Prediction { votes } => p.predictions = .Some(votes)
+            .Gone { id } => p.gone.push(id)
+            .Blocked { term } => {
+                let all: Vec<protocol.Term> = [term.clone()]
+                for t in p.terms ?? [] { if t.id != term.id { all.push(t.clone()) } }
+                p.gone = [g.clone() for g in p.gone if g != term.id]
+                p.terms = .Some(move all)
+            }
+            .Nothing { part, why } => p.whys.push((part, why))
+        }
+    }
+    m.panel = .Some(move p)
+}
+
+/// The tool in use worked, or didn't when there is a `why`. False when it wasn't the panel's.
+fn Model.used(mut m: Model, why: str) -> bool {
+    let p = std.mem.replace(mut m.panel, .None) ?? return false
+    let ours = p.busy > 0
+    if ours {
+        p.busy -= 1
+        if why.is_empty() { for key in p.sent { let _ = p.typed.remove(key) } } else { p.trouble = why.clone() }
+        p.sent = []
+        p.pressed = ""
+    }
+    m.panel = .Some(move p)
+    ours
+}
+
+/// Asks for what the open page shows, from the start of its list or from `after`.
+fn App.inspect(mut a: App, after: str = "") {
+    let (channel, sheet) = match a.m.panel { .Some(p) => (p.channel, p.sheet), .None => return }
+    for part in parts_of(sheet) {
+        let who = if part is .Poll || part is .Prediction { a.m.owner(channel) } else { a.m.moderator(a.prefs.account, channel) }
+        if who is .Some(account) { a.m.ask(.Inspect { channel, account, part, after: after.clone() }) }
+    }
+}
+
+fn App.use_tool(mut a: App, mut p: Panel, tool: protocol.Tool) -> bool {
+    p.trouble = if a.m.online { "" } else { "Nothing was done: the server is out of reach." }
+    if !a.m.online { return false }
+    let who = (if tool.is_broadcasters() { a.m.owner(p.channel) } else { a.m.moderator(a.prefs.account, p.channel) }) ?? return false
+    a.m.ask(.Use { channel: p.channel, account: who, tool: tool.clone() })
+    p.busy += 1
+    true
+}
+
+/// The tool a form starts, and which fields it is made of.
+fn Panel.fill(p: Panel, f: Form) -> (protocol.Tool, Vec<str>) {
+    let who = login_of(p.text("who"))
+    let choices = [c.trim().clone() for c in std.text.split(p.text("choices"), "|")]
+    match f {
+        .Announce => (.Announce { text: p.text("announce"), color: "" }, ["announce"])
+        .Shoutout => (.Shoutout { who: login_of(p.text("shoutout")) }, ["shoutout"])
+        .Term => (.Block { text: p.text("term") }, ["term"])
+        .Raid => (.Raid { who: login_of(p.text("raid")) }, ["raid"])
+        .Role { mod, on } => (if mod { .Mod { who, on } } else { .Vip { who, on } }, ["who"])
+        .Poll => (.Poll { title: p.text("title"), choices, seconds: p.seconds }, ["title", "choices"])
+        .Prediction => (.Predict { title: p.text("title"), choices, seconds: p.seconds }, ["title", "choices"])
+    }
+}
+
+/// A login from a name or link; what can't be one stays as it is, for the server to refuse.
+fn login_of(typed: str) -> str { protocol.twitch_name(typed) ?? typed.clone() }
+
+/// Commands that open the panel instead of being sent: clearing asks first, and the others are
+/// easier to fill in there. False when `text` isn't one.
+fn App.opens_panel(mut a: App, channel: i64, text: str) -> bool {
+    let first = std.text.split(text.trim(), " ")[0].clone()
+    let bare = text.trim().len() == first.len()
+    let sheet: Sheet = match first { "/clear" => .Chat, "/requests" => .Requests, "/poll" | "/prediction" => if bare { .Votes } else { return false }, _ => return false }
+    if (if sheet is .Votes { a.m.owner(channel) } else { a.m.moderator(a.prefs.account, channel) }).is_none() { return false }
+    a.m.panel = .Some(Panel { channel, sheet, asking: if first == "/clear" { .Some(.Clear) } else { .None } })
+    a.inspect()
+    true
+}
+
+fn App.on_panel(mut a: App, msg: PanelMsg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Open { channel } => {
+            let here = if a.m.panel is .Some(p) { p.channel == channel } else { false }
+            a.m.panel = .None
+            if here { return }
+            if !a.m.online { a.m.failed = "Mod tools need the server, which is out of reach."; return }
+            a.m.choose(channel)
+            a.m.panel = .Some(Panel { channel })
+            a.inspect()
+            return
+        }
+        .Warn { channel, login } => {
+            // What was being written becomes the reason.
+            a.typed.insert(channel, "/warn $login ${a.typed.lookup(channel) ?? ""}")
+            cmds.focus(a.box_id(channel))
+            return
+        }
+        .About { plea } => {
+            let channel = match a.m.panel { .Some(p) => p.channel, .None => return }
+            a.m.look(channel, plea.user_id)
+            // The server only answers for those who have written here.
+            if a.m.person is .Some(_) { a.m.person = .Some(Person { channel, user_id: plea.user_id.clone(), card: .Some(protocol.Card { channel, user_id: plea.user_id.clone(), login: plea.login.clone(), name: plea.name.clone(), color: "", said: 0, messages: [] }) }) }
+            return
+        }
+        _ => {}
+    }
+    let p = std.mem.replace(mut a.m.panel, .None) ?? return
+    match msg {
+        .Close => return
+        .Turn { sheet } => {
+            p.sheet = sheet
+            p.next = ""
+            p.asking = .None
+            p.trouble = ""
+            a.m.panel = .Some(move p)
+            a.inspect()
+            return
+        }
+        .Write { key, text } => p.typed.insert(key.clone(), text.clone())
+        .Length { seconds } => p.seconds = seconds
+        .Ask { tool } => { p.asking = .Some(tool.clone()); p.trouble = "" }
+        .Back => p.asking = .None
+        .More => {
+            let after = p.next.clone()
+            p.next = ""
+            a.m.panel = .Some(move p)
+            a.inspect(after)
+            return
+        }
+        .Use { tool } => if a.use_tool(mut p, tool) {
+            p.asking = .None
+            p.sent = []
+            p.pressed = match tool { .Decide { request, .. } => request.clone(), .Unblock { term } => term.clone(), _ => "" }
+        }
+        .Submit { form } => {
+            let (tool, keys) = p.fill(form)
+            if !p.text(keys[0]).is_empty() && a.use_tool(mut p, tool) { p.sent = keys }
+        }
+        _ => {}
+    }
+    a.m.panel = .Some(move p)
+}
+
+/// Keeps the open panel up to date; false when nothing changed.
+fn App.tend_panel(mut a: App) -> bool needs { std.sys.Clock } {
+    let p = std.mem.replace(mut a.m.panel, .None) ?? return false
+    // It goes away with its split, so nothing is asked for out of sight.
+    if a.pane(p.channel).is_none() || a.m.moderator(a.prefs.account, p.channel).is_none() { return true }
+    let changed = false
+    if p.requests is .Some(all) && p.days.len() != all.len() { p.days = [a.ink.day(r.sent_ms) for r in all]; changed = true }
+    let now = std.sys.Clock.now()
+    let recount = p.sheet is .Votes && (running(p.polls) || running(p.predictions)) && now - p.counted > VOTES_NS
+    if recount { p.counted = now }
+    a.m.panel = .Some(move p)
+    if recount { a.inspect() }
+    changed
+}
+
+fn panel_msg(move m: PanelMsg) -> Msg { .Panel { msg: move m } }
+
+/// One of several settings, lit when it is the one in use.
+fn pick(a: App, mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let l = a.look
+    let st = v.style(ui.Style { pad: ui.Insets.xy(7.0, 4.0), radius: 4.0, font: ui.Font.sized(12.0, ui.FACE_MEDIUM), bg: .Some(if on { l.accent } else { l.raised }), hover_bg: .Some(if on { l.accent } else { l.line }), color: .Some(if on { l.on_accent } else { l.text }), focus_for: v.scope_id().child(key) })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn tool_row(a: App, mut v: ui.View<Msg>, key: str, label: str, choices: Vec<(str, bool, protocol.Tool)>) {
+    v.row(key, ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.muted) })
+        v.text_box("label", label, .Fixed(LABEL), .Hug, st)
+        for (name, on, tool) in choices { pick(a, mut v, name, name, on, panel_msg(.Use { tool: tool.clone() })) }
+        v.space()
+    }
+}
+
+fn blank_field(a: App, mut v: ui.View<Msg>, p: Panel, key: str, hint: str, form: Form) {
+    let l = a.look
+    let text = p.typed.lookup(key) ?? ""
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(12.5, ui.FACE_REGULAR), focus_for: v.scope_id().child(key)
+        bg: .Some(l.bg), color: .Some(if text.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+    })
+    v.field(key, hint, text, ui.FieldSpec { h: .Fixed(27.0), style: st }) { move typed => panel_msg(.Write { key: key.clone(), text: typed }) }
+    v.on_key(.Enter, .{}, panel_msg(.Submit { form }))
+}
+
+/// A field with the button that sends it.
+fn form_row(a: App, mut v: ui.View<Msg>, p: Panel, key: str, hint: str, label: str, form: Form) {
+    v.row("${key}_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        blank_field(a, mut v, p, key, hint, form)
+        chip(a, mut v, "go", label, a.look.text, panel_msg(.Submit { form }))
+    }
+}
+
+fn quiet(a: App, mut v: ui.View<Msg>, key: str, text: str) { say(mut v, key, text, 12.0, ui.FACE_REGULAR, a.look.muted) }
+
+/// Why a part can't be shown, or that it is on its way.
+fn missing(a: App, mut v: ui.View<Msg>, p: Panel, part: protocol.Part) {
+    let why = p.why(part)
+    if why.is_empty() { quiet(a, mut v, "wait", "Asking Twitch…") } else { say(mut v, "why", why, 12.0, ui.FACE_REGULAR, a.look.warn) }
+}
+
+fn span(seconds: u64) -> str {
+    if seconds % 604800 == 0 { "${seconds / 604800} w" } else if seconds % 86400 == 0 { "${seconds / 86400} d" } else if seconds % 3600 == 0 { "${seconds / 3600} h" } else if seconds % 60 == 0 { "${seconds / 60} min" } else { "$seconds s" }
+}
+
+fn draw_modes(a: App, mut v: ui.View<Msg>, p: Panel) {
+    let l = a.look
+    let m = p.modes
+    let slow = if m is .Some(x) { Option<u64>.Some(x.slow) } else { Option<u64>.None }
+    let known = m.is_some()
+    let follow: Option<u64> = if m is .Some(x) { x.followers } else { .None }
+    let steps: [u64; 4] = [0, 5, 30, 120]
+    let slows: Vec<(str, bool, protocol.Tool)> = [(if s == 0 { "Off" } else { span(s) }, slow == .Some(s), protocol.Tool.Slow { seconds: s }) for s in steps]
+    // Any other time can be set by command, or on Twitch.
+    let odd = if slow is .Some(s) { s != 0 && s != 5 && s != 30 && s != 120 } else { false }
+    tool_row(a, mut v, "slow", if odd { "Slow: ${span(slow ?? 0)}" } else { "Slow" }, slows)
+    let waits: [u64; 4] = [0, 10, 1440, 10080]
+    let follows: Vec<(str, bool, protocol.Tool)> = [("Off", known && follow.is_none(), protocol.Tool.Followers { minutes: .None })]
+    let unusual = follow.is_some()
+    for w in waits { if follow == .Some(w) { unusual = false }; follows.push((if w == 0 { "On" } else { span(w * 60) }, follow == .Some(w), protocol.Tool.Followers { minutes: .Some(w) })) }
+    tool_row(a, mut v, "follow", if unusual { "Followers: ${span((follow ?? 0) * 60)}" } else { "Followers only" }, follows)
+    let subs = if m is .Some(x) { x.subscribers } else { false }
+    let emotes = if m is .Some(x) { x.emotes } else { false }
+    let unique = if m is .Some(x) { x.unique } else { false }
+    tool_row(a, mut v, "subs", "Subscribers only", [("Off", known && !subs, .Subscribers { on: false }), ("On", subs, .Subscribers { on: true })])
+    tool_row(a, mut v, "emotes", "Emotes only", [("Off", known && !emotes, .Emotes { on: false }), ("On", emotes, .Emotes { on: true })])
+    tool_row(a, mut v, "unique", "No repeats", [("Off", known && !unique, .Unique { on: false }), ("On", unique, .Unique { on: true })])
+    tool_row(a, mut v, "shield", "Shield Mode", [("Off", p.shield == .Some(false), .Shield { on: false }), ("On", p.shield == .Some(true), .Shield { on: true })])
+    form_row(a, mut v, p, "announce", "An announcement", "Announce", .Announce)
+    form_row(a, mut v, p, "shoutout", "A channel", "Shout out", .Shoutout)
+    v.row("clear_row", ui.Box { gap: 4.0 }) { mut v =>
+        chip(a, mut v, "clear", "Clear chat…", l.warn, panel_msg(.Ask { tool: .Clear }))
+        v.space()
+    }
+    let why = if p.why(.Modes).is_empty() { p.why(.Shield) } else { p.why(.Modes) }
+    if !why.is_empty() { say(mut v, "why", why, 12.0, ui.FACE_REGULAR, l.warn) }
+}
+
+fn draw_more(a: App, mut v: ui.View<Msg>, p: Panel) {
+    if p.next.is_empty() { return }
+    v.row("more_row", ui.Box { gap: 4.0 }) { mut v =>
+        chip(a, mut v, "more", "Show more", a.look.text, panel_msg(.More))
+        v.space()
+    }
+}
+
+fn draw_requests(a: App, mut v: ui.View<Msg>, p: Panel) {
+    let l = a.look
+    let all = match p.requests { .Some(all) => all, .None => { missing(a, mut v, p, .Requests); return } }
+    if all.is_empty() { quiet(a, mut v, "none", "Nobody is asking to be unbanned."); return }
+    for i in 0..all.len() {
+        let r = all[i]
+        let gone = p.gone.contains(r.id)
+        let st = v.style(ui.Style { opacity: if gone { 0.45 } else { 1.0 }, bg: .Some(l.bg), radius: 5.0 })
+        v.col_ix(i, ui.Box { gap: 5.0, pad: ui.Insets.all(8.0), style: st }) { mut v =>
+            v.row("top", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                chip(a, mut v, "who", if r.name.is_empty() { r.login.clone() } else { r.name.clone() }, l.text, panel_msg(.About { plea: r.clone() }))
+                quiet(a, mut v, "day", if i < p.days.len() { p.days[i].clone() } else { "" })
+            }
+            say(mut v, "text", r.text, 12.5, ui.FACE_REGULAR, l.text)
+            v.row("acts", ui.Box { h: .Fixed(24.0), gap: 4.0, align: .Center }) { mut v =>
+                if gone { quiet(a, mut v, "gone", "Decided"); return }
+                if p.pressed == r.id { quiet(a, mut v, "gone", "Asking Twitch…"); return }
+                chip(a, mut v, "yes", "Unban", l.text, panel_msg(.Use { tool: .Decide { request: r.id.clone(), approve: true } }))
+                chip(a, mut v, "no", "Deny", l.warn, panel_msg(.Use { tool: .Decide { request: r.id.clone(), approve: false } }))
+                v.space()
+            }
+        }
+    }
+    draw_more(a, mut v, p)
+}
+
+fn draw_terms(a: App, mut v: ui.View<Msg>, p: Panel) {
+    let l = a.look
+    form_row(a, mut v, p, "term", "A word or phrase; * stands for any letters", "Block", .Term)
+    let all = match p.terms { .Some(all) => all, .None => { missing(a, mut v, p, .Terms); return } }
+    if all.is_empty() { quiet(a, mut v, "none", "No blocked terms.") }
+    v.col("terms", ui.Box { gap: 1.0 }) { mut v =>
+        for i in 0..all.len() {
+            let gone = p.gone.contains(all[i].id) || p.pressed == all[i].id
+            let st = v.style(ui.Style { opacity: if gone { 0.45 } else { 1.0 } })
+            v.row_ix(i, ui.Box { min_h: 23.0, gap: 6.0, align: .Center, style: st }) { mut v =>
+                say(mut v, "text", all[i].text, 12.5, ui.FACE_REGULAR, l.text)
+                if !gone { chip(a, mut v, "allow", "Allow", l.text, panel_msg(.Use { tool: .Unblock { term: all[i].id.clone() } })) }
+            }
+        }
+    }
+    draw_more(a, mut v, p)
+}
+
+fn draw_vote(a: App, mut v: ui.View<Msg>, key: str, x: protocol.Vote, bets: bool) {
+    let l = a.look
+    let st = v.style(ui.Style { bg: .Some(l.bg), radius: 5.0 })
+    v.col(key, ui.Box { gap: 5.0, pad: ui.Insets.all(8.0), style: st }) { mut v =>
+        say(mut v, "title", x.title, 13.0, ui.FACE_SEMIBOLD, l.text)
+        let state = match x.stage { .Open => if bets { "Betting is open" } else { "Voting is open" }, .Locked => "Betting is closed. Who won?", .Over => if !bets || !x.winner.is_empty() { "It is over" } else { "Cancelled" } }
+        quiet(a, mut v, "state", state)
+        let sum: u64 = 0
+        for c in x.choices { sum += c.votes }
+        for i in 0..x.choices.len() {
+            let c = x.choices[i]
+            v.row_ix(i, ui.Box { min_h: 24.0, gap: 6.0, align: .Center }) { mut v =>
+                say(mut v, "name", c.title, 12.5, ui.FACE_REGULAR, if c.id == x.winner { l.accent } else { l.text })
+                let count = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) })
+                v.text("votes", if bets { "${c.votes} · ${c.points} points" } else { "${c.votes} · ${if sum == 0 { 0 } else { c.votes * 100 / sum }}%" }, count)
+                if bets && !(x.stage is .Over) { chip(a, mut v, "won", "Won…", l.text, panel_msg(.Ask { tool: .Settle { prediction: x.id.clone(), winner: c.id.clone() } })) }
+            }
+        }
+        if x.stage is .Over { return }
+        v.row("acts", ui.Box { gap: 4.0 }) { mut v =>
+            if !bets { chip(a, mut v, "end", "End poll", l.warn, panel_msg(.Use { tool: .EndPoll })) }
+            if bets && x.stage is .Open { chip(a, mut v, "lock", "Close betting", l.text, panel_msg(.Use { tool: .Lock { prediction: x.id.clone() } })) }
+            if bets { chip(a, mut v, "refund", "Cancel it…", l.warn, panel_msg(.Ask { tool: .Settle { prediction: x.id.clone(), winner: "" } })) }
+            v.space()
+        }
+    }
+}
+
+fn draw_votes(a: App, mut v: ui.View<Msg>, p: Panel) {
+    let l = a.look
+    blank_field(a, mut v, p, "title", "A question", .Poll)
+    blank_field(a, mut v, p, "choices", "The choices: yes | no | maybe", .Poll)
+    v.row("length", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        let times: [u64; 4] = [60, 120, 300, 600]
+        for s in times { pick(a, mut v, span(s), span(s), p.seconds == s, panel_msg(.Length { seconds: s })) }
+        v.space()
+    }
+    v.row("start", ui.Box { gap: 4.0 }) { mut v =>
+        chip(a, mut v, "poll", "Start poll", l.text, panel_msg(.Submit { form: .Poll }))
+        chip(a, mut v, "prediction", "Start prediction", l.text, panel_msg(.Submit { form: .Prediction }))
+        v.space()
+    }
+    v.col("polls", ui.Box { gap: 6.0 }) { mut v =>
+        if p.polls is .Some(all) { for x in all { draw_vote(a, mut v, "poll", x, false) } } else { missing(a, mut v, p, .Poll) }
+    }
+    v.col("predictions", ui.Box { gap: 6.0 }) { mut v =>
+        if p.predictions is .Some(all) { for x in all { draw_vote(a, mut v, "prediction", x, true) } } else { missing(a, mut v, p, .Prediction) }
+    }
+}
+
+fn draw_own(a: App, mut v: ui.View<Msg>, p: Panel) {
+    let l = a.look
+    form_row(a, mut v, p, "raid", "A channel to raid", "Raid", .Raid)
+    v.row("unraid", ui.Box { gap: 4.0 }) { mut v =>
+        chip(a, mut v, "stop", "Cancel the raid", l.warn, panel_msg(.Use { tool: .StopRaid }))
+        v.space()
+    }
+    say(mut v, "roles", "Moderators and VIPs", 13.0, ui.FACE_SEMIBOLD, l.text)
+    v.row("who_row", ui.Box {}) { mut v => blank_field(a, mut v, p, "who", "A chatter", .Role { mod: true, on: true }) }
+    v.row("mods", ui.Box { gap: 4.0 }) { mut v =>
+        chip(a, mut v, "mod", "Make moderator", l.text, panel_msg(.Submit { form: .Role { mod: true, on: true } }))
+        chip(a, mut v, "unmod", "Remove moderator", l.warn, panel_msg(.Submit { form: .Role { mod: true, on: false } }))
+        v.space()
+    }
+    v.row("vips", ui.Box { gap: 4.0 }) { mut v =>
+        chip(a, mut v, "vip", "Make VIP", l.text, panel_msg(.Submit { form: .Role { mod: false, on: true } }))
+        chip(a, mut v, "unvip", "Remove VIP", l.warn, panel_msg(.Submit { form: .Role { mod: false, on: false } }))
+        v.space()
+    }
+    say(mut v, "ads", "Ad break", 13.0, ui.FACE_SEMIBOLD, l.text)
+    v.row("ad_row", ui.Box { gap: 4.0 }) { mut v =>
+        let times: [u64; 4] = [30, 60, 120, 180]
+        for s in times { chip(a, mut v, span(s), "${span(s)}…", l.text, panel_msg(.Ask { tool: .Commercial { seconds: s } })) }
+        v.space()
+    }
+}
+
+/// What to ask before using a tool, and the button that does it.
+fn Panel.question(p: Panel, t: protocol.Tool, name: str) -> (str, str) {
+    match t {
+        .Clear => ("Clear all of $name's chat? Every message disappears on Twitch, and it can't be undone.", "Clear chat")
+        .Commercial { seconds } => ("Start an ad break of ${span(seconds)} now?", "Start ads")
+        .Settle { winner, .. } => {
+            let title = ""
+            for x in p.predictions ?? [] { for c in x.choices { if c.id == winner { title = c.title.clone() } } }
+            if winner.is_empty() { ("Cancel the prediction? Everybody gets their points back.", "Cancel prediction") } else { ("Did \"$title\" win? The points are paid out at once, and it can't be undone.", "Pay out") }
+        }
+        _ => ("Are you sure?", "Yes")
+    }
+}
+
+fn draw_panel(a: App, mut v: ui.View<Msg>) {
+    let p = match a.m.panel { .Some(p) => p, .None => return }
+    let i = a.pane(p.channel) ?? return
+    let f = a.panes[i].frame
+    let r = a.m.at(p.channel) ?? return
+    let name = a.m.rooms[r].info.name.clone()
+    let l = a.look
+    // At the left of its split, where it leaves room for a user card, and always inside the window.
+    let wide = std.f32.min(PANEL_W, a.window_w - 16.0)
+    let below = a.window_h - a.top
+    let tall = std.f32.max(120.0, std.f32.min(PANEL_H, below - HEAD - 12.0))
+    let x = std.f32.max(8.0, std.f32.min(a.left + f.x + 6.0, a.window_w - wide - 8.0))
+    let y = std.f32.max(4.0, std.f32.min(f.y + HEAD + 4.0, below - tall - 8.0))
+    v.col("panel_place", ui.Box { h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.side), radius: 8.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+        v.col("panel", ui.Box { w: .Fixed(wide), h: .Fixed(tall), gap: 6.0, pad: ui.Insets.all(8.0), style: st }) { mut v =>
+            v.row("top", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                say(mut v, "name", "Mod tools for $name", 14.0, ui.FACE_SEMIBOLD, l.text)
+                small(a, mut v, "close", "×", false, 16.0, panel_msg(.Close))
+            }
+            v.row("sheets", ui.Box { gap: 2.0 }) { mut v =>
+                small(a, mut v, "chat", "Chat", p.sheet is .Chat, 12.0, panel_msg(.Turn { sheet: .Chat }))
+                small(a, mut v, "requests", "Requests", p.sheet is .Requests, 12.0, panel_msg(.Turn { sheet: .Requests }))
+                small(a, mut v, "terms", "Terms", p.sheet is .Terms, 12.0, panel_msg(.Turn { sheet: .Terms }))
+                if a.m.owner(p.channel).is_some() {
+                    small(a, mut v, "votes", "Votes", p.sheet is .Votes, 12.0, panel_msg(.Turn { sheet: .Votes }))
+                    small(a, mut v, "channel", "Channel", p.sheet is .Channel, 12.0, panel_msg(.Turn { sheet: .Channel }))
+                }
+                v.space()
+            }
+            if p.asking is .Some(tool) {
+                let (ask, yes) = p.question(tool, name)
+                say(mut v, "ask", ask, 13.0, ui.FACE_REGULAR, l.text)
+                v.row("sure", ui.Box { gap: 6.0 }) { mut v =>
+                    button(a, mut v, "yes", yes, true, panel_msg(.Use { tool: tool.clone() }))
+                    button(a, mut v, "back", "Go back", false, panel_msg(.Back))
+                }
+                if !p.trouble.is_empty() { say(mut v, "trouble", p.trouble, 12.0, ui.FACE_MEDIUM, l.warn) }
+                return
+            }
+            v.scroll("sheet", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.all(4.0) }) { mut v =>
+                match p.sheet { .Chat => draw_modes(a, mut v, p), .Requests => draw_requests(a, mut v, p), .Terms => draw_terms(a, mut v, p), .Votes => draw_votes(a, mut v, p), .Channel => draw_own(a, mut v, p) }
+            }
+            if !p.trouble.is_empty() { say(mut v, "trouble", p.trouble, 12.0, ui.FACE_MEDIUM, l.warn) }
+        }
+    }
+}

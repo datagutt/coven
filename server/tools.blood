@@ -1,0 +1,322 @@
+/// Twitch's tools for a whole chat (`protocol.Tool`): the commands for them, who may use them, and
+/// how Twitch is asked. Only what its official API lets the user's own login do.
+namespace coven_server
+
+const LONGEST_FOLLOW: u64 = 129600
+const COLORS: Vec<str> = ["", "blue", "green", "orange", "purple"]
+
+fn switch(name: str) -> Option<protocol.Tool> {
+    match name {
+        "/slowoff" => .Some(.Slow { seconds: 0 })
+        "/followersoff" => .Some(.Followers { minutes: .None })
+        "/subscribers" => .Some(.Subscribers { on: true })
+        "/subscribersoff" => .Some(.Subscribers { on: false })
+        "/emoteonly" => .Some(.Emotes { on: true })
+        "/emoteonlyoff" => .Some(.Emotes { on: false })
+        "/uniquechat" => .Some(.Unique { on: true })
+        "/uniquechatoff" => .Some(.Unique { on: false })
+        "/shield" => .Some(.Shield { on: true })
+        "/shieldoff" => .Some(.Shield { on: false })
+        "/clear" => .Some(.Clear)
+        "/unraid" => .Some(.StopRaid)
+        "/endpoll" => .Some(.EndPoll)
+        _ => .None
+    }
+}
+
+/// `2m | Question | yes | no`; without a time it lasts a minute.
+fn read_vote(name: str, rest: str) -> Result<(str, Vec<str>, u64), str> {
+    let parts = [p.trim().clone() for p in std.text.split(rest, "|")]
+    let timed = seconds_of(parts[0])
+    let from: u64 = if timed.is_some() { 1 } else { 0 }
+    if parts.len() < from + 3 { return .Err("Write it like this: $name 2m | Question | yes | no") }
+    .Ok((parts[from].clone(), [parts[i].clone() for i in from + 1..parts.len()], timed ?? 60))
+}
+
+/// The tool a command is for, or why it isn't written right; none when it isn't for a tool.
+fn read_tool(name: str, rest: str) -> Option<Result<protocol.Tool, str>> {
+    if switch(name) is .Some(t) { return .Some(.Ok(t)) }
+    let (first, more) = cut(rest, " ")
+    let who = protocol.twitch_name(first)
+    let how = "Write it like this: $name name"
+    if name.starts_with("/announce") && COLORS.contains(name[9..name.len()]) {
+        return .Some(if rest.is_empty() { .Err("Write it like this: $name text") } else { .Ok(.Announce { text: rest.clone(), color: name[9..name.len()].clone() }) })
+    }
+    .Some(match name {
+        "/slow" => match (if rest.is_empty() { Option<u64>.Some(30) } else { seconds_of(rest) }) { .Some(seconds) => .Ok(.Slow { seconds }), .None => .Err("\"$rest\" isn't a time from 3 seconds to 2 minutes, such as 30.") }
+        "/followers" => {
+            // Twitch counts these in minutes.
+            let plain: Option<u64> = try std.num.parse_u64(rest)
+            let time = if rest.is_empty() || rest == "0" { Option<u64>.Some(0) } else { seconds_of(if plain.is_some() { "${rest}m" } else { rest.clone() }, LONGEST_FOLLOW * 60) }
+            match time { .Some(seconds) => .Ok(.Followers { minutes: .Some(seconds / 60) }), .None => .Err("\"$rest\" isn't a time up to 90 days, such as 10m or 1d.") }
+        }
+        "/shoutout" => match who { .Some(w) => .Ok(.Shoutout { who: w }), .None => .Err(how) }
+        "/raid" => match who { .Some(w) => .Ok(.Raid { who: w }), .None => .Err(how) }
+        "/mod" | "/unmod" => match who { .Some(w) => .Ok(.Mod { who: w, on: name == "/mod" }), .None => .Err(how) }
+        "/vip" | "/unvip" => match who { .Some(w) => .Ok(.Vip { who: w, on: name == "/vip" }), .None => .Err(how) }
+        "/warn" => match who { .Some(w) => .Ok(.Warn { who: w, reason: more.trim().clone() }), .None => .Err("$how reason") }
+        "/commercial" => match (if rest.is_empty() { Option<u64>.Some(30) } else { seconds_of(rest) }) { .Some(seconds) => .Ok(.Commercial { seconds }), .None => .Err("Write it like this: /commercial 60") }
+        "/poll" => match read_vote(name, rest) { .Ok((title, choices, seconds)) => .Ok(.Poll { title, choices, seconds }), .Err(why) => .Err(why) }
+        "/prediction" => match read_vote(name, rest) { .Ok((title, choices, seconds)) => .Ok(.Predict { title, choices, seconds }), .Err(why) => .Err(why) }
+        _ => return .None
+    })
+}
+
+fn check_vote(title: str, longest: u64, choices: Vec<str>, most: u64) -> str {
+    if title.is_empty() { return "Write a question first." }
+    if title.char_count() > longest { return "The question can have $longest characters." }
+    if choices.len() < 2 || choices.len() > most { return "Give 2 to $most choices, with | between them." }
+    for c in choices { if c.is_empty() || c.char_count() > protocol.MAX_CHOICE { return "Each choice needs 1 to ${protocol.MAX_CHOICE} characters." } }
+    ""
+}
+
+/// Why Twitch wouldn't take this, or "".
+fn check_tool(t: protocol.Tool) -> str {
+    match t {
+        .Slow { seconds } => if seconds != 0 && (seconds < 3 || seconds > 120) { return "Slow mode can wait from 3 seconds to 2 minutes." }
+        .Followers { minutes } => if (minutes ?? 0) > LONGEST_FOLLOW { return "Followers-only mode can ask for up to 90 days." }
+        .Announce { text, color } => {
+            if text.trim().is_empty() { return "There is nothing to announce." }
+            if text.char_count() > protocol.MAX_TEXT || !COLORS.contains(color) { return "Twitch allows ${protocol.MAX_TEXT} characters in an announcement." }
+        }
+        .Warn { reason, .. } => if reason.is_empty() || reason.char_count() > protocol.MAX_TEXT { return "Say why, because Twitch shows it to them: /warn name reason" }
+        .Block { text } => if text.trim().char_count() < 2 || text.char_count() > protocol.MAX_TEXT { return "A blocked term needs 2 to ${protocol.MAX_TEXT} characters." }
+        .Commercial { seconds } => if seconds > 180 { return "An ad break lasts up to 3 minutes." }
+        .Poll { title, choices, seconds } => {
+            if seconds < 15 || seconds > 1800 { return "A poll lasts from 15 seconds to 30 minutes." }
+            return check_vote(title, protocol.POLL_TITLE, choices, protocol.POLL_CHOICES)
+        }
+        .Predict { title, choices, seconds } => {
+            if seconds > 1800 { return "Betting can stay open for up to 30 minutes." }
+            return check_vote(title, protocol.PREDICTION_TITLE, choices, protocol.PREDICTION_CHOICES)
+        }
+        _ => {}
+    }
+    match t {
+        .Shoutout { who } | .Warn { who, .. } | .Raid { who } | .Mod { who, .. } | .Vip { who, .. } => if protocol.twitch_name(who) != .Some(who.clone()) { "\"$who\" isn't a name on Twitch." } else { "" }
+        _ => ""
+    }
+}
+
+/// What to tell someone whose tool worked.
+fn tool_done(t: protocol.Tool) -> str {
+    match t {
+        .Slow { seconds } => if seconds == 0 { "Slow mode is off." } else { "Chatters can write once every ${long(seconds)}." }
+        .Followers { minutes } => match minutes { .None => "Everybody can chat, not only followers.", .Some(0) => "Only followers can chat.", .Some(n) => "Only those who have followed for ${long(n * 60)} can chat." }
+        .Subscribers { on } => if on { "Only subscribers can chat." } else { "Everybody can chat, not only subscribers." }
+        .Emotes { on } => if on { "Messages can only have emotes." } else { "Messages can have words again." }
+        .Unique { on } => if on { "Messages can't be repeated." } else { "Messages can be repeated again." }
+        .Shield { on } => if on { "Shield Mode is on." } else { "Shield Mode is off." }
+        .Clear => "The chat is cleared."
+        .Announce { .. } => "Announced."
+        .Shoutout { who } => "$who got a shoutout."
+        .Warn { who, .. } => "$who is warned, and can't chat until they have read it."
+        .Decide { approve, .. } => if approve { "The request is approved. They can chat again." } else { "The request is denied." }
+        .Block { text } => "\"${text.trim()}\" is blocked."
+        .Unblock { .. } => "The term can be said again."
+        .Raid { who } => "The raid on $who starts in 90 seconds."
+        .StopRaid => "The raid is cancelled."
+        .Commercial { .. } => "The ad break has started."
+        .Mod { who, on } => if on { "$who is a moderator now." } else { "$who is no longer a moderator." }
+        .Vip { who, on } => if on { "$who is a VIP now." } else { "$who is no longer a VIP." }
+        .Poll { .. } => "The poll has started."
+        .EndPoll => "The poll has ended."
+        .Predict { .. } => "The prediction has started."
+        .Lock { .. } => "Betting is closed."
+        .Settle { winner, .. } => if winner.is_empty() { "The prediction is cancelled, and everybody gets their points back." } else { "The winners get their points." }
+    }
+}
+
+/// The task for a tool, or why this login can't use it in `room`.
+fn Key.tool(k: Key, room: str, tool: protocol.Tool) -> Result<Task, str> {
+    if !k.can_moderate(room) { return .Err("This account isn't a moderator here.") }
+    if tool.is_broadcasters() && k.id != room { return .Err("Twitch lets only the broadcaster do that.") }
+    let why = check_tool(tool)
+    if why.is_empty() { .Ok(.Tool { room: room.clone(), tool: tool.clone() }) } else { .Err(why) }
+}
+
+fn Hub.use_tool(mut h: Hub, at: u64, user: i64, channel: i64, account: i64, tool: protocol.Tool, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let seat = h.seats[at].id
+    let k = h.key(account) ?? { h.tell_seat(seat, .Failed { what: "This account is no longer logged in." }); return }
+    if h.keys[k].user != user || !has_channel(user, channel)? { h.tell_seat(seat, .Failed { what: "This account is no longer logged in." }); return }
+    match h.keys[k].tool(h.room(channel), tool) {
+        .Ok(task) => h.run(k, Errand { task, user, seat, born: now_ms, channel })
+        .Err(why) => h.tell_seat(seat, .Failed { what: why })
+    }
+}
+
+fn Hub.inspect(mut h: Hub, at: u64, user: i64, channel: i64, account: i64, part: protocol.Part, after: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let k = h.key(account) ?? return
+    let room = h.room(channel)
+    if h.keys[k].user != user || !has_channel(user, channel)? || !h.keys[k].can_moderate(room) || ((part is .Poll || part is .Prediction) && h.keys[k].id != room) { return }
+    h.run(k, Errand { task: .Inspect { room, part, after: after.clone() }, user, seat: h.seats[at].id, born: now_ms, channel })
+}
+
+/// Passes on what Twitch said about a channel's tools.
+fn Hub.found(mut h: Hub, e: Errand, found: protocol.Found) {
+    h.tell_seat(e.seat, .Found { channel: e.channel, found: found.clone() })
+    if e.task is .Tool { tool, .. } { h.tell_seat(e.seat, .Done { what: tool_done(tool) }) }
+}
+
+@derive(std.Json) struct ModesRow { slow_mode: bool, slow_mode_wait_time: Option<u64> = .None, follower_mode: bool, follower_mode_duration: Option<u64> = .None, subscriber_mode: bool, emote_mode: bool, unique_chat_mode: bool }
+@derive(std.Json) struct ModesPage { data: Vec<ModesRow> }
+@derive(std.Json) struct ShieldRow { is_active: bool }
+@derive(std.Json) struct ShieldPage { data: Vec<ShieldRow> }
+@derive(std.Json) struct PleaRow { id: str, user_id: str, user_login: str, user_name: str, text: str, status: str, created_at: str }
+@derive(std.Json) struct PleaPage { data: Vec<PleaRow>, pagination: Page = Page {} }
+@derive(std.Json) struct TermRow { id: str, text: str }
+@derive(std.Json) struct TermPage { data: Vec<TermRow>, pagination: Page = Page {} }
+@derive(std.Json) struct PollChoice { id: str, title: str, votes: u64 = 0 }
+@derive(std.Json) struct PollRow { id: str, title: str, choices: Vec<PollChoice>, status: str }
+@derive(std.Json) struct PollPage { data: Vec<PollRow> }
+@derive(std.Json) struct Outlook { id: str, title: str, users: u64 = 0, channel_points: u64 = 0 }
+@derive(std.Json) struct PredictionRow { id: str, title: str, outcomes: Vec<Outlook>, status: str, winning_outcome_id: Option<str> = .None }
+@derive(std.Json) struct PredictionPage { data: Vec<PredictionRow> }
+@derive(std.Json) struct WarnData { user_id: str, reason: str }
+@derive(std.Json) struct WarnBody { data: WarnData }
+@derive(std.Json) struct Titled { title: str }
+@derive(std.Json) struct PollBody { broadcaster_id: str, title: str, choices: Vec<Titled>, duration: u64 }
+@derive(std.Json) struct PredictionBody { broadcaster_id: str, title: str, outcomes: Vec<Titled>, prediction_window: u64 }
+
+/// What Twitch said about `part`.
+fn read_found(part: protocol.Part, body: str) -> protocol.Found fails { wire.Fault, std.json.Bad } {
+    match part {
+        .Modes => {
+            let all = std.json.decode<ModesPage>(body)?.data
+            if all.is_empty() { fail wire.Fault.Failed }
+            let m = all[0]
+            .Modes { modes: protocol.Modes { slow: if m.slow_mode { m.slow_mode_wait_time ?? 30 } else { 0 }, followers: if m.follower_mode { .Some(m.follower_mode_duration ?? 0) } else { .None }, subscribers: m.subscriber_mode, emotes: m.emote_mode, unique: m.unique_chat_mode } }
+        }
+        .Shield => {
+            let all = std.json.decode<ShieldPage>(body)?.data
+            .Shield { on: !all.is_empty() && all[0].is_active }
+        }
+        .Requests => {
+            let p = std.json.decode<PleaPage>(body)?
+            .Requests { requests: [protocol.Plea { id: r.id.clone(), user_id: r.user_id.clone(), login: r.user_login.clone(), name: r.user_name.clone(), text: r.text.clone(), sent_ms: millis_of(r.created_at) } for r in p.data], next: p.pagination.cursor.clone() }
+        }
+        .Terms => {
+            let p = std.json.decode<TermPage>(body)?
+            // A full page has a cursor even when it is the last.
+            .Terms { terms: [protocol.Term { id: t.id.clone(), text: t.text.clone() } for t in p.data], next: if p.data.is_empty() { "" } else { p.pagination.cursor.clone() } }
+        }
+        .Poll => .Poll { votes: [protocol.Vote {
+            id: p.id.clone(), title: p.title.clone(), choices: [protocol.Choice { id: c.id.clone(), title: c.title.clone(), votes: c.votes, points: 0 } for c in p.choices]
+            stage: if p.status == "ACTIVE" { .Open } else { .Over }, winner: ""
+        } for p in std.json.decode<PollPage>(body)?.data] }
+        .Prediction => .Prediction { votes: [protocol.Vote {
+            id: p.id.clone(), title: p.title.clone(), choices: [protocol.Choice { id: c.id.clone(), title: c.title.clone(), votes: c.users, points: c.channel_points } for c in p.outcomes]
+            stage: match p.status { "ACTIVE" => .Open, "LOCKED" => .Locked, _ => .Over }, winner: p.winning_outcome_id.clone() ?? ""
+        } for p in std.json.decode<PredictionPage>(body)?.data] }
+    }
+}
+
+/// Asks for something and reads the answer as news about `part`.
+fn Desk.learn(mut d: Desk, token: str, part: protocol.Part, path: str, body: str = "", method: str = "") -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let r = d.helix(token, path, body, method)?
+    if r.status != 200 { return no(r) }
+    .Found { found: read_found(part, body_of(r))? }
+}
+
+/// Asks for something that needs no answer.
+fn Desk.just(mut d: Desk, token: str, path: str, body: str, method: str) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    let r = d.helix(token, path, body, method)?
+    if r.status == 200 || r.status == 204 { .Fine } else { no(r) }
+}
+
+fn Desk.look_up(mut d: Desk, e: Errand, room: str, part: protocol.Part, after: str) -> Answer needs { wire.NativeWire, std.sys.Clock } {
+    let as_mod = "broadcaster_id=$room&moderator_id=${e.me}"
+    let page = "first=50${if after.is_empty() { "" } else { "&after=${escaped(after)}" }}"
+    let path = match part {
+        .Modes => "chat/settings?$as_mod"
+        .Shield => "moderation/shield_mode?$as_mod"
+        .Requests => "moderation/unban_requests?$as_mod&status=pending&$page"
+        .Terms => "moderation/blocked_terms?$as_mod&$page"
+        .Poll => "polls?broadcaster_id=$room&first=1"
+        .Prediction => "predictions?broadcaster_id=$room&first=1"
+    }
+    let got: Answer = try { d.learn(e.token, part, path)? } catch { _ => .Unreached }
+    // The usual words for this would say that something may not have been done.
+    if got is .Unreached { .Refused { why: "Twitch didn't answer. Try again." } } else { got }
+}
+
+fn Desk.use_tool(mut d: Desk, e: Errand, room: str, tool: protocol.Tool) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let t = e.token.clone()
+    let as_mod = "broadcaster_id=$room&moderator_id=${e.me}"
+    let settings = "chat/settings?$as_mod"
+    let named = match tool { .Shoutout { who } | .Warn { who, .. } | .Raid { who } | .Mod { who, .. } | .Vip { who, .. } => who.clone(), _ => "" }
+    let id = ""
+    if !named.is_empty() { id = match d.number(t, Whom { id: "", login: named })? { .Ok(n) => escaped(n), .Err(a) => return a } }
+    match tool {
+        .Slow { seconds } => d.learn(t, .Modes, settings, if seconds == 0 { "{\"slow_mode\":false}" } else { "{\"slow_mode\":true,\"slow_mode_wait_time\":$seconds}" }, "PATCH")?
+        .Followers { minutes } => d.learn(t, .Modes, settings, if minutes is .Some(n) { "{\"follower_mode\":true,\"follower_mode_duration\":$n}" } else { "{\"follower_mode\":false}" }, "PATCH")?
+        .Subscribers { on } => d.learn(t, .Modes, settings, "{\"subscriber_mode\":$on}", "PATCH")?
+        .Emotes { on } => d.learn(t, .Modes, settings, "{\"emote_mode\":$on}", "PATCH")?
+        .Unique { on } => d.learn(t, .Modes, settings, "{\"unique_chat_mode\":$on}", "PATCH")?
+        .Shield { on } => d.learn(t, .Shield, "moderation/shield_mode?$as_mod", "{\"is_active\":$on}", "PUT")?
+        // Naming no message is what makes Twitch remove them all.
+        .Clear => d.just(t, "moderation/chat?$as_mod", "", "DELETE")?
+        .Announce { text, color } => {
+            let m: Map<str, str> = Map.new()
+            m.insert("message", text.clone())
+            if !color.is_empty() { m.insert("color", color.clone()) }
+            d.just(t, "chat/announcements?$as_mod", std.json.encode(m), "POST")?
+        }
+        .Shoutout { .. } => {
+            let r = d.helix(t, "chat/shoutouts?from_broadcaster_id=$room&to_broadcaster_id=$id&moderator_id=${e.me}", "", "POST")?
+            if r.status == 429 { return .Refused { why: "Twitch allows a shoutout every 2 minutes, and one an hour for the same channel." } }
+            if r.status == 204 { .Fine } else { no(r) }
+        }
+        .Warn { reason, .. } => d.just(t, "moderation/warnings?$as_mod", std.json.encode(WarnBody { data: WarnData { user_id: id, reason: reason.clone() } }), "POST")?
+        .Decide { request, approve } => {
+            let r = d.helix(t, "moderation/unban_requests?$as_mod&unban_request_id=${escaped(request)}&status=${if approve { "approved" } else { "denied" }}", "", "PATCH")?
+            if r.status != 200 { return no(r) }
+            let p = std.json.decode<PleaPage>(body_of(r))?
+            if !p.data.is_empty() && p.data[0].status == "pending" { return .Refused { why: "Twitch couldn't unban them, so the request is still open." } }
+            .Found { found: .Gone { id: request.clone() } }
+        }
+        .Block { text } => {
+            let m: Map<str, str> = Map.new()
+            m.insert("text", text.trim().clone())
+            let r = d.helix(t, "moderation/blocked_terms?$as_mod", std.json.encode(m), "POST")?
+            if r.status != 200 { return no(r) }
+            let p = std.json.decode<TermPage>(body_of(r))?
+            if p.data.is_empty() { return .Fine }
+            .Found { found: .Blocked { term: protocol.Term { id: p.data[0].id.clone(), text: p.data[0].text.clone() } } }
+        }
+        .Unblock { term } => {
+            let a = d.just(t, "moderation/blocked_terms?$as_mod&id=${escaped(term)}", "", "DELETE")?
+            if a is .Fine { .Found { found: .Gone { id: term.clone() } } } else { a }
+        }
+        .Raid { .. } => d.just(t, "raids?from_broadcaster_id=$room&to_broadcaster_id=$id", "", "POST")?
+        .StopRaid => d.just(t, "raids?broadcaster_id=$room", "", "DELETE")?
+        .Commercial { seconds } => {
+            let r = d.helix(t, "channels/commercial", "{\"broadcaster_id\":\"$room\",\"length\":$seconds}", "POST")?
+            if r.status == 429 { return .Refused { why: "It is too soon after the last ad break. Try again later." } }
+            if r.status == 200 { .Fine } else { no(r) }
+        }
+        .Mod { on, .. } => d.just(t, "moderation/moderators?broadcaster_id=$room&user_id=$id", "", if on { "POST" } else { "DELETE" })?
+        .Vip { on, .. } => d.just(t, "channels/vips?broadcaster_id=$room&user_id=$id", "", if on { "POST" } else { "DELETE" })?
+        .Poll { title, choices, seconds } => d.learn(t, .Poll, "polls", std.json.encode(PollBody { broadcaster_id: room.clone(), title: title.clone(), choices: [Titled { title: c.clone() } for c in choices], duration: seconds }), "POST")?
+        .EndPoll => {
+            let now = d.learn(t, .Poll, "polls?broadcaster_id=$room&first=1")?
+            let running = ""
+            if now is .Found { found } { if found is .Poll { votes } && !votes.is_empty() && votes[0].stage is .Open { running = votes[0].id.clone() } } else { return now }
+            if running.is_empty() { return .Refused { why: "No poll is running." } }
+            d.finish(t, .Poll, "polls", room, running, "TERMINATED", "")?
+        }
+        .Predict { title, choices, seconds } => d.learn(t, .Prediction, "predictions", std.json.encode(PredictionBody { broadcaster_id: room.clone(), title: title.clone(), outcomes: [Titled { title: c.clone() } for c in choices], prediction_window: seconds }), "POST")?
+        .Lock { prediction } => d.finish(t, .Prediction, "predictions", room, prediction, "LOCKED", "")?
+        .Settle { prediction, winner } => d.finish(t, .Prediction, "predictions", room, prediction, if winner.is_empty() { "CANCELED" } else { "RESOLVED" }, winner)?
+    }
+}
+
+/// Moves a poll or prediction on.
+fn Desk.finish(mut d: Desk, token: str, part: protocol.Part, path: str, room: str, id: str, status: str, winner: str) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let m: Map<str, str> = Map.new()
+    m.insert("broadcaster_id", room.clone())
+    m.insert("id", id.clone())
+    m.insert("status", status.clone())
+    if !winner.is_empty() { m.insert("winning_outcome_id", winner.clone()) }
+    d.learn(token, part, path, std.json.encode(m), "PATCH")?
+}

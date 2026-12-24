@@ -123,7 +123,8 @@ fn Hub.run(mut h: Hub, k: u64, move e: Errand) {
 fn Hub.undone(mut h: Hub, e: Errand, why: str) {
     if !e.typed.is_empty() { h.tell_seat(e.seat, .Unsent { channel: e.channel, text: e.typed.clone(), reply: e.reply, why: why.clone() }); return }
     match e.task {
-        .Ban { .. } | .Unban { .. } | .Delete { .. } => h.tell_seat(e.seat, .Failed { what: why.clone() })
+        .Ban { .. } | .Unban { .. } | .Delete { .. } | .Tool { .. } => h.tell_seat(e.seat, .Failed { what: why.clone() })
+        .Inspect { part, .. } => h.tell_seat(e.seat, .Found { channel: e.channel, found: .Nothing { part, why: why.clone() } })
         _ => {}
     }
 }
@@ -164,6 +165,7 @@ fn Hub.try_send(mut h: Hub, seat: u64, user: i64, channel: i64, account: i64, te
         .Ban { login, reason } => .Ban { room, whom: Whom { id: "", login }, seconds: 0, reason }
         .Timeout { login, seconds, reason } => .Ban { room, whom: Whom { id: "", login }, seconds, reason }
         .Unban { login } => .Unban { room, whom: Whom { id: "", login } }
+        .Use { tool } => match h.keys[k].tool(room, tool) { .Ok(task) => task, .Err(why) => return why }
     }
     if !(task is .Send { .. }) && !mod { return "This account isn't a moderator here." }
     h.run(k, Errand { task, user, seat, born: now_ms, typed: text.clone(), channel, reply })
@@ -302,9 +304,11 @@ pub fn Hub.ran(mut h: Hub, r: Ran, now_ms: i64) needs { sql.Db } fails { sql.Err
         .Fine => match e.task {
             .Ban { whom, seconds, .. } => h.tell_seat(e.seat, .Done { what: if seconds == 0 { "${whom.login} is banned." } else { "${whom.login} is timed out for ${long(seconds)}." } })
             .Unban { whom, .. } => h.tell_seat(e.seat, .Done { what: "${whom.login} can chat again." })
+            .Tool { tool, .. } => h.tell_seat(e.seat, .Done { what: tool_done(tool) })
             _ => {}
         }
         .Profile { made_ms, follow } => if e.task is .Look { whom, .. } { h.tell_seat(e.seat, .Profile { user_id: whom.id.clone(), made_ms, follow }) }
+        .Found { found } => h.found(e, found)
         .Refused { why } => h.undone(e, why)
         .Unreached => {
             if e.task is .Refresh { .. } { h.keys[k].asking = false; h.keys[k].next_try = now_ms + RETRY_MS }

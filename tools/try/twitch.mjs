@@ -1,9 +1,10 @@
 // A pretend Twitch: chat on IRC_PORT, login and API on API_PORT. Logs every request it gets.
-import net from 'net'; import http from 'http'; import crypto from 'crypto';
+import net from 'net'; import http from 'http'; import crypto from 'crypto'; import * as tools from './tools.mjs';
 const users={me:{id:'1000',login:'coventester',display_name:'CovenTester',created_at:'2015-06-01T10:00:00Z'}};
 const names=['ada','bertil','cleo','dorthe','erik','freja'];
 names.forEach((n,i)=>users[n]={id:String(5000+i),login:n,display_name:n[0].toUpperCase()+n.slice(1),created_at:`201${i}-0${i+1}-12T10:00:00Z`});
-const rooms={modded:'2000',other:'3000'}, byRoom={2000:'modded',3000:'other'};
+users.other={id:'3000',login:'other',display_name:'Other',created_at:'2016-02-03T10:00:00Z'};
+const rooms={modded:'2000',other:'3000',coventester:'1000'}, byRoom={2000:'modded',3000:'other',1000:'coventester'};
 const find=id=>Object.values(users).find(u=>u.id===id);
 const conns=new Set(), msgs=new Map(); let polls=0, rate=+process.env.RATE||800;
 const esc=s=>s.replace(/\\/g,'\\\\').replace(/;/g,'\\:').replace(/ /g,'\\s');
@@ -25,12 +26,13 @@ http.createServer((q,s)=>{let b=''; q.on('data',d=>b+=d); q.on('end',()=>{
  const u=new URL(q.url,'http://x'), P=u.searchParams, a=q.headers.authorization||''; const p=u.pathname;
  const out=(c,o)=>{console.log(q.method,q.url,c,p.startsWith('/oauth2')?'':b); s.writeHead(c,{'Content-Type':'application/json'}); s.end(o===undefined?'':JSON.stringify(o))};
  const f=new URLSearchParams(b);
- if(p==='/oauth2/device'){polls=0; return out(200,{device_code:'dev'+Date.now(),user_code:'ABCDWXYZ',verification_uri:'https://www.twitch.tv/activate?public=true&device-code=ABCDWXYZ',expires_in:1800,interval:2})}
+ if(p==='/oauth2/device'){polls=0; tools.wants(f.get('scopes')); return out(200,{device_code:'dev'+Date.now(),user_code:'ABCDWXYZ',verification_uri:'https://www.twitch.tv/activate?public=true&device-code=ABCDWXYZ',expires_in:1800,interval:2})}
  if(p==='/oauth2/token'){ if(f.get('grant_type')==='refresh_token') return out(200,{access_token:'access2',refresh_token:'refresh2',expires_in:14000,scope:[],token_type:'bearer'});
-  return ++polls<4?out(400,{status:400,message:'authorization_pending'}):out(200,{access_token:'access1',refresh_token:'refresh1',expires_in:14000,scope:[],token_type:'bearer'})}
+  if(++polls===4) tools.grant(); return polls<4?out(400,{status:400,message:'authorization_pending'}):out(200,{access_token:'access1',refresh_token:'refresh1',expires_in:14000,scope:[],token_type:'bearer'})}
  if(p==='/oauth2/validate') return out(200,{client_id:'x',login:'coventester',user_id:'1000',expires_in:1000});
  if(p==='/oauth2/revoke') return out(200);
  if(!a.startsWith('Bearer access')) return out(401,{message:'Invalid OAuth token'});
+ const tool=tools.answer(p,q.method,P,b.startsWith('{')?JSON.parse(b):{},{all,find,say,me:users.me}); if(tool) return out(...tool);
  if(p==='/helix/users'){const id=P.get('id'),l=P.get('login'); const h=id?find(id):l?Object.values(users).find(x=>x.login===l):users.me; return out(200,{data:h?[h]:[]})}
  if(p==='/helix/moderation/channels') return out(200,{data:[{broadcaster_id:'2000',broadcaster_login:'modded',broadcaster_name:'Modded'}],pagination:{}});
  if(p==='/helix/channels/followers') return out(200,{total:9,data:P.get('user_id')==='5001'?[]:[{user_id:P.get('user_id'),followed_at:'2021-03-04T05:06:07Z'}],pagination:{}});
