@@ -14,7 +14,7 @@ Twitch and Kick, in a native macOS app:
 - history that catches up after a reconnect
 - desktop notifications while the app is open
 
-Users can theme the app extensively. Chat comes first, in the dense style of Chatterino, because streamers may keep it on a side monitor. Every sidebar can be turned on and off.
+Users can theme the app extensively: colours, fonts, spacing, message layout and the look of single channels, in themes that can be shared. Chat comes first, in the dense style of Chatterino, because streamers may keep it on a side monitor. Every sidebar can be turned on and off.
 
 ## Build order
 
@@ -31,7 +31,6 @@ Linux, Windows and web clients follow the Mac app. An IRC gateway may come later
 
 ## Undecided
 
-- What users can theme, and when it is built. Proposed: colours, fonts, spacing, message layout and per-channel looks, with themes that can be shared. The build order still has it in step 6, but colours should be read from a theme from step 2 on.
 - The details of the look. The [mockups](https://claude.ai/artifact/Rj33CVWyEukPDQU756CuD5) (private) have a side monitor page in the chosen direction.
 - `/spam` and `/pyramid`. Emote spam is normal in many Twitch chats and some allow small pyramids, so each chat's mods and the user decide what is acceptable, not Coven. Still open: whether to build them and with what limits.
 

@@ -17,10 +17,10 @@ Settled on 23 and 24 December 2026.
 | MIT licence, Blood pinned to 0.0.21 | Moltorino is MIT. Blood changes without backward compatibility. We take ideas from Crypt but no code, because it has no licence. |
 | Our own small package for animated WebP, nothing vendored | Blood decodes single WebP frames. Splitting an animation into frames and stacking them is a small job, and it keeps smooth edges that GIF would lose. Reported as [blood#2878](https://github.com/anomalyco/blood/issues/2878). |
 | Stay within the window's 256 images instead of copying Blood's `pkg/ui` | Only pictures on screen are uploaded, one image each, and the one off screen longest makes room. The package is 12 MB and changes daily. If a screen ever shows more than 250 different pictures, the rest stay blank until [blood#2078](https://github.com/anomalyco/blood/issues/2078) is fixed. |
-| Extensive theming by users | Asked for by the owner. What it covers is still open, see [the spec](spec.md#undecided). |
+| Users can theme colours, fonts, spacing, message layout and the look of single channels, and share their themes | Asked for by the owner. |
 | Translation: Apple's own in the Mac app, LibreTranslate beside the server for Linux and web | Asked for by the owner. Chat text goes to no outside service. Apple's needs macOS 26. |
 | The mascot and icon is a black cat in a witch's hat | Picked by the owner. "Chat" is French for cat. The drawing is `client/icon.svg`. |
 | Plugins are JavaScript files that run in a sandbox on the server, with [PsychoScript](https://github.com/anomalyco/psychoscript) | They work on every device, get only the rights the user gives them and never see a login. PsychoScript has a version in Blood under the MIT licence; its 199 core tests pass with Blood 0.0.21. |
 | The app keeps drawing while its window is covered, at most 15 times a second | Streamers capture it with OBS. It stops only while minimised or hidden. |
 | The server's target, for one person or a small group with about 20 channels: 1 shared CPU, 256 MB and 10 GB of disk, using under 64 MB and 5% of a core in normal use | The smallest cheap VPS should do. Agreed with the owner. |
-| The domain is coven.im | Picked by the owner. The Mac app's id is `im.coven.desktop` to match. |
+| The domain is coven.im | Picked and bought by the owner. The Mac app's id is `im.coven.desktop` to match. |
