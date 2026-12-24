@@ -33,7 +33,7 @@ Reading needs no Twitch account. To let people log in, the host registers an app
 
 Then each person logs in under Settings in the app. The server keeps the login. The app never sees it.
 
-Point at a message for its buttons, or click a name for the user card. The message box also takes `/me`, `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]`, `/unban NAME` and `/untimeout NAME`. Any other command is refused, never said in chat.
+Point at a message for its buttons, right-click it for a menu, or click a name for the user card. The message box also takes `/me`, `/timeout NAME [10m] [REASON]`, `/ban NAME [REASON]`, `/unban NAME` and `/untimeout NAME`. Any other command is refused, never said in chat.
 
 ## Hosting
 

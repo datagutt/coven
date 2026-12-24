@@ -49,7 +49,8 @@ fn field(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, which: F
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(a.look.bg) })
-    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+    v.stack("window", ui.Box { h: .Fill }) { mut v =>
+      v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         if a.screen is .SignIn { draw_sign_in(a, mut v); return }
         if a.screen is .Settings { draw_settings(a, mut v); return }
         draw_strip(a, mut v)
@@ -70,6 +71,8 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             draw_done(a, mut v)
             draw_person(a, mut v)
         }
+      }
+      if a.screen is .Chat { draw_menu(a, mut v) }
     }
     if a.screen is .SignIn { return }
     let cmd = ui.Mods { cmd: true }
@@ -101,8 +104,9 @@ fn draw_strip(a: App, mut v: ui.View<Msg>) {
     for n in 0..a.strip.len() {
         v.row_at("strip", n, ui.Box { h: .Fixed(STRIP), align: .Center, style: bar }) { mut v =>
             if n == 0 { v.spacer("lights", .Fixed(LIGHTS), .Fixed(1.0)) }
-            for t in a.strip[n] {
-                let id = a.m.tabs[t].id
+            for id in a.strip[n] {
+                // It may have been closed since the strip was laid out.
+                let t = tab_at(a.m.tabs, id) ?? continue
                 let here = id == a.m.tab
                 let unread = !here && a.unread(a.m.tabs[t])
                 let st = v.style(ui.Style { pad: ui.Insets.xy(TAB_PAD, 0.0), bg: .Some(if here { l.accent } else { l.bar }), hover_bg: .Some(if here { l.accent } else { l.raised }) })
@@ -343,13 +347,17 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, i: u64) {
                             let look = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color), skip_text_measure: true })
                             let h: ui.Sizing = .Fixed(std.f32.ceil(pt * 1.2))
                             if row.mixed { v.text_box("$k", "\u{200e}$part", .Fixed(w), h, look) } else { v.text_box("$k", part, .Fixed(w), h, look) }
-                            if run.style_ix == NAME && !row.user_id.is_empty() { v.on_click(.Look { channel, user_id: row.user_id.clone() }) }
+                            if run.style_ix == NAME && !row.user_id.is_empty() {
+                                v.on_click(.Look { channel, user_id: row.user_id.clone() })
+                                v.on_input() { move e => asks_menu(channel, row.seq, e) }
+                            }
                         }
                     }
                 }
               }
               if speaks && !slid && !row.user_id.is_empty() && v.hover_within(mine) { draw_acts(a, mut v, channel, row) }
             }
+            v.on_input() { move e => asks_menu(channel, row.seq, e) }
         }
     }
 }

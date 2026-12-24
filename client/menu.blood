@@ -1,0 +1,88 @@
+/// The menu a right-click on a message opens.
+namespace coven
+
+/// Tells macOS to send us right-clicks as Control-clicks (native/mouse_mac.m).
+extern service NativeMouse { fn right_clicks() = "coven_right_clicks" }
+
+const MENU: f32 = 210.0
+const MENU_ROW: f32 = 26.0
+
+/// Where it was opened, in the window, and on which message.
+pub struct Menu { channel: i64, seq: i64, x: f32, y: f32 }
+
+/// A line of the menu; without a `msg` it is a gap.
+struct Choice { label: str, msg: Option<Msg> = .None, strong: bool = false }
+
+fn choice(label: str, move msg: Msg, strong: bool = false) -> Choice { Choice { label: label.clone(), msg: .Some(move msg), strong } }
+
+/// The message a menu is about, unless it is gone.
+fn App.about(a: App, o: Menu) -> Option<protocol.Message> {
+    let i = a.m.at(o.channel) ?? return .None
+    let (at, here) = place(a.m.rooms[i].messages, o.seq)
+    if here { .Some(a.m.rooms[i].messages[at].clone()) } else { .None }
+}
+
+fn App.choices(a: App, o: Menu) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    let x = a.about(o) ?? return out
+    let channel = o.channel
+    let someone = !(x.kind is .System) && !x.user_id.is_empty()
+    if someone && a.speaks() { out.push(choice("Reply", .ReplyTo { channel, seq: x.seq })) }
+    out.push(choice("Copy message", .Copy { text: if x.text.is_empty() { x.notice.clone() } else { x.text.clone() } }))
+    if !someone { return out }
+    let name = if x.name.is_empty() { x.login.clone() } else { x.name.clone() }
+    let user_id = x.user_id.clone()
+    out.push(choice("Copy name", .Copy { text: name.clone() }))
+    out.push(choice("About ${short(name, 18)}", .Look { channel, user_id: user_id.clone() }))
+    out.push(choice("Open on Twitch", .Browse { url: "https://www.twitch.tv/${x.login}" }))
+    if a.m.moderator(a.prefs.account, channel).is_none() { return out }
+    out.push(Choice { label: "" })
+    if !x.deleted { out.push(choice("Delete message", .Act { channel, act: .Delete { seq: x.seq } })) }
+    out.push(choice("Time out for 10 minutes", .Act { channel, act: .Timeout { user_id: user_id.clone(), seconds: 600 } }, true))
+    out.push(choice("Time out for 1 day", .Act { channel, act: .Timeout { user_id: user_id.clone(), seconds: 86400 } }, true))
+    out.push(choice("Ban", .Act { channel, act: .Ban { user_id: user_id.clone() } }, true))
+    out.push(choice("Unban or end timeout", .Act { channel, act: .Unban { user_id } }))
+    out
+}
+
+/// Opens the menu on a Control-click, which a right-click becomes; leaves the rest alone.
+fn asks_menu(channel: i64, seq: i64, e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { .. } => if e.mods.ctrl { .Send(Msg.OpenMenu { menu: Menu { channel, seq, x: e.rect.x + e.x, y: e.rect.y + e.y } }) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+fn draw_menu(a: App, mut v: ui.View<Msg>) {
+    let o = match a.menu { .Some(o) => o, .None => return }
+    let all = a.choices(o)
+    if all.is_empty() { return }
+    let l = a.look
+    let tall: f32 = 10.0
+    for c in all { tall += if c.msg.is_some() { MENU_ROW } else { 9.0 } }
+    // Beside the pointer, and inside the window.
+    let x = std.f32.max(4.0, std.f32.min(o.x + 1.0, a.window_w - MENU - 4.0))
+    let y = std.f32.max(4.0, std.f32.min(o.y + 1.0, a.window_h - tall - 4.0))
+    // A click anywhere else only closes it.
+    let cover = v.style(ui.Style { overlay: true })
+    v.stack("menu_cover", ui.Box { h: .Fill, style: cover }) { mut v => v.on_click(.CloseMenu) }
+    v.col("menu_place", ui.Box { h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.raised), radius: 7.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+        v.col("menu", ui.Box { w: .Fixed(MENU), h: .Hug, pad: ui.Insets.all(5.0), style: st }) { mut v =>
+            for n in 0..all.len() {
+                if all[n].msg is .Some(msg) {
+                    let row = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), radius: 4.0, hover_bg: .Some(l.line) })
+                    v.row_ix(n, ui.Box { h: .Fixed(MENU_ROW), align: .Center, style: row }) { mut v =>
+                        v.on_click(msg.clone())
+                        say(mut v, "label", all[n].label, 13.0, ui.FACE_REGULAR, if all[n].strong { l.warn } else { l.text })
+                    }
+                } else {
+                    v.row_ix(n, ui.Box { h: .Fixed(9.0), align: .Center }) { mut v =>
+                        let line = v.style(ui.Style { bg: .Some(l.line) })
+                        v.rect("line", ui.Box { h: .Fixed(1.0), style: line })
+                    }
+                }
+            }
+        }
+    }
+}

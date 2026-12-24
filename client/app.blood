@@ -28,7 +28,7 @@ pub struct App {
     /// The splits on screen, with their rows.
     panes: Vec<Pane> = []
     /// The tabs, by line, as they fit the window's width.
-    strip: Vec<Vec<u64>> = []
+    strip: Vec<Vec<i64>> = []
     /// Where the splits are, from the corner of the first.
     left: f32 = 0.0
     top: f32 = 0.0
@@ -63,6 +63,7 @@ pub struct App {
     done_until: u64 = 0
     done_said: str = ""
     told: Told = Told {}
+    menu: Option<Menu> = .None
     device: str = "Mac"
     /// For the connection.
     tell: Vec<ToNet> = []
@@ -109,6 +110,9 @@ pub enum Msg {
     AddDevice
     Invite
     CopyCode
+    Copy { text: str }
+    OpenMenu { menu: Menu }
+    CloseMenu
     RemoveDevice { id: i64 }
     Write { channel: i64, text: str }
     /// Sends what was written.
@@ -204,11 +208,15 @@ fn App.pane(a: App, channel: i64) -> Option<u64> {
 }
 
 pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    // Whatever the user does next closes the menu.
+    let had_menu = a.menu.is_some()
+    if !(msg is .Point { .. }) { a.menu = .None }
     match msg {
         .Wheel { channel, dy } => if a.pane(channel) is .Some(i) { a.panes[i].rows.scroll(dy) }
         .Page { screens } => if a.pane(a.m.current) is .Some(i) { let h = a.panes[i].rows.height; a.panes[i].rows.scroll(screens * h) }
         .Latest { channel } => {
             // Escape first puts away what is open.
+            if channel == 0 && had_menu { return move cmds }
             if channel == 0 && a.adding.is_some() { a.adding = .None; return move cmds }
             if channel == 0 && a.m.person.is_some() { a.m.person = .None; return move cmds }
             if channel == 0 && a.quotes.contains(a.m.current) { let _ = a.quotes.remove(a.m.current); return move cmds }
@@ -246,6 +254,9 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Back => { a.screen = .Chat; a.m.code = .None }
         .AddDevice => { a.copied = false; a.m.ask(.AddDevice) }
         .Invite => { a.copied = false; a.m.ask(.Invite { user: "" }) }
+        .Copy { text } => a.copy = text.clone()
+        .OpenMenu { menu } => { a.m.choose(menu.channel); a.menu = .Some(menu.clone()) }
+        .CloseMenu => {}
         .CopyCode => { a.copy = a.code_link(); a.copied = true }
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
         .Write { channel, text } => { a.typed.insert(channel, text.clone()); if channel != a.m.current { a.m.choose(channel) } }
@@ -290,7 +301,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         if (first || used > 0.0) && used + wide > (if first { w - LIGHTS - STRIP_ENDS } else { w }) { a.strip.push([]); used = 0.0 }
         used += wide
         let line = a.strip.len() - 1
-        a.strip[line].push(n)
+        a.strip[line].push(a.m.tabs[n].id)
     }
     a.left = if a.prefs.channels { SIDEBAR } else { 0.0 }
     a.top = STRIP * a.strip.len().to_f32() + (if a.adding.is_some() { ADD_BAR } else { 0.0 }) + (if a.m.online { 0.0 } else { BANNER }) + (if a.m.failed.is_empty() { 0.0 } else { BANNER })
