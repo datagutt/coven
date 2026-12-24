@@ -5,7 +5,7 @@ const SIDEBAR: f32 = 200.0
 /// One line of tabs, and a split's title.
 /// As high as the title bar it lies under.
 const STRIP: f32 = 32.0
-/// Room for the window's own buttons, which macOS draws over the strip.
+/// Room for the window's own buttons, which macOS draws over the strip. Linux draws none there.
 const LIGHTS: f32 = 78.0
 const HEAD: f32 = 26.0
 const BANNER: f32 = 30.0
@@ -24,8 +24,10 @@ pub struct App {
     look: Look = dark()
     worn: Worn = Worn {}
     faces: Faces = Faces {}
-    /// The Mac is set to dark.
+    /// The system is set to dark.
     mac_dark: bool = true
+    /// The system says whether it is light or dark.
+    tells: bool = on_mac()
     /// How wide the buttons at the end of the tabs are.
     widen: f32 = 1.0
     /// The page about themes.
@@ -110,7 +112,7 @@ pub struct App {
     /// What AutoMod holds back, by split, and the channel whose strip the pointer is on.
     strips: Vec<Strip> = []
     on_strip: i64 = 0
-    device: str = "Mac"
+    device: str = computer()
     /// For the connection.
     tell: Vec<ToNet> = []
     /// What to tell the user about even when they look elsewhere.
@@ -118,6 +120,9 @@ pub struct App {
     bell: Bell = Bell {}
     /// The window fills the screen.
     full: bool = false
+    /// How tall the title bar we draw is, and what the user did with it.
+    title: f32 = 0.0
+    frame_act: Option<FrameAct> = .None
     /// For the clipboard.
     copy: str = ""
     /// For the browser.
@@ -142,6 +147,7 @@ pub enum Msg {
     Bar { channel: i64, kind: ui.DragKind, y: f32 }
     WheelCard { dy: f32 }
     WheelTabs { dy: f32 }
+    Frame { act: FrameAct }
     Page { screens: f32 }
     /// To the newest message in a split, or with 0 in the current one.
     Latest { channel: i64 }
@@ -325,6 +331,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Bar { channel, kind, y } => { a.pull(channel, kind, y); if kind is .End && a.speaks() { cmds.focus(a.box_id(channel)) } }
         .WheelCard { dy } => a.card_dy += dy
         .WheelTabs { dy } => a.strip_y += dy
+        .Frame { act } => a.frame_act = .Some(act)
         .Page { screens } => if a.pane(a.m.current) is .Some(i) { let h = a.panes[i].rows.height; a.panes[i].rows.scroll(screens * h) }
         .Latest { channel } => {
             // Escape first puts away what is open.
@@ -465,7 +472,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     }
     a.fit_strip(h)
     a.left = if a.prefs.channels { SIDEBAR } else { 0.0 }
-    a.top = STRIP * (1 + a.strip_most).to_f32() + (if a.adding.is_some() { ADD_BAR } else { 0.0 }) + (if a.m.online { 0.0 } else { BANNER }) + (if a.m.failed.is_empty() { 0.0 } else { BANNER })
+    a.top = a.title + STRIP * (1 + a.strip_most).to_f32() + (if a.adding.is_some() { ADD_BAR } else { 0.0 }) + (if a.m.online { 0.0 } else { BANNER }) + (if a.m.failed.is_empty() { 0.0 } else { BANNER })
     a.wide = std.num.max<f32>(w - a.left, 1.0)
     a.tall = std.num.max<f32>(h - a.top, 1.0)
     let here: Vec<Frame> = if tab_at(a.m.tabs, a.m.tab) is .Some(t) { frames(a.m.tabs[t], a.wide, a.tall, GRIP) } else { [] }
@@ -517,6 +524,6 @@ pub fn App.attend(mut a: App, looking: bool) {
 /// The pictures on screen.
 pub fn App.pictures(a: App) -> Vec<str> {
     let keys: Vec<str> = []
-    if a.screen is .Chat { a.grid_pictures(mut keys); for p in a.panes { p.rows.pictures(mut keys) }; for s in a.suggested() { if !s.image.is_empty() { keys.push(s.image.clone()) } } }
+    if a.screen is .Chat { a.grid_pictures(mut keys); for p in a.panes { p.rows.pictures(mut keys) }; for s in a.suggested() { let key = s.picture(); if !key.is_empty() { keys.push(key) } } }
     keys
 }

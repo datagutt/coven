@@ -74,19 +74,27 @@ fn App.add_plugin(mut a: App, text: str) {
 }
 
 /// Adds the plugin the user copied or picks from their files, once they asked for that.
-fn App.fetch_plugin(mut a: App, sh: ui.Window) -> bool needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
+fn App.fetch_plugin(mut a: App, sh: ui.Window) -> bool needs { NativeDesktop, ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
     if a.paste_plugin { a.paste_plugin = false; a.add_plugin(sh.clipboard_read() ?? ""); return true }
+    if std.os.target() is .Linux {
+        if a.pick_plugin { a.pick_plugin = false; NativeDesktop.pick() }
+        let path = picked_file() ?? return false
+        if path == "?" { a.m.failed = "Your desktop has no dialog for choosing a file. Copy the plugin and add it from the clipboard." } else { a.add_plugin_file(path) }
+        return true
+    }
     if !a.pick_plugin { return false }
     a.pick_plugin = false
     let picked: Option<Option<Vec<str>>> = try ui.desktop.open_files(ui.desktop.OpenFileOptions { prompt: .Some("Add"), allowed_extensions: ["js"] })
-    if picked is .Some(.Some(files)) && files.len() > 0 {
-        // One byte more than fits, to tell when it doesn't.
-        match (try std.sys.Fs.read_regular_bounded(files[0], 1048576)) {
-            .Ok(b) => match (try b.to_str()) { .Ok(text) => a.add_plugin(text), .Err(_) => a.m.failed = "That file isn't text." }
-            .Err(_) => a.m.failed = "That file could not be read."
-        }
-    }
+    if picked is .Some(.Some(files)) && files.len() > 0 { a.add_plugin_file(files[0]) }
     true
+}
+
+fn App.add_plugin_file(mut a: App, path: str) needs { std.sys.Fs } {
+    // One byte more than fits, to tell when it doesn't.
+    match (try std.sys.Fs.read_regular_bounded(path, 1048576)) {
+        .Ok(b) => match (try b.to_str()) { .Ok(text) => a.add_plugin(text), .Err(_) => a.m.failed = "That file isn't text." }
+        .Err(_) => a.m.failed = "That file could not be read."
+    }
 }
 
 /// Follows the server's list of plugins. One just added here opens, so the user sees what it can do.
