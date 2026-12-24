@@ -9,7 +9,8 @@
 #   try.sh DIR twitch PATH        makes the pretend Twitch do something; eventsub.mjs lists the paths
 #   try.sh DIR down               stops what `up` started
 #
-# Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY, text ..., enter, escape, cmd KEY,
+# Commands: click X Y, move X Y, drag X Y X Y, wheel X Y DY [DX], text ..., enter, escape,
+# home, end, pageup, pagedown, cmd KEY,
 # cmdshift KEY, size W H, shot FILE.png (twice the size in points), and press X Y and release X Y
 # for a drag in parts, with move between. alert CHANNEL_ID TEXT acts as if a message deserved a
 # notification; app.log says what is shown. set hidden, set gone and set full act as if the window
@@ -55,6 +56,6 @@ browse)
 twitch) ports; curl -s "http://localhost:$api$3" ;;
 down)
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,23p' "$0" ;;
+*) sed -n '2,24p' "$0" ;;
 esac
 exit 0

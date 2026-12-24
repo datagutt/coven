@@ -1,0 +1,187 @@
+/// Scrolling: the bar beside a chat, what the wheel does and which tabs fit on screen.
+namespace coven
+
+/// Inside the margin beside the text, so the bar covers nothing and needs no room of its own.
+const BAR: f32 = PAD_X
+const THUMB_W: f32 = 4.0
+const LEAST_THUMB: f32 = 24.0
+/// How long the bar stays after scrolling when the pointer is elsewhere.
+const BAR_NS: u64 = 1000000000
+/// More screens than any chat has, for going to an end.
+const ALL: f32 = 1000000.0
+
+/// The part of a scrollbar that shows where one is, in points from its top.
+@derive(Copy, std.Eq, std.Show) pub struct Thumb { top: f32, tall: f32 }
+
+/// A thumb being dragged, and how far below its top it is held. It stays with the pointer, and keeps
+/// its size, whatever is added to the chat meanwhile.
+@derive(Copy) pub struct Pull { at: Thumb, hold: f32 }
+
+/// Where the thumb is for `offset` into `total` points of which `view` fit; none when all do.
+pub fn thumb(total: f32, view: f32, offset: f32) -> Option<Thumb> {
+    if view <= 0.0 || total <= view { return .None }
+    let tall = std.f32.min(view, std.f32.max(LEAST_THUMB, view * view / total))
+    .Some(Thumb { top: (view - tall) * std.num.clamp<f32>(offset / (total - view), 0.0, 1.0), tall })
+}
+
+/// Where a chat goes when its thumb moves from `from` to `to`, with `room` for the thumb to move in and
+/// `most` the chat's last offset. What is left above and below shrinks in step with the thumb's way
+/// there, so the ends meet, and older messages arriving while it is held move nothing.
+pub fn pulled(offset: f32, most: f32, from: f32, to: f32, room: f32) -> f32 {
+    if to < from { offset * to / from } else if to > from { most - (most - offset) * (room - to) / (room - from) } else { offset }
+}
+
+pub fn Rows.thumb(r: Rows) -> Option<Thumb> {
+    let own = thumb(ui.engine.points(r.list.rows.total()), r.height, ui.engine.points(r.list.offset())) ?? return .None
+    .Some(if r.pull is .Some(p) { p.at } else { own })
+}
+
+/// Takes hold of the thumb at `y`, or brings its middle there.
+pub fn Rows.grab(mut r: Rows, y: f32) {
+    r.pull = .None
+    let t = r.thumb() ?? return
+    r.pull = .Some(Pull { at: t, hold: if y >= t.top && y < t.top + t.tall { y - t.top } else { t.tall / 2.0 } })
+    r.pull_to(y)
+}
+
+pub fn Rows.pull_to(mut r: Rows, y: f32) {
+    let p = r.pull ?? return
+    let room = std.f32.max(r.height - p.at.tall, 0.0)
+    let to = std.num.clamp<f32>(y - p.hold, 0.0, room)
+    let offset = ui.engine.points(r.list.offset())
+    let most = std.f32.max(ui.engine.points(r.list.rows.total()) - r.height, 0.0)
+    r.scroll(pulled(offset, most, p.at.top, to, room) - offset)
+    r.pull = .Some(Pull { at: Thumb { top: to, tall: p.at.tall }, hold: p.hold })
+}
+
+/// What a wheel or trackpad does to a chat. Mostly sideways is not scrolling.
+fn wheel(channel: i64, dx: f32, dy: f32) -> ui.Reply<Msg> {
+    .Send(Msg.Wheel { channel, dy: if std.f32.abs(dx) > std.f32.abs(dy) { 0.0 } else { dy } })
+}
+
+/// What a split does with the pointer wherever nothing in it wants it more.
+fn around(channel: i64, over: bool, e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Wheel { dx, dy, .. } => wheel(channel, dx, dy)
+        .Move => if over { .Pass } else { .Send(Msg.Over { channel }) }
+        .Leave => .Send(Msg.Leave { channel })
+        _ => .Pass
+    }
+}
+
+/// Notes how far the wheel turned. `App.tend` scrolls, once for all turns since the last frame: scrolling
+/// takes away the row under the pointer, and the library drops further turns when it is gone.
+fn App.turned(mut a: App, channel: i64, dy: f32) {
+    // macOS reports a move before every turn, which isn't pointing at a message.
+    a.pointed = 0
+    if dy == 0.0 { return }
+    if a.held != 0 && a.pane(a.held) == a.pane(channel) { a.held = 0 }
+    if a.pane(channel) is .Some(i) { a.panes[i].rows.turned += dy }
+}
+
+fn App.pull(mut a: App, channel: i64, kind: ui.DragKind, y: f32) {
+    let i = a.pane(channel) ?? return
+    match kind {
+        .Start => { a.held = 0; a.m.choose(channel); a.panes[i].rows.grab(y) }
+        .Move => a.panes[i].rows.pull_to(y)
+        // `App.tend` lets go, because a drag can also end without a word.
+        .End | .Cancel => {}
+    }
+}
+
+/// Shows and hides the bars; false when none changed.
+fn App.bars(mut a: App) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let changed = false
+    for i in 0..a.panes.len() {
+        if a.panes[i].rows.moved { a.panes[i].rows.moved = false; a.panes[i].rows.bar_until = now + BAR_NS }
+        let bar = a.over == a.panes[i].frame.channel || a.panes[i].rows.pull.is_some() || now < a.panes[i].rows.bar_until
+        if bar != a.panes[i].rows.bar { a.panes[i].rows.bar = bar; changed = true }
+    }
+    changed
+}
+
+/// Scrolls as the wheel turned, and does what needs the window's own state: lets go of a bar and notes
+/// where the user is typing. False when nothing on screen changed.
+pub fn App.tend(mut a: App, mut w: ui.Scene<Msg>) -> bool {
+    let changed = false
+    for i in 0..a.panes.len() {
+        let dy = std.mem.replace(mut a.panes[i].rows.turned, 0.0)
+        if dy != 0.0 { a.panes[i].rows.scroll(dy); changed = true }
+    }
+    if w.drag_id().is_none() { for i in 0..a.panes.len() { if a.panes[i].rows.pull.is_some() { a.panes[i].rows.pull = .None; changed = true } } }
+    let typing = a.typing_in(w.focused())
+    if typing != a.typing { a.typing = typing; changed = true }
+    if a.card_dy != 0.0 {
+        // The library scrolls only what is under the pointer, so the wheel is turned again over the messages.
+        if w.rect_of(ui.Id.root().child("window").child("root").child("body").child("card_place").child("card").child("said")) is .Some(r) {
+            a.card_turning = true
+            w.input_with(mut a, .Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dy: a.card_dy }, draw, on)
+            a.card_turning = false
+        }
+        a.card_dy = 0.0
+    }
+    changed
+}
+
+/// Whether the keyboard is in a text box that has text, which then needs Home and End itself.
+fn App.typing_in(a: App, focus: ui.Id) -> bool {
+    if focus == a.add_id() { return !a.add.is_empty() }
+    if a.m.find.at != 0 && focus == a.find_id(a.m.home(a.m.find.at)) { return !a.m.find.typed.is_empty() }
+    for p in a.panes { if focus == a.box_id(p.frame.channel) { return !(a.typed.lookup(a.aim(p.frame.channel)) ?? "").is_empty() } }
+    // The mod tools have many boxes.
+    a.m.panel.is_some()
+}
+
+fn draw_bar(a: App, mut v: ui.View<Msg>, i: u64) {
+    if !a.panes[i].rows.bar { return }
+    let t = a.panes[i].rows.thumb() ?? return
+    let l = a.look
+    let channel = a.panes[i].frame.channel
+    let pulling = a.panes[i].rows.pull.is_some()
+    let fade = v.style(ui.Style { fade_enter: true, fade_exit: true })
+    v.row("bar_place", ui.Box { h: .Fill, justify: .End, style: fade }) { mut v =>
+        v.col("bar", ui.Box { w: .Fixed(BAR), h: .Fill, align: .Center }) { mut v =>
+            v.on_drag() { e => .Some(Msg.Bar { channel, kind: e.kind, y: e.y - e.rect.y }) }
+            let st = v.style(ui.Style { bg: .Some(if pulling { l.muted } else { ui.Color.mix_srgb(l.line, l.muted, 0.35) }), hover_bg: .Some(l.muted), inherit_hover: true, radius: THUMB_W / 2.0 })
+            v.spacer("above", .Fixed(1.0), .Fixed(std.f32.round(t.top)))
+            v.rect("thumb", ui.Box { w: .Fixed(THUMB_W), h: .Fixed(std.f32.round(t.tall)), style: st })
+        }
+    }
+}
+
+/// Lets the lines of tabs after the first take at most a third of a window `h` points high, and brings the
+/// chosen tab into view when it changes.
+fn App.fit_strip(mut a: App, h: f32) {
+    let more = a.strip.len() - 1
+    a.strip_most = std.num.min<u64>(more, std.f32.max(1.0, std.f32.floor(h / 3.0 / STRIP) - 1.0).to_u64())
+    if a.m.tab != a.strip_tab {
+        a.strip_tab = a.m.tab
+        for n in 1..a.strip.len() {
+            if !a.strip[n].contains(a.m.tab) || a.strip_shows(n) { continue }
+            let above = n - 1
+            a.strip_y = STRIP * (if above < a.strip_from() { above } else { above + 1 - a.strip_most }).to_f32()
+        }
+    }
+    a.strip_y = std.num.clamp<f32>(a.strip_y, 0.0, STRIP * (more - a.strip_most).to_f32())
+}
+
+/// How many lines of tabs after the first are scrolled away.
+fn App.strip_from(a: App) -> u64 { std.f32.round(a.strip_y / STRIP).to_u64() }
+
+/// Whether the `n`th line of tabs is on screen. The first always is, beside the window's buttons.
+fn App.strip_shows(a: App, n: u64) -> bool { n == 0 || (n > a.strip_from() && n <= a.strip_from() + a.strip_most) }
+
+/// This line's piece of a scrollbar, when there are more lines of tabs than fit.
+fn draw_strip_bar(a: App, mut v: ui.View<Msg>, n: u64) {
+    if n == 0 { return }
+    let t = thumb(STRIP * (a.strip.len() - 1).to_f32(), STRIP * a.strip_most.to_f32(), STRIP * a.strip_from().to_f32()) ?? return
+    let y = STRIP * (n - 1 - a.strip_from()).to_f32()
+    let from = std.num.clamp<f32>(t.top - y, 0.0, STRIP)
+    let to = std.num.clamp<f32>(t.top + t.tall - y, 0.0, STRIP)
+    v.col("bar", ui.Box { w: .Fixed(BAR), h: .Fill, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(a.look.line, a.look.muted, 0.35)) })
+        v.spacer("above", .Fixed(1.0), .Fixed(from))
+        v.rect("thumb", ui.Box { w: .Fixed(THUMB_W), h: .Fixed(to - from), style: st })
+    }
+}

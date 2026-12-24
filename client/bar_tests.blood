@@ -1,0 +1,108 @@
+namespace coven
+
+/// `n` messages of 20 points in a split 100 points high, at the newest one.
+fn long(n: u64) -> Rows {
+    let r = Rows { height: 100.0 }
+    r.list = ui.VList.from(n + 64, 0, [ui.engine.height_units(20.0) for _ in 0..n], [false for _ in 0..n], 100.0, OVER)
+    r.latest()
+    r
+}
+
+fn offset(r: Rows) -> f32 { ui.engine.points(r.list.offset()) }
+
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.1 }
+
+test "the thumb shows where in the chat one is" {
+    assert thumb(80.0, 100.0, 0.0) is .None && thumb(100.0, 100.0, 0.0) is .None && thumb(100.0, 0.0, 0.0) is .None
+    assert thumb(200.0, 100.0, 0.0) == .Some(Thumb { top: 0.0, tall: 50.0 })
+    assert thumb(200.0, 100.0, 100.0) == .Some(Thumb { top: 50.0, tall: 50.0 })
+    // Never too small to hold, nor outside the bar.
+    assert thumb(100000.0, 100.0, 100000.0) == .Some(Thumb { top: 76.0, tall: LEAST_THUMB })
+    assert thumb(1000.0, 10.0, 0.0) == .Some(Thumb { top: 0.0, tall: 10.0 })
+}
+
+test "a dragged thumb reaches both ends and stays with the pointer" {
+    let r = long(100)
+    r.grab(90.0)
+    assert r.follow && near(offset(r), 1900.0)
+    r.pull_to(52.0)
+    assert !r.follow && near(offset(r), 950.0) && (r.thumb() ?? Thumb { top: 0.0, tall: 0.0 }).top == 38.0
+    // Messages that arrive move neither the chat nor the thumb.
+    for _ in 0..50u64 { assert r.list.push(20.0, false) }
+    r.pull_to(52.0)
+    assert near(offset(r), 950.0) && (r.thumb() ?? Thumb { top: 0.0, tall: 0.0 }).top == 38.0
+    r.pull_to(-500.0)
+    assert offset(r) == 0.0 && !r.follow
+    r.pull_to(500.0)
+    assert r.follow && near(offset(r), 2900.0)
+}
+
+test "a click beside the thumb brings it there" {
+    let r = long(100)
+    r.grab(50.0)
+    assert near(offset(r), 950.0) && !r.follow
+    let short = long(3)
+    short.grab(50.0)
+    assert short.pull is .None && short.follow
+}
+
+test "scrolling up even a little stops following, and only the end starts it again" {
+    let r = long(100)
+    r.scroll(0.0)
+    assert r.follow && !r.moved
+    r.scroll(-0.0625)
+    assert !r.follow
+    r.scroll(0.0)
+    assert !r.follow
+    r.scroll(-300.0)
+    r.scroll(200.0)
+    assert !r.follow
+    r.scroll(ALL)
+    assert r.follow && r.moved
+}
+
+fn turn(dx: f32, dy: f32) -> f32 {
+    match wheel(1, dx, dy) { .Send(.Wheel { dy, .. }) => dy, _ => 99.0 }
+}
+
+test "the wheel lets go of a chat that is held, and sideways it does nothing" {
+    let a = talking()
+    a.panes = [Pane { frame: frames(fit([], [1])[0], 100.0, 100.0, 4.0)[0], rows: long(100) }]
+    a.held = 1
+    a.pointed = 1
+    a.turned(1, 0.0)
+    assert a.held == 1 && a.pointed == 0
+    a.turned(1, -30.0)
+    a.turned(1, -30.0)
+    a.turned(2, -30.0)
+    assert a.held == 0 && a.panes[0].rows.turned == -60.0
+    assert turn(9.0, -8.0) == 0.0 && turn(2.0, -8.0) == -8.0
+}
+
+/// Which lines of tabs are on screen.
+fn lines(a: App) -> Vec<u64> { [n for n in 0..a.strip.len() if a.strip_shows(n)] }
+
+test "tabs that don't fit are scrolled to, and the chosen one comes into view" {
+    let a = talking()
+    a.m.tab = 1
+    a.strip = [[1], [2], [3], [4], [5], [6]]
+    a.fit_strip(2000.0)
+    assert lines(a) == [0, 1, 2, 3, 4, 5]
+    a.fit_strip(400.0)
+    assert lines(a) == [0, 1, 2, 3]
+    a.strip_y = 1000.0
+    a.fit_strip(400.0)
+    assert lines(a) == [0, 3, 4, 5]
+    a.m.tab = 3
+    a.fit_strip(400.0)
+    assert lines(a) == [0, 2, 3, 4]
+    a.m.tab = 6
+    a.fit_strip(400.0)
+    assert lines(a) == [0, 3, 4, 5]
+    // The tiniest window still shows one more line, and a single line needs no scrolling.
+    a.fit_strip(100.0)
+    assert lines(a).len() == 2
+    a.strip = [[1, 2, 3, 4, 5, 6]]
+    a.fit_strip(100.0)
+    assert lines(a) == [0] && a.strip_y == 0.0
+}

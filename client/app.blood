@@ -62,6 +62,17 @@ pub struct App {
     pointed: i64 = 0
     held: i64 = 0
     held_until: u64 = 0
+    /// The channel the pointer is over.
+    over: i64 = 0
+    /// The keyboard is in a text box that has text.
+    typing: bool = false
+    /// How far to scroll the user card.
+    card_dy: f32 = 0.0
+    card_turning: bool = false
+    /// How far the lines of tabs after the first are scrolled, how many fit, and the tab last brought into view.
+    strip_y: f32 = 0.0
+    strip_most: u64 = 0
+    strip_tab: i64 = 0
     /// When to put away `m.done`, and what it said when that was decided.
     done_until: u64 = 0
     done_said: str = ""
@@ -101,6 +112,10 @@ fn Pane.all(p: Pane) -> Vec<i64> { channels_of(protocol.Split { channel: p.frame
 
 pub enum Msg {
     Wheel { channel: i64, dy: f32 }
+    /// A drag of a chat's scrollbar, `y` points from its top.
+    Bar { channel: i64, kind: ui.DragKind, y: f32 }
+    WheelCard { dy: f32 }
+    WheelTabs { dy: f32 }
     Page { screens: f32 }
     /// To the newest message in a split, or with 0 in the current one.
     Latest { channel: i64 }
@@ -154,6 +169,9 @@ pub enum Msg {
     CloseCard
     /// The pointer moved over a channel's messages.
     Point { channel: i64 }
+    /// The pointer came to a split, or left it.
+    Over { channel: i64 }
+    Leave { channel: i64 }
     Login { platform: str }
     StopLogin
     Logout { account: i64 }
@@ -251,13 +269,17 @@ fn App.pane(a: App, channel: i64) -> Option<u64> {
 pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     // Whatever the user does next closes the menu.
     let had_menu = a.menu.is_some()
-    if !(msg is .Point { .. }) && !(msg is .OnStrip { .. }) { a.menu = .None }
+    let still = msg is .Point { .. } | .Over { .. } | .Leave { .. } | .OnStrip { .. }
+    if !still { a.menu = .None }
     // It also ends a drag, but the wheel does nothing then, so the chat stays still.
     let had_slide = !(a.slide.stage is .Idle)
     if had_slide && msg is .Wheel { .. } { return move cmds }
-    if had_slide && !(msg is .Slide { .. }) && !(msg is .OnStrip { .. }) { a.slide = Slide {} }
+    if had_slide && !still && !(msg is .Slide { .. }) { a.slide = Slide {} }
     match msg {
-        .Wheel { channel, dy } => if a.pane(channel) is .Some(i) { a.panes[i].rows.scroll(dy) }
+        .Wheel { channel, dy } => a.turned(channel, dy)
+        .Bar { channel, kind, y } => { a.pull(channel, kind, y); if kind is .End && a.speaks() { cmds.focus(a.box_id(channel)) } }
+        .WheelCard { dy } => a.card_dy += dy
+        .WheelTabs { dy } => a.strip_y += dy
         .Page { screens } => if a.pane(a.m.current) is .Some(i) { let h = a.panes[i].rows.height; a.panes[i].rows.scroll(screens * h) }
         .Latest { channel } => {
             // Escape first puts away what is open.
@@ -281,7 +303,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             a.adding = .Some(if a.m.tabs.is_empty() { .Tab } else { place })
             a.screen = .Chat
             a.m.failed = ""
-            cmds.focus(ui.Id.root().child("window").child("root").child("adding").child("add"))
+            cmds.focus(a.add_id())
         }
         .StopAdding => a.adding = .None
         .Dismiss => a.m.failed = ""
@@ -321,7 +343,9 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .OnStrip { channel } => { a.on_strip = channel; let _ = a.unslide(channel) }
         .Look { channel, user_id } => a.m.look(channel, user_id)
         .CloseCard => a.m.person = .None
-        .Point { channel } => a.pointed = channel
+        .Point { channel } => { a.pointed = channel; a.over = channel }
+        .Over { channel } => a.over = channel
+        .Leave { channel } => if a.over == channel { a.over = 0 }
         .Login { platform } => {
             a.m.login_on = platform.clone()
             a.m.coming = .None
@@ -369,19 +393,21 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     for n in 0..a.m.tabs.len() {
         let wide = a.tab_width(sh, n)
         let first = a.strip.len() == 1
-        if (first || used > 0.0) && used + wide > (if first { w - a.lights() - STRIP_ENDS } else { w }) { a.strip.push([]); used = 0.0 }
+        if (first || used > 0.0) && used + wide > (if first { w - a.lights() - STRIP_ENDS } else { w - BAR }) { a.strip.push([]); used = 0.0 }
         used += wide
         let line = a.strip.len() - 1
         a.strip[line].push(a.m.tabs[n].id)
     }
+    a.fit_strip(h)
     a.left = if a.prefs.channels { SIDEBAR } else { 0.0 }
-    a.top = STRIP * a.strip.len().to_f32() + (if a.adding.is_some() { ADD_BAR } else { 0.0 }) + (if a.m.online { 0.0 } else { BANNER }) + (if a.m.failed.is_empty() { 0.0 } else { BANNER })
+    a.top = STRIP * (1 + a.strip_most).to_f32() + (if a.adding.is_some() { ADD_BAR } else { 0.0 }) + (if a.m.online { 0.0 } else { BANNER }) + (if a.m.failed.is_empty() { 0.0 } else { BANNER })
     a.wide = std.num.max<f32>(w - a.left, 1.0)
     a.tall = std.num.max<f32>(h - a.top, 1.0)
     let here: Vec<Frame> = if tab_at(a.m.tabs, a.m.tab) is .Some(t) { frames(a.m.tabs[t], a.wide, a.tall, GRIP) } else { [] }
     let changed = a.wait()
     if a.tell_person() { changed = true }
     if a.tell_found() { changed = true }
+    if a.bars() { changed = true }
     if here.len() != a.panes.len() { changed = true }
     let old = std.mem.replace(mut a.panes, [])
     for f in here {

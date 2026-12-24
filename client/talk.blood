@@ -36,6 +36,9 @@ fn App.box_id(a: App, channel: i64) -> ui.Id {
     ui.Id.root().child("window").child("root").child("body").child("main").child("splits").index(column).child("split").index(a.m.home(channel).to_u64()).child("box").child("say")
 }
 
+/// Where the box for adding a channel is.
+fn App.add_id(_a: App) -> ui.Id { ui.Id.root().child("window").child("root").child("adding").child("add") }
+
 /// Sends what was typed. It stays when it can't be sent, because nothing may be sent late.
 fn App.say(mut a: App, channel: i64) {
     let text = a.typed.lookup(channel) ?? ""
@@ -189,7 +192,7 @@ pub fn short(text: str, most: u64) -> str {
 /// The buttons on the message under the pointer.
 fn draw_acts(a: App, mut v: ui.View<Msg>, channel: i64, row: Row) {
     let l = a.look
-    v.row("acts", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+    v.row("acts", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.xy(BAR, 0.0) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.raised), radius: 4.0, border_w: 1.0, border: .Some(l.line) })
         v.row("bar", ui.Box { w: .Hug, h: .Fixed(21.0), align: .Center, style: st }) { mut v =>
             tiny(a, mut v, "reply", "Reply", l.text, .ReplyTo { channel, seq: row.seq })
@@ -212,7 +215,7 @@ fn draw_done(a: App, mut v: ui.View<Msg>) {
     if a.m.done.is_empty() { return }
     let l = a.look
     v.row("done_place", ui.Box { h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, HEAD + 8.0) }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(l.raised), radius: 6.0, border_w: 1.0, border: .Some(l.line), overlay: true })
+        let st = v.style(ui.Style { bg: .Some(l.raised), radius: 6.0, border_w: 1.0, border: .Some(l.line), overlay: true, blocks_input: false })
         v.row("done", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(12.0, 6.0), style: st }) { mut v =>
             v.text("what", a.m.done, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(l.text) }))
         }
@@ -222,6 +225,9 @@ fn draw_done(a: App, mut v: ui.View<Msg>) {
 fn draw_person(a: App, mut v: ui.View<Msg>) {
     let p = match a.m.person { .Some(p) => p, .None => return }
     let l = a.look
+    // Without room for the messages below them, the facts and buttons scroll with the messages.
+    let room = a.window_h - a.top - 270.0
+    let tight = room < 80.0
     v.row("card_place", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.xy(12.0, HEAD + 6.0) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.side), radius: 8.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
         v.col("card", ui.Box { w: .Fixed(std.f32.min(CARD, a.window_w - 24.0)), gap: 8.0, pad: ui.Insets.all(12.0), style: st }) { mut v =>
@@ -229,30 +235,9 @@ fn draw_person(a: App, mut v: ui.View<Msg>) {
                 say(mut v, "name", if a.told.name.is_empty() { "…" } else { a.told.name.clone() }, 17.0, ui.FACE_BOLD, a.told.color)
                 small(a, mut v, "close", "×", false, 16.0, .CloseCard)
             }
-            v.col("facts", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
-                for i in 0..a.told.facts.len() { say(mut v, "fact$i", a.told.facts[i], 12.0, ui.FACE_REGULAR, l.muted) }
-            }
-            if a.m.moderator(a.liked(p.channel), p.channel).is_some() {
-                v.row("time", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                    v.text("for", "Time out:", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) }))
-                    let spans: [(str, str, u64); 4] = [("m1", "1 min", 60), ("m10", "10 min", 600), ("h1", "1 h", 3600), ("d1", "1 d", 86400)]
-                    for (key, label, seconds) in spans {
-                        chip(a, mut v, key, label, l.text, .Act { channel: p.channel, act: .Timeout { user_id: p.user_id.clone(), seconds } })
-                    }
-                    v.space()
-                }
-                v.row("ban", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                    chip(a, mut v, "ban", "Ban", l.warn, .Act { channel: p.channel, act: .Ban { user_id: p.user_id.clone() } })
-                    if a.tooled(p.channel).is_some() && !a.told.login.is_empty() { chip(a, mut v, "warn", "Warn…", l.text, .Panel { msg: .Warn { channel: p.channel, login: a.told.login.clone() } }) }
-                    chip(a, mut v, "unban", "Unban or end timeout", l.text, .Act { channel: p.channel, act: .Unban { user_id: p.user_id.clone() } })
-                    v.space()
-                }
-            }
-            v.row("links", ui.Box { gap: 4.0 }) { mut v =>
-                if !a.told.login.is_empty() { chip(a, mut v, "twitch", "Open on Twitch", l.text, .Browse { url: "https://www.twitch.tv/${a.told.login}" }) }
-                v.space()
-            }
-            v.scroll("said", ui.Box { h: .Fixed(std.f32.max(40.0, std.f32.min(240.0, a.window_h - 290.0))), gap: 4.0 }) { mut v =>
+            if !tight { draw_about(a, mut v, p) }
+            v.scroll("said", ui.Box { h: .Fixed(if tight { std.f32.max(40.0, room + 150.0) } else { std.f32.min(240.0, room) }), gap: 4.0 }) { mut v =>
+                if tight { v.col("about", ui.Box { h: .Hug, gap: 8.0 }) { mut v => draw_about(a, mut v, p) } }
                 // The newest first, where the eye lands.
                 for n in 0..a.told.lines.len() {
                     let (time, text, gone) = a.told.lines[a.told.lines.len() - 1 - n]
@@ -265,6 +250,42 @@ fn draw_person(a: App, mut v: ui.View<Msg>) {
                 }
             }
         }
+        v.on_input() { move e => if e.kind is .Wheel { dy, .. } && !a.card_turning { .Send(Msg.WheelCard { dy }) } else { .Pass } }
+    }
+}
+
+/// Where a chatter's own page is, if the platform has them by login.
+fn page_of(platform: str, login: str) -> Option<str> {
+    if login.is_empty() { return .None }
+    match platform { "twitch" => .Some("https://www.twitch.tv/$login"), "kick" => .Some("https://kick.com/$login"), _ => .None }
+}
+
+/// What is known of the card's person, and what can be done about them.
+fn draw_about(a: App, mut v: ui.View<Msg>, p: Person) {
+    let l = a.look
+    v.col("facts", ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+        for i in 0..a.told.facts.len() { say(mut v, "fact$i", a.told.facts[i], 12.0, ui.FACE_REGULAR, l.muted) }
+    }
+    if a.m.moderator(a.liked(p.channel), p.channel).is_some() {
+        v.row("time", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            v.text("for", "Time out:", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) }))
+            let spans: [(str, str, u64); 4] = [("m1", "1 min", 60), ("m10", "10 min", 600), ("h1", "1 h", 3600), ("d1", "1 d", 86400)]
+            for (key, label, seconds) in spans {
+                chip(a, mut v, key, label, l.text, .Act { channel: p.channel, act: .Timeout { user_id: p.user_id.clone(), seconds } })
+            }
+            v.space()
+        }
+        v.row("ban", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            chip(a, mut v, "ban", "Ban", l.warn, .Act { channel: p.channel, act: .Ban { user_id: p.user_id.clone() } })
+            if a.tooled(p.channel).is_some() && !a.told.login.is_empty() { chip(a, mut v, "warn", "Warn…", l.text, .Panel { msg: .Warn { channel: p.channel, login: a.told.login.clone() } }) }
+            chip(a, mut v, "unban", "Unban or end timeout", l.text, .Act { channel: p.channel, act: .Unban { user_id: p.user_id.clone() } })
+            v.space()
+        }
+    }
+    v.row("links", ui.Box { gap: 4.0 }) { mut v =>
+        let platform = a.m.platform(p.channel)
+        if page_of(platform, a.told.login) is .Some(url) { chip(a, mut v, "page", "Open on ${protocol.platform_name(platform)}", l.text, .Browse { url }) }
+        v.space()
     }
 }
 
