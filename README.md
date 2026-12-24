@@ -2,11 +2,11 @@
 
 # Coven
 
-Twitch, Kick and YouTube chat in one native Mac app, with a small server of your own that never stops reading. Close the laptop, and what you missed is there when you open it again. [coven.im](https://coven.im)
+Twitch, Kick and YouTube chat in one native app for Mac and Linux, with a small server of your own that never stops reading. Close the laptop, and what you missed is there when you open it again. [coven.im](https://coven.im)
 
 It has tabs, splits and merged channels, emotes and badges, search, themes and translation. Log in, and you can write, reply and moderate too.
 
-**There is no stable release yet.** You build it yourself, things change without warning, and the app is only for Mac so far. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you need to build them.
+**There is no stable release yet.** You build it yourself, things change without warning, and the Linux app is new and hasn't been on many computers. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you need to build them.
 
 ## Use it on your own computer
 
