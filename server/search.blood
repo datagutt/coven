@@ -21,6 +21,8 @@ const TURN_NS: u64 = 10000000
 /// Each word costs time, so there is a limit.
 const MOST_WORDS: u64 = 12
 const MOST_TEXT: u64 = 300
+/// Messages looked at in one go when the index can't help.
+const LEAF: u64 = 200
 
 /// A search under way. A seat has one at most.
 pub struct Search {
@@ -28,14 +30,13 @@ pub struct Search {
     id: u64
     channels: Vec<i64>
     wanted: Sought
+    sieve: Option<filter.Filter> = .None
+    /// How many messages were looked at.
+    seen: u64 = 0
     /// Everything from here on has been looked at.
     before: i64
     hits: Vec<protocol.Hit> = []
 }
-
-/// What a search is for: phrases, each a row of words, and a chatter or "".
-@derive(std.Eq, std.Show)
-pub struct Sought { phrases: Vec<Vec<str>> = [], from: str = "" }
 
 @derive(sql.Row) struct Range { low: i64, high: i64 }
 @derive(sql.Row) struct Spoken { seq: i64, channel_id: i64, kind: i64, login: str, name: str, text: str, notice: str }
@@ -79,42 +80,14 @@ fn words_of(text: str) -> Vec<str> {
     out
 }
 
-/// Reads what somebody typed: words, "a phrase" and `from:name`.
-pub fn sought(text: str) -> Sought {
-    let out = Sought {}
-    let quoted = false
-    // `from:` with its name in quotes.
-    let name_next = false
-    for piece in text.split("\"") {
-        if quoted {
-            if name_next { out.from = low(piece.trim()) } else { let p = words_of(piece); if !p.is_empty() { out.phrases.push(move p) } }
-            name_next = false
-        } else {
-            for w in piece.split(" ") {
-                name_next = false
-                if low(w).starts_with("from:") {
-                    let name = w[5..w.len()].clone()
-                    if name.starts_with("@") { name = name[1..name.len()].clone() }
-                    if name.is_empty() { name_next = true } else { out.from = low(name) }
-                    continue
-                }
-                let p = words_of(w)
-                if !p.is_empty() { out.phrases.push(move p) }
-            }
-        }
-        quoted = !quoted
-    }
-    out
-}
-
 /// A name as one word, because parts of names can be far more common than names. `hit` tells apart
 /// those that become the same.
 fn name_word(name: str, channel: i64) -> str { "f${channel}z${std.text.join(words_of(name), "")}" }
 
-/// The library's own way to ask for all of this in one channel.
-fn match_text(s: Sought, channel: i64) -> str {
+/// The library's own way to ask for all of this in one channel, by `from` unless that is "".
+fn match_text(s: Sought, channel: i64, from: str) -> str {
     let out = ""
-    if !s.from.is_empty() { out.push("\"${name_word(s.from, channel)}\" ") }
+    if !from.is_empty() { out.push("\"${name_word(from, channel)}\" ") }
     for p in s.phrases { out.push("\""); for w in p { out.push("c${channel}z$w ") }; out.push("\" ") }
     out
 }
@@ -186,33 +159,57 @@ pub fn drop_parts() needs { sql.Db } fails { sql.Error } {
 /// Looks once through the newest part this search hasn't finished; false when there is more to do.
 /// `s.before` is 0 when nothing older is left.
 fn look(mut s: Search) -> bool needs { sql.Db } fails { sql.Error } {
+    if s.wanted.from.is_empty() && s.wanted.phrases.is_empty() { return leaf(mut s)? }
     let part = sql"SELECT part FROM parts WHERE part <= ${(s.before - 1) / PART} ORDER BY part DESC LIMIT 1".scalar_opt<i64>()?
     let part = match part { .Some(p) if s.before > 0 => p, _ => { s.before = 0; return true } }
     let table = sql.frag("words_$part")
     let most = protocol.HITS
     let found: Vec<(i64, i64)> = []
-    for c in s.channels {
-        let some = sql.column<i64>(sql"SELECT rowid FROM $table WHERE $table MATCH ${match_text(s.wanted, c)} AND rowid < ${s.before} ORDER BY rowid DESC LIMIT ${most.to_i64()}")?
-        for seq in some { found.push((seq, c)) }
-    }
+    let by: Vec<str> = if s.wanted.from.is_empty() { [""] } else { s.wanted.from.clone() }
+    for c in s.channels { for name in by {
+        let some = sql.column<i64>(sql"SELECT rowid FROM $table WHERE $table MATCH ${match_text(s.wanted, c, name)} AND rowid < ${s.before} ORDER BY rowid DESC LIMIT ${most.to_i64()}")?
+        for seq in some { if by.len() == 1 || !found.contains((seq, c)) { found.push((seq, c)) } }
+    } }
     found.sort()
     found.reverse()
     // A channel gave its newest only, so nothing past this many is sure to be next.
     let cut = found.len() >= most
     for (seq, channel) in found.view_of()[0..std.num.min<u64>(found.len(), most)] {
         s.before = seq
-        if hit(seq, s.wanted.from)? is .Some(message) { s.hits.push(protocol.Hit { channel, message }) }
-        if s.hits.len() >= most { return true }
+        if hit(seq, s)? is .Some(message) { s.hits.push(protocol.Hit { channel, message }) }
+        s.seen += 1
+        if s.hits.len() >= most || s.seen >= MOST_SEEN { return true }
     }
     if !cut { s.before = part * PART }
     false
 }
 
-/// The message at `seq`, unless it has expired or is by someone whose name only looks like `from`.
-fn hit(seq: i64, from: str) -> Option<protocol.Message> needs { sql.Db } fails { sql.Error } {
+/// Looks through the newest messages it hasn't seen, one after the other, when the index can't help.
+fn leaf(mut s: Search) -> bool needs { sql.Db } fails { sql.Error } {
+    let found: Vec<(i64, i64)> = []
+    for c in s.channels {
+        let some = sql.column<i64>(sql"SELECT seq FROM messages WHERE channel_id = $c AND seq < ${s.before} ORDER BY seq DESC LIMIT ${LEAF.to_i64()}")?
+        for seq in some { found.push((seq, c)) }
+    }
+    if found.is_empty() { s.before = 0; return true }
+    found.sort()
+    found.reverse()
+    // A channel gave its newest only, so nothing past this many is sure to be next.
+    for (seq, channel) in found.view_of()[0..std.num.min<u64>(found.len(), LEAF)] {
+        s.before = seq
+        if hit(seq, s)? is .Some(message) { s.hits.push(protocol.Hit { channel, message }) }
+        s.seen += 1
+        if s.hits.len() >= protocol.HITS || s.seen >= MOST_SEEN { return true }
+    }
+    false
+}
+
+/// The message at `seq`, unless it has expired or isn't what is sought after all, such as by someone
+/// whose name only looks like the one in `from:`.
+fn hit(seq: i64, s: Search) -> Option<protocol.Message> needs { sql.Db } fails { sql.Error } {
     let row = sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = $seq".query_opt<Stored>()?
     match row {
-        .Some(r) => if from.is_empty() || low(r.login) == from || low(r.name) == from { .Some(to_message(r)) } else { .None }
+        .Some(r) => { let m = to_message(r); if s.wants(m) { .Some(move m) } else { .None } }
         .None => .None
     }
 }
@@ -225,15 +222,17 @@ fn Hub.search(mut h: Hub, at: u64, user: i64, id: u64, text: str, only: Vec<i64>
     // Nothing to look for: the user closed the search.
     if text.trim().is_empty() { return }
     let wanted = sought(text)
-    let words: u64 = if words_of(wanted.from).is_empty() { 0 } else { 1 }
+    let words: u64 = 0
+    for n in wanted.from { if !words_of(n).is_empty() { words += 1 } }
     for p in wanted.phrases { words += p.len() }
-    let note = if words == 0 { "Type a word, a \"phrase\" or from:name." } else if words > MOST_WORDS || text.len() > MOST_TEXT { "That is too much to look for at once. Use fewer words." } else { "" }
+    let note = if !wanted.wrong.is_empty() { wanted.wrong.clone() } else if words == 0 && (!wanted.asks_more() || !wanted.from.is_empty()) { "Type a word, a \"phrase\" or from:name." } else if words > MOST_WORDS || text.len() > MOST_TEXT { "That is too much to look for at once. Use fewer words." } else { "" }
     if !note.is_empty() { h.seats[at].out.push(.Hits { id, hits: [], before: 0, note }); return }
     let channels = sql.column<i64>(sql"SELECT channel_id FROM user_channels WHERE user_id = $user")?
     if !only.is_empty() { channels.retain { c => only.contains(c) } }
+    channels = wanted.places(channels)?
     // What was said a moment ago must be found too.
     if before == 0 { for _ in 0..3u64 { if !add_new(1)? { break } } }
-    h.searches.push(Search { seat, id, channels, wanted, before: if before == 0 { std.i64.MAX } else { before } })
+    h.searches.push(Search { seat, id, channels, sieve: wanted.sieve(), wanted, before: if before == 0 { std.i64.MAX } else { before } })
 }
 
 /// Gives searches, or else the index, a turn. Returns how many nanoseconds the hub may sleep.
@@ -244,8 +243,8 @@ pub fn Hub.tend_searches(mut h: Hub, now_ms: i64) -> u64 needs { sql.Db, std.sys
         let at = h.seat(s.seat) ?? continue
         if !look(mut s)? { h.searches.push(move s); continue }
         let waits = s.before == 0 && sql"SELECT low FROM indexed".scalar<i64>()? > 0
-        let Search { id, hits, before, .. } = move s
-        h.seats[at].out.push(.Hits { id, hits, before, note: if waits { "Older messages are still being made ready for searching. Try again in a few minutes." } else { "" } })
+        let Search { id, hits, before, seen, .. } = move s
+        h.seats[at].out.push(.Hits { id, hits, before, note: if waits { "Older messages are still being made ready for searching. Try again in a few minutes." } else if before > 0 && seen >= MOST_SEEN { "Looked through $MOST_SEEN messages so far. There may be more in older ones." } else { "" } })
     }
     if !h.searches.is_empty() { return 0 }
     if now_ms - h.indexed_ms >= ADD_EVERY_MS {

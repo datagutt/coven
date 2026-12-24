@@ -64,7 +64,11 @@ On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Translation
 | ↑, ↓ in the message box | What you sent before in this channel, and back to what you were writing |
 | ⌘R | Answer the last one who mentioned you; again for the one before |
 
-A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merged channels it looks through all of them. Click a message to see it in its chat.
+A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merged channels it looks through all of them. Click a message to see it in its chat. More can be asked as in Chatterino: `has:link`, `in:CHANNEL`, `badge:mod`, `regex:PATTERN`, and `is:` with `sub`, `reply`, `deleted`, `system`, `first-msg`, `cheer-msg`, `redemption`, `shared`, `watch-streak` or `announcement`. A `!` or `-` in front asks for the opposite, and commas mean "or".
+
+## Filters
+
+A filter says which messages a split shows, such as only those from mods. Make one in Settings, under *Filters for splits*, by clicking what you want or by writing it; the app says what is wrong and how many messages would pass. Then right-click a split's title, or click *Filter* there, to put it on. With several, a message must pass them all. The language is Chatterino's, so filters made for it work here. *Help* beside the form lists what they can ask for, with examples.
 
 ## Coming from Chatterino
 
