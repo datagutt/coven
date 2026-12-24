@@ -100,9 +100,30 @@ test "where nothing passes, older messages aren't loaded for ever" {
     }
 }
 
-test "how many messages a filter lets through, of those that rules don't hide" {
+test "how many messages a filter lets through, of those that aren't ignored" {
     let a = talking()
-    a.m.hear(.Rules { rules: [protocol.Rule { text: "b", chatter: true, hide: true }] })
+    a.m.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "b", chatter: true }] } })
     talk_on(mut a.m, 6, "b")
     if filter.Filter.of("message.content == \"4\"") is .Ok(f) { assert a.m.try_filter(f, [1, 2]) == (1, 3) } else { assert false }
+}
+
+test "a filter sees what ignoring left, and real names" {
+    let a = talking()
+    a.m.take_filters(protocol.Filters { list: [strainer(1, "message.content contains \"4\""), strainer(2, "author.name == \"a\"")] })
+    assert a.m.passes_whole([1], 0, said(4, "a", "4"))
+    a.m.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "4", how: .Within, hide: false, with: "x" }] } })
+    a.m.hear(.Nicknames { nicknames: [protocol.Nickname { name: "a", shown: "Boss" }] })
+    assert !a.m.passes_whole([1], 0, said(4, "a", "4")) && a.m.passes_whole([2], 0, said(4, "a", "4"))
+}
+
+test "a pattern is tried before it is used, and one that takes too long never is" {
+    provide { std.sys.Clock.Live } {
+        let a = talking()
+        a.m.take_filters(protocol.Filters { list: [strainer(1, "message.content match r\"^\\d$\""), strainer(2, "message.content match r\"(a+)+(a+)+(a+)+(a+)+b\"")] })
+        assert !a.m.passes_whole([1], 0, said(4, "a", "4"))
+        assert a.tend_filters() && !a.tend_filters() && a.m.passes_whole([1], 0, said(4, "a", "4"))
+        assert a.m.filters.ready[1].slow && !a.m.passes_whole([2], 0, said(4, "a", "aab"))
+        // It isn't tried again when another one changes.
+        assert a.m.put_filter(strainer(3, "author.subbed")) && !a.tend_filters() && a.m.filters.ready[1].slow
+    }
 }

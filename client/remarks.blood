@@ -5,8 +5,13 @@ namespace coven
 /// Remarks kept for a channel, the oldest going first.
 const REMARKS: u64 = 1500
 
-/// Whether a message is hidden or marked, by the user's rules or by a plugin.
+/// Whether a message is hidden or marked: what the user ignores comes first, then their rules and plugins.
 fn Model.judge(m: Model, i: u64, x: protocol.Message) -> Verdict {
+    match m.see(i, x) { .Hidden => Verdict { hidden: true }, .Same => m.weigh(i, x), .Changed { message } => m.weigh(i, message) }
+}
+
+/// The same for a message as the user sees it.
+fn Model.weigh(m: Model, i: u64, x: protocol.Message) -> Verdict {
     let v = m.sieve.judge(m.rooms[i].info, x)
     for r in m.remarks_on(m.rooms[i].info.id, x.seq) {
         if r.hide { return Verdict { hidden: true } }
@@ -81,11 +86,7 @@ fn Model.answered(mut m: Model, channel: i64, by: str, text: Vec<protocol.Bit>, 
         if m.rooms[i].past.newer { continue }
         let n = m.rooms[i].messages.len()
         let on = m.strain(id)
-        while n > 0 {
-            let v = m.judge(i, m.rooms[i].messages[n - 1])
-            if !v.hidden && m.passes(on, i, m.rooms[i].messages[n - 1], v.marked) { break }
-            n -= 1
-        }
+        while n > 0 && !m.passes_whole(on, i, m.rooms[i].messages[n - 1]) { n -= 1 }
         if n == 0 { continue }
         let seq = m.rooms[i].messages[n - 1].seq
         if to.is_none() || (to is .Some(x) && x.1 < seq) { to = .Some((id, seq)) }

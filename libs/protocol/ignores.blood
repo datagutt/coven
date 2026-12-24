@@ -1,0 +1,84 @@
+/// What a user ignores and what they call people. The server only keeps it; the app follows it, so that
+/// what is hidden or changed can still be found.
+namespace protocol
+
+/// The most phrases and nicknames a user may have, and the most characters in what is looked for, in what
+/// takes its place, and in a nickname.
+pub const MAX_IGNORES: u64 = 300
+pub const MAX_NICKNAMES: u64 = 300
+pub const MAX_PHRASE: u64 = 1000
+pub const MAX_WITH: u64 = 500
+pub const MAX_NICKNAME: u64 = 60
+/// The most bytes of either list as JSON. The server takes 65536 at a time.
+pub const MAX_LIST: u64 = 60000
+
+/// Something the user doesn't want to see.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Ignore {
+    /// What is looked for: in what was said or, with `chatter`, in the name of who said it.
+    text: str
+    how: How = .Word
+    /// Tells capital letters from small ones.
+    exact: bool = false
+    chatter: bool = false
+    /// The only channel it is for, or 0 for all.
+    channel: i64 = 0
+    /// Without this only what was found goes, and `with` takes its place, in which `\1` is the first
+    /// group of a pattern. A chatter is always hidden.
+    hide: bool = true
+    with: str = ""
+}
+
+/// Where the messages of people blocked on Twitch are shown all the same: nowhere, or where the user is
+/// a moderator, or only in their own channel.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Spare { Nowhere, Moderator, Owner }
+
+/// Phrases that put something else are used in their order, each on what the last one left.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Ignores {
+    phrases: Vec<Ignore> = []
+    /// Hides people the user has blocked on Twitch.
+    blocked: bool = true
+    spare: Spare = .Nowhere
+}
+
+/// Another name for a chatter. The first that fits counts.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Nickname {
+    name: str
+    /// `name` is a pattern, and only what it finds is replaced.
+    pattern: bool = false
+    exact: bool = false
+    shown: str
+}
+
+/// Someone whom one of the user's accounts has blocked on Twitch.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Blocked { account: i64, user_id: str, login: str, name: str }
+
+/// Why the server doesn't take it, in words for the user, or "".
+pub fn Ignore.wrong(p: Ignore) -> str {
+    if p.text.trim().is_empty() { return if p.chatter { "Type a name first." } else { "Type what to look for first." } }
+    if p.text.char_count() > MAX_PHRASE { return "What is looked for can have $MAX_PHRASE characters." }
+    if p.with.char_count() > MAX_WITH { "What takes its place can have $MAX_WITH characters." } else { "" }
+}
+
+pub fn Ignores.wrong(p: Ignores) -> str {
+    if p.phrases.len() > MAX_IGNORES { return "There can be $MAX_IGNORES." }
+    for x in p.phrases { let why = x.wrong(); if !why.is_empty() { return why } }
+    if std.json.encode(p).len() > MAX_LIST { "Together they are too long." } else { "" }
+}
+
+pub fn Nickname.wrong(n: Nickname) -> str {
+    if n.name.trim().is_empty() { return "Type a name first." }
+    if n.shown.trim().is_empty() { return "Type what you call them." }
+    if n.name.char_count() > MAX_PHRASE { return "What is looked for can have $MAX_PHRASE characters." }
+    if n.shown.char_count() > MAX_NICKNAME { "A nickname can have $MAX_NICKNAME characters." } else { "" }
+}
+
+pub fn wrong_nicknames(all: Vec<Nickname>) -> str {
+    if all.len() > MAX_NICKNAMES { return "There can be $MAX_NICKNAMES." }
+    for x in all { let why = x.wrong(); if !why.is_empty() { return why } }
+    if std.json.encode(all).len() > MAX_LIST { "Together they are too long." } else { "" }
+}

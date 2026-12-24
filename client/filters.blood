@@ -4,8 +4,9 @@
 /// they do without it.
 namespace coven
 
-/// A filter that was read, or none when it can't be: its split then shows nothing, as in Chatterino.
-struct Strainer { id: i64, filter: Option<filter.Filter> }
+/// A filter that was read, or none when it can't be used: its split then shows nothing, as in
+/// Chatterino. An `untried` one has patterns that may take too long.
+struct Strainer { id: i64, text: str, filter: Option<filter.Filter>, untried: bool = false, slow: bool = false }
 
 pub struct Filters { kept: protocol.Filters = protocol.Filters {}, ready: Vec<Strainer> = [] }
 
@@ -13,17 +14,25 @@ pub struct Filters { kept: protocol.Filters = protocol.Filters {}, ready: Vec<St
 const TRIED: u64 = 1000
 
 /// Whether a split with these filters shows a message; `marked` says that it is highlighted. This is
-/// the only place that decides it, for every kind of split. Filters that are gone don't count.
+/// the only place that decides it, for every kind of split. Filters that are gone don't count. `x` is
+/// what the user sees of the message after ignoring, but with the chatter's real name.
 pub fn Model.passes(m: Model, filters: Vec<i64>, i: u64, x: protocol.Message, marked: bool) -> bool {
     if filters.is_empty() { return true }
     let c = m.rooms[i].info
     if m.filters.kept.own && !x.login.is_empty() && m.sieve.own(c.platform, std.text.lower(x.login)) { return true }
     for f in m.filters.ready {
         if !filters.contains(f.id) { continue }
-        if f.filter is .Some(ready) { if !ready.passes(about(c, x, marked)) { return false } } else { return false }
+        if f.filter is .Some(ready) && !f.untried { if !ready.passes(about(c, x, marked)) { return false } } else { return false }
     }
     true
 }
+
+/// The same for a message as it was sent.
+fn Model.passes_whole(m: Model, filters: Vec<i64>, i: u64, x: protocol.Message) -> bool {
+    match m.see(i, x) { .Hidden => false, .Same => m.passes_seen(filters, i, x), .Changed { message } => m.passes_seen(filters, i, message) }
+}
+
+fn Model.passes_seen(m: Model, filters: Vec<i64>, i: u64, x: protocol.Message) -> bool { let v = m.weigh(i, x); !v.hidden && m.passes(filters, i, x, v.marked) }
 
 /// Only YouTube has a chat just while a channel streams; of others Coven doesn't know.
 fn about(c: view protocol.Channel, x: view protocol.Message, marked: bool) -> filter.About { filter.About { message: x, channel: c, highlighted: marked, live: c.platform == "youtube" && c.live } }
@@ -47,9 +56,31 @@ fn Model.filter_named(m: Model, id: i64) -> Option<str> {
 fn Model.take_filters(mut m: Model, kept: protocol.Filters) {
     let old = std.mem.replace(mut m.filters, Filters {})
     if old.kept == kept { m.filters = move old; return }
-    for f in kept.list { m.filters.ready.push(Strainer { id: f.id, filter: match filter.Filter.of(f.text) { .Ok(ready) => .Some(ready), .Err(_) => .None } }) }
+    for f in kept.list {
+        let new = match filter.Filter.of(f.text) { .Ok(ready) => Strainer { id: f.id, text: f.text.clone(), untried: ready.has_patterns(), filter: .Some(ready) }, .Err(_) => Strainer { id: f.id, text: f.text.clone(), filter: .None } }
+        for x in old.ready { if x.text == f.text { new.untried = x.untried; new.slow = x.slow; if x.slow { new.filter = .None } } }
+        m.filters.ready.push(move new)
+    }
     m.filters.kept = kept.clone()
+    m.strain_anew()
+}
+
+/// Looks again at everything in splits with a filter.
+fn Model.strain_anew(mut m: Model) {
     for id in m.shown() { if !m.strain(id).is_empty() && m.at(id) is .Some(i) { m.rooms[i].change.sifted = true } }
+}
+
+/// Tries patterns before they are used; false when there was nothing to try.
+fn Model.tend_filters(mut m: Model) -> bool needs { std.sys.Clock } {
+    let tried = false
+    for n in 0..m.filters.ready.len() {
+        if !m.filters.ready[n].untried { continue }
+        tried = true
+        m.filters.ready[n].untried = false
+        if if m.filters.ready[n].filter is .Some(f) { f.heavy() } else { false } { m.filters.ready[n].slow = true; m.filters.ready[n].filter = .None }
+    }
+    if tried { m.strain_anew() }
+    tried
 }
 
 /// Puts `f` in place of the one with its id, or after the others, or with `gone` takes it away, also
@@ -112,10 +143,11 @@ fn Model.try_filter(m: Model, f: filter.Filter, channels: Vec<i64>) -> (u64, u64
         let i = m.at(id) ?? continue
         let n = m.rooms[i].messages.len()
         for k in n - std.num.min<u64>(n, TRIED)..n {
+            let x = m.reworded(i, m.rooms[i].messages[k])
             let v = m.judge(i, m.rooms[i].messages[k])
             if v.hidden { continue }
             all += 1
-            if f.passes(about(m.rooms[i].info, m.rooms[i].messages[k], v.marked)) { passed += 1 }
+            if f.passes(about(m.rooms[i].info, x, v.marked)) { passed += 1 }
         }
     }
     (passed, all)

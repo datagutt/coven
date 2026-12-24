@@ -34,6 +34,7 @@ write('settings.json', {
     users: [mark('friend')], badges: [{ name: 'broadcaster', displayName: 'Broadcaster' }], blacklist: [{ pattern: 'nightbot', regex: false }],
   },
   filtering: { excludeUserMessages: false, filters: [{ name: 'Mods', filter: 'author.badges contains "moderator"', id: '0b8a3c6e-7c1f-4c39-9a53-3f1f8cf2b9aa' }, { name: 'Broken', filter: 'message.content &&', id: '1b8a3c6e-7c1f-4c39-9a53-3f1f8cf2b9aa' }] },
-  ignore: { phrases: [ignore('!drop!'), ignore('spoiler'), ignore('(ad)', { isBlock: false })] },
+  ignore: { phrases: [ignore('!drop!'), ignore('spoiler'), ignore('(ad)', { isBlock: false }), ignore('(\\w+)ing\\b', { regex: true, isBlock: false, replaceWith: '\\1in', caseSensitive: true }), ignore('(oops', { regex: true })], enableTwitchBlockedUsers: true, showBlockedUsers: 1 },
+  nicknames: [{ name: 'bertil', replace: 'Bertie', isRegex: false, isCaseSensitive: false }, { name: '^(.+)_tv$', replace: '\\1', isRegex: true, isCaseSensitive: false }],
 });
 write('commands.json', { commands: [['/hug', '/me hugs {1}'], ['/hi', 'hello from {channel.name}'], ['/re', '@{user.name} {1+}'], ['/dm', '/w {1} hi'], ['/game', 'playing {stream.game}']].map(([name, func]) => ({ name, func, showInMsgContextMenu: false })) });

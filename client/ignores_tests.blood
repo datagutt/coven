@@ -1,0 +1,184 @@
+namespace coven
+
+fn swap(text: str, with: str, how: protocol.How = .Regex) -> protocol.Ignore { protocol.Ignore { text: text.clone(), how, exact: true, hide: false, with: with.clone() } }
+
+fn ignoring_all(phrases: Vec<protocol.Ignore>) -> Model {
+    let m = joined()
+    // Tests can't wait for patterns to be tried.
+    for p in phrases { let _ = m.good.insert(p.text.clone()) }
+    m.hear(.Ignores { ignores: protocol.Ignores { phrases: phrases.clone() } })
+    m
+}
+
+/// What is left of a text in which every `Kappa` is an emote; emotes are shown with `<>`.
+fn left(phrases: Vec<protocol.Ignore>, text: str) -> str { shows(ignoring_all(phrases).reworded(0, with_kappa(text))) }
+
+fn with_kappa(text: str) -> protocol.Message {
+    let x = said(9, "ada", text)
+    let at: Vec<u64> = []
+    let from: u64 = 0
+    while (try text.find_from("Kappa", from)) is .Ok(n) { at.push(n); from = n + 5 }
+    if !at.is_empty() { x.emotes = [protocol.Emote { image: "k", w: 28, h: 28, len: 5, at }] }
+    x
+}
+
+fn shows(x: protocol.Message) -> str {
+    let out = ""
+    for p in pieces(x) { match p { .Text { from, to } => out.push(x.text[from..to]), .Emoji { from, to } => out.push(x.text[from..to]), .Emotes { which } => for i in which { let e = x.emotes[i]; out.push("<${e.image}>") } } }
+    out
+}
+
+test "phrases are cut out and replaced as in Chatterino, and emotes stay in their places" {
+    for (what, with, text, want) in [
+        ("foo1", "baz1", "foo1 Kappa", "baz1 <k>")
+        ("f(o+)1", "baz1[\\0][\\1][\\2]", "foo1 Kappa foo1", "baz1[\\0][oo][\\2] <k> baz1[\\0][oo][\\2]")
+        ("(?<=foo)(\\d+)", "[\\1]", "foo123 bar4", "foo[123] bar4")
+        ("a(?=a| )", "b", "aaa ", "bbb ")
+        ("(f)o(o)", "\\1\\2", "foo foo foo foo Kappa", "fo fo fo fo <k>")
+        ("pp", "p", "foo Kappa bar", "foo Kapa bar")
+        ("a foo", "a", "Kappa foo", "<k>")
+        ("a foo", "a foo", "Kappa foo", "<k> foo")
+        ("^x", "", "xax", "ax")
+        ("b*", "", "abba", "aa")
+        ("é+", "e", "éé Kappa é Kappa", "e <k> e <k>")
+    ] { assert left([swap(what, with)], text) == want }
+    // One after the other, and not only in their own order.
+    assert left([swap("abc", "def", .Within), swap("def", "ghi", .Within)], "abc abcd") == "ghi ghid" && left([swap("def", "ghi", .Within), swap("abc", "def", .Within)], "abc") == "def"
+    // Without a pattern `\1` is just that, and a gap where a word was is closed.
+    assert left([swap("(a)", "\\1", .Within)], "(a)a") == "\\1a" && left([swap("bad", "", .Word)], "a bad word, badly bad") == "a word, badly "
+    // It can't grow for ever.
+    assert left([swap("(.)", "\\1\\1\\1\\1\\1\\1\\1\\1\\1\\1") for _ in 0..9u64], "x".repeat(500)).len() < 2 * MOST_CHANGED
+}
+
+test "words that are put there can be emotes themselves" {
+    provide { std.sys.Clock.Live } {
+        let a = with_lists()
+        a.m.hear(.Ignores { ignores: protocol.Ignores { phrases: [swap("wow", "Pog Kappa !", .Word), swap("nice", "All", .Within)] } })
+        assert shows(a.m.reworded(0, said(9, "ada", "wow"))) == "Pog Kappa !"
+        assert a.m.tend_veil() && !a.m.tend_veil()
+        assert shows(a.m.reworded(0, said(9, "ada", "wow Pog nice nicer"))) == "<7tv/Pog> <twitch/Kappa> ! Pog <7tv/All> Allr"
+        // The other channel's lists aren't here.
+        assert shows(a.m.reworded(1, said(9, "ada", "wow"))) == "Pog Kappa !"
+    }
+}
+
+test "what is hidden comes before what is replaced, and highlights see what is left" {
+    let m = ignoring_all([swap("cake", "pie"), protocol.Ignore { text: "pie" }, protocol.Ignore { text: "Spam", how: .Within, exact: true }, protocol.Ignore { text: "^!\\w+$", how: .Regex }, protocol.Ignore { text: "two", channel: 2 }])
+    m.hear(.Rules { rules: [rule("cake"), rule("pie")] })
+    assert m.judge(0, said(9, "ada", "PIE!")).hidden && m.judge(0, said(9, "ada", "noSpam")).hidden && m.judge(0, said(9, "ada", "!drop")).hidden
+    assert m.judge(0, said(9, "ada", "cake")) == Verdict { marked: true, notify: true } && !m.judge(0, said(9, "ada", "no spam")).hidden && !m.judge(0, said(9, "ada", "!drop it")).hidden
+    assert !m.judge(0, said(9, "ada", "two")).hidden && m.judge(1, said(9, "ada", "two")).hidden
+    m.hear(.Rules { rules: [rule("cake")] })
+    assert !m.judge(0, said(9, "ada", "cake")).marked
+    // What a sub says and what is said about it are looked at by themselves.
+    let sub = said(9, "ada", "hi")
+    sub.notice = "!drop"
+    assert m.judge(0, sub).hidden
+    // The message itself stays as it was, for searches.
+    assert m.rooms[0].messages[0].text == "3"
+}
+
+test "chatters are hidden by name or pattern, but never the user" {
+    let x = said(9, "tanuki", "hello")
+    x.name = "たぬき"
+    for (p, hidden) in [(protocol.Ignore { text: "Tanuki", chatter: true }, true), (protocol.Ignore { text: "たぬき", chatter: true, exact: true }, true), (protocol.Ignore { text: "Tanuki", chatter: true, exact: true }, false), (protocol.Ignore { text: "tan", chatter: true }, false), (protocol.Ignore { text: "^tan", chatter: true, how: .Regex }, true), (protocol.Ignore { text: "tanuki" }, false)] {
+        assert ignoring_all([p.clone()]).judge(0, x).hidden == hidden
+    }
+    let a = talking()
+    a.m.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "me2", chatter: true }, protocol.Ignore { text: "hi" }] } })
+    assert !a.m.judge(0, said(9, "me2", "hi")).hidden && a.m.judge(0, said(9, "ada", "hi")).hidden
+    assert !a.m.judge(0, protocol.Message { seq: 1, kind: .System, notice: "hi", sent_ms: 0 }).hidden
+}
+
+test "people blocked on Twitch are hidden, but for where the user wants them" {
+    let a = talking()
+    a.m.hear(.Blocks { blocked: [protocol.Blocked { account: 2, user_id: "9", login: "zork", name: "Zork" }] })
+    let x = said(9, "9", "hi")
+    x.login = "zork"
+    assert a.m.judge(0, x).hidden && a.m.judge(1, x).hidden
+    let answer = said(9, "ada", "sure")
+    answer.reply = .Some(protocol.Reply { name: "Zork", text: "ok?" })
+    assert a.m.reworded(0, answer).reply == .Some(protocol.Reply { name: "", text: "" })
+    a.on_ignore(.Spare { spare: .Moderator })
+    // Accounts 1 and 3 moderate the channel `one`.
+    assert !a.m.judge(0, x).hidden && a.m.judge(1, x).hidden && a.m.reworded(0, answer) == answer
+    a.on_ignore(.Spare { spare: .Owner })
+    assert a.m.judge(0, x).hidden
+    a.m.rooms[0].info.name = "me2"
+    assert !a.m.judge(0, x).hidden
+    a.on_ignore(.Spare { spare: .Nowhere })
+    a.m.rooms[1].info.platform = "kick"
+    assert a.m.judge(0, x).hidden && !a.m.judge(1, x).hidden
+    a.on_ignore(.Blocked)
+    assert !a.m.judge(0, x).hidden && a.m.out.contains(.SetIgnores { ignores: protocol.Ignores { blocked: false } })
+}
+
+test "what a message answers is changed and hidden too" {
+    let m = ignoring_all([swap("cake", "pie"), protocol.Ignore { text: "spam" }, protocol.Ignore { text: "bo", chatter: true }])
+    for (name, text, want) in [("ada", "a cake", ("ada", "a pie")), ("ada", "spam!", ("", "")), ("Bo", "hi", ("", "")), ("ada", "hi", ("ada", "hi"))] {
+        let x = said(9, "eve", "yes")
+        x.reply = .Some(protocol.Reply { name: name.clone(), text: text.clone() })
+        assert m.reworded(0, x).reply is .Some(r) && (r.name.clone(), r.text.clone()) == want && !m.judge(0, x).hidden
+    }
+}
+
+test "patterns are used only once they were tried" {
+    provide { std.sys.Clock.Live } {
+        let m = joined()
+        m.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "^4$", how: .Regex }, protocol.Ignore { text: "(x+x+)+\\1y", how: .Regex }] } })
+        assert !m.judge(0, m.rooms[0].messages[1]).hidden
+        assert m.tend_veil() && m.judge(0, m.rooms[0].messages[1]).hidden && m.veil.hiding.len() == 1
+        assert m.veil.wrong("^4$").is_empty() && m.veil.wrong("(x+x+)+\\1y") == TOO_SLOW
+        assert !m.tend_veil()
+    }
+}
+
+test "a notification says what the chat does" {
+    let a = talking()
+    a.m.hear(.Ignores { ignores: protocol.Ignores { phrases: [swap("cake", "pie", .Word)] } })
+    a.m.hear(.Nicknames { nicknames: [protocol.Nickname { name: "ada", shown: "Boss" }] })
+    let _ = a.hear(news(2, [said(7, "ada", "hi")]))
+    let _ = a.hear(news(2, [said(9, "ada", "me2, cake @ada?")]))
+    assert a.alerts.len() == 1 && a.alerts[0].title == "Boss in two" && a.alerts[0].text == "me2, pie @Boss?"
+}
+
+test "adding, changing and removing what is ignored" {
+    let a = talking()
+    a.on_ignore(.Word { text: " spam " })
+    a.on_ignore(.Add)
+    assert a.ignoring.word.is_empty() && a.m.ignores.phrases == [protocol.Ignore { text: "spam" }] && a.m.out == [.SetIgnores { ignores: a.m.ignores.clone() }]
+    a.on_ignore(.Add)
+    assert !a.m.failed.is_empty() && a.m.ignores.phrases.len() == 1
+    // A broken pattern isn't taken, and the form stays.
+    a.on_ignore(.Edit { form: .Some(IgnoreForm { it: protocol.Ignore { text: "(a", how: .Regex, hide: false, with: "b" } }) })
+    a.on_ignore(.Save)
+    assert a.ignoring.form.is_some() && a.m.failed.starts_with("This pattern doesn't work")
+    a.on_ignore(.Text { text: "(a)" })
+    a.on_ignore(.Save)
+    a.on_ignore(.Edit { form: .Some(IgnoreForm { it: protocol.Ignore { text: " @Zork", chatter: true, how: .Within, hide: false, with: "x" } }) })
+    a.on_ignore(.Save)
+    a.on_ignore(.Edit { form: .Some(IgnoreForm { it: swap("c", "d", .Within) }) })
+    a.on_ignore(.Save)
+    assert a.ignoring.form.is_none() && [a.ignore_said(p) for p in a.m.ignores.phrases] == ["Hide messages with \"spam\"", "Put \"b\" for the pattern (a)", "Hide messages from Zork", "Put \"d\" for \"c\", also inside words, with exactly these capitals"]
+    // Only the order of those that change something matters.
+    assert one_above(a.m.ignores, 3) == .Some(1) && one_above(a.m.ignores, 1).is_none() && one_above(a.m.ignores, 2).is_none()
+    a.on_ignore(.Up { n: 3 })
+    assert [p.text.clone() for p in a.m.ignores.phrases] == ["spam", "c", "Zork", "(a)"]
+    a.on_ignore(.Put { old: .Some(a.m.ignores.phrases[0].clone()), new: .None })
+    assert a.m.ignores.phrases.len() == 3
+    a.m.online = false
+    a.on_ignore(.Put { old: .Some(a.m.ignores.phrases[0].clone()), new: .None })
+    assert a.m.ignores.phrases.len() == 3 && !a.m.failed.is_empty()
+}
+
+test "blocking from a card asks once, and ending it doesn't" {
+    let a = talking()
+    a.m.out = []
+    assert a.blocker(1) == .Some(2)
+    a.on_ignore(.Block { account: 2, user_id: "9", login: "zork", on: true })
+    assert a.m.out.is_empty() && a.ignoring.sure == "9"
+    a.on_ignore(.Block { account: 2, user_id: "9", login: "zork", on: true })
+    assert a.m.out == [.Block { account: 2, user_id: "9", login: "zork", on: true }] && a.ignoring.sure.is_empty()
+    a.on_ignore(.Block { account: 2, user_id: "9", login: "zork", on: false })
+    assert a.m.out.len() == 2
+}

@@ -67,3 +67,52 @@ pub fn Finder.groups(f: Finder, text: str, from: u64) -> Option<Vec<Option<(u64,
 
 /// Whether looking through `text` took too many steps, so that "not found" says nothing.
 pub fn Finder.slow(f: Finder, text: str) -> bool { (try f.inner.try_is_match(std.bytes.of_str(text))).is_err() }
+
+/// `with` with every `\1` to `\99` replaced by what that group found. Numbers that `groups` doesn't have
+/// stay as they are, and so does `\0`.
+pub fn filled(with: str, text: str, groups: Vec<Option<(u64, u64)>>) -> str {
+    let out = ""
+    let from: u64 = 0
+    let at: u64 = 0
+    while at + 1 < with.len() {
+        let one = with.byte(at + 1)
+        if with.byte(at) != '\\' || one < '0' || one > '9' { at += 1; continue }
+        let n = (one - '0').to_u64()
+        let end = at + 2
+        if end < with.len() && with.byte(end) >= '0' && with.byte(end) <= '9' && n * 10 + (with.byte(end) - '0').to_u64() < groups.len() { n = n * 10 + (with.byte(end) - '0').to_u64(); end += 1 }
+        if n > 0 && n < groups.len() {
+            out.push(with[from..at])
+            if groups[n] is .Some(g) { out.push(text[g.0..g.1]) }
+            from = end
+        }
+        at = end
+    }
+    out.push(with[from..with.len()])
+    out
+}
+
+/// What a pattern may take for a text as long as a message can be.
+const HEAVY_NS: u64 = 5000000
+
+/// Whether the pattern `source` that `f` is made of can hold up a chat. It is tried on texts that are
+/// hard for patterns, so do this once, before it is used.
+pub fn Finder.heavy(f: Finder, source: str) -> bool needs { std.sys.Clock } {
+    let texts: Vec<str> = ["Hello there, this is some chat with a few words and 42 numbers in it, and a link: https://example.com/a?b=c ".repeat(5), "a ".repeat(250), " ".repeat(500), "1".repeat(500), "${"a".repeat(499)}!"]
+    for c in source.chars() {
+        if texts.len() == 12 { break }
+        if !std.text.is_alphanumeric(c) { continue }
+        let one = ""
+        std.text.push_char(mut one, c)
+        let many = one.repeat(500 / one.len())
+        if !texts.contains(many) { texts.push(many) }
+    }
+    for t in texts {
+        let from = std.sys.Clock.now()
+        let _ = f.next(t, 0)
+        let took = std.sys.Clock.now() - from
+        // Once more when it is close, in case the computer was busy with something else.
+        if took > 10 * HEAVY_NS { return true }
+        if took > HEAVY_NS { from = std.sys.Clock.now(); let _ = f.next(t, 0); if std.sys.Clock.now() - from > HEAVY_NS { return true } }
+    }
+    false
+}

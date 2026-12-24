@@ -722,3 +722,19 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, where the address is writ
 - Tests: names of other pages before an @, letters that look like others, signs that turn the writing around, and other kinds of addresses are no links.
 
 Not covered: the browser itself, on any system, with this kind of link.
+
+## Ignores and nicknames: passed, against a made-up Twitch
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 in Dark and Light and at 340x400. No window was opened.
+
+- A word and Enter hid the messages with it. A pattern without its `)` was refused with the reason while it was typed, and the form stayed. `(\w+)ing` with `\1in` made "chatting" "chattin".
+- Two emotes stayed in their places in a message where three things around them were replaced. An answer to a hidden message said "Replying to a hidden message", and what was replaced was also replaced in the line above an answer.
+- Somebody blocked on Twitch before the login was hidden after it, also after the server was started again. *Block* in a user card asked once more, then hid them. The list in Settings had both. With *Where I am a moderator* they showed in that channel.
+- A login without the new permission said so under *Accounts* and *Ignores*, and blocking said to log in again.
+- A nickname stood before messages, in mentions with that chatter's colour, in answers, in search and at the top of the user card, with the real name under it. `@Bert` and Tab wrote the real name.
+- A search found a hidden message as it was written.
+- The import brought over 4 ignored phrases, 2 nicknames and what happens to blocked people from a made-up Chatterino, and left out a pattern that doesn't work.
+- With 50 words, 50 parts of words, 50 patterns and 150 nicknames, and 200 messages a second in three splits, a letter took 4 to 5 ms from the key to the picture, as without them. 300 phrases, 100 of them patterns, and 170 nicknames cost 36 µs for each new message in a release build.
+- Tests: Chatterino's own examples of replacing, the old rules that hid messages, broken and slow patterns, the order of the lists, several devices, block lists of more than one page, and notifications.
+
+Not covered: a real Twitch account and its block list; a block made on Twitch's site while Coven runs; notifications on the screen; 40 busy channels at once, where changing a list looks through all unread messages again; Linux and Windows.

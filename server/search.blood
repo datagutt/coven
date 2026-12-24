@@ -31,6 +31,8 @@ pub struct Search {
     channels: Vec<i64>
     wanted: Sought
     sieve: Option<filter.Filter> = .None
+    /// Its patterns were tried, and don't take too long.
+    tried: bool = false
     /// How many messages were looked at.
     seen: u64 = 0
     /// Everything from here on has been looked at.
@@ -241,6 +243,10 @@ pub fn Hub.tend_searches(mut h: Hub, now_ms: i64) -> u64 needs { sql.Db, std.sys
     while !h.searches.is_empty() && std.sys.Clock.now() - started < TURN_NS {
         let .Ok(s) = (try h.searches.remove(0)) else { break }
         let at = h.seat(s.seat) ?? continue
+        if !s.tried {
+            if if s.sieve is .Some(f) { f.heavy() } else { false } { h.seats[at].out.push(.Hits { id: s.id, hits: [], before: 0, note: "This pattern takes too long. Use a simpler one." }); continue }
+            s.tried = true
+        }
         if !look(mut s)? { h.searches.push(move s); continue }
         let waits = s.before == 0 && sql"SELECT low FROM indexed".scalar<i64>()? > 0
         let Search { id, hits, before, seen, .. } = move s

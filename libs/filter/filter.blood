@@ -42,6 +42,8 @@ enum Node {
 pub struct Filter {
     priv root: Node
     priv finders: Vec<finder.Finder>
+    /// The patterns they are made of.
+    priv sources: Vec<(str, bool)>
     /// The filter gives this, so only `YesNo` can choose messages.
     type: Type
 }
@@ -61,11 +63,20 @@ fn Filter.of_any(text: str) -> Result<Filter, Trouble> {
     if tokens.is_empty() && stray.is_none() { return .Err(Trouble { why: "Write what must be true of a message.", from: 0, to: 0 }) }
     let p = Parser { tokens: move tokens, end: text.len() }
     match (try p.whole()) {
-        .Ok(root) => .Ok(Filter { type: root.type, root: move root.node, finders: move p.finders })
+        .Ok(root) => .Ok(Filter { type: root.type, root: move root.node, finders: move p.finders, sources: move p.sources })
         // A character that means nothing is the likelier mistake.
         .Err(e) => .Err(if stray is .Some(s) && s.from <= e.from { s.clone() } else { e.clone() })
     }
 }
+
+/// Whether a pattern in it can hold up a chat. This tries them, so do it once, before the filter is used.
+pub fn Filter.heavy(f: Filter) -> bool needs { std.sys.Clock } {
+    for i in 0..f.finders.len() { if f.finders[i].heavy(f.sources[i].0) { return true } }
+    false
+}
+
+/// Whether there is a pattern in it.
+pub fn Filter.has_patterns(f: Filter) -> bool { !f.finders.is_empty() }
 
 /// Whether the filter lets a message through.
 pub fn Filter.passes(f: Filter, a: About) -> bool { yes(f.value(f.root, a)) }

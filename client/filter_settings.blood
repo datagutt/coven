@@ -10,6 +10,8 @@ pub struct FilterForm {
     word: str = ""
     help: bool = false
     trouble: Option<filter.Trouble> = .None
+    /// It changed, and wasn't tried on messages yet.
+    untried: bool = false
     /// How many of the newest messages here it lets through, and of how many.
     passed: u64 = 0
     all: u64 = 0
@@ -67,7 +69,7 @@ fn App.on_filters(mut a: App, what: Filtering) {
             a.m.take_filters(next)
             a.m.ask(.SetFilters { filters: next })
         }
-        .Page => { if !(a.screen is .Settings) { a.open_settings() }; a.turn_to(FILTERS) }
+        .Page => { if !(a.screen is .Settings) { a.open_settings() }; a.turn_to(FILTERS); if a.m.filters.kept.list.is_empty() && a.filtering.is_none() { a.on_filters(.Open { id: 0 }) } }
         .Turn { menu, id } => {
             let on = a.m.strained(menu.channel)
             if on.contains(id) { on = [x for x in on if x != id] } else { on.push(id) }
@@ -83,15 +85,27 @@ fn App.write_filter(mut a: App, text: str) {
     a.weigh()
 }
 
-/// Reads the filter being written and tries it on the split last used.
+/// Reads the filter being written.
 fn App.weigh(mut a: App) {
     let form = (a.filtering ?? return).clone()
-    form.trouble = .None
-    match filter.Filter.of(form.filter.text) {
-        .Ok(f) => { let (passed, all) = a.m.try_filter(f, a.m.mates(a.m.current)); form.passed = passed; form.all = all }
-        .Err(t) => form.trouble = .Some(t.clone())
+    form.trouble = match filter.Filter.of(form.filter.text) { .Ok(_) => .None, .Err(t) => .Some(t.clone()) }
+    form.untried = form.trouble.is_none()
+    a.filtering = .Some(move form)
+}
+
+/// Tries patterns before they are used, and the filter being written on the split last used. False
+/// when there was nothing to do.
+fn App.tend_filters(mut a: App) -> bool needs { std.sys.Clock } {
+    let tried = a.m.tend_filters()
+    let form = (a.filtering ?? return tried).clone()
+    if !form.untried { return tried }
+    form.untried = false
+    if filter.Filter.of(form.filter.text) is .Ok(f) {
+        if f.heavy() { form.trouble = .Some(filter.Trouble { why: "A pattern in it takes too long. Make it simpler.", from: 0, to: form.filter.text.len() }) }
+        else { let (passed, all) = a.m.try_filter(f, a.m.mates(a.m.current)); form.passed = passed; form.all = all }
     }
     a.filtering = .Some(move form)
+    true
 }
 
 // ---- Parts
@@ -208,9 +222,10 @@ fn draw_filters(a: App, mut v: ui.View<Msg>) {
     for f in a.m.filters.kept.list {
         if f.id == editing { draw_filter_form(a, mut v); shown = true; continue }
         let bad = false
-        for r in a.m.filters.ready { if r.id == f.id && r.filter.is_none() { bad = true } }
+        let slow = false
+        for r in a.m.filters.ready { if r.id == f.id && r.filter.is_none() { bad = true; slow = r.slow } }
         v.row_at("filter", f.id.to_u64(), ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            say(mut v, "what", "${f.name}: ${short(f.text, 120)}${if bad { " (has a mistake, so it shows nothing)" } else { "" }}", 13.0, ui.FACE_REGULAR, if bad { l.warn } else { l.text })
+            say(mut v, "what", "${f.name}: ${short(f.text, 120)}${if slow { " (a pattern takes too long, so it shows nothing)" } else if bad { " (has a mistake, so it shows nothing)" } else { "" }}", 13.0, ui.FACE_REGULAR, if bad { l.warn } else { l.text })
             chip(a, mut v, "edit", "Edit", l.text, filtering(.Open { id: f.id }))
             chip(a, mut v, "remove", "Remove", l.text, filtering(.Remove { id: f.id }))
         }
@@ -241,7 +256,7 @@ fn draw_filter_form(a: App, mut v: ui.View<Msg>) {
         filter_field(a, mut v, "name", "Name, such as Mods", f.filter.name, ui.FACE_REGULAR) { move text => filtering(.Name { text }) }
         say(mut v, "only", "Show only:", 12.0, ui.FACE_REGULAR, l.muted)
         draw_wrapped(a, mut v, "parts", room, [(name.clone(), has_part(text, part), filtering(.Part { text: part.clone() })) for (name, part) in filter_parts()])
-        filter_field(a, mut v, "word", "Or a word or a name", f.word, ui.FACE_REGULAR) { move text => filtering(.Word { text }) }
+        filter_field(a, mut v, "word", "Or a word, or somebody's name", f.word, ui.FACE_REGULAR) { move text => filtering(.Word { text }) }
         if !f.word.trim().is_empty() { draw_wrapped(a, mut v, "words", room, [(name.clone(), has_part(text, part), filtering(.Part { text: part.clone() })) for (name, part) in word_parts(f.word)]) }
         say(mut v, "all", "The filter. All parts joined with && must be true:", 12.0, ui.FACE_REGULAR, l.muted)
         filter_field(a, mut v, "text", "Choose something above, or write it yourself", text, ui.FACE_MONO) { move text => filtering(.Text { text }) }
