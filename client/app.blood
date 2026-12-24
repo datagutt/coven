@@ -147,6 +147,7 @@ pub struct App {
     /// What a search found, in words.
     lines: Vec<Line> = []
     menu: Option<Menu> = .None
+    hover: Hover = Hover {}
     /// A tab or split being dragged, and a tab being named.
     moving: Option<Moving> = .None
     naming: Option<Naming> = .None
@@ -180,7 +181,7 @@ pub struct App {
 /// What this device remembers about how it looks.
 /// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, language: str = "", translate: Vec<i64> = [], previews: Previews = .Off, look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {} }
 
 /// `also` has the other channels of a merged split, and `inline` says that whispers are among the messages.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, rows: Rows = Rows {} }
@@ -288,6 +289,8 @@ pub enum Msg {
     More { msg: MoreMsg }
     Find { what: Finding }
     Thread { what: Threading }
+    /// What to show for links under the pointer.
+    Preview { what: Previews }
     Theme { what: Theming }
     Translate { what: Translating }
     Local { what: Locally }
@@ -395,7 +398,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     // Whatever the user does next closes the menu.
     let had_menu = a.menu.is_some()
     let still = msg is .Point { .. } | .Over { .. } | .Leave { .. } | .OnStrip { .. }
-    if !still { a.menu = .None }
+    if !still { a.menu = .None; a.hover.quiet = true }
     // It also ends a drag, but the wheel does nothing then, so the chat stays still.
     let had_slide = !(a.slide.stage is .Idle)
     if had_slide && msg is .Wheel { .. } { return move cmds }
@@ -459,7 +462,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .AddDevice => { a.copied = false; a.m.ask(.AddDevice) }
         .Invite => { a.copied = false; a.m.ask(.Invite { user: "" }) }
         .Copy { text } => a.copy = text.clone()
-        .OpenMenu { menu } => { if a.pane(menu.channel) is .Some(i) { a.m.choose(a.panes[i].frame.channel) }; a.menu = .Some(menu.clone()) }
+        .OpenMenu { menu } => { if a.pane(menu.channel) is .Some(i) { a.m.choose(a.panes[i].frame.channel) }; a.menu = .Some(a.on_emote(menu.clone())) }
         .CloseMenu => if a.speaks() { a.to_box = a.m.current }
         .CopyCode => { a.copy = a.code_link(); a.copied = true }
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
@@ -515,6 +518,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .More { msg: m } => a.on_more(m)
         .Find { what } => a.finding(what, mut cmds)
         .Thread { what } => a.on_thread(what, mut cmds)
+        .Preview { what } => { a.prefs.previews = what; a.save_prefs = true }
         .Theme { what } => a.theming(what)
         .Translate { what } => a.translate(what)
         .Local { what } => a.on_local(what)
@@ -595,6 +599,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     }
     if a.tend_panel() { changed = true }
     if a.tend_picker(sh) { changed = true }
+    if a.tend_hover(sh) { changed = true }
     if a.paint_names() { changed = true }
     changed
 }
@@ -629,5 +634,6 @@ pub fn App.pictures(a: App) -> Vec<str> {
     if a.talk.frame.channel != 0 { a.talk.rows.pictures(mut keys) }
     for s in a.suggested() { let key = s.picture(); if !key.is_empty() { keys.push(key) } }
     for w in a.writings { if a.pane(w.channel).is_some() { for e in w.page.emotes { keys.push(e.key.clone()) } } }
+    a.hover_pictures(mut keys)
     keys
 }

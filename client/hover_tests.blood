@@ -1,0 +1,108 @@
+namespace coven
+
+/// Two emotes, a badge and a link in a chat, with the split on screen.
+fn pictured() -> App {
+    let a = talking()
+    a.screen = .Chat
+    let x = said(6, "ada", "hi Pog Kappa see https://x.example/page")
+    x.badges = [protocol.Badge { image: "badge/1", title: "Moderator" }]
+    x.emotes = [protocol.Emote { image: "7tv/one", w: 28, h: 28, len: 3, at: [3] }, protocol.Emote { image: "twitch/25", w: 28, h: 28, len: 5, at: [7] }]
+    a.m.hear(.Messages { channel: 1, rev: 6, fresh: false, messages: [x] })
+    a
+}
+
+/// Puts the pointer on the part of message 6 that `what` is, and lets time pass for a card.
+fn rest_on(mut a: App, mut w: ui.Scene<Msg>, mut sh: ui.Window, what: str) needs { ui.WindowHost, std.sys.Clock } {
+    let row = a.panes[0].rows.rows[3]
+    assert row.seq == 6
+    let left = PAD_X
+    for k in 0..row.lay.runs.len() {
+        let run = row.lay.runs[k]
+        let wide = run.width.to_f32() / 64.0
+        let here = if run.is_atom { row.marks[run.atom_id.to_u64()].layers[0].key.clone() } else { row.link(run.style_ix) }
+        if here == what { break }
+        left += wide
+    }
+    let y = place_of(w, split_id(1).child("messages").child("list").index(6)).y + 10.0
+    act(mut a, mut w, mut sh, .Move { x: a.left + left + 4.0, y })
+    next_frame(mut a, mut w, mut sh)
+    a.hover.since = 0
+    next_frame(mut a, mut w, mut sh)
+}
+
+fn carded(a: App) -> str { if a.hover.shown && a.hover.spot is .Some(s) { if s.link.is_empty() { std.text.join([l.name.clone() for l in s.layers], "+") } else { s.link.clone() } } else { "" } }
+
+test "a card comes for what the pointer rests on, asks who made it, and takes no clicks" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(1000.0, 720.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = pictured()
+        let w = ui.Scene.open<Msg>(4096, 1000.0, 720.0)
+        for _ in 0..2u64 { next_frame(mut a, mut w, mut sh) }
+        a.m.out = []
+        rest_on(mut a, mut w, mut sh, "7tv/one")
+        assert carded(a) == "Pog" && a.m.out.contains(.About { channel: 1, what: "7tv/one", name: "Pog" })
+        let card = ui.Id.root().child("window").child("hover_place").child("hover")
+        let r = place_of(w, card)
+        let s = (a.hover.spot ?? Pointed {}).clone()
+        assert (r.y + r.h <= s.y || r.y >= s.y + s.h) && r.x >= 0.0 && r.x + r.w <= 1000.0 && r.y >= 0.0
+        a.m.hear(.About { about: protocol.About { what: "7tv/one", by: "Cy", here: true } })
+        next_frame(mut a, mut w, mut sh)
+        let again = place_of(w, card)
+        assert again.y == r.y && again.h == r.h
+        assert [x.text.clone() for x in emote_words(s, a.m.about.clone())] == ["Pog", "7TV emote of this channel", "Made by Cy"]
+        // The menu that a right-click opens there knows the emote.
+        let menu = a.on_emote(Menu { channel: 1, seq: 6, x: 0.0, y: 0.0 })
+        let labels = [c.label.clone() for c in a.choices(menu)]
+        assert labels.contains("Copy emote name") && labels.contains("Copy emote address") && labels.contains("Open emote page")
+        // Another has another card, only after a moment.
+        rest_on(mut a, mut w, mut sh, "badge/1")
+        assert carded(a) == "Moderator" && !a.m.out.any({ q => q is .About { what, .. } && what == "badge/1" })
+        rest_on(mut a, mut w, mut sh, "twitch/25")
+        assert carded(a) == "Kappa"
+        let _ = on(mut a, .Wheel { channel: 1, dy: 0.0 }, ui.Cmds.new<Msg>())
+        next_frame(mut a, mut w, mut sh)
+        a.hover.since = 0
+        next_frame(mut a, mut w, mut sh)
+        assert carded(a).is_empty() && !a.hover.waiting()
+    }
+}
+
+test "links are looked at only when the user wants that" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(1000.0, 720.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = pictured()
+        let page = "https://x.example/page"
+        let w = ui.Scene.open<Msg>(4096, 1000.0, 720.0)
+        for _ in 0..2u64 { next_frame(mut a, mut w, mut sh) }
+        a.m.out = []
+        assert a.prefs.previews is .Off
+        rest_on(mut a, mut w, mut sh, page)
+        assert carded(a).is_empty() && !a.m.out.any({ q => q is .About { .. } })
+        a.prefs.previews = .Title
+        rest_on(mut a, mut w, mut sh, "badge/1")
+        rest_on(mut a, mut w, mut sh, page)
+        assert carded(a) == page
+        assert [q.clone() for q in a.m.out if q is .About { .. }] == [.About { channel: 1, what: page.clone() }]
+        assert link_words(Pointed {}, .Some(protocol.About { what: page, problem: "no" }), 1)[0].text == "No preview"
+    }
+}
+
+test "a card doesn't come for what slides under the pointer" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(1000.0, 720.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = pictured()
+        let w = ui.Scene.open<Msg>(4096, 1000.0, 720.0)
+        for _ in 0..2u64 { next_frame(mut a, mut w, mut sh) }
+        rest_on(mut a, mut w, mut sh, "7tv/one")
+        assert carded(a) == "Pog"
+        a.hover.spot = .None
+        a.hover.shown = false
+        next_frame(mut a, mut w, mut sh)
+        a.hover.since = 0
+        next_frame(mut a, mut w, mut sh)
+        assert carded(a).is_empty() && a.hover.spot.is_some()
+    }
+}
