@@ -1,11 +1,190 @@
 namespace coven
 
-test "text goes in the box in place of other text, never inside a letter" {
+fn stroke(mut a: App, s: Stroke, channel: i64 = 1) { let _ = on(mut a, .Box { channel, stroke: s.clone(), ns: 0 }, ui.Cmds.new<Msg>()) }
+
+fn writes(mut a: App, text: str) { stroke(mut a, .Text { text: text.clone() }) }
+
+fn strikes(mut a: App, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { stroke(mut a, .Key { key, mods }) }
+
+fn letter(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
+
+fn written(a: App, channel: i64 = 1) -> str { a.typed.lookup(channel) ?? "" }
+
+fn caret(a: App) -> (u64, u64) { let s = a.writings[a.writing_of(1) ?? 0].field.selection; (s.anchor, s.caret) }
+
+const CMD: ui.Mods = ui.Mods { cmd: true }
+const OPT: ui.Mods = ui.Mods { opt: true }
+const CTRL: ui.Mods = ui.Mods { ctrl: true }
+const SHIFT: ui.Mods = ui.Mods { shift: true }
+
+test "putting text in a message box replaces what it is told to and asks for the keyboard" {
     let a = talking()
-    a.put_in(1, 0, 0, "hei du ")
-    a.put_in(1, 4, 6, "blåbær")
-    assert a.typed.lookup(1) == .Some("hei blåbær ") && a.to_box == 1
-    // `å` takes two bytes.
-    a.put_in(1, 7, 99, "!")
-    assert a.typed.lookup(1) == .Some("hei bl!")
+    a.put_in(1, 0, 0, "hello wor")
+    a.put_in(1, 6, 9, "world ")
+    assert written(a) == "hello world " && a.to_box == 1 && caret(a) == (12, 12)
+    // The caret is after it, also in the middle.
+    a.put_in(1, 0, 5, "blåbær")
+    assert written(a) == "blåbær world " && caret(a) == (8, 8)
+    writes(mut a, "!")
+    assert written(a) == "blåbær! world "
+    // Never in the middle of a letter, nor past the end.
+    a.put_in(2, 0, 0, "å")
+    a.put_in(2, 1, 99, "x")
+    assert written(a, 2) == "x"
+    strikes(mut a, letter('z'), CMD)
+    strikes(mut a, letter('z'), CMD)
+    assert written(a) == "hello world "
+}
+
+test "moving, selecting and deleting by letter, word and line" {
+    let a = talking()
+    writes(mut a, "one two  three")
+    strikes(mut a, .Left, OPT)
+    assert caret(a) == (9, 9)
+    strikes(mut a, .Left, ui.Mods { opt: true, shift: true })
+    assert caret(a) == (9, 4)
+    writes(mut a, "2 ")
+    assert written(a) == "one 2 three"
+    strikes(mut a, .Backspace, OPT)
+    strikes(mut a, .Delete, OPT)
+    assert written(a) == "one "
+    writes(mut a, "e\u{301}👩‍👩‍👧")
+    strikes(mut a, .Backspace)
+    strikes(mut a, .Left)
+    assert caret(a) == (4, 4)
+    strikes(mut a, .Right, CMD)
+    strikes(mut a, .Backspace, CMD)
+    assert written(a).is_empty() && !a.typed.contains(1)
+    strikes(mut a, letter('z'), CMD)
+    assert written(a) == "one e\u{301}"
+    strikes(mut a, letter('z'), ui.Mods { cmd: true, shift: true })
+    assert written(a).is_empty()
+}
+
+test "copying and cutting, and what is typed after a paste waits for the clipboard" {
+    let a = talking()
+    writes(mut a, "one two")
+    strikes(mut a, letter('c'), CMD)
+    assert a.copy.is_empty()
+    strikes(mut a, letter('a'), CMD)
+    strikes(mut a, letter('c'), CMD)
+    assert a.copy == "one two" && written(a) == "one two"
+    strikes(mut a, letter('x'), CMD)
+    assert a.typed.is_empty()
+    strikes(mut a, letter('v'), CMD)
+    writes(mut a, "!")
+    strikes(mut a, letter('v'), CMD)
+    assert a.typed.is_empty() && a.paste_in == 1
+    a.pasted("a\r\nb\tc")
+    assert written(a) == "a b c!" && a.paste_in == 1
+    a.pasted("x\n")
+    assert written(a) == "a b c!x " && a.paste_in == 0
+}
+
+test "an input method shows what it composes, and that is not yet written" {
+    let a = talking()
+    writes(mut a, "a")
+    stroke(mut a, .Composing { text: "に", caret: 3 })
+    assert written(a) == "a" && a.writings[0].shown() == "aに" && a.writings[0].caret() == 4
+    stroke(mut a, .Composing { text: "", caret: 0 })
+    writes(mut a, "日")
+    assert written(a) == "a日" && a.writings[0].shown() == "a日"
+}
+
+test "the arrows go through what was sent and back to what was being written" {
+    let a = talking()
+    for text in ["first", "second", "second", "third"] { writes(mut a, text); strikes(mut a, .Enter) }
+    assert a.m.out.len() == 4 && a.writings[0].sent == ["first", "second", "third"]
+    // Each channel has its own.
+    stroke(mut a, .Key { key: .Up, mods: ui.Mods {} }, 2)
+    assert written(a, 2).is_empty()
+    writes(mut a, "draft")
+    strikes(mut a, .Up)
+    assert written(a) == "third" && caret(a) == (5, 5)
+    strikes(mut a, .Up)
+    strikes(mut a, .Up)
+    strikes(mut a, .Up)
+    assert written(a) == "first"
+    for _ in 0..3u64 { strikes(mut a, .Down) }
+    assert written(a) == "draft"
+    strikes(mut a, .Down)
+    assert written(a) == "draft"
+    // A change to an old message isn't lost by going on, and sending it starts from the newest again.
+    strikes(mut a, .Up)
+    writes(mut a, "!")
+    strikes(mut a, .Up)
+    assert written(a) == "second"
+    for _ in 0..2u64 { strikes(mut a, .Down) }
+    assert written(a) == "third!"
+    strikes(mut a, .Enter)
+    strikes(mut a, .Up)
+    assert written(a) == "third!"
+    strikes(mut a, .Down)
+    assert written(a).is_empty()
+}
+
+test "Control-Enter sends and keeps the text" {
+    let a = talking()
+    writes(mut a, "hi")
+    strikes(mut a, .Enter, CTRL)
+    assert a.m.out.len() == 1 && written(a) == "hi"
+    strikes(mut a, .Enter, SHIFT)
+    assert a.m.out.len() == 2 && written(a).is_empty()
+}
+
+test "in a text of several lines the arrows go up and down first" {
+    let a = talking()
+    writes(mut a, "old")
+    strikes(mut a, .Enter)
+    writes(mut a, "aaa bbb ccc")
+    // As it would be laid out with letters ten points wide.
+    let lines: Vec<WrittenLine> = [WrittenLine { from: n * 4, to: std.num.min<u64>(n * 4 + 4, 11), stops: [(n * 4 + i, i.to_f32() * 10.0) for i in 0..(if n == 2 { 4u64 } else { 5u64 })] } for n in 0..3u64]
+    a.writings[0].page = Written { text: "aaa bbb ccc", lines, high: 20.0, box_h: 60.0, width: 45.0 }
+    strikes(mut a, .Up)
+    assert caret(a) == (7, 7)
+    strikes(mut a, .Left, CMD)
+    assert caret(a) == (4, 4)
+    strikes(mut a, .Right, CMD)
+    assert caret(a) == (7, 7)
+    strikes(mut a, .Up, SHIFT)
+    assert caret(a) == (7, 3)
+    strikes(mut a, .Up)
+    assert written(a) == "old"
+    // The pointer: a press, one more for the word, and one past the end.
+    a.typed.insert(1, "aaa bbb ccc")
+    let _ = a.hand(1)
+    let _ = on(mut a, .Box { channel: 1, stroke: .Press { x: 17.0, y: 25.0, more: false }, ns: 1000000 }, ui.Cmds.new<Msg>())
+    assert caret(a) == (6, 6)
+    let _ = on(mut a, .Box { channel: 1, stroke: .Release, ns: 1000001 }, ui.Cmds.new<Msg>())
+    let _ = on(mut a, .Box { channel: 1, stroke: .Press { x: 17.0, y: 25.0, more: false }, ns: 2000000 }, ui.Cmds.new<Msg>())
+    assert caret(a) == (4, 7)
+    let _ = on(mut a, .Box { channel: 1, stroke: .Press { x: 5.0, y: 500.0, more: true }, ns: 1900000000 }, ui.Cmds.new<Msg>())
+    assert caret(a) == (4, 8) || caret(a) == (4, 9)
+}
+
+test "cutting text into lines" {
+    assert lines_of("aa bb cc", 50.0) == ["aa bb ", "cc"]
+    assert lines_of("aa bb   cc", 50.0) == ["aa bb   ", "cc"]
+    assert lines_of("aaaaaaa b", 30.0) == ["aaa", "aaa", "a b"]
+    assert lines_of("a bbbbb", 30.0) == ["a ", "bbb", "bb"]
+    assert lines_of("a日本語", 30.0) == ["a日本", "語"]
+    assert lines_of("", 30.0) == [""] && lines_of("abc", 1.0) == ["a", "b", "c"]
+}
+
+/// With letters ten points wide.
+fn lines_of(text: str, width: f32) -> Vec<str> {
+    let parts: Vec<(u64, f32)> = []
+    let at: u64 = 0
+    while at < text.len() { parts.push((at, 10.0)); at = text.next_grapheme(at) }
+    [text[from..to].clone() for (from, to) in wrap(text, parts, width)]
+}
+
+test "which keys a message box takes" {
+    assert box_wants(.Enter, .{}, true) && box_wants(.Enter, CTRL, true) && box_wants(.Up, .{}, true) && box_wants(letter('v'), CMD, true)
+    // The app's own shortcuts.
+    let others: Vec<u8> = [',', 't', 'd', 'b', 'f', 'w', '1', 'r']
+    for c in others { assert !box_wants(letter(c), CMD, false) }
+    assert !box_wants(.Tab, CTRL, false) && !box_wants(.PageUp, .{}, false) && !box_wants(.Home, .{}, true) && box_wants(.Home, .{}, false)
+    // Letters come as text.
+    assert !box_wants(letter('a'), .{}, false)
 }

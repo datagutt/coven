@@ -44,7 +44,7 @@ pub struct Coming { url: str, code: str }
 pub struct Person { channel: i64, user_id: str, card: Option<protocol.Card> = .None, made_ms: i64 = 0, follow: protocol.Follow = .Unknown }
 
 /// A message that wasn't sent.
-pub struct Unsent { channel: i64, text: str, reply: i64 }
+pub struct Unsent { channel: i64, text: str, reply: i64, why: str }
 
 pub struct Model {
     user: str = ""
@@ -107,6 +107,9 @@ pub struct Model {
     lists: Lists = Lists {}
     /// Messages to give back to the user.
     unsent: Vec<Unsent> = []
+    /// Who may write, by channel, and which of the user's accounts may not.
+    modes: Map<i64, protocol.Modes> = Map.new()
+    silences: Vec<Silence> = []
     /// What AutoMod holds back in the channels the user moderates, the oldest first, and a number that changes with it.
     held: Vec<protocol.Held> = []
     held_rev: u64 = 0
@@ -492,7 +495,9 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Settled { id, .. } => m.settled(id)
         .LoginCode { url, code, .. } => if m.logging_in { m.coming = .Some(Coming { url, code }) }
         .LoginOver { problem } => { m.logging_in = false; m.coming = .None; m.login_problem = problem }
-        .Unsent { channel, text, reply, why } => { m.failed = why; m.unsent.push(Unsent { channel, text, reply }) }
+        .Unsent { channel, text, reply, why } => { m.unsent.push(Unsent { channel, text, reply, why }) }
+        .Modes { channel, modes } => m.modes.insert(channel, modes)
+        .Silenced { channel, account, seconds } => m.silence(channel, account, seconds)
         .Done { what } => { m.done = what; let _ = m.used("") }
         .Found { channel, found } => m.found(channel, move found)
         .Extra { channel, extra } => m.hear_more(channel, move extra)
