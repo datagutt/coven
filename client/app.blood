@@ -25,6 +25,8 @@ pub struct App {
     prefs: Prefs = Prefs {}
     ink: Ink = Ink { size: 0.0 }
     gallery: Gallery = Gallery {}
+    /// The colours of painted names, by who has them.
+    brushes: Map<str, Vec<ui.Color>> = Map.new()
     /// The splits on screen, with their rows.
     panes: Vec<Pane> = []
     /// The tabs, by line, as they fit the window's width.
@@ -103,7 +105,7 @@ pub struct App {
 
 /// What this device remembers about how it looks.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0, kick_account: i64 = 0, slide: bool = true, alerts: bool = true, alert_sound: bool = true }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, account: i64 = 0, kick_account: i64 = 0, slide: bool = true, paints: bool = true, alerts: bool = true, alert_sound: bool = true }
 
 /// `also` has the other channels of a merged split.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], rows: Rows = Rows {} }
@@ -160,6 +162,7 @@ pub enum Msg {
     /// A message is being dragged.
     Slide { channel: i64, seq: i64, user_id: str, e: ui.DragEvent }
     SlideSwitch
+    PaintSwitch
     /// Allows or denies a message AutoMod holds.
     Review { channel: i64, id: str, allow: bool }
     /// The pointer is on a channel's strip of held messages, or left it.
@@ -200,6 +203,7 @@ pub fn refusal(why: protocol.Refusal) -> str {
 /// Handles what the connection reports; false means nothing on screen changes.
 pub fn App.hear(mut a: App, n: FromNet) -> bool {
     // `arrange` finds out what changed in the chats on screen; here only a tab may light up.
+    if n is .Heard { event } && event is .Paints { .. } { a.m.hear(event.clone()); return false }
     if n is .Heard { event } && a.m.unseen(event) { a.m.hear(event.clone()); return false }
     if n is .Heard { event } && a.m.lit_by(event) is .Some(was) {
         a.m.hear(event.clone())
@@ -339,6 +343,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Act { channel, act } => a.moderate(channel, act)
         .Slide { channel, seq, user_id, e } => { a.dragged(channel, seq, user_id, e); if e.kind is .End { a.m.choose(channel); if a.speaks() { cmds.focus(a.box_id(a.m.current)) } } }
         .SlideSwitch => { a.prefs.slide = !a.prefs.slide; a.save_prefs = true }
+        .PaintSwitch => { a.prefs.paints = !a.prefs.paints; a.save_prefs = true }
         .Review { channel, id, allow } => a.review(channel, id, allow)
         .OnStrip { channel } => { a.on_strip = channel; let _ = a.unslide(channel) }
         .Look { channel, user_id } => a.m.look(channel, user_id)
@@ -426,6 +431,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         if a.settle_past(n, !known) { changed = true }
     }
     if a.tend_panel() { changed = true }
+    if a.paint_names() { changed = true }
     changed
 }
 

@@ -1,0 +1,68 @@
+namespace coven
+
+fn stop(at: f32, color: u32) -> protocol.Stop { protocol.Stop { at, color } }
+
+fn looks(c: ui.Color, rgb: u32) -> bool {
+    let want = ui.Color.from_rgb(rgb, 1.0)
+    std.f32.abs(c.r - want.r) + std.f32.abs(c.g - want.g) + std.f32.abs(c.b - want.b) < 0.02
+}
+
+const PINK: u32 = 0xff69b4
+fn own() -> ui.Color { ui.Color.from_rgb(PINK, 1.0) }
+
+test "a gradient's colour at a place" {
+    let two = protocol.Paint { id: "a", angle: 90.0, stops: [stop(0.2, 0xff0000ff), stop(0.6, 0x0000ffff)] }
+    assert looks(color_at(two, own(), 0.0), 0xff0000) && looks(color_at(two, own(), 0.4), 0x800080) && looks(color_at(two, own(), 1.0), 0x0000ff)
+    // Two stops in one place make a hard edge; repeated, the stripes go on.
+    let stripes = protocol.Paint { id: "b", angle: 90.0, repeat: true, stops: [stop(0.0, 0xff0000ff), stop(0.15, 0xff0000ff), stop(0.15, 0xffffffff), stop(0.3, 0xffffffff)] }
+    for t in [0.1f32, 0.4] { assert looks(color_at(stripes, own(), t), 0xff0000) }
+    for t in [0.2f32, 0.5, -0.1] { assert looks(color_at(stripes, own(), t), 0xffffff) }
+    // Where a paint is transparent, the chatter's own colour shows.
+    assert looks(color_at(protocol.Paint { id: "c", stops: [stop(0.0, 0x00000000)] }, own(), 0.5), PINK)
+}
+
+test "letters get the colours at their middles, and can be read" {
+    let across = protocol.Paint { id: "a", angle: 90.0, stops: [stop(0.0, 0xff8080ff), stop(1.0, 0xffffffff)] }
+    let got = letter_colors(across, own(), [10.0, 10.0], 16.0)
+    assert got.len() == 2 && looks(got[0], 0xffa0a0) && looks(got[1], 0xffdfdf)
+    let back = letter_colors(protocol.Paint { id: "b", angle: 270.0, stops: across.stops.clone() }, own(), [10.0, 10.0], 16.0)
+    assert looks(back[0], 0xffdfdf) && looks(back[1], 0xffa0a0)
+    // From the middle outwards.
+    let round = letter_colors(protocol.Paint { id: "c", radial: true, stops: across.stops.clone() }, own(), [10.0, 10.0, 10.0], 16.0)
+    assert looks(round[1], 0xff8080) && looks(round[0], 0xffd5d5) && looks(round[2], 0xffd5d5)
+    let dark_one = letter_colors(protocol.Paint { id: "d", stops: [stop(0.0, 0x000010ff)] }, own(), [10.0], 16.0)
+    assert 0.2126 * dark_one[0].r + 0.7152 * dark_one[0].g + 0.0722 * dark_one[0].b >= 0.222
+}
+
+test "a name is cut into its letters, unless they join" {
+    assert letters("añ👍🏽b").len() == 5 && letters("مرحبا").len() == 2 && letters("") == [0]
+    assert bare("Ada: ") == "Ada" && bare("Ada ") == "Ada" && bare("") == ""
+}
+
+fn wearing(move paint: str) -> protocol.Event { .Paints { paints: [protocol.Paint { id: "p", angle: 90.0, stops: [stop(0.0, 0xff8080ff), stop(1.0, 0xffffffff)] }], wearers: [protocol.Wearer { platform: "twitch", user_id: "a", paint }] } }
+
+test "a paint that comes late reaches the names on screen, and one for nobody there redraws nothing" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(1000.0, 700.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = talking()
+        a.screen = .Chat
+        let _ = a.arrange(sh, 1000.0, 700.0)
+        assert !a.arrange(sh, 1000.0, 700.0) && a.brush(1, "a") is .None
+        a.m.hear(.Paints { paints: [], wearers: [protocol.Wearer { platform: "twitch", user_id: "stranger", paint: "p" }] })
+        assert !a.arrange(sh, 1000.0, 700.0)
+        let many = a.panes[0].rows.rows.len()
+        a.m.hear(wearing("p"))
+        assert a.arrange(sh, 1000.0, 700.0) && a.brush(1, "a") is .Some(b) && b.len() == 1 && a.panes[0].rows.rows.len() == many
+        assert !a.arrange(sh, 1000.0, 700.0)
+        // Turned off, names are as before; and so when the paint is taken off.
+        a.prefs.paints = false
+        assert a.brush(1, "a") is .None
+        a.prefs.paints = true
+        a.m.hear(wearing(""))
+        assert a.arrange(sh, 1000.0, 700.0) && a.brush(1, "a") is .None
+        // A paint without colours must not make the name go away.
+        a.m.hear(.Paints { paints: [protocol.Paint { id: "none", stops: [] }], wearers: [protocol.Wearer { platform: "twitch", user_id: "a", paint: "none" }] })
+        assert !a.arrange(sh, 1000.0, 700.0) && a.brush(1, "a") is .None
+    }
+}

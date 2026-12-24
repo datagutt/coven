@@ -1,0 +1,127 @@
+/// What people wear on 7TV, kept while the server runs: they are heard of again when they chat. A
+/// badge goes on their messages from then on. A paint goes on their name, wherever a device shows it.
+namespace coven_server
+
+/// People remembered before starting over.
+const MAX_WORN: u64 = 20000
+
+pub struct Outfit { paint: str, badge: str }
+
+pub struct Wardrobe {
+    paints: Map<str, protocol.Paint> = Map.new()
+    /// Titles by id.
+    badges: Map<str, str> = Map.new()
+    /// By platform and number, such as `twitch 123`.
+    people: Map<str, Outfit> = Map.new()
+    /// The channels' numbers on their platforms, such as `twitch 22484632`, by our own.
+    rooms: Map<i64, str> = Map.new()
+    /// The listener must be told about the channels.
+    moved: bool = false
+}
+
+/// Notes a channel's number, once it is known.
+fn Wardrobe.enter(mut w: Wardrobe, channel: i64, platform: str, number: str) {
+    let room = "$platform $number"
+    if (platform != "twitch" && platform != "kick") || !made_of(number, 1, 20, { b => is_digit(b) }) || w.rooms.lookup(channel) == .Some(room.clone()) { return }
+    w.rooms.insert(channel, room)
+    w.moved = true
+}
+
+/// The channels to listen in: those that somebody still has.
+pub fn Hub.halls(h: Hub) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in h.names.keys_view() { if h.names.lookup(key) is .Some(id) && h.wardrobe.rooms.lookup(id) is .Some(room) { out.push(room) } }
+    out
+}
+
+/// Puts someone's 7TV badge behind the others.
+fn Hub.pin(h: Hub, platform: str, move what: Happening) -> Happening {
+    match move what {
+        .Said { platform_id, tags, message } => {
+            let m = move message
+            if h.wardrobe.people.lookup("$platform ${m.user_id}") is .Some(o) && h.wardrobe.badges.lookup(o.badge) is .Some(title) { m.badges.push(protocol.Badge { image: "7tv-badge/${o.badge}", title }) }
+            .Said { platform_id, tags, message: move m }
+        }
+        w => w
+    }
+}
+
+/// Takes what the listener heard, and tells every device whose paint changed.
+pub fn Hub.worn(mut h: Hub, news: Vec<Worn>) {
+    let changed: Vec<str> = []
+    for n in news {
+        match n {
+            .Image { .. } => {}
+            .Badge { id, title } => h.wardrobe.badges.insert(id.clone(), title.clone())
+            .Paint { paint } => {
+                if h.wardrobe.paints.contains(paint.id) { continue }
+                h.wardrobe.paints.insert(paint.id.clone(), paint.clone())
+                // An image comes later than those who wear it.
+                for who in h.wardrobe.people.keys_view() { if h.wardrobe.people.lookup(who) is .Some(o) && o.paint == paint.id { changed.push(who.clone()) } }
+            }
+            .On { who, paint, badge } => for w in who { if h.wardrobe.put_on(w, Outfit { paint: paint.clone(), badge: badge.clone() }) { changed.push(w.clone()) } }
+            .Off { who, id } => for w in who {
+                let o = h.wardrobe.people.lookup(w) ?? continue
+                if h.wardrobe.put_on(w, Outfit { paint: if o.paint == id { "" } else { o.paint.clone() }, badge: if o.badge == id { "" } else { o.badge.clone() } }) { changed.push(w.clone()) }
+            }
+        }
+    }
+    if changed.is_empty() { return }
+    for at in 0..h.seats.len() { if h.seats[at].session.is_some() { h.describe(at, changed, true) } }
+}
+
+/// True when the paint is another than before.
+fn Wardrobe.put_on(mut w: Wardrobe, who: str, move o: Outfit) -> bool {
+    let before = if w.people.lookup(who) is .Some(old) { old.paint.clone() } else { "" }
+    let changed = before != o.paint
+    if w.people.len() >= MAX_WORN && !w.people.contains(who) { w.people = Map.new() }
+    w.people.insert(who.clone(), move o)
+    changed
+}
+
+/// Tells a device about the paints of `who`, each of them once unless they `changed`.
+fn Hub.describe(mut h: Hub, at: u64, who: Vec<str>, changed: bool) {
+    let paints: Vec<protocol.Paint> = []
+    let wearers: Vec<protocol.Wearer> = []
+    if h.seats[at].told.len() > 2 * MAX_WORN { h.seats[at].told = Set.new() }
+    for w in who {
+        let paint = if h.wardrobe.people.lookup(w) is .Some(o) { o.paint.clone() } else { continue }
+        let known = h.seats[at].told.contains(w)
+        if known && !changed || paint.is_empty() && !known { continue }
+        if !paint.is_empty() {
+            // Until its image is here.
+            let p = h.wardrobe.paints.lookup(paint) ?? continue
+            if h.seats[at].told.insert(paint.clone()) { paints.push(p) }
+            let _ = h.seats[at].told.insert(w.clone())
+        } else { let _ = h.seats[at].told.remove(w) }
+        let (platform, user_id) = cut(w, " ")
+        wearers.push(protocol.Wearer { platform, user_id, paint })
+    }
+    if wearers.is_empty() { return }
+    let out: Vec<protocol.Event> = [.Paints { paints, wearers }]
+    // Before the messages, so the names come painted.
+    for e in move std.mem.replace(mut h.seats[at].out, []) { out.push(move e) }
+    h.seats[at].out = move out
+}
+
+/// Tells a device about the paints of those whose messages it is about to get.
+pub fn Hub.introduce(mut h: Hub, at: u64) {
+    if h.seats[at].out.is_empty() || h.wardrobe.people.is_empty() { return }
+    let who: Vec<str> = []
+    for e in h.seats[at].out {
+        match e {
+            .Messages { channel, messages, .. } | .Older { channel, messages, .. } | .Newer { channel, messages, .. } | .Around { channel, messages, .. } => {
+                let platform = h.platform_of(channel)
+                for m in messages { if !m.user_id.is_empty() { who.push("$platform ${m.user_id}") } }
+            }
+            .Card { card } => who.push("${h.platform_of(card.channel)} ${card.user_id}")
+            _ => {}
+        }
+    }
+    if !who.is_empty() { h.describe(at, who, false) }
+}
+
+fn Hub.platform_of(h: Hub, channel: i64) -> str {
+    for key in h.names.keys_view() { if h.names.lookup(key) == .Some(channel) { return cut(key, " ").0 } }
+    ""
+}
