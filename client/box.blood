@@ -7,8 +7,8 @@ const BOX_PAD_Y: f32 = 5.0
 const BOX_LINES: u64 = 6
 const BOX_PART: f32 = 0.4
 
-/// One line of a text, from byte `from` up to `to`, and how far in the caret is at each place it can be.
-pub struct Written { text: str = "", width: f32 = 0.0, size: f32 = 0.0, face: u8 = 0, lines: Vec<WrittenLine> = [], high: f32 = 1.0, box_h: f32 = 0.0 }
+/// `lo` and `hi` are where the selection was. A line is one from byte `from` up to `to`, and how far in the caret is at each place it can be.
+pub struct Written { text: str = "", width: f32 = 0.0, size: f32 = 0.0, face: u8 = 0, lines: Vec<WrittenLine> = [], high: f32 = 1.0, box_h: f32 = 0.0, emotes: Vec<Boxed> = [], lo: u64 = 0, hi: u64 = 0 }
 
 pub struct WrittenLine { from: u64, to: u64, stops: Vec<(u64, f32)> }
 
@@ -94,31 +94,50 @@ fn App.lay_box(mut a: App, sh: ui.Window, f: Frame) -> bool needs { ui.WindowHos
     let said = a.tell_box(sh, n, width)
     let text = a.writings[n].shown()
     let p = a.writings[n].page
-    let same = p.text == text && p.width == width && p.size == s.size && p.face == s.chat && !p.lines.is_empty()
+    let lo = a.writings[n].field.selection.start()
+    let hi = a.writings[n].field.selection.end()
+    let drawn = a.prefs.box_emotes && a.writings[n].field.marked_line.is_empty()
+    // Which words are pictures depends on where the caret is.
+    let same = p.text == text && p.width == width && p.size == s.size && p.face == s.chat && !p.lines.is_empty() && (if drawn { p.lo == lo && p.hi == hi } else { p.emotes.is_empty() })
     if same && !a.writings[n].chase && a.writings[n].scroll == 0.0 { return said }
     if !same {
+        let high = line_height(s.size)
+        let emotes: Vec<Boxed> = if drawn { a.boxed_emotes(channel, text, lo, hi, high) } else { [] }
         let parts: Vec<(u64, f32)> = []
-        let at: u64 = 0
-        while at < text.len() {
-            let next = text.next_grapheme(at)
-            let one: view str = text[at..next]
-            parts.push((at, a.ink.width(sh, one, BODY)))
-            at = next
+        let next: u64 = 0
+        let e: u64 = 0
+        while next < text.len() {
+            let from = next
+            if e < emotes.len() && emotes[e].from == from { next = emotes[e].to; parts.push((from, emotes[e].w)); e += 1; continue }
+            next = text.next_grapheme(from)
+            let one: view str = text[from..next]
+            parts.push((from, a.ink.width(sh, one, BODY)))
         }
         let lines: Vec<WrittenLine> = []
         for (from, to) in wrap(text, parts, width) {
-            let places: Vec<u64> = []
-            for (at, _) in parts { if at >= from && at < to { places.push(at - from) } }
-            places.push(to - from)
-            let bytes: Vec<u8> = []
-            for i in from..to { bytes.push(text.byte(i)) }
-            let xs: Vec<f32> = []
-            let _ = ui.host_field_offsets(sh.host_handle(), bytes, s.size, (s.chat + ui.FACE_REGULAR).to_u64(), places, mut xs)
-            lines.push(WrittenLine { from, to, stops: [(places[i] + from, if i < xs.len() { xs[i] } else { 0.0 }) for i in 0..places.len()] })
+            let stops: Vec<(u64, f32)> = []
+            let x: f32 = 0.0
+            let done = from
+            // The text up to each picture and up to the end, which the library measures as it draws it.
+            for i in 0..emotes.len() + 1 {
+                if i < emotes.len() && (emotes[i].from < from || emotes[i].from >= to) { continue }
+                let end = if i < emotes.len() { emotes[i].from } else { to }
+                let places: Vec<u64> = []
+                for (at, _) in parts { if at >= done && at < end { places.push(at - done) } }
+                places.push(end - done)
+                let bytes: Vec<u8> = []
+                for b in done..end { bytes.push(text.byte(b)) }
+                let xs: Vec<f32> = []
+                if end > done { let _ = ui.host_field_offsets(sh.host_handle(), bytes, s.size, (s.chat + ui.FACE_REGULAR).to_u64(), places, mut xs) }
+                for k in 0..places.len() - 1 { stops.push((places[k] + done, x + (if k < xs.len() { xs[k] } else { 0.0 }))) }
+                if places.len() - 1 < xs.len() { x += xs[places.len() - 1] }
+                if i < emotes.len() { stops.push((end, x)); x += emotes[i].w; done = emotes[i].to }
+            }
+            stops.push((to, x))
+            lines.push(WrittenLine { from, to, stops: move stops })
         }
-        let high = line_height(s.size)
         let most = std.num.clamp<u64>((f.h * BOX_PART / high).to_u64(), 1, BOX_LINES)
-        a.writings[n].page = Written { text, width, size: s.size, face: s.chat, high, box_h: high * std.num.min<u64>(lines.len(), most).to_f32(), lines: move lines }
+        a.writings[n].page = Written { text, width, size: s.size, face: s.chat, high, box_h: high * std.num.min<u64>(lines.len(), most).to_f32(), lines: move lines, emotes: move emotes, lo, hi }
     }
     let q = a.writings[n].page
     if a.writings[n].chase {
@@ -197,12 +216,21 @@ fn draw_lines(a: App, mut v: ui.View<Msg>, w: Writing, l: Look, font: ui.Font) {
             let to = p.x_of(n, hi)
             let _ = v.paint_rect(ui.PaintRect { at: if marked { ui.Rect.new(BOX_PAD_X + std.f32.min(x, to), BOX_PAD_Y + y + p.high - 2.0, std.f32.abs(to - x), 1.0) } else { ui.Rect.new(BOX_PAD_X + std.f32.min(x, to), BOX_PAD_Y + y, std.f32.abs(to - x), p.high) }, fill: if marked { l.text } else { ui.Color.mix_srgb(l.bg, l.accent, 0.35) } })
         }
-        if line.from < line.to { let _ = v.paint_text(p.text[line.from..line.to], ui.PaintText { at: ui.Rect.new(BOX_PAD_X, BOX_PAD_Y + y, 4000.0, p.high), color: l.text, font }) }
+        let from = line.from
+        for i in 0..p.emotes.len() + 1 {
+            if i < p.emotes.len() && (p.emotes[i].from < from || p.emotes[i].from >= line.to) { continue }
+            let to = if i < p.emotes.len() { p.emotes[i].from } else { line.to }
+            if from < to { let _ = v.paint_text(p.text[from..to], ui.PaintText { at: ui.Rect.new(BOX_PAD_X + p.x_of(n, from), BOX_PAD_Y + y, 4000.0, p.high), color: l.text, font }) }
+            if i < p.emotes.len() { from = p.emotes[i].to }
+        }
+        draw_misspelled(a, mut v, w, n, y)
     }
     if a.in_box == w.channel && (marked || w.field.selection.empty()) {
         let (x, y) = w.caret_at()
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(BOX_PAD_X + x, BOX_PAD_Y + y + 1.0, 1.5, p.high - 2.0), fill: l.text })
     }
+    // Last, because nothing can be painted after a picture.
+    for n in 0..p.lines.len() { draw_boxed(a, mut v, p, n, n.to_f32() * p.high - w.scroll) }
 }
 
 /// Tells macOS that a message box is a text box, for VoiceOver and for the shape of the pointer over it,
