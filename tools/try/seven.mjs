@@ -60,7 +60,7 @@ http.createServer((q, s) => {
       buf = buf.subarray(at + 4 + n);
       if (op !== 1) continue;
       console.log(isBetter ? 'BTTV ' + text : text); if (isBetter) continue; send(sock, 5, { command: 'SUBSCRIBE' });
-      if (!dressed && text.includes('entitlement.create')) { dressed = true; for (const who of worn.keys()) dress(sock, who); }
+      if (!dressed && text.includes('entitlement.')) { dressed = true; for (const who of worn.keys()) dress(sock, who); }
     }
   });
   sock.on('close', () => { socks.delete(sock); better.delete(sock); clearInterval(beat); console.log('closed'); }); sock.on('error', () => {});

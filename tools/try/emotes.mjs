@@ -54,7 +54,7 @@ if(process.env.EMOTES_PORT) http.createServer((q,s)=>{const u=new URL(q.url,'htt
  if(p.startsWith('/emotes/')&&!p.includes('fullsize')) return json([{id:12,slug:p.slice(8),emotes:times(30,n=>({id:+digits(n+300),name:name(n,'K'),subscribers_only:n>9}))},{id:'Global',name:'Global',emotes:times(64,n=>({id:+digits(n+400),name:name(n,'KG'),subscribers_only:false}))}]);
  const at=/\d+/.exec(p), m=/([smz])(\d{3})(\d{3})(\d{4,5})(\/|$)/.exec(p)||/([12])(\d{3})(\d{3})(\d{4,5})(\/|$)/.exec(p)||(at&&[p,'s','028','028',at[0].slice(-4)]);
  if(!m||none){console.log('?',p); s.writeHead(404); return s.end()}
- const k={1:'s',2:'m'}[m[1]]||m[1], b=(k==='m'?gif:png)(k,+m[2]*2,+m[3]*2,+m[4]);
+ const k=p.includes('_static')&&m[1]==='m'?'s':{1:'s',2:'m'}[m[1]]||m[1], b=(k==='m'?gif:png)(k,+m[2]*2,+m[3]*2,+m[4]);
  setTimeout(()=>{console.log('picture',m[0]); s.writeHead(200,{'Content-Type':k==='m'?'image/gif':'image/png','Content-Length':b.length}); s.end(b)},slow)}).listen(+process.env.EMOTES_PORT,()=>console.log('ready'));
 // The pretend Twitch's: everybody's, those of the streamers the user subscribes to, and followers'.
 const own=(n,type,owner,mark)=>({id:`emotesv2_${n%4===0?'m':'s'}028028${pad(n,4)}`,name:name(n,mark),emote_type:type,emote_set_id:'1',owner_id:owner,format:['static'],scale:['1.0','2.0','3.0'],theme_mode:['light','dark']});

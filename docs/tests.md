@@ -833,3 +833,30 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 in Dark. No w
 - With 159 highlights, judging 20,000 unread messages again after a change took 695 ms at once. Now it is done 5 ms at a time, and tabs keep their light until it is.
 
 Not covered: updating on Linux and Windows with chat coming in; real accounts.
+
+## User card, notes, emote changes, personal emotes and more badges: passed, against made-up services
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, mostly at 1000x720 in Dark, the card also in Light and at 340x400. No window was opened. `seven.mjs` now also plays BetterTTV's socket, and changes emotes when asked.
+
+- The card on Twitch and Kick showed the picture, when the account was made, its followers, since when it follows, badges and months. On YouTube without a login it had only what the chat told. In a merged split it kept a Twitch and a YouTube chatter with the same name apart. In the small window its lower half scrolls to the note.
+- In the streamer's own channel *Make mod* asked once more and then reached Twitch, and *Copy name* copied. The button says *Make mod* until that person writes again, because Coven only knows it from their badges.
+- A note was kept on Enter and on closing the card, and stood after what they wrote, on Twitch and Kick. The import from a made-up Chatterino brought 3 notes and which badges are shown.
+- Emotes added, removed and renamed on 7TV, another set chosen there, and one added on BetterTTV: each gave a line about 2 seconds later, and the new emotes worked. This found that the server asked BetterTTV for channels before the connection was open, so that it always closed it.
+- A chatter's personal emote became a picture in their messages and stayed a word in another's. The user's own were in the picker under *Yours* and in the list while writing.
+- Badges of FrankerFaceZ, BetterTTV, BetterTTV Pro and Chatterino, and a channel's own moderator badge, stood where they should. A kind turned off went at once. One that moves on 7TV moved, and stood still when that was turned off.
+- The server's readers understood everything the real 7TV and BetterTTV sent about busy public channels in 40 minutes: 29 changes of emotes, 34 sets of personal emotes, 118 people who have some, and 57 Pro badges.
+
+With 41 channels, against commit 6d6b114, both at the same time. "Busy" is 100 messages a second:
+
+| | Before | After |
+|---|---|---|
+| Server's connections without an app, with 40 channels | 2 | 3 |
+| Server, quiet, million instructions a second | 18 | 19 |
+| Server, busy, million instructions a second | 66 | 67 |
+| Server, busy, share of a core | 1.6% | 1.8% |
+| Server, memory | 44 MB | 45 MB |
+| App, busy, million instructions a second | 1522 | 1544 |
+
+A moving 7TV badge in a quiet chat took the app from 1.0 to 1.5% of a core.
+
+Not covered: real accounts, so real follow dates and making somebody a real moderator or VIP; the YouTube card with a login, which only tests have tried; a rename or another set on the real 7TV, and any change of emotes on the real BetterTTV, none of which came in the 40 minutes; the size of real moving badges, which can have some 280 frames; two real devices with the same notes; Linux and Windows.
