@@ -822,3 +822,14 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, mostly at 1000x720 in Dar
 - Tests: tabs stored by older versions, splits in splits, channels that go while they are shown or closed, what is ignored, messages from before joining, filters on splits that move, and two devices.
 
 Not covered: real accounts, so real lists of whom somebody follows and what AutoMod really holds; two real devices at once; 40 busy channels; a real person's Chatterino files; Linux and Windows. A mention that is one only because an ignored phrase was replaced, or because a plugin highlighted it, is found as it comes but not in what was said while the app was closed.
+
+## Everything from Chatterino together, and updating from 0.1.0: passed, against made-up platforms
+
+Run on 24 December 2026 on an M3 Pro with `tools/try`, at 1000x720 in Dark. No window was opened.
+
+- The built-in server of 0.1.0 was reading a chat with its app closed. The app of 0.2.0, put in the old one's place, stopped it and started its own. The channel, its messages and the login to the server were there, and one second of chat was missed.
+- A database of a 0.1.0 server kept its messages. A rule there that hid messages became an ignored phrase, and the other rule stayed a highlight.
+- An import from a made-up Chatterino, whispers, *Mentions*, *Live*, *AutoMod*, nicknames, replaced phrases, filters and splits in splits worked in one app at the same time.
+- With 159 highlights, judging 20,000 unread messages again after a change took 695 ms at once. Now it is done 5 ms at a time, and tabs keep their light until it is.
+
+Not covered: updating on Linux and Windows with chat coming in; real accounts.
