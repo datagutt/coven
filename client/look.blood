@@ -72,10 +72,10 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     if a.adding is .Some(place) { draw_adding(a, mut v, place) }
                     if !a.m.failed.is_empty() {
                         let st = v.style(ui.Style { bg: .Some(a.look.side), pad: ui.Insets.xy(PAD_X, 0.0) })
-                        v.row("failed", ui.Box { h: .Fixed(a.say_h()), align: .Center, style: st }) { mut v =>
+                        v.row("failed", ui.Box { h: .Fixed(a.say_h(a.why(a.m.failed))), align: .Center, style: st }) { mut v =>
                             draw_corner(a, mut v, "failed")
-                            say(mut v, "why", a.m.failed, 12.0, ui.FACE_MEDIUM, a.look.warn)
-                            close_icon(a, mut v, "dismiss", "Dismiss", .Dismiss)
+                            say(mut v, "why", a.why(a.m.failed), 12.0, ui.FACE_MEDIUM, a.look.warn)
+                            close_icon(a, mut v, "dismiss", a.t("Dismiss"), .Dismiss)
                         }
                     }
                     draw_banner(a, mut v)
@@ -132,32 +132,34 @@ fn draw_adding(a: App, mut v: ui.View<Msg>, place: Place) {
     v.col("adding", ui.Box { h: .Fixed(a.add_h()), gap: 4.0, justify: .Center, style: st }) { mut v =>
         v.row("line", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             draw_corner(a, mut v, "adding")
-            field(a, mut v, "add", "Add a channel by name or link", a.add, .Add, .AddChannel)
+            field(a, mut v, "add", a.t("Add a channel by name or link"), a.add, .Add, .AddChannel)
             if lines == 0 { draw_add_places(a, mut v, place, true, true) }
             // In a narrow window the field needs the room, and Enter adds too.
-            if a.wide - a.corner("adding") >= 440.0 { button(a, mut v, "go", "Add", true, .AddChannel) }
+            if a.wide - a.corner("adding") >= 440.0 + a.more_for(PLACE_WORDS) + a.more_for(["Add"]) { button(a, mut v, "go", a.t("Add"), true, .AddChannel) }
         }
         if lines > 0 { v.row("places", ui.Box { gap: 2.0, align: .Center }) { mut v => draw_add_places(a, mut v, place, true, lines == 1) } }
-        draw_specials(a, mut v)
         if lines > 1 { v.row("more", ui.Box { gap: 2.0, align: .Center }) { mut v => draw_add_places(a, mut v, place, false, true) } }
+        draw_specials(a, mut v)
     }
 }
 
 /// How many lines the places need below the field: none where they fit beside it.
-fn App.add_lines(a: App) -> u64 { if a.m.tabs.is_empty() || a.wide - a.corner("adding") >= ADD_NARROW { 0 } else if a.wide >= 310.0 * a.widen { 1 } else { 2 } }
+fn App.add_lines(a: App) -> u64 { if a.m.tabs.is_empty() || a.wide - a.corner("adding") >= ADD_NARROW + a.more_for(PLACE_WORDS) { 0 } else if a.wide >= 310.0 * a.widen + a.more_for(PLACE_WORDS) { 1 } else { 2 } }
 
-fn App.add_h(a: App) -> f32 { ADD_BAR + 26.0 * (a.add_lines() + 1).to_f32() }
+const PLACE_WORDS: Vec<str> = ["New tab", "Beside", "Below", "Merge", "Instead"]
+
+fn App.add_h(a: App) -> f32 { ADD_BAR + 26.0 * (a.add_lines() + a.special_lines()).to_f32() }
 
 fn draw_add_places(a: App, mut v: ui.View<Msg>, place: Place, first: bool, last: bool) {
     if a.m.tabs.is_empty() { return }
     if first {
-        small(a, mut v, "tab", "New tab", place is .Tab, 12.0, .StartAdding { place: .Tab })
-        small(a, mut v, "beside", "Beside", place is .Beside, 12.0, .StartAdding { place: .Beside })
+        small(a, mut v, "tab", a.t("New tab"), place is .Tab, 12.0, .StartAdding { place: .Tab })
+        small(a, mut v, "beside", a.t("Beside"), place is .Beside, 12.0, .StartAdding { place: .Beside })
     }
     if last {
-        small(a, mut v, "below", "Below", place is .Below, 12.0, .StartAdding { place: .Below })
-        small(a, mut v, "merge", "Merge", place is .Merge, 12.0, .StartAdding { place: .Merge })
-        small(a, mut v, "instead", "Instead", place is .Instead, 12.0, .StartAdding { place: .Instead })
+        small(a, mut v, "below", a.t("Below"), place is .Below, 12.0, .StartAdding { place: .Below })
+        small(a, mut v, "merge", a.t("Merge"), place is .Merge, 12.0, .StartAdding { place: .Merge })
+        small(a, mut v, "instead", a.t("Instead"), place is .Instead, 12.0, .StartAdding { place: .Instead })
     }
 }
 
@@ -171,32 +173,34 @@ fn draw_sign_in(a: App, mut v: ui.View<Msg>) {
         v.col("form", ui.Box { w: .Fixed(std.f32.min(400.0, a.window_w - 32.0)), gap: 12.0 }) { mut v =>
             say(mut v, "title", "Coven", 30.0, ui.FACE_BOLD, l.text)
             if a.local.offered { draw_use_local(a, mut v) }
-            say(mut v, "how", "${if a.local.offered { "Or connect to a server." } else { "" }} Paste the link you were given. A link from the host makes an account; a link from another of your devices signs this one in.", 13.0, ui.FACE_REGULAR, l.muted)
+            say(mut v, "how", if a.local.offered { a.t("Or connect to a server. Paste the link you were given. A link from the host makes an account; a link from another of your devices signs this one in.") } else { a.t("Paste the link you were given. A link from the host makes an account; a link from another of your devices signs this one in.") }, 13.0, ui.FACE_REGULAR, l.muted)
             field(a, mut v, "link", "https://chat.example.com/i/…", a.link, .Link, .SignIn)
             // Only an invite can make an account.
-            if a.link.contains("/i/") { field(a, mut v, "name", "Your name, if this is a new account", a.name, .Name, .SignIn) }
+            if a.link.contains("/i/") { field(a, mut v, "name", a.t("Your name, if this is a new account"), a.name, .Name, .SignIn) }
             v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                button(a, mut v, "go", if a.busy && !(a.local.offered && a.link.is_empty()) { "Connecting…" } else { "Connect" }, !a.local.offered || !a.link.is_empty(), .SignIn)
-                if a.account.is_some() && !a.busy { button(a, mut v, "retry", "Try again without a link", false, .Retry) }
+                button(a, mut v, "go", if a.busy && !(a.local.offered && a.link.is_empty()) { a.t("Connecting…") } else { a.t("Connect") }, !a.local.offered || !a.link.is_empty(), .SignIn)
+                if a.account.is_some() && !a.busy { button(a, mut v, "retry", a.t("Try again without a link"), false, .Retry) }
             }
-            if !a.problem.is_empty() { say(mut v, "problem", a.problem, 13.0, ui.FACE_REGULAR, l.warn) }
+            if !a.problem.is_empty() { say(mut v, "problem", a.known(a.problem), 13.0, ui.FACE_REGULAR, l.warn) }
         }
     }
+}
+
+/// What is wrong with the connection, and what a button beside it says.
+fn App.banner_words(a: App) -> (str, str) {
+    if a.is_local() { return a.missing_local() }
+    (if a.offline.is_empty() { a.t("Connecting…") } else { a.fill("Lost the server: {why}. Trying again…", [("why", .Text(a.known(a.offline)))]) }, "")
 }
 
 fn draw_banner(a: App, mut v: ui.View<Msg>) {
     if a.m.online { return }
     let l = a.look
     let st = v.style(ui.Style { bg: .Some(l.banner), pad: ui.Insets.xy(PAD_X, 0.0) })
-    v.row("banner", ui.Box { h: .Fixed(a.say_h()), align: .Center, style: st }) { mut v =>
+    v.row("banner", ui.Box { h: .Fixed(a.say_h(a.banner_words().0)), align: .Center, style: st }) { mut v =>
         if a.screen is .Chat { draw_corner(a, mut v, "banner") }
-        if a.is_local() {
-            let (why, does) = a.missing_local()
-            say(mut v, "why", why, 12.0, ui.FACE_MEDIUM, l.warn)
-            if !does.is_empty() { chip(a, mut v, "start", does, l.text, locally(.Start)) }
-            return
-        }
-        say(mut v, "why", if a.offline.is_empty() { a.t("Connecting…") } else { a.fill("Lost the server: {why}. Trying again…", [("why", .Text(a.known(a.offline)))]) }, 12.0, ui.FACE_MEDIUM, l.warn)
+        let (why, does) = a.banner_words()
+        say(mut v, "why", why, 12.0, ui.FACE_MEDIUM, l.warn)
+        if !does.is_empty() { chip(a, mut v, "start", does, l.text, locally(.Start)) }
     }
 }
 
@@ -206,8 +210,8 @@ fn draw_splits(a: App, mut v: ui.View<Msg>) {
         v.col("empty", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.sheet(l.bg)) }) }) { mut v =>
             if !a.m.online { return }
             let st = v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(l.muted) })
-            v.text("hint", if a.m.adding.is_empty() { "No channels yet." } else { "Joining ${a.m.adding}…" }, st)
-            if a.m.adding.is_empty() { v.row("first", ui.Box { w: .Hug }) { mut v => button(a, mut v, "add", "Add a channel", true, .StartAdding { place: .Tab }) }; draw_offer(a, mut v) }
+            v.text("hint", if a.m.adding.is_empty() { a.t("No channels yet.") } else { a.fill("Joining {name}…", [("name", .Text(a.m.adding.clone()))]) }, st)
+            if a.m.adding.is_empty() { v.row("first", ui.Box { w: .Hug }) { mut v => button(a, mut v, "add", a.t("Add a channel"), true, .StartAdding { place: .Tab }) }; draw_offer(a, mut v) }
         }
         return
     }
@@ -241,7 +245,7 @@ fn draw_grip(a: App, mut v: ui.View<Msg>, g: Grip) {
 
 fn draw_state(a: App, mut v: ui.View<Msg>, offline: bool) {
     let st = v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(if offline { a.look.muted } else { a.look.warn }) })
-    v.text("state", if offline { "offline" } else { "joining" }, st)
+    v.text("state", if offline { a.t("offline") } else { a.t("joining") }, st)
 }
 
 fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
@@ -263,7 +267,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
             } else {
                 // With less room these would push out the button that closes the split.
                 if room >= 70.0 { draw_icon(a, mut v, a.m.rooms[r].info.platform) }
-                draw_name(a, mut v, f.channel, a.m.rooms[r].info.name, room, if here { l.accent } else { l.text })
+                draw_name(a, mut v, f.channel, a.room_name(a.m.rooms[r].info), room, if here { l.accent } else { l.text })
                 if room >= 120.0 { draw_platform(a, mut v, a.m.rooms[r].info.platform) }
                 if room >= 240.0 { draw_followed(a, mut v, f.channel) }
                 if !a.m.rooms[r].info.live && a.m.online {
@@ -286,7 +290,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
             let empty = no_live_messages(a.m.rooms[r].messages)
             v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(PAD_X), style: v.style(ui.Style { bg: .Some(own.sheet(own.bg)) }) }) { mut v =>
                 let st = v.style(ui.Style { font: ui.Font.sized(13.0, 0), color: .Some(own.muted) })
-                v.text("hint", if a.m.rooms[r].info.offline { "Not streaming now. Its chat appears here when it does." } else if empty && a.m.rooms[r].wiped != 0 { "You emptied this chat. New messages appear here." } else if f.channel == protocol.WHISPERS && empty { a.no_whispers() } else if empty { "Nothing said here since Coven joined." } else { a.why_empty(f.channel) }, st)
+                v.text("hint", if a.m.rooms[r].info.offline { a.t("Not streaming now. Its chat appears here when it does.") } else if empty && a.m.rooms[r].wiped != 0 { a.t("You emptied this chat. New messages appear here.") } else if f.channel == protocol.WHISPERS && empty { a.no_whispers() } else if empty { a.t("Nothing said here since Coven joined.") } else { a.why_empty(f.channel) }, st)
             }
             // Scrolling up looks for older messages that aren't hidden.
             v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(Msg.Wheel { channel: f.channel, dy }), _ => .Pass } }
@@ -309,7 +313,7 @@ fn draw_rows(a: App, mut v: ui.View<Msg>, i: u64) {
         if !a.panes[i].rows.follow {
             v.col("float", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(10.0) }) { mut v =>
                 let n = a.panes[i].rows.news_below()
-                button(a, mut v, "latest", if n == 0 { "Go to the newest" } else if n == 1 { "1 new message" } else { "$n new messages" }, true, .Latest { channel })
+                button(a, mut v, "latest", if n == 0 { a.t("Go to the newest") } else { a.count(n, "1 new message", "{n} new messages") }, true, .Latest { channel })
             }
         }
         draw_spots(a, mut v, i)
@@ -410,7 +414,7 @@ fn draw_row_lines(a: App, mut v: ui.View<Msg>, l: Look, s: Shape, channel: i64, 
                 }
             }
         }
-        if row.folded > 0 { draw_fold(mut v, l, s, channel, row) }
+        if row.folded > 0 { draw_fold(a, mut v, l, s, channel, row) }
         if row.gift is .Some(g) && g.more > 0 { draw_gift_fold(a, mut v, l, s, pane, g) }
     }
 }

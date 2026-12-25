@@ -1,0 +1,202 @@
+/// The chat window in other languages. In the made-up one every text of Coven's own stands between brackets, so
+/// what doesn't was forgotten. What people wrote has `zz` in it here.
+namespace coven
+
+/// Names of what isn't Coven's own words.
+const PLAIN: Vec<str> = ["AutoMod", "Twitch", "Kick", "YouTube", "7TV", "BTTV", "FFZ", "Coven", "one", "two", "one + two", "Me2", "Me3", "a", "a: ", "b: ", "Kaia", "hi", "…", "O", "T", "alveus", "alveus_kick (Kick)", "/ban {user}"]
+
+/// Adds every text in a window this wide that isn't in the made-up language.
+fn see(mut left: Vec<str>, mut a: App, sh: ui.Window, what: str, wide: f32 = 1000.0) needs { ui.WindowHost, std.sys.Clock } {
+    let _ = a.arrange(sh, wide, 720.0)
+    let v = ui.View.new<Msg>(64, wide, 720.0)
+    draw(a, mut v)
+    for x in texts_of(v) { if !x.contains("[") && !x.contains("~") && !x.contains("zz") && !PLAIN.contains(x) && !is_code(x) && !is_time(x) { let said = "$what: $x"; if !left.contains(said) { left.push(said) } } }
+}
+
+/// Clock times, and lengths of time whose short units every language has.
+fn is_time(x: str) -> bool { let t = x.trim(); t.contains(" Jan ") || t.ends_with(" AM") || t.ends_with(" PM") || t.ends_with(" min") || t.ends_with(" s") || t.ends_with(" h") || t.ends_with(" d") || t.ends_with(" w") }
+
+/// Somebody who owns channel 1, in the made-up language.
+fn one_of_mine() -> App {
+    let a = extra(3)
+    a.words = words.made_up()
+    a.say_with(words.made_up())
+    a.screen = .Chat
+    a.m.rooms[0].info.name = "one"
+    for i in 0..a.m.accounts.len() { if a.m.accounts[i].id == 3 { a.m.accounts[i].login = "one" } }
+    a
+}
+
+test "no English is left in the mod tools" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let a = one_of_mine()
+        let left: Vec<str> = []
+        assert a.m.owner(1).is_some()
+        press(mut a, .Open { channel: 1 })
+        let choices: Vec<protocol.Choice> = [protocol.Choice { id: "y", title: "zz yes", votes: 1, points: 10 }, protocol.Choice { id: "n", title: "zz no", votes: 0, points: 0 }]
+        let vote = protocol.Vote { id: "v", title: "zz win?", choices: choices.clone(), stage: .Open, winner: "" }
+        for known in [false, true] {
+            if known {
+                a.m.hear(.Found { channel: 1, found: .Modes { modes: protocol.Modes { slow: 7, followers: .Some(15), subscribers: true, emotes: false, unique: true } } })
+                a.m.hear(.Found { channel: 1, found: .Shield { on: true } })
+            }
+            for sheet in [Sheet.Chat, .Requests, .Terms, .Votes, .Channel, .Log] {
+                press(mut a, .Turn { sheet })
+                see(mut left, mut a, sh, "sheet")
+                match sheet {
+                    .Requests => for some in [true, false] { a.m.hear(.Found { channel: 1, found: .Requests { requests: if some { [protocol.Plea { id: "p", user_id: "7", login: "zz", name: "zz", text: "zz let me in", sent_ms: 1000 }] } else { [] }, next: "" } }); see(mut left, mut a, sh, "requests") }
+                    .Terms => for some in [true, false] { a.m.hear(.Found { channel: 1, found: .Terms { terms: if some { [protocol.Term { id: "t", text: "zz bad" }] } else { [] }, next: if some { "c" } else { "" } } }); see(mut left, mut a, sh, "terms") }
+                    .Votes => for stage in [protocol.Stage.Open, .Locked, .Over] {
+                        let one = protocol.Vote { stage, ..vote.clone() }
+                        a.m.hear(.Found { channel: 1, found: .Poll { votes: [one.clone()] } })
+                        a.m.hear(.Found { channel: 1, found: .Prediction { votes: [one.clone()] } })
+                        see(mut left, mut a, sh, "votes")
+                    }
+                    .Log => for some in [true, false] { a.m.hear(.Extra { channel: 1, extra: .Log { deeds: if some { [protocol.Deed { about: "zz", what: "zz", note: "zz", at_ms: 1000 }] } else { [] }, why: "" } }); see(mut left, mut a, sh, "log") }
+                    _ => {}
+                }
+            }
+        }
+        for tool in [protocol.Tool.Clear, .Commercial { seconds: 60 }, .Settle { prediction: "v", winner: "y" }, .Settle { prediction: "v", winner: "" }, .EndPoll, .CancelPoll] { press(mut a, .Ask { tool: tool.clone() }); see(mut left, mut a, sh, "asks") }
+        assert left == []
+    }
+}
+
+/// These words in place of others, as when the language is changed.
+fn speaks(move a: App, move with: words.Words) -> App { a.say_with(move with); a.screen = .Chat; a }
+
+/// Every line of a menu that isn't in the made-up language.
+fn see_menu(mut left: Vec<str>, a: App, what: str, o: Menu) {
+    for x in a.choices(o) { if !x.label.is_empty() && !x.label.contains("[") && !left.contains("$what: ${x.label}") { left.push("$what: ${x.label}") } }
+}
+
+test "no English is left in the menus and the questions" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let a = speaks(with_card([]), words.made_up())
+        let left: Vec<str> = []
+        let x = protocol.Message { user_id: "9", ..said(4, "zz", "zz hello there my friend") }
+        let gone = protocol.Message { user_id: "9", deleted: true, ..said(5, "zz", "zz") }
+        a.m.hear(.Messages { channel: 1, rev: 9, fresh: false, messages: [x, gone] })
+        a.m.filters.kept.list = [protocol.Filter { id: 1, name: "[f1]", text: "flags.highlighted" }]
+        for seq in [4i64, 5] { see_menu(mut left, a, "message", Menu { channel: 1, seq, x: 0.0, y: 0.0, link: "https://zz.example", emote: "7tv/1", word: "zz" }) }
+        for channel in [1i64, 2] { for strain in [true, false] { see_menu(mut left, a, "title", Menu { channel, seq: 0, x: 0.0, y: 0.0, strain }) } }
+        see_menu(mut left, a, "tab", Menu { channel: 0, seq: 0, x: 0.0, y: 0.0, tab: a.m.tab })
+        assert left == []
+        a.menu = .Some(Menu { channel: 1, seq: 4, x: 10.0, y: 60.0 })
+        see(mut left, mut a, sh, "menu")
+        a.menu = .None
+        a.ask_close = .Some(1)
+        see(mut left, mut a, sh, "close")
+        let b = speaks(merged(), words.made_up())
+        b.ask_close = .Some(1)
+        see(mut left, mut b, sh, "close both")
+        let c = speaks(activity_app(), words.made_up())
+        c.m.open_activity([1], .Beside)
+        see(mut left, mut c, sh, "activity")
+        for activity_kinds in [true, false] { see_menu(mut left, c, "activity", Menu { channel: protocol.ACTIVITY, seq: 0, x: 0.0, y: 0.0, activity_kinds }) }
+        assert left == []
+    }
+}
+
+test "no English is left in the splits that are no channel" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let left: Vec<str> = []
+        for wide in [1000.0f32, 340.0] {
+            for special in [protocol.MENTIONS, protocol.STREAMS, protocol.AUTOMOD, protocol.WATCHING, protocol.WHISPERS] {
+                let a = speaks(whispers_on(), words.made_up())
+                a.m.open(special, .Tab)
+                see(mut left, mut a, sh, "$special", wide)
+                a.m.hear(.Mentions { id: a.m.feed.id, hits: [], before: 0, read: 0 })
+                a.m.hear(.Held { held: [protocol.Held { channel: 1, id: "h", login: "zz", name: "zz", text: "zz", why: "zz" }] })
+                a.m.hear(.OnAir { all: [protocol.OnAir { channel: 1, live: .Some(true), title: "zz", game: "zz", viewers: 5, since_ms: 1000 }, protocol.OnAir { channel: 2, live: .Some(false) }] })
+                a.m.hear(.Streams { platform: "twitch", all: [] })
+                see(mut left, mut a, sh, "$special told", wide)
+                a.m.hear(.Accounts { accounts: [] })
+                see(mut left, mut a, sh, "$special without a login", wide)
+            }
+        }
+        assert left == []
+    }
+}
+
+test "no English is left on the user card" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let left: Vec<str> = []
+        for wide in [1000.0f32, 340.0] {
+            let a = speaks(with_card([]), words.made_up())
+            a.m.person = a.m.person.map() { move p => Person { made_ms: 1000, follow: .Since { ms: 1000 }, ..p } }
+            see(mut left, mut a, sh, "card", wide)
+            let b = one_of_mine()
+            b.m.look(1, "9")
+            for told in [false, true] {
+                if told { b.m.hear(.Card { card: protocol.Card { channel: 1, user_id: "9", login: "zz", name: "zz", color: "", said: 0, messages: [] } }) }
+                for page in [Page.Said, .Comments, .History] { b.on_more(.Turn { page }); see(mut left, mut b, sh, "card page", wide) }
+                b.m.hear(.Extra { channel: 1, extra: .History { user_id: "9", deeds: [], comments: [], why: "" } })
+            }
+        }
+        assert left == []
+    }
+}
+
+test "no English is left on the first screens and when something fails" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let left: Vec<str> = []
+        for offered in [true, false] {
+            for busy in [true, false] {
+                let a = App { device: "test", busy, link: if busy { "" } else { "zz/i/zz" }, problem: words.mark("This link was already used or has expired. Ask for a new one.") }
+                a.local.offered = offered
+                a.say_with(words.made_up())
+                see(mut left, mut a, sh, "sign in")
+            }
+        }
+        let a = speaks(talking(), words.made_up())
+        a.m.hear(.Offline { channel: 1 })
+        see(mut left, mut a, sh, "not streaming")
+        a.m.online = false
+        see(mut left, mut a, sh, "connecting")
+        a.m.lost()
+        a.offline = words.mark("that address isn't a Coven server")
+        see(mut left, mut a, sh, "lost")
+        assert left == []
+    }
+}
+
+test "what every command and key does is said in Norwegian" {
+    let own = words.Words.of(.Norwegian)
+    let plain = [x.name.clone() for x in protocol.COMMANDS if !x.about.is_empty() && own.known(x.about) == x.about]
+    for x in KEY_ACTIONS { if own.known(x.name) == x.name { plain.push(x.name.clone()) } }
+    // The same word in both.
+    assert plain == ["Send"]
+}
+
+test "Filter and Translate are words only where the translated ones fit" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let a = abroad(4)
+        // The narrowest split that has room for the English ones.
+        let wide: f32 = 200.0
+        let _ = a.arrange(sh, wide, 700.0)
+        while !a.title_words(0) { wide += 5.0; assert wide < 900.0; let _ = a.arrange(sh, wide, 700.0) }
+        let before = a.ink.rev
+        a.say_with(words.made_up())
+        assert a.ink.rev > before
+        // A window that isn't there measures every text as nothing.
+        a.measure_words(sh)
+        a.word_room.more.insert("Translate", 20.0)
+        let _ = a.arrange(sh, wide, 700.0)
+        assert !a.title_words(0)
+        let _ = a.arrange(sh, wide + 20.0, 700.0)
+        assert a.title_words(0)
+    }
+}

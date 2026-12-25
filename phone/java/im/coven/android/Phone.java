@@ -22,6 +22,7 @@ import android.widget.Toast;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import org.bloodlang.ui.BloodView;
 
 /** What the app's own code (phone.c) asks of Android. Called from any thread. */
@@ -31,6 +32,15 @@ final class Phone {
     private static final Runnable frame = () -> { BloodView v = Phone.view; if (v != null) v.requestFrame(); };
     static volatile BloodView view;
     private static volatile boolean dark = true;
+
+    /** By name, as the code isn't built with the numbers of resources. The app's own id may be another than that of its resources. */
+    static int resource(Context c, String name, String kind) { return c.getResources().getIdentifier(name, kind, c.getResources().getResourcePackageName(c.getApplicationInfo().icon)); }
+
+    /** One of the texts Android shows for us, from res/values/words.xml, in the phone's language. */
+    static String word(Context c, String name) { return c.getString(resource(c, name, "string")); }
+
+    /** The phone's language, such as "nb-NO". */
+    static byte[] language() { return Locale.getDefault().toLanguageTag().getBytes(StandardCharsets.UTF_8); }
 
     /** Something came from the server. */
     static void news() {
@@ -72,7 +82,7 @@ final class Phone {
         BloodView v = view;
         if (v != null) main.post(() -> {
             try { v.getContext().startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(new String(url, StandardCharsets.UTF_8)))); }
-            catch (ActivityNotFoundException no) { Toast.makeText(v.getContext(), "This phone has no app that opens it.", Toast.LENGTH_SHORT).show(); }
+            catch (ActivityNotFoundException no) { Toast.makeText(v.getContext(), word(v.getContext(), "no_app"), Toast.LENGTH_SHORT).show(); }
         });
     }
 
@@ -81,7 +91,7 @@ final class Phone {
         if (v != null) main.post(() -> {
             v.getContext().getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Coven", new String(text, StandardCharsets.UTF_8)));
             // From Android 13 on the system says so itself.
-            if (Build.VERSION.SDK_INT < 33) Toast.makeText(v.getContext(), "Copied", Toast.LENGTH_SHORT).show();
+            if (Build.VERSION.SDK_INT < 33) Toast.makeText(v.getContext(), word(v.getContext(), "copied"), Toast.LENGTH_SHORT).show();
         });
     }
 

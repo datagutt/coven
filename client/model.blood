@@ -173,6 +173,9 @@ pub struct Model {
     adding: str = ""
     adding_to: Place = .Tab
     watch: Watch = Watch {}
+    /// Coven's own words, for texts with values that are made here. Those without are marked and translated where they
+    /// are shown.
+    words: words.Words = words.english()
 }
 
 pub fn Model.at(m: Model, id: i64) -> Option<u64> {
@@ -343,13 +346,13 @@ pub fn Model.add(mut m: Model, typed: str, place: Place) {
     let platform = protocol.platform_of(typed)
     match protocol.channel_name(platform, typed) {
         .Some(name) => m.join(platform, name, place)
-        .None => m.failed = "\"${typed.trim()}\" isn't a ${protocol.platform_name(platform)} channel Coven can read."
+        .None => m.failed = m.words.fill("\"{name}\" isn't a {platform} channel Coven can read.", [("name", .Text(typed.trim().clone())), ("platform", .Text(protocol.platform_name(platform)))])
     }
 }
 
 fn Model.join(mut m: Model, platform: str, name: str, place: Place) {
     for r in m.rooms { if r.info.name == name && r.info.platform == platform && !r.info.visit { let id = r.info.id; m.open(id, place); return } }
-    if !m.online { m.failed = "Channels can't be added while the server is out of reach."; return }
+    if !m.online { m.failed = words.mark("Channels can't be added while the server is out of reach."); return }
     m.adding = name.clone()
     m.adding_to = place
     m.elsewhere.asker = m.elsewhere.at
@@ -419,7 +422,7 @@ pub fn Model.moderator(m: Model, liked: i64, channel: i64) -> Option<i64> {
 
 /// Opens the card of someone who wrote in a channel.
 pub fn Model.look(mut m: Model, channel: i64, user_id: str) {
-    if !m.online { m.failed = "User cards need the server, which is out of reach."; return }
+    if !m.online { m.failed = words.mark("User cards need the server, which is out of reach."); return }
     m.person = .Some(Person { channel, user_id: user_id.clone() })
     m.person_new = true
     m.ask(.Card { channel, user_id: user_id.clone() })
@@ -456,7 +459,7 @@ pub fn Model.lost(mut m: Model) {
 /// The same for what is open in the window at hand.
 fn Model.lost_open(mut m: Model) {
     m.more.lost()
-    if m.find.looking { m.find.looking = false; m.find.note = "The server was lost before it answered. Search again." }
+    if m.find.looking { m.find.looking = false; m.find.note = words.mark("The server was lost before it answered. Search again.") }
 }
 
 /// Follows a new list of channels, keeping the messages of those already here.
@@ -632,7 +635,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Suspects { suspects, wrote } => m.take_suspects(suspects, wrote)
         .Plugins { plugins } => m.take_plugins(plugins)
         .Remarks { channel, fresh, remarks } => m.remark(channel, fresh, remarks)
-        .Alerted { channel, seq, by, text } => { if m.at(channel) is .Some(i) { m.alerts.push(Alert { channel, seq, title: "$by in ${m.rooms[i].info.name}", text }) } }
+        .Alerted { channel, seq, by, text } => { if m.at(channel) is .Some(i) { m.alerts.push(Alert { channel, seq, title: m.words.fill("{name} in {channel}", [("name", .Text(by)), ("channel", .Text(m.rooms[i].info.name.clone()))]), text }) } }
         .Answered { channel, by, text, asked } => m.answered(channel, by, text, asked)
         .PluginLog { id, lines } => m.plugin_log = .Some((id, lines))
         .Completions { channel, text, words } => m.completions.push(Hints { channel, text, words })

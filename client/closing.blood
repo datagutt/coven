@@ -69,9 +69,9 @@ fn Model.settled_channels(m: Model) -> Vec<i64> {
 
 /// Brings back what was closed last. Its channels may have to be added again first.
 pub fn Model.reopen(mut m: Model) {
-    if !m.online { m.failed = "Nothing can be opened again while the server is out of reach."; return }
+    if !m.online { m.failed = words.mark("Nothing can be opened again while the server is out of reach."); return }
     let last: Option<Shut> = (try m.closing.shut.pop()).ok()
-    let s = last ?? { m.done = "Nothing was closed since Coven started."; return }
+    let s = last ?? { m.done = words.mark("Nothing was closed since Coven started."); return }
     for (id, x) in s.channels { if m.at(id).is_none() || m.closing.leaving.contains(id) { m.ask(.Add { platform: x.platform.clone(), name: x.name.clone() }) } }
     m.closing.back = .Some(move s)
     let _ = m.plain(0, [])
@@ -135,7 +135,7 @@ pub fn Model.zoom_to(mut m: Model, id: i64) {
 /// Says that there are other splits, and brings them back.
 fn draw_zoomed(a: App, mut v: ui.View<Msg>, id: i64) {
     if !a.m.zoomed() { return }
-    small(a, mut v, "zoomed", "Show all ${leaves(a.m.tab_now().columns).len()}", true, 12.0, .Lay { what: .Zoom { channel: id } })
+    small(a, mut v, "zoomed", a.fill("Show all {n}", [("n", .Count(leaves(a.m.tab_now().columns).len()))]), true, 12.0, .Lay { what: .Zoom { channel: id } })
 }
 
 /// Where the splits are now.
@@ -184,13 +184,17 @@ fn Model.leaving_with(m: Model, id: i64) -> Vec<i64> {
 fn App.close_question(a: App, channel: i64) -> str {
     let all = a.m.mates(channel)
     let leaving = a.m.leaving_with(channel)
-    let who = if leaving.len() == 1 && a.m.at(leaving[0]) is .Some(i) { short(a.m.rooms[i].info.name, 20) } else { "${leaving.len()} channels" }
-    if leaving.len() == all.len() { "Remove $who?" } else { "Close this split and remove $who?" }
+    let stays = leaving.len() != all.len()
+    if leaving.len() == 1 && a.m.at(leaving[0]) is .Some(i) {
+        let name = short(a.room_name(a.m.rooms[i].info), 20)
+        return if stays { a.fill("Close this split and remove {name}?", [("name", .Text(name))]) } else { a.fill("Remove {name}?", [("name", .Text(name))]) }
+    }
+    if stays { a.count(leaving.len(), "Close this split and remove 1 channel?", "Close this split and remove {n} channels?") } else { a.count(leaving.len(), "Remove 1 channel?", "Remove {n} channels?") }
 }
 
 /// The button that closes a split. It asks first when that takes a channel off the user's list.
 fn draw_close_button(a: App, mut v: ui.View<Msg>, channel: i64) {
-    close_icon(a, mut v, "close", "Close", .AskClose { channel }, a.ask_close == .Some(channel))
+    close_icon(a, mut v, "close", a.t("Close"), .AskClose { channel }, a.ask_close == .Some(channel))
 }
 
 priv fn ask_close_button(a: App, mut v: ui.View<Msg>, key: str, label: str, removes: bool, move msg: Msg) {
@@ -216,7 +220,7 @@ fn draw_ask_close(a: App, mut v: ui.View<Msg>) {
     let top = a.top + f.y
     let wide = std.f32.max(120.0, std.f32.min(ASK_CLOSE_W * a.widen, a.window_w - 12.0))
     let ask = a.close_question(channel)
-    let est_h = if ask.len() > 26 { ASK_CLOSE_TALL_H } else { ASK_CLOSE_H }
+    let est_h = ASK_CLOSE_H + (ASK_CLOSE_TALL_H - ASK_CLOSE_H) * ((ask.char_count() + 25) / 26 - 1).to_f32()
     let anchor = ui.PtRect.new(ui.engine.units(right - CLOSE_BTN_W), ui.engine.units(top), ui.engine.units(CLOSE_BTN_W), ui.engine.units(HEAD))
     let vp = ui.PtRect.new(0, 0, ui.engine.units(a.window_w), ui.engine.units(a.window_h))
     let at = ui.resolve_anchor(
@@ -246,8 +250,8 @@ fn draw_ask_close(a: App, mut v: ui.View<Msg>) {
                 say(mut v, "ask", ask, 13.0, ui.FACE_REGULAR, l.text)
                 v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                     v.space()
-                    ask_close_button(a, mut v, "cancel", "Cancel", false, .Latest { channel: 0 })
-                    ask_close_button(a, mut v, "confirm", "Remove", true, .Close { channel })
+                    ask_close_button(a, mut v, "cancel", a.t("Cancel"), false, .Latest { channel: 0 })
+                    ask_close_button(a, mut v, "confirm", a.t("Remove"), true, .Close { channel })
                 }
             }
         }

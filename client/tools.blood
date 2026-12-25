@@ -4,6 +4,9 @@
 namespace coven
 
 const PANEL_W: f32 = 400.0
+/// The names of its parts, and what stands before the choices in the first.
+const SHEETS: Vec<str> = ["Chat", "Requests", "Terms", "Votes", "Channel", "Log"]
+const MODES: Vec<str> = ["Slow", "Followers only", "Subscribers only", "Emotes only", "No repeats", "Shield Mode"]
 const PANEL_H: f32 = 440.0
 const LABEL: f32 = 97.0
 /// How often running votes are counted again.
@@ -102,8 +105,8 @@ fn Model.found(mut m: Model, channel: i64, move found: protocol.Found) {
             .Shield { on } => p.shield = .Some(on)
             .Requests { requests, next } => { p.requests = .Some(requests); if p.sheet is .Requests { p.next = next }; p.days = [] }
             .Terms { terms, next } => { p.terms = .Some(terms); if p.sheet is .Terms { p.next = next } }
-            .Poll { votes } => { p.polls = .Some(votes); p.ends() }
-            .Prediction { votes } => { p.predictions = .Some(votes); p.ends() }
+            .Poll { votes } => { p.polls = .Some(votes); p.ends(m.words) }
+            .Prediction { votes } => { p.predictions = .Some(votes); p.ends(m.words) }
             .Gone { id } => p.gone.push(id)
             .Blocked { term } => {
                 let all: Vec<protocol.Term> = [term.clone()]
@@ -142,7 +145,7 @@ fn App.inspect(mut a: App, after: str = "") {
 }
 
 fn App.use_tool(mut a: App, mut p: Panel, tool: protocol.Tool) -> bool {
-    p.trouble = if a.m.online { "" } else { "Nothing was done: the server is out of reach." }
+    p.trouble = if a.m.online { "" } else { words.mark("Nothing was done: the server is out of reach.") }
     if !a.m.online { return false }
     let who = (if tool.is_broadcasters() { a.m.owner(p.channel) } else { a.tooled(p.channel) }) ?? return false
     a.m.ask(.Use { channel: p.channel, account: who, tool: tool.clone() })
@@ -187,7 +190,7 @@ fn App.on_panel(mut a: App, msg: PanelMsg, mut cmds: ui.Cmds<Msg>) {
             let here = if a.m.panel is .Some(p) { p.channel == channel } else { false }
             a.m.panel = .None
             if here { return }
-            if !a.m.online { a.m.failed = "Mod tools need the server, which is out of reach."; return }
+            if !a.m.online { a.m.failed = words.mark("Mod tools need the server, which is out of reach."); return }
             a.m.choose(channel)
             a.m.panel = .Some(Panel { channel, sheet: if a.tooled(channel).is_some() { .Chat } else { .Votes } })
             a.inspect()
@@ -272,9 +275,17 @@ fn setting(a: App, mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg
 }
 
 fn tool_row(a: App, mut v: ui.View<Msg>, key: str, label: str, choices: Vec<(str, bool, protocol.Tool)>) {
+    let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.muted) })
+    // In a narrow window the choices need the whole line.
+    if a.panel_w() < a.panel_wants() {
+        v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+            v.text("label", label, st)
+            v.row("choices", ui.Box { gap: 4.0, align: .Center }) { mut v => for (name, on, tool) in choices { setting(a, mut v, name, name, on, panel_msg(.Use { tool: tool.clone() })) }; v.space() }
+        }
+        return
+    }
     v.row(key, ui.Box { gap: 4.0, align: .Center }) { mut v =>
-        let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.muted) })
-        v.text_box("label", label, .Fixed(LABEL * a.widen), .Hug, st)
+        v.text_box("label", label, .Fixed(LABEL * a.widen + a.most_for(MODES)), .Hug, st)
         for (name, on, tool) in choices { setting(a, mut v, name, name, on, panel_msg(.Use { tool: tool.clone() })) }
         v.space()
     }
@@ -304,9 +315,11 @@ fn quiet(a: App, mut v: ui.View<Msg>, key: str, text: str) { say(mut v, key, tex
 /// Why a part can't be shown, or that it is on its way.
 fn missing(a: App, mut v: ui.View<Msg>, p: Panel, part: protocol.Part) {
     let why = p.why(part)
-    if why.is_empty() { quiet(a, mut v, "wait", "Asking Twitch…") } else { say(mut v, "why", why, 12.0, ui.FACE_REGULAR, a.look.warn) }
+    if why.is_empty() { quiet(a, mut v, "wait", a.fill("Asking {site}…", [("site", .Text("Twitch"))])) } else { say(mut v, "why", a.known(why), 12.0, ui.FACE_REGULAR, a.look.warn) }
 }
 
+
+/// A length of time in English, for what isn't in the user's language.
 fn span(seconds: u64) -> str {
     if seconds % 604800 == 0 { "${seconds / 604800} w" } else if seconds % 86400 == 0 { "${seconds / 86400} d" } else if seconds % 3600 == 0 { "${seconds / 3600} h" } else if seconds % 60 == 0 { "${seconds / 60} min" } else { "$seconds s" }
 }
@@ -318,36 +331,36 @@ fn draw_modes(a: App, mut v: ui.View<Msg>, p: Panel) {
     let known = m.is_some()
     let follow: Option<u64> = if m is .Some(x) { x.followers } else { .None }
     let steps: [u64; 4] = [0, 5, 30, 120]
-    let slows: Vec<(str, bool, protocol.Tool)> = [(if s == 0 { "Off" } else { span(s) }, slow == .Some(s), protocol.Tool.Slow { seconds: s }) for s in steps]
+    let slows: Vec<(str, bool, protocol.Tool)> = [(if s == 0 { a.t("Off") } else { a.words.span(s) }, slow == .Some(s), protocol.Tool.Slow { seconds: s }) for s in steps]
     // Any other time can be set by command, or on Twitch.
     let odd = if slow is .Some(s) { s != 0 && s != 5 && s != 30 && s != 120 } else { false }
-    tool_row(a, mut v, "slow", if odd { "Slow: ${span(slow ?? 0)}" } else { "Slow" }, slows)
+    tool_row(a, mut v, "slow", if odd { a.fill("Slow: {time}", [("time", .Span(slow ?? 0))]) } else { a.t("Slow") }, slows)
     let waits: [u64; 4] = [0, 10, 1440, 10080]
-    let follows: Vec<(str, bool, protocol.Tool)> = [("Off", known && follow.is_none(), protocol.Tool.Followers { minutes: .None })]
+    let follows: Vec<(str, bool, protocol.Tool)> = [(a.t("Off"), known && follow.is_none(), protocol.Tool.Followers { minutes: .None })]
     let unusual = follow.is_some()
-    for w in waits { if follow == .Some(w) { unusual = false }; follows.push((if w == 0 { "On" } else { span(w * 60) }, follow == .Some(w), protocol.Tool.Followers { minutes: .Some(w) })) }
-    tool_row(a, mut v, "follow", if unusual { "Followers: ${span((follow ?? 0) * 60)}" } else { "Followers only" }, follows)
+    for w in waits { if follow == .Some(w) { unusual = false }; follows.push((if w == 0 { a.t("On") } else { a.words.span(w * 60) }, follow == .Some(w), protocol.Tool.Followers { minutes: .Some(w) })) }
+    tool_row(a, mut v, "follow", if unusual { a.fill("Followers: {time}", [("time", .Span((follow ?? 0) * 60))]) } else { a.t("Followers only") }, follows)
     let subs = if m is .Some(x) { x.subscribers } else { false }
     let emotes = if m is .Some(x) { x.emotes } else { false }
     let unique = if m is .Some(x) { x.unique } else { false }
-    tool_row(a, mut v, "subs", "Subscribers only", [("Off", known && !subs, .Subscribers { on: false }), ("On", subs, .Subscribers { on: true })])
-    tool_row(a, mut v, "emotes", "Emotes only", [("Off", known && !emotes, .Emotes { on: false }), ("On", emotes, .Emotes { on: true })])
-    tool_row(a, mut v, "unique", "No repeats", [("Off", known && !unique, .Unique { on: false }), ("On", unique, .Unique { on: true })])
-    tool_row(a, mut v, "shield", "Shield Mode", [("Off", p.shield == .Some(false), .Shield { on: false }), ("On", p.shield == .Some(true), .Shield { on: true })])
-    form_row(a, mut v, p, "announce", "An announcement", "Announce", .Announce)
-    form_row(a, mut v, p, "shoutout", "A channel", "Shout out", .Shoutout)
+    tool_row(a, mut v, "subs", a.t("Subscribers only"), [(a.t("Off"), known && !subs, .Subscribers { on: false }), (a.t("On"), subs, .Subscribers { on: true })])
+    tool_row(a, mut v, "emotes", a.t("Emotes only"), [(a.t("Off"), known && !emotes, .Emotes { on: false }), (a.t("On"), emotes, .Emotes { on: true })])
+    tool_row(a, mut v, "unique", a.t("No repeats"), [(a.t("Off"), known && !unique, .Unique { on: false }), (a.t("On"), unique, .Unique { on: true })])
+    tool_row(a, mut v, "shield", a.t("Shield Mode"), [(a.t("Off"), p.shield == .Some(false), .Shield { on: false }), (a.t("On"), p.shield == .Some(true), .Shield { on: true })])
+    form_row(a, mut v, p, "announce", a.t("An announcement"), a.t("Announce"), .Announce)
+    form_row(a, mut v, p, "shoutout", a.t("A channel"), a.t("Shout out"), .Shoutout)
     v.row("clear_row", ui.Box { gap: 4.0 }) { mut v =>
-        chip(a, mut v, "clear", "Clear chat…", l.warn, panel_msg(.Ask { tool: .Clear }))
+        chip(a, mut v, "clear", a.t("Clear chat…"), l.warn, panel_msg(.Ask { tool: .Clear }))
         v.space()
     }
     let why = if p.why(.Modes).is_empty() { p.why(.Shield) } else { p.why(.Modes) }
-    if !why.is_empty() { say(mut v, "why", why, 12.0, ui.FACE_REGULAR, l.warn) }
+    if !why.is_empty() { say(mut v, "why", a.known(why), 12.0, ui.FACE_REGULAR, l.warn) }
 }
 
 fn draw_more(a: App, mut v: ui.View<Msg>, p: Panel) {
     if p.next.is_empty() { return }
     v.row("more_row", ui.Box { gap: 4.0 }) { mut v =>
-        chip(a, mut v, "more", "Show more", a.look.text, panel_msg(.More))
+        chip(a, mut v, "more", a.t("Show more"), a.look.text, panel_msg(.More))
         v.space()
     }
 }
@@ -355,7 +368,7 @@ fn draw_more(a: App, mut v: ui.View<Msg>, p: Panel) {
 fn draw_requests(a: App, mut v: ui.View<Msg>, p: Panel) {
     let l = a.look
     let all = match p.requests { .Some(all) => all, .None => { missing(a, mut v, p, .Requests); return } }
-    if all.is_empty() { quiet(a, mut v, "none", "Nobody is asking to be unbanned."); return }
+    if all.is_empty() { quiet(a, mut v, "none", a.t("Nobody is asking to be unbanned.")); return }
     for i in 0..all.len() {
         let r = all[i]
         let gone = p.gone.contains(r.id)
@@ -367,10 +380,10 @@ fn draw_requests(a: App, mut v: ui.View<Msg>, p: Panel) {
             }
             say(mut v, "text", r.text, 12.5, ui.FACE_REGULAR, l.text)
             v.row("acts", ui.Box { h: .Fixed(24.0), gap: 4.0, align: .Center }) { mut v =>
-                if gone { quiet(a, mut v, "gone", "Decided"); return }
-                if p.pressed == r.id { quiet(a, mut v, "gone", "Asking Twitch…"); return }
-                chip(a, mut v, "yes", "Unban", l.text, panel_msg(.Use { tool: .Decide { request: r.id.clone(), approve: true } }))
-                chip(a, mut v, "no", "Deny", l.warn, panel_msg(.Use { tool: .Decide { request: r.id.clone(), approve: false } }))
+                if gone { quiet(a, mut v, "gone", a.t("Decided")); return }
+                if p.pressed == r.id { quiet(a, mut v, "gone", a.fill("Asking {site}…", [("site", .Text("Twitch"))])); return }
+                chip(a, mut v, "yes", a.t("Unban"), l.text, panel_msg(.Use { tool: .Decide { request: r.id.clone(), approve: true } }))
+                chip(a, mut v, "no", a.t("Deny"), l.warn, panel_msg(.Use { tool: .Decide { request: r.id.clone(), approve: false } }))
                 v.space()
             }
         }
@@ -380,16 +393,16 @@ fn draw_requests(a: App, mut v: ui.View<Msg>, p: Panel) {
 
 fn draw_terms(a: App, mut v: ui.View<Msg>, p: Panel) {
     let l = a.look
-    form_row(a, mut v, p, "term", "A word or phrase; * stands for any letters", "Block", .Term)
+    form_row(a, mut v, p, "term", a.t("A word or phrase; * stands for any letters"), a.t("Block"), .Term)
     let all = match p.terms { .Some(all) => all, .None => { missing(a, mut v, p, .Terms); return } }
-    if all.is_empty() { quiet(a, mut v, "none", "No blocked terms.") }
+    if all.is_empty() { quiet(a, mut v, "none", a.t("No blocked terms.")) }
     v.col("terms", ui.Box { gap: 1.0 }) { mut v =>
         for i in 0..all.len() {
             let gone = p.gone.contains(all[i].id) || p.pressed == all[i].id
             let st = v.style(ui.Style { opacity: if gone { 0.45 } else { 1.0 } })
             v.row_ix(i, ui.Box { min_h: 23.0, gap: 6.0, align: .Center, style: st }) { mut v =>
                 say(mut v, "text", all[i].text, 12.5, ui.FACE_REGULAR, l.text)
-                if !gone { chip(a, mut v, "allow", "Allow", l.text, panel_msg(.Use { tool: .Unblock { term: all[i].id.clone() } })) }
+                if !gone { chip(a, mut v, "allow", a.t("Allow"), l.text, panel_msg(.Use { tool: .Unblock { term: all[i].id.clone() } })) }
             }
         }
     }
@@ -401,7 +414,7 @@ fn draw_vote(a: App, mut v: ui.View<Msg>, key: str, x: protocol.Vote, bets: bool
     let st = v.style(ui.Style { bg: .Some(l.bg), radius: 5.0 })
     v.col(key, ui.Box { gap: 5.0, pad: ui.Insets.all(8.0), style: st }) { mut v =>
         say(mut v, "title", x.title, 13.0, ui.FACE_SEMIBOLD, l.text)
-        let state = match x.stage { .Open => if bets { "Betting is open" } else { "Voting is open" }, .Locked => "Betting is closed. Who won?", .Over => if !bets || !x.winner.is_empty() { "It is over" } else { "Cancelled" } }
+        let state = match x.stage { .Open => if bets { a.t("Betting is open") } else { a.t("Voting is open") }, .Locked => a.t("Betting is closed. Who won?"), .Over => if !bets || !x.winner.is_empty() { a.t("It is over") } else { a.t("Cancelled") } }
         quiet(a, mut v, "state", state)
         let sum: u64 = 0
         for c in x.choices { sum += c.votes }
@@ -410,15 +423,15 @@ fn draw_vote(a: App, mut v: ui.View<Msg>, key: str, x: protocol.Vote, bets: bool
             v.row_ix(i, ui.Box { min_h: 24.0, gap: 6.0, align: .Center }) { mut v =>
                 say(mut v, "name", c.title, 12.5, ui.FACE_REGULAR, if c.id == x.winner { l.accent } else { l.text })
                 let count = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) })
-                v.text("votes", if bets { "${c.votes} · ${c.points} points" } else { "${c.votes} · ${if sum == 0 { 0 } else { c.votes * 100 / sum }}%" }, count)
-                if bets && !(x.stage is .Over) { chip(a, mut v, "won", "Won…", l.text, panel_msg(.Ask { tool: .Settle { prediction: x.id.clone(), winner: c.id.clone() } })) }
+                v.text("votes", if bets { a.fill("{votes} · {n} points", [("votes", .Count(c.votes)), ("n", .Count(c.points))]) } else { a.fill("{votes} · {n}%", [("votes", .Count(c.votes)), ("n", .Count(if sum == 0 { 0 } else { c.votes * 100 / sum }))]) }, count)
+                if bets && !(x.stage is .Over) { chip(a, mut v, "won", a.t("Won…"), l.text, panel_msg(.Ask { tool: .Settle { prediction: x.id.clone(), winner: c.id.clone() } })) }
             }
         }
         if x.stage is .Over { return }
         v.row("acts", ui.Box { gap: 4.0 }) { mut v =>
-            if !bets { chip(a, mut v, "end", "End poll…", l.warn, panel_msg(.Ask { tool: .EndPoll })) }
-            if bets && x.stage is .Open { chip(a, mut v, "lock", "Close betting", l.text, panel_msg(.Use { tool: .Lock { prediction: x.id.clone() } })) }
-            if bets { chip(a, mut v, "refund", "Cancel it…", l.warn, panel_msg(.Ask { tool: .Settle { prediction: x.id.clone(), winner: "" } })) }
+            if !bets { chip(a, mut v, "end", a.t("End poll…"), l.warn, panel_msg(.Ask { tool: .EndPoll })) }
+            if bets && x.stage is .Open { chip(a, mut v, "lock", a.t("Close betting"), l.text, panel_msg(.Use { tool: .Lock { prediction: x.id.clone() } })) }
+            if bets { chip(a, mut v, "refund", a.t("Cancel it…"), l.warn, panel_msg(.Ask { tool: .Settle { prediction: x.id.clone(), winner: "" } })) }
             v.space()
         }
     }
@@ -426,16 +439,16 @@ fn draw_vote(a: App, mut v: ui.View<Msg>, key: str, x: protocol.Vote, bets: bool
 
 fn draw_votes(a: App, mut v: ui.View<Msg>, p: Panel) {
     let l = a.look
-    blank_field(a, mut v, p, "title", "A question", .Poll)
-    blank_field(a, mut v, p, "choices", "The choices: yes | no | maybe", .Poll)
+    blank_field(a, mut v, p, "title", a.t("A question"), .Poll)
+    blank_field(a, mut v, p, "choices", a.t("The choices: yes | no | maybe"), .Poll)
     v.row("length", ui.Box { gap: 4.0, align: .Center }) { mut v =>
         let times: [u64; 4] = [60, 120, 300, 600]
-        for s in times { setting(a, mut v, span(s), span(s), p.seconds == s, panel_msg(.Length { seconds: s })) }
+        for s in times { setting(a, mut v, "$s", a.words.span(s), p.seconds == s, panel_msg(.Length { seconds: s })) }
         v.space()
     }
     v.row("start", ui.Box { gap: 4.0 }) { mut v =>
-        chip(a, mut v, "poll", "Start poll", l.text, panel_msg(.Submit { form: .Poll }))
-        chip(a, mut v, "prediction", "Start prediction", l.text, panel_msg(.Submit { form: .Prediction }))
+        chip(a, mut v, "poll", a.t("Start poll"), l.text, panel_msg(.Submit { form: .Poll }))
+        chip(a, mut v, "prediction", a.t("Start prediction"), l.text, panel_msg(.Submit { form: .Prediction }))
         v.space()
     }
     v.col("polls", ui.Box { gap: 6.0 }) { mut v =>
@@ -448,52 +461,57 @@ fn draw_votes(a: App, mut v: ui.View<Msg>, p: Panel) {
 
 fn draw_own(a: App, mut v: ui.View<Msg>, p: Panel) {
     let l = a.look
-    form_row(a, mut v, p, "raid", "A channel to raid", "Raid", .Raid)
+    form_row(a, mut v, p, "raid", a.t("A channel to raid"), a.t("Raid"), .Raid)
     v.row("unraid", ui.Box { gap: 4.0 }) { mut v =>
-        chip(a, mut v, "stop", "Cancel the raid", l.warn, panel_msg(.Use { tool: .StopRaid }))
+        chip(a, mut v, "stop", a.t("Cancel the raid"), l.warn, panel_msg(.Use { tool: .StopRaid }))
         v.space()
     }
-    say(mut v, "roles", "Moderators and VIPs", 13.0, ui.FACE_SEMIBOLD, l.text)
-    v.row("who_row", ui.Box {}) { mut v => blank_field(a, mut v, p, "who", "A chatter", .Role { mod: true, on: true }) }
+    say(mut v, "roles", a.t("Moderators and VIPs"), 13.0, ui.FACE_SEMIBOLD, l.text)
+    v.row("who_row", ui.Box {}) { mut v => blank_field(a, mut v, p, "who", a.t("A chatter"), .Role { mod: true, on: true }) }
     v.row("mods", ui.Box { gap: 4.0 }) { mut v =>
-        chip(a, mut v, "mod", "Make moderator", l.text, panel_msg(.Submit { form: .Role { mod: true, on: true } }))
-        chip(a, mut v, "unmod", "Remove moderator", l.warn, panel_msg(.Submit { form: .Role { mod: true, on: false } }))
+        chip(a, mut v, "mod", a.t("Make moderator"), l.text, panel_msg(.Submit { form: .Role { mod: true, on: true } }))
+        chip(a, mut v, "unmod", a.t("Remove moderator"), l.warn, panel_msg(.Submit { form: .Role { mod: true, on: false } }))
         v.space()
     }
     v.row("vips", ui.Box { gap: 4.0 }) { mut v =>
-        chip(a, mut v, "vip", "Make VIP", l.text, panel_msg(.Submit { form: .Role { mod: false, on: true } }))
-        chip(a, mut v, "unvip", "Remove VIP", l.warn, panel_msg(.Submit { form: .Role { mod: false, on: false } }))
+        chip(a, mut v, "vip", a.t("Make VIP"), l.text, panel_msg(.Submit { form: .Role { mod: false, on: true } }))
+        chip(a, mut v, "unvip", a.t("Remove VIP"), l.warn, panel_msg(.Submit { form: .Role { mod: false, on: false } }))
         v.space()
     }
-    say(mut v, "ads", "Ad break", 13.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "ads", a.t("Ad break"), 13.0, ui.FACE_SEMIBOLD, l.text)
     v.row("ad_row", ui.Box { gap: 4.0 }) { mut v =>
         let times: [u64; 4] = [30, 60, 120, 180]
-        for s in times { chip(a, mut v, span(s), "${span(s)}…", l.text, panel_msg(.Ask { tool: .Commercial { seconds: s } })) }
+        for s in times { chip(a, mut v, "$s", a.fill("{time}…", [("time", .Span(s))]), l.text, panel_msg(.Ask { tool: .Commercial { seconds: s } })) }
         v.space()
     }
 }
 
 /// What to ask before using a tool, and the button that does it.
-fn Panel.question(p: Panel, t: protocol.Tool, name: str) -> (str, str) {
+fn App.question(a: App, p: Panel, t: protocol.Tool, name: str) -> (str, str) {
     match t {
-        .Clear => ("Clear all of $name's chat? Every message disappears on Twitch, and it can't be undone.", "Clear chat")
-        .Commercial { seconds } => ("Start an ad break of ${span(seconds)} now?", "Start ads")
+        .Clear => (a.fill("Clear all of {name}'s chat? Every message disappears on Twitch, and it can't be undone.", [("name", .Text(name.clone()))]), a.t("Clear chat"))
+        .Commercial { seconds } => (a.fill("Start an ad break of {time} now?", [("time", .Span(seconds))]), a.t("Start ads"))
         .Settle { winner, .. } => {
             let title = ""
             for x in p.predictions ?? [] { for c in x.choices { if c.id == winner { title = c.title.clone() } } }
-            if winner.is_empty() { ("Cancel the prediction? Everybody gets their points back.", "Cancel prediction") } else { ("Did \"$title\" win? The points are paid out at once, and it can't be undone.", "Pay out") }
+            if winner.is_empty() { (a.t("Cancel the prediction? Everybody gets their points back."), a.t("Cancel prediction")) } else { (a.fill("Did \"{choice}\" win? The points are paid out at once, and it can't be undone.", [("choice", .Text(title))]), a.t("Pay out")) }
         }
-        .EndPoll => ("End the poll now? The points people spent on it are gone.", "End poll")
-        .CancelPoll => ("Cancel the poll? Nobody sees its result, and the points people spent on it are gone.", "Cancel poll")
-        _ => ("Are you sure?", "Yes")
+        .EndPoll => (a.t("End the poll now? The points people spent on it are gone."), a.t("End poll"))
+        .CancelPoll => (a.t("Cancel the poll? Nobody sees its result, and the points people spent on it are gone."), a.t("Cancel poll"))
+        _ => (a.t("Are you sure?"), a.t("Yes"))
     }
 }
 
 /// Opens the tools of a channel, in the head of its split.
 fn draw_opener(a: App, mut v: ui.View<Msg>, channel: i64) {
-    if a.tooled(channel).is_some() { small(a, mut v, "tools", "Mod", if a.m.panel is .Some(p) { p.channel == channel } else { false }, 12.0, panel_msg(.Open { channel })) }
-    else if a.bettor(channel).is_some() { small(a, mut v, "tools", "Bet", if a.m.panel is .Some(p) { p.channel == channel } else { false }, 12.0, panel_msg(.Open { channel })) }
+    if a.tooled(channel).is_some() { small(a, mut v, "tools", a.t("Mod"), if a.m.panel is .Some(p) { p.channel == channel } else { false }, 12.0, panel_msg(.Open { channel })) }
+    else if a.bettor(channel).is_some() { small(a, mut v, "tools", a.t("Bet"), if a.m.panel is .Some(p) { p.channel == channel } else { false }, 12.0, panel_msg(.Open { channel })) }
 }
+
+/// How wide the panel has to be for its longest line. In a narrow window it is less.
+fn App.panel_wants(a: App) -> f32 { PANEL_W * a.widen + std.f32.max(a.most_for(MODES) + a.more_for(["Off", "On"]), a.more_for(SHEETS)) }
+
+fn App.panel_w(a: App) -> f32 { std.f32.min(a.panel_wants(), a.window_w - 16.0) }
 
 fn draw_panel(a: App, mut v: ui.View<Msg>) {
     let p = match a.m.panel { .Some(p) => p, .None => return }
@@ -504,7 +522,7 @@ fn draw_panel(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let tooled = a.tooled(p.channel).is_some()
     // At the left of its split, where it leaves room for a user card, and always inside the window.
-    let wide = std.f32.min(PANEL_W * a.widen, a.window_w - 16.0)
+    let wide = a.panel_w()
     let below = a.tall
     let tall = std.f32.max(120.0, std.f32.min(PANEL_H, below - HEAD - 12.0))
     let x = std.f32.max(8.0, std.f32.min(a.left + f.x + 6.0, a.window_w - wide - 8.0))
@@ -513,36 +531,37 @@ fn draw_panel(a: App, mut v: ui.View<Msg>) {
         let st = v.style(ui.Style { bg: .Some(l.side), radius: 8.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
         v.col("panel", ui.Box { w: .Fixed(wide), h: .Fixed(tall), gap: 6.0, pad: ui.Insets.all(8.0), style: st }) { mut v =>
             v.row("top", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                say(mut v, "name", if tooled { "Mod tools for $name" } else { "Predictions in $name" }, 14.0, ui.FACE_SEMIBOLD, l.text)
-                close_icon(a, mut v, "close", "Close mod tools", panel_msg(.Close))
+                say(mut v, "name", if tooled { a.fill("Mod tools for {channel}", [("channel", .Text(name.clone()))]) } else { a.fill("Predictions in {channel}", [("channel", .Text(name.clone()))]) }, 14.0, ui.FACE_SEMIBOLD, l.text)
+                close_icon(a, mut v, "close", a.t("Close mod tools"), panel_msg(.Close))
             }
-            if tooled { v.row("sheets", ui.Box { gap: 2.0 }) { mut v =>
-                small(a, mut v, "chat", "Chat", p.sheet is .Chat, 12.0, panel_msg(.Turn { sheet: .Chat }))
-                small(a, mut v, "requests", "Requests", p.sheet is .Requests, 12.0, panel_msg(.Turn { sheet: .Requests }))
-                small(a, mut v, "terms", "Terms", p.sheet is .Terms, 12.0, panel_msg(.Turn { sheet: .Terms }))
-                if a.m.owner(p.channel).is_some() {
-                    small(a, mut v, "votes", "Votes", p.sheet is .Votes, 12.0, panel_msg(.Turn { sheet: .Votes }))
-                    small(a, mut v, "channel", "Channel", p.sheet is .Channel, 12.0, panel_msg(.Turn { sheet: .Channel }))
-                } else if a.bettor(p.channel).is_some() { small(a, mut v, "votes", "Bets", p.sheet is .Votes, 12.0, panel_msg(.Turn { sheet: .Votes })) }
-                if a.m.keeper(p.channel).is_some() { small(a, mut v, "log", "Log", p.sheet is .Log, 12.0, panel_msg(.Turn { sheet: .Log })) }
-                v.space()
-            } }
+            if tooled {
+                let sheets: Vec<(str, str, Sheet)> = [("chat", a.t("Chat"), .Chat), ("requests", a.t("Requests"), .Requests), ("terms", a.t("Terms"), .Terms)]
+                if a.m.owner(p.channel).is_some() { sheets.push(("votes", a.t("Votes"), .Votes)); sheets.push(("channel", a.t("Channel"), .Channel)) }
+                else if a.bettor(p.channel).is_some() { sheets.push(("votes", a.t("Bets"), .Votes)) }
+                if a.m.keeper(p.channel).is_some() { sheets.push(("log", a.t("Log"), .Log)) }
+                // In a narrow window three go on a line.
+                let each: u64 = if a.panel_w() < a.panel_wants() { 3 } else { sheets.len() }
+                for line in 0..(sheets.len() + each - 1) / each { v.row_ix(line, ui.Box { gap: 2.0 }) { mut v =>
+                    for n in line * each..std.num.min(sheets.len(), (line + 1) * each) { let (key, name, sheet) = sheets[n]; small(a, mut v, key, name, p.sheet == sheet, 12.0, panel_msg(.Turn { sheet })) }
+                    v.space()
+                } }
+            }
             if p.stake is .Some(s) { draw_stake(a, mut v, s); return }
             if p.asking is .Some(tool) {
-                let (ask, yes) = p.question(tool, name)
+                let (ask, yes) = a.question(p, tool, name)
                 say(mut v, "ask", ask, 13.0, ui.FACE_REGULAR, l.text)
                 v.row("sure", ui.Box { gap: 6.0 }) { mut v =>
                     button(a, mut v, "yes", yes, true, panel_msg(.Use { tool: tool.clone() }))
-                    button(a, mut v, "back", "Go back", false, panel_msg(.Back))
+                    button(a, mut v, "back", a.t("Go back"), false, panel_msg(.Back))
                 }
-                if !p.trouble.is_empty() { say(mut v, "trouble", p.trouble, 12.0, ui.FACE_MEDIUM, l.warn) }
+                if !p.trouble.is_empty() { say(mut v, "trouble", a.known(p.trouble), 12.0, ui.FACE_MEDIUM, l.warn) }
                 return
             }
             v.scroll("sheet", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.all(4.0) }) { mut v =>
                 if p.sheet is .Terms | .Requests && a.covered(.Held, "held") { draw_cover(a, mut v, "held", if p.sheet is .Terms { a.t("Blocked terms are hidden while you stream.") } else { a.t("Unban requests are hidden while you stream.") }); return }
                 match p.sheet { .Chat => draw_modes(a, mut v, p), .Requests => draw_requests(a, mut v, p), .Terms => draw_terms(a, mut v, p), .Votes => if a.m.owner(p.channel).is_some() { draw_votes(a, mut v, p) } else { draw_bets(a, mut v, p) }, .Log => draw_log(a, mut v), .Channel => draw_own(a, mut v, p) }
             }
-            if !p.trouble.is_empty() { say(mut v, "trouble", p.trouble, 12.0, ui.FACE_MEDIUM, l.warn) }
+            if !p.trouble.is_empty() { say(mut v, "trouble", a.known(p.trouble), 12.0, ui.FACE_MEDIUM, l.warn) }
         }
     }
 }

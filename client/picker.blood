@@ -69,6 +69,8 @@ pub struct Picker {
     /// Made for these; a difference makes it anew.
     rev: u64 = 0
     made_for: str = ""
+    /// The language of its titles.
+    words: words.Words = words.english()
     cols: u64 = 0
     fresh: bool = true
 }
@@ -94,16 +96,22 @@ pub enum Picking {
 fn picking(move what: Picking) -> Msg { .Emotes { what: move what } }
 
 /// Whose an emote is, in words.
-fn Choice.source(c: Choice) -> str {
+fn Choice.source(c: Choice, tongue: words.Words) -> str {
     match c.shelf {
-        .SevenTv | .Bttv | .Ffz => if c.group.is_empty() { "${c.from} everywhere" } else { "${c.from} in ${c.group}" }
+        .SevenTv | .Bttv | .Ffz => if c.group.is_empty() { tongue.fill("{site} everywhere", [("site", .Text(c.from.clone()))]) } else { tongue.fill("{site} in {channel}", [("site", .Text(c.from.clone())), ("channel", .Text(c.group.clone()))]) }
         .Here | .Subs => "${c.from}, ${c.group}"
-        _ => c.from.clone()
+        _ => tongue.known(c.from)
     }
 }
 
-fn Choice.title(c: Choice) -> str {
-    match c.shelf { .SevenTv | .Bttv | .Ffz => c.source(), .Everybody => c.from.clone(), _ => c.group.clone() }
+/// Groups that have no name of somebody's, which are named in choices.blood and emoji.blood.
+const GROUPS: Vec<str> = [
+    words.mark("Yours from 7TV"), words.mark("Smileys & Emotion"), words.mark("People & Body"), words.mark("Animals & Nature"), words.mark("Food & Drink")
+    words.mark("Travel & Places"), words.mark("Activities"), words.mark("Objects"), words.mark("Symbols"), words.mark("Flags")
+]
+
+fn Choice.title(c: Choice, tongue: words.Words) -> str {
+    match c.shelf { .SevenTv | .Bttv | .Ffz => c.source(tongue), .Everybody => c.from.clone(), .Here | .Subs => c.group.clone(), _ => tongue.known(c.group) }
 }
 
 /// How large an emote is drawn in `room` points of width, never larger than it is.
@@ -163,21 +171,21 @@ fn Picker.fill(mut p: Picker) {
     p.cells = []
     p.rows = []
     p.tabs = []
-    if !p.typed.trim().is_empty() { p.add("Found", 0, sought_with(p.all, p.lower, p.typed)); return }
-    p.tabs.push(PickTab { label: "Favourites", tab: 0, row: 0 })
-    p.add("Favourites", 0, picked_at(p.all, [x.clone() for x in p.liked.items_view()]))
-    p.tabs.push(PickTab { label: "Recent", tab: 1, row: p.rows.len() })
-    p.add("Recent", 1, picked_at(p.all, p.used))
+    if !p.typed.trim().is_empty() { p.add(p.words.t("Found"), 0, sought_with(p.all, p.lower, p.typed)); return }
+    p.tabs.push(PickTab { label: p.words.t("Favourites"), tab: 0, row: 0 })
+    p.add(p.words.t("Favourites"), 0, picked_at(p.all, [x.clone() for x in p.liked.items_view()]))
+    p.tabs.push(PickTab { label: p.words.t("Recent"), tab: 1, row: p.rows.len() })
+    p.add(p.words.t("Recent"), 1, picked_at(p.all, p.used))
     let buckets: Vec<Vec<u64>> = [[] for _ in 0..8u64]
     for i in 0..p.all.len() { buckets[shelf_index(p.all[i].shelf)].push(i) }
-    let meta: [(u64, str); 8] = [(2, "Channel"), (9, "Yours"), (3, "7TV"), (4, "BTTV"), (5, "FFZ"), (6, "Subs"), (7, ""), (8, "Emoji")]
+    let meta: [(u64, str); 8] = [(2, p.words.t("Channel")), (9, p.words.t("Yours")), (3, "7TV"), (4, "BTTV"), (5, "FFZ"), (6, p.words.t("Subs")), (7, ""), (8, p.words.t("Emoji"))]
     for s in 0..8u64 {
         let (tab, label) = meta[s]
         let some: Vec<u64> = []
         let title = ""
         let row = p.rows.len()
         for i in buckets[s] {
-            let t = p.all[i].title()
+            let t = p.all[i].title(p.words)
             if t != title { p.add(title, tab, some); some = []; title = move t }
             some.push(i)
         }
@@ -276,7 +284,7 @@ fn App.switch_picker(mut a: App, channel: i64, mut cmds: ui.Cmds<Msg>) {
     }
     if !(a.screen is .Chat) || a.pane(to).is_none() || !a.speaks(to) { return }
     a.m.choose(to)
-    let p = Picker { channel: to, at: a.caret(to), writing: to, used: a.m.lists.picks.used.clone(), rev: std.u64.MAX, opened: true }
+    let p = Picker { channel: to, at: a.caret(to), writing: to, used: a.m.lists.picks.used.clone(), rev: std.u64.MAX, words: a.words.clone(), opened: true }
     a.picker = move p
 }
 
@@ -460,7 +468,7 @@ fn draw_opener_of_picker(a: App, mut v: ui.View<Msg>, channel: i64) {
     let st = v.style(ui.Style { radius: 4.0, hover_bg: .Some(l.line), bg: .Some(if on { l.raised } else { ui.Color.clear() }) })
     v.row("emotes", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(picking(.Switch { channel }))
-        v.describe(if on { ui.EXPANDED } else { 0 }, "Emotes")
+        v.describe(if on { ui.EXPANDED } else { 0 }, a.t("Emotes"))
         // A face.
         v.canvas_static("face", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
             let pen = ui.canvas.StrokeStyle { width: 1.4, ink }
@@ -486,19 +494,19 @@ fn draw_picker(a: App, mut v: ui.View<Msg>) {
                     pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("find")
                     bg: .Some(l.bg), color: .Some(if p.typed.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
                 })
-                v.field("find", "Find an emote", p.typed, ui.FieldSpec { h: .Fixed(28.0), style: look }) { move text => picking(.Type { text }) }
+                v.field("find", a.t("Find an emote"), p.typed, ui.FieldSpec { h: .Fixed(28.0), style: look }) { move text => picking(.Type { text }) }
                 v.on_key(.Enter, .{}, picking(.PutChosen { keep: false }))
                 v.on_key(.Enter, ui.Mods { shift: true }, picking(.PutChosen { keep: true }))
                 v.on_key(.Left, .{}, picking(.Step { right: -1, down: 0 }))
                 v.on_key(.Right, .{}, picking(.Step { right: 1, down: 0 }))
                 v.on_key(.Up, .{}, picking(.Step { right: 0, down: -1 }))
                 v.on_key(.Down, .{}, picking(.Step { right: 0, down: 1 }))
-                close_icon(a, mut v, "close", "Close emote picker", picking(.Close))
+                close_icon(a, mut v, "close", a.t("Close emote picker"), picking(.Close))
             }
             draw_pick_tabs(a, mut v)
             v.row("grid", ui.Box { h: .Fixed(p.grid_h()), pad: ui.Insets { left: PICKER_PAD, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
                 let at = p.list.shown()
-                if p.rows.is_empty() { v.col("none", ui.Box { h: .Fill, pad: ui.Insets.all(PAD_X) }) { mut v => say(mut v, "why", "Nothing here is called \"${p.typed.trim()}\".", 13.0, ui.FACE_REGULAR, l.muted) } }
+                if p.rows.is_empty() { v.col("none", ui.Box { h: .Fill, pad: ui.Insets.all(PAD_X) }) { mut v => say(mut v, "why", a.fill("Nothing here is called \"{name}\".", [("name", .Text(p.typed.trim().clone()))]), 13.0, ui.FACE_REGULAR, l.muted) } }
                 else { v.list("list", ui.Box { h: .Fill }, at) { mut v => for i in at.first..at.end { draw_grid_row(a, mut v, i) } } }
                 draw_grid_bar(a, mut v)
             }
@@ -589,12 +597,12 @@ fn draw_pick_foot(a: App, mut v: ui.View<Msg>) {
     v.row("foot", ui.Box { h: .Fixed(PICKER_FOOT - 1.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(PAD_X, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         let n = p.over ?? p.chosen ?? {
             let lacks = if a.speaker(p.channel) is .Some(k) { a.m.accounts[k].missing.contains("your own emotes") } else { false }
-            say(mut v, "how", if lacks { "Log in again in Settings to see your own emotes." } else { "Shift keeps this open. Right-click for favourites." }, 12.0, ui.FACE_REGULAR, l.muted)
+            say(mut v, "how", if lacks { a.t("Log in again in Settings to see your own emotes.") } else { a.t("Shift keeps this open. Right-click for favourites.") }, 12.0, ui.FACE_REGULAR, l.muted)
             return
         }
         if n >= p.cells.len() { return }
         let c = p.all[p.cells[n].n]
         v.text("name", short(if c.short.is_empty() { c.name } else { c.short.replace(" ", ", ") }, 26), v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(l.text) }))
-        say(mut v, "source", "${short(c.source(), 34)}${if c.over { ", goes on the one before" } else { "" }}", 12.0, ui.FACE_REGULAR, l.muted)
+        say(mut v, "source", if c.over { a.fill("{source}, goes on the one before", [("source", .Text(short(c.source(a.words), 34)))]) } else { short(c.source(a.words), 34) }, 12.0, ui.FACE_REGULAR, l.muted)
     }
 }

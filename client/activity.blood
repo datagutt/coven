@@ -107,7 +107,7 @@ fn Model.take_activity_item(mut m: Model, channel: i64, x: protocol.Message) {
     if v.hidden { return }
     if (v.notify || v.sound != 0) && !x.deleted {
         let y = m.wording(i, x)
-        m.alerts.push(Alert { channel, seq: x.seq, title: "${m.called(x.login, x.name)} in ${m.rooms[i].info.name}", text: if y.text.is_empty() { x.notice.clone() } else { y.text.clone() }, show: v.notify, sound: m.sieve.sound(v) })
+        m.alerts.push(Alert { channel, seq: x.seq, title: m.words.fill("{name} in {channel}", [("name", .Text(m.called(x.login, x.name))), ("channel", .Text(m.rooms[i].info.name.clone()))]), text: if y.text.is_empty() { x.notice.clone() } else { y.text.clone() }, show: v.notify, sound: m.sieve.sound(v) })
     }
 }
 
@@ -233,7 +233,7 @@ pub fn Model.open_activity(mut m: Model, sources: Vec<i64>, place: Place, off: V
     let clean: Vec<i64> = []
     for id in sources { if m.can_feed(id) && !clean.contains(id) { clean.push(id) } }
     // Without any it would be a feed of all channels.
-    if clean.is_empty() && !sources.is_empty() { m.failed = "Keep this channel first to have an activity feed of it."; return }
+    if clean.is_empty() && !sources.is_empty() { m.failed = words.mark("Keep this channel first to have an activity feed of it."); return }
     let old = m.leaving_now()
     m.put_activity(move clean, place, off, old)
     m.follow()
@@ -295,11 +295,11 @@ fn Model.switch_plain(mut m: Model, channel: i64) {
     let t = tab_at(m.tabs, m.tab) ?? return
     let s = split_in(m.tabs[t], channel) ?? return
     if protocol.is_activity(s.channel) {
-        if s.also.is_empty() { m.failed = "Choose a channel in this activity feed before switching to chat."; return }
+        if s.also.is_empty() { m.failed = words.mark("Choose a channel in this activity feed before switching to chat."); return }
         let chat_here: Vec<i64> = []
         for leaf in leaves(m.tabs[t].columns) { if !protocol.is_activity(leaf.channel) { for id in channels_of(leaf) { chat_here.push(id) } } }
         let free = [c for c in s.also if !chat_here.contains(c) && m.at(c).is_some()]
-        if free.is_empty() { m.done = "That chat is already open in this tab."; return }
+        if free.is_empty() { m.done = words.mark("That chat is already open in this tab."); return }
         let replacement = protocol.Split { share: s.share, channel: free[0], also: free.slice(1, free.len()), filters: s.filters.clone() }
         let next: Vec<Option<protocol.Split>> = [.Some(if leaf.channel == s.channel { replacement.clone() } else { leaf.clone() }) for leaf in leaves(m.tabs[t].columns)]
         if with_leaves(m.tabs[t], next) is .Some(tab) {
@@ -326,7 +326,7 @@ fn Model.switch_plain(mut m: Model, channel: i64) {
 
 /// Replaces the activity split `split_id` in the current tab with what `change` returns.
 fn Model.edit_activity_split(mut m: Model, split_id: i64, change: |protocol.Split| -> protocol.Split) {
-    if !m.online { m.failed = "This can't be changed while the server is out of reach."; return }
+    if !m.online { m.failed = words.mark("This can't be changed while the server is out of reach."); return }
     let t = tab_at(m.tabs, m.tab) ?? return
     let next: Vec<Option<protocol.Split>> = [.Some(if s.channel == split_id { change(s) } else { s.clone() }) for s in leaves(m.tabs[t].columns)]
     if with_leaves(m.tabs[t], next) is .Some(tab) && tab != m.tabs[t] {
@@ -576,14 +576,14 @@ fn App.attend_activity(mut a: App, n: u64) {
 
 /// Readable title for an activity split (used in tab titles, quick switcher, and drag card).
 fn App.activity_split_title(a: App, s: protocol.Split) -> str {
-    if s.also.is_empty() { return "Activity" }
+    if s.also.is_empty() { return a.t("Activity") }
     let names: Vec<str> = []
     for id in s.also {
         let i = a.m.at(id) ?? continue
         let name = a.m.rooms[i].info.name.clone()
         if !names.contains(name) { names.push(name) }
     }
-    if names.is_empty() { "Activity" } else { "${std.text.join(names, " + ")} · Activity" }
+    if names.is_empty() { a.t("Activity") } else { a.fill("{name} · Activity", [("name", .Text(std.text.join(names, " + ")))]) }
 }
 
 /// Draws the Types button in an activity split's header.
@@ -591,11 +591,11 @@ fn draw_activity_kinds(a: App, mut v: ui.View<Msg>, i: u64, split: protocol.Spli
     let channel = a.panes[i].frame.channel
     let hidden = split.activity_off.len()
     let l = a.look
-    let label = if hidden == 0 { "Types" } else if hidden + 1 == protocol.ACTIVITY_KINDS.len() {
-        let shown = "Types"
-        for k in protocol.ACTIVITY_KINDS { if !split.activity_off.contains(k) { shown = match k { .Sub => "Subs", .Cheer => "Cheers", .Charity => "Charity", .Reward => "Rewards", .Raid => "Raids", .Follow => "Follows", .Streak => "Streaks" } } }
+    let label = if hidden == 0 { a.t("Types") } else if hidden + 1 == protocol.ACTIVITY_KINDS.len() {
+        let shown = a.t("Types")
+        for k in protocol.ACTIVITY_KINDS { if !split.activity_off.contains(k) { shown = match k { .Sub => a.t("Subs"), .Cheer => a.t("Cheers"), .Charity => a.t("Charity"), .Reward => a.t("Rewards"), .Raid => a.t("Raids"), .Follow => a.t("Follows"), .Streak => a.t("Streaks") } } }
         shown
-    } else { "${protocol.ACTIVITY_KINDS.len() - hidden} types" }
+    } else { a.count(protocol.ACTIVITY_KINDS.len() - hidden, "1 type", "{n} types") }
     let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), radius: 3.0, hover_bg: .Some(l.line) })
     v.row("kinds", ui.Box { w: .Hug, h: .Fixed(HEAD - 6.0), align: .Center, style: st }) { mut v =>
         v.on_click(.CloseMenu)
@@ -628,14 +628,14 @@ fn draw_activity_split(a: App, mut v: ui.View<Msg>, i: u64) {
                 let ch = sources[0]
                 if room >= 70.0 { draw_icon(a, mut v, a.m.rooms[r].info.platform) }
                 if a.m.live(ch) == .Some(true) && room >= 70.0 { live_dot(a, mut v, "live", true, l.raised) }
-                v.text_box("name", "${a.m.rooms[r].info.name} · Activity", .Fill, .Fixed(18.0), v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.accent } else { l.text }) }))
+                v.text_box("name", a.fill("{name} · Activity", [("name", .Text(a.m.rooms[r].info.name.clone()))]), .Fill, .Fixed(18.0), v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.accent } else { l.text }) }))
                 head_does(a, mut v, id)
             } else {
-                v.text_box("name", "Activity", .Fill, .Fixed(18.0), v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.accent } else { l.text }) }))
+                v.text_box("name", a.t("Activity"), .Fill, .Fixed(18.0), v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.accent } else { l.text }) }))
                 head_does(a, mut v, id)
             }
             // The menu of the title has them too.
-            if room >= KINDS_ROOM * a.widen { draw_activity_kinds(a, mut v, i, split) }
+            if room >= KINDS_ROOM * a.widen + a.more_for(["Types"]) { draw_activity_kinds(a, mut v, i, split) }
             draw_filtered(a, mut v, i)
             draw_zoomed(a, mut v, id)
             draw_close_button(a, mut v, id)
@@ -658,7 +658,7 @@ fn draw_activity_split(a: App, mut v: ui.View<Msg>, i: u64) {
 fn draw_activity_sources(a: App, mut v: ui.View<Msg>, i: u64, id: i64, sources: Vec<i64>, here: bool) {
     let l = a.look
     v.row("sources", ui.Box { h: .Fill, gap: 4.0, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        v.text("tag", "Activity", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(if here { l.accent } else { l.muted }) }))
+        v.text("tag", a.t("Activity"), v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(if here { l.accent } else { l.muted }) }))
         for o in a.origins(sources) {
             let r = a.m.at(o.id) ?? continue
             let st = v.style(ui.Style { pad: ui.Insets.xy(4.0, 0.0), hover_bg: .Some(l.line), radius: 3.0 })
@@ -676,7 +676,7 @@ fn draw_activity_sources(a: App, mut v: ui.View<Msg>, i: u64, id: i64, sources: 
 }
 
 fn App.empty_activity(a: App, id: i64, sources: Vec<i64>, split: protocol.Split) -> str {
-    if sources.is_empty() { return "Add a channel to see its subs, cheers, charity donations, rewards, raids and follows here." }
+    if sources.is_empty() { return a.t("Add a channel to see its subs, cheers, charity donations, rewards, raids and follows here.") }
     let waiting = false
     let indexing = false
     let more = false
@@ -690,15 +690,16 @@ fn App.empty_activity(a: App, id: i64, sources: Vec<i64>, split: protocol.Split)
             if !log.items.is_empty() { any_items = true }
         }
     }
-    if waiting { return "Looking for activity…" }
-    if any_items && a.hidden(.Held) && split.activity_off.is_empty() && a.m.strained(id).is_empty() { return "Follows, and what else isn't in the chat, are hidden while you stream." }
+    if waiting { return a.t("Looking for activity…") }
+    if any_items && a.hidden(.Held) && split.activity_off.is_empty() && a.m.strained(id).is_empty() { return a.t("Follows, and what else isn't in the chat, are hidden while you stream.") }
     if any_items && (!split.activity_off.is_empty() || !a.m.strained(id).is_empty()) {
-        return "None of the activity here matches this split's choices.${if more { " Scroll up to look further back." } else { "" }}"
+        return if more { a.t("None of the activity here matches this split's choices. Scroll up to look further back.") } else { a.t("None of the activity here matches this split's choices.") }
     }
-    if indexing { return "Older activity is still being looked for…" }
+    if indexing { return a.t("Older activity is still being looked for…") }
     let needs_charity = a.m.accounts.any({ c => c.platform == "twitch" && c.missing.contains("charity campaigns and donations") })
-    let extra = if needs_charity { " Log in to Twitch again in Settings for charity campaigns and donations." } else if more { " Scroll up to look further back." } else { "" }
-    "No activity here yet. Subs, cheers, charity donations, rewards, raids and follows appear here.$extra"
+    if needs_charity { a.t("No activity here yet. Subs, cheers, charity donations, rewards, raids and follows appear here. Log in to Twitch again in Settings for charity campaigns and donations.") }
+    else if more { a.t("No activity here yet. Subs, cheers, charity donations, rewards, raids and follows appear here. Scroll up to look further back.") }
+    else { a.t("No activity here yet. Subs, cheers, charity donations, rewards, raids and follows appear here.") }
 }
 
 // ---- Menus for Activity splits
@@ -713,11 +714,11 @@ fn App.activity_choices(a: App, o: Menu) -> Vec<MenuLine> {
     }
     // Clicked a specific channel chip in a merged activity split (`o.pane` holds that positive channel id).
     if o.pane > 0 {
-        out.push(choice("Open its chat beside this", activity_msg(.OpenChat { channel: o.pane })))
-        out.push(choice("Move to an activity feed of its own", activity_msg(.Part { split: o.channel, channel: o.pane, close: false })))
-        out.push(choice("Remove from this feed", activity_msg(.Part { split: o.channel, channel: o.pane, close: true })))
+        out.push(choice(a.t("Open its chat beside this"), activity_msg(.OpenChat { channel: o.pane })))
+        out.push(choice(a.t("Move to an activity feed of its own"), activity_msg(.Part { split: o.channel, channel: o.pane, close: false })))
+        out.push(choice(a.t("Remove from this feed"), activity_msg(.Part { split: o.channel, channel: o.pane, close: true })))
         if a.m.at(o.pane) is .Some(i) {
-            out.push(choice("Open on ${protocol.platform_name(a.m.rooms[i].info.platform)}", .Browse { url: channel_page(a.m.rooms[i].info.platform, a.m.rooms[i].info.name) }))
+            out.push(choice(a.fill("Open on {site}", [("site", .Text(protocol.platform_name(a.m.rooms[i].info.platform)))]), .Browse { url: channel_page(a.m.rooms[i].info.platform, a.m.rooms[i].info.name) }))
         }
         out.push(MenuLine { label: "" })
     }
@@ -725,40 +726,52 @@ fn App.activity_choices(a: App, o: Menu) -> Vec<MenuLine> {
     out.push(MenuLine { label: "" })
     // Channel selection: add or remove channels in this feed, or show all channels.
     let all_on = split.also.is_empty()
-    if !all_on { out.push(choice("Show all channels", activity_msg(.AllSources { channel: o.channel }))) }
+    if !all_on { out.push(choice(a.t("Show all channels"), activity_msg(.AllSources { channel: o.channel }))) }
     for r in a.m.rooms {
         if !a.m.can_feed(r.info.id) { continue }
         let on = !all_on && split.also.contains(r.info.id)
         let name = short(titled(r.info), 22)
         if on && split.also.len() == 1 { continue }
-        out.push(choice(if on { "Remove $name" } else if all_on { "Only $name" } else { "Add $name" }, activity_msg(.Source { menu: o.clone(), channel: r.info.id })))
+        out.push(choice(if on { a.fill("Remove {name}", [("name", .Text(name))]) } else if all_on { a.fill("Only {name}", [("name", .Text(name))]) } else { a.fill("Add {name}", [("name", .Text(name))]) }, activity_msg(.Source { menu: o.clone(), channel: r.info.id })))
     }
-    out.push(choice("Add another channel to this feed…", .StartAdding { place: .Merge }))
+    out.push(choice(a.t("Add another channel to this feed…"), .StartAdding { place: .Merge }))
     out.push(MenuLine { label: "" })
     if !all_on && split.also.len() == 1 {
-        out.push(choice("Open its chat beside this", activity_msg(.OpenChat { channel: split.also[0] })))
+        out.push(choice(a.t("Open its chat beside this"), activity_msg(.OpenChat { channel: split.also[0] })))
     }
     if !all_on {
-        out.push(choice("Switch to chat", activity_msg(.Switch { channel: o.channel })))
+        out.push(choice(a.t("Switch to chat"), activity_msg(.Switch { channel: o.channel })))
     }
     if leaves(a.m.tab_now().columns).len() > 1 {
-        out.push(choice(if a.m.zoomed() { "Show all splits" } else { "Show only this split" }, laying(.Zoom { channel: o.channel })))
-        out.push(choice("Move to a tab of its own", laying(.Apart { channel: o.channel })))
+        out.push(choice(if a.m.zoomed() { a.t("Show all splits") } else { a.t("Show only this split") }, laying(.Zoom { channel: o.channel })))
+        out.push(choice(a.t("Move to a tab of its own"), laying(.Apart { channel: o.channel })))
     }
-    if a.m.stays(a.m.tab, o.channel) { out.push(choice("Move to a window of its own", laying(.Window { tab: a.m.tab, channel: o.channel }))) }
+    if a.m.stays(a.m.tab, o.channel) { out.push(choice(a.t("Move to a window of its own"), laying(.Window { tab: a.m.tab, channel: o.channel }))) }
     a.closed_charity_choice(o.channel, mut out)
-    out.push(choice("Close split", .Close { channel: o.channel }))
+    out.push(choice(a.t("Close split"), .Close { channel: o.channel }))
     a.filter_choices(o, mut out)
     out
 }
 
-fn App.activity_kind_choices(_a: App, o: Menu, split: protocol.Split, mut out: Vec<MenuLine>) {
+fn App.kind_choice(a: App, kind: protocol.ActivityKind, on: bool) -> str {
+    match kind {
+        .Sub => if on { a.t("Hide subs and memberships") } else { a.t("Show subs and memberships") }
+        .Cheer => if on { a.t("Hide bits, kicks and super chats") } else { a.t("Show bits, kicks and super chats") }
+        .Charity => if on { a.t("Hide charity donations") } else { a.t("Show charity donations") }
+        .Reward => if on { a.t("Hide channel point rewards") } else { a.t("Show channel point rewards") }
+        .Raid => if on { a.t("Hide raids") } else { a.t("Show raids") }
+        .Follow => if on { a.t("Hide follows") } else { a.t("Show follows") }
+        .Streak => if on { a.t("Hide watch streaks") } else { a.t("Show watch streaks") }
+    }
+}
+
+fn App.activity_kind_choices(a: App, o: Menu, split: protocol.Split, mut out: Vec<MenuLine>) {
     for kind in protocol.ACTIVITY_KINDS {
         let on = !split.activity_off.contains(kind)
-        out.push(choice("${if on { "Hide" } else { "Show" }} ${std.text.lower(kind.label())}", activity_msg(.Kind { menu: o.clone(), kind })))
+        out.push(choice(a.kind_choice(kind, on), activity_msg(.Kind { menu: o.clone(), kind })))
     }
     let only_charity = split.activity_off.len() + 1 == protocol.ACTIVITY_KINDS.len() && !split.activity_off.contains(.Charity)
     out.push(MenuLine { label: "" })
-    if !only_charity { out.push(choice("Only charity donations", activity_msg(.OnlyKind { menu: o.clone(), kind: .Charity }))) }
-    if !split.activity_off.is_empty() { out.push(choice("Show all activity types", activity_msg(.AllKinds { channel: o.channel }))) }
+    if !only_charity { out.push(choice(a.t("Only charity donations"), activity_msg(.OnlyKind { menu: o.clone(), kind: .Charity }))) }
+    if !split.activity_off.is_empty() { out.push(choice(a.t("Show all activity types"), activity_msg(.AllKinds { channel: o.channel }))) }
 }

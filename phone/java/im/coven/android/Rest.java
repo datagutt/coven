@@ -47,7 +47,7 @@ public final class Rest extends Service {
     private static Rest me;
     private static NotificationManager board;
     private static PowerManager.WakeLock lock;
-    private static String said = "Connecting…";
+    private static String said = "";
     private static boolean begun;
 
     private static native void begin();
@@ -93,14 +93,15 @@ public final class Rest extends Service {
     @Override public void onCreate() {
         super.onCreate();
         me = this;
+        said = Phone.word(this, "connecting");
         board = getSystemService(NotificationManager.class);
         lock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "coven:rest");
         lock.setReferenceCounted(false);
-        NotificationChannel quiet = new NotificationChannel(QUIET, "Connection", NotificationManager.IMPORTANCE_LOW);
-        quiet.setDescription("Android wants this one while Coven listens for messages. You can turn it off.");
+        NotificationChannel quiet = new NotificationChannel(QUIET, Phone.word(this, "connection"), NotificationManager.IMPORTANCE_LOW);
+        quiet.setDescription(Phone.word(this, "connection_why"));
         quiet.setShowBadge(false);
         board.createNotificationChannel(quiet);
-        board.createNotificationChannel(new NotificationChannel(MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH));
+        board.createNotificationChannel(new NotificationChannel(MESSAGES, Phone.word(this, "messages"), NotificationManager.IMPORTANCE_HIGH));
         try { Os.setenv("COVEN_HOME", getFilesDir().getPath(), true); } catch (android.system.ErrnoException no) { throw new RuntimeException(no); }
         System.loadLibrary("coven");
     }
@@ -202,14 +203,14 @@ public final class Rest extends Service {
         Notification.Builder b = me.about(channel).setContentTitle(new String(title, StandardCharsets.UTF_8)).setContentText(words)
             .setStyle(new Notification.BigTextStyle().bigText(words)).setCategory(Notification.CATEGORY_MESSAGE).addExtras(keep)
             .setDeleteIntent(me.does("gone", channel, new Intent(), PendingIntent.FLAG_IMMUTABLE));
-        if (unread > 1) b.setSubText("and " + (unread - 1) + " more before it");
+        if (unread > 1) b.setSubText(String.format(Phone.word(me, "more_before"), unread - 1));
         // One that belongs to a group whose summary is to make the sound makes none.
         if (!loud) b.setGroup("quiet").setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY);
         if (can) {
             Intent answer = new Intent().putExtra("seq", seq).putExtra("answers", answers).putExtra("before", new String(before, StandardCharsets.UTF_8));
             // Android puts the words in, so it must be able to change it.
             PendingIntent to = me.does("answer", channel, answer, Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
-            b.addAction(new Notification.Action.Builder(null, "Reply", to).addRemoteInput(new RemoteInput.Builder("words").setLabel("Message").build()).setAllowGeneratedReplies(false).build());
+            b.addAction(new Notification.Action.Builder(null, Phone.word(me, "reply"), to).addRemoteInput(new RemoteInput.Builder("words").setLabel(Phone.word(me, "message")).build()).setAllowGeneratedReplies(false).build());
         }
         board.notify(Long.toString(channel), MESSAGE, b.build());
     }
@@ -217,15 +218,14 @@ public final class Rest extends Service {
     static void unsent(long channel, byte[] text, byte[] why) {
         String words = new String(text, StandardCharsets.UTF_8), reason = new String(why, StandardCharsets.UTF_8);
         String all = words.isEmpty() ? reason : reason + "\n" + words;
-        board.notify(Long.toString(channel), UNSENT, me.about(channel).setContentTitle("Not sent").setContentText(reason).setStyle(new Notification.BigTextStyle().bigText(all)).build());
+        board.notify(Long.toString(channel), UNSENT, me.about(channel).setContentTitle(Phone.word(me, "not_sent")).setContentText(reason).setStyle(new Notification.BigTextStyle().bigText(all)).build());
         // The field of the one that was answered waits until it is shown anew.
         renew(channel);
     }
 
     // ---- Notifications
 
-    /** By name, as the code isn't built with the numbers of resources. The app's own id may be another than that of its resources. */
-    private int icon() { return getResources().getIdentifier("rest", "drawable", getResources().getResourcePackageName(getApplicationInfo().icon)); }
+    private int icon() { return Phone.resource(this, "rest", "drawable"); }
 
     private PendingIntent opens(long channel) {
         Intent i = new Intent(this, MainActivity.class).setAction(Intent.ACTION_VIEW).setData(Uri.parse("coven:" + channel)).putExtra("channel", channel).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

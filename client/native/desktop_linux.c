@@ -98,7 +98,8 @@ static void show(const struct job *j) {
     DBusMessage *m = dbus_message_new_method_call(NOTES, NOTES_AT, NOTES, "Notify");
     char *safe = markup ? escaped(j->text) : NULL;
     if (m != NULL && (!markup || safe != NULL)) {
-        const char *app = "Coven", *icon = "coven", *text = markup ? safe : j->text, *key = "default", *label = "Open", *sound = "message-new-instant", *kind = "im.received";
+        char open[128];
+        const char *app = "Coven", *icon = "coven", *text = markup ? safe : j->text, *key = "default", *label = coven_said("Open", open), *sound = "message-new-instant", *kind = "im.received";
         dbus_uint32_t old = note_of(j->channel) != NULL ? *note_of(j->channel) : 0;
         dbus_int32_t stay = -1;
         DBusMessageIter i, a;
@@ -139,8 +140,9 @@ static void pick(int64_t what) {
     if (dialog[0] != 0) return;
     DBusMessage *m = dbus_message_new_method_call(PORTAL, PORTAL_AT, "org.freedesktop.portal.FileChooser", "OpenFile");
     if (m == NULL) return;
-    const char *parent = "", *title = what == 1 ? "Choose a file from Chatterino" : what == 2 ? "Choose a sound" : "Add a plugin";
-    const char *name = what == 1 ? "JSON" : what == 2 ? "Sounds" : "JavaScript", *files = what == 1 ? "*.json" : what == 2 ? "audio/*" : "*.js", *key = "filters";
+    char head[128], sounds[128];
+    const char *parent = "", *title = coven_said(what == 1 ? "Choose a file from Chatterino" : what == 2 ? "Choose a sound" : "Add a plugin", head);
+    const char *name = what == 1 ? "JSON" : what == 2 ? coven_said("Sounds", sounds) : "JavaScript", *files = what == 1 ? "*.json" : what == 2 ? "audio/*" : "*.js", *key = "filters";
     // 0 says that `files` is a pattern for names, 1 that it is a kind of file.
     dbus_uint32_t kind = what == 2;
     DBusMessageIter i, a, e, v, list, filter, all, one;

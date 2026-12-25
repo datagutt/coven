@@ -91,7 +91,7 @@ r('        if a.restyle(mut sh)','        a.mac_dark = !((try std.sys.Fs.exists(
 # The computer's language is English whatever this one has. `set norsk` acts as if it was Norwegian, and `set madeup`
 # has the made-up language of libs/words, which users can't choose.
 r('    a.computer_speech = computer_speaks()\n','')
-r('        if a.restyle(mut sh)','        let odd = (try std.sys.Fs.exists("$dir/madeup")) is .Ok(yes) && yes\n        let spoken = a.ink.rev\n        if odd != a.words.made_up { a.words = if odd { words.made_up() } else { words.english() }; a.ink.words = if odd { words.made_up() } else { words.english() }; a.ink.rev += 1; a.sample = []; a.studio.stale = true }\n        a.computer_speech = if (try std.sys.Fs.exists("$dir/norsk")) is .Ok(yes) && yes { "nb-NO" } else { "" }\n        if !odd { a.speak() }\n        if a.ink.rev != spoken { changed = true }\n        if a.restyle(mut sh)')
+r('        if a.restyle(mut sh)','        let odd = (try std.sys.Fs.exists("$dir/madeup")) is .Ok(yes) && yes\n        let spoken = a.ink.rev\n        if odd != a.words.made_up { a.say_with(if odd { words.made_up() } else { words.english() }) }\n        a.computer_speech = if (try std.sys.Fs.exists("$dir/norsk")) is .Ok(yes) && yes { "nb-NO" } else { "" }\n        if !odd { a.speak() }\n        if a.ink.rev != spoken { changed = true }\n        if a.restyle(mut sh)')
 # `set away` acts as if the user was in another app.
 r('a.prefs.display.still(others.front(looking))','a.prefs.display.still(others.front(looking) && !((try std.sys.Fs.exists("$dir/away")) is .Ok(yes) && yes))')
 # The user's clipboard is theirs, and a file dialog would open a window.
@@ -187,6 +187,23 @@ fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, s
             "say" => {
                 for x in a.writings { if x.channel == a.in_box { std.sys.Stdio.eprintln("box ${x.channel} '${x.field.value}' marked '${x.field.marked_line}' from ${x.field.selection.anchor} to ${x.field.selection.caret} lines ${x.page.lines.len()} high ${x.page.box_h} scroll ${x.scroll} sent ${x.sent.len()} at ${x.at}") } }
                 if a.in_box == 0 { std.sys.Stdio.eprintln("no box has the keyboard, but ${w.focused().bits}, nothing pressed ${w.pressed().is_none()}, nor dragged ${w.drag_id().is_none()}, visible ${w.focus_visible()}, no caret ${w.eph.caret is .None}") }
+            }
+            // Every text that is drawn, with the middle of its place, and a click on one of them.
+            "texts" | "tap" => {
+                for i in 0..w.slab.v.decl.text_at.len() {
+                    let from = w.slab.v.decl.text_at[i].to_u64()
+                    let said = std.text.from_utf8_lossy(std.buf.slice(w.slab.v.decl.bytes.items, from, from + w.slab.v.decl.text_len[i].to_u64()))
+                    if said.is_empty() || i >= w.slab.shown.presented.len() { continue }
+                    let at = w.slab.shown.presented[i]
+                    let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0)
+                    if p[0] == "texts" { std.sys.Stdio.eprintln("text ${x.to_i64()} ${y.to_i64()} ${at.w.to_i64()} ${w.slab.laid.nat[i].w.to_i64()} $said") }
+                    if p[0] == "tap" && said == rest {
+                        w.input_with(mut a, .Move { x, y }, draw, on)
+                        w.input_with(mut a, .Down { x, y }, draw, on)
+                        w.input_with(mut a, .Up { x, y }, draw, on)
+                        break
+                    }
+                }
             }
             _ => std.sys.Stdio.eprintln("? $line")
         }

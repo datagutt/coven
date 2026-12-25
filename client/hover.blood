@@ -165,27 +165,30 @@ fn emote_address(key: str) -> str {
     match key[0..at].clone() { "twitch" => "https://static-cdn.jtvnw.net/emoticons/v2/$id/default/dark/3.0", "kick-emote" => "https://files.kick.com/emotes/$id/fullsize", "youtube" => "https://yt3.ggpht.com/$id", _ => "" }
 }
 
-/// Where a picture is from, in words.
-fn origin_of(key: str) -> str {
+/// What a picture is.
+@derive(std.Eq, Copy) enum Pictured { Emote, Badge, Neither }
+
+/// Who has a picture, or "", and what it is.
+fn origin_of(key: str) -> (str, Pictured) {
     match key[0..key.find("/") ?? 0].clone() {
-        "7tv" => "7TV emote", "bttv" => "BetterTTV emote", "ffz" | "ffz-moving" => "FrankerFaceZ emote", "twitch" => "Twitch emote", "kick-emote" => "Kick emote"
-        "7tv-badge" | "7tv-moving" => "7TV badge", "bttv-badge" | "bttv-pro" => "BetterTTV badge", "ffz-badge" | "ffz-mod" | "ffz-vip" => "FrankerFaceZ badge", "chatterino" => "Chatterino badge", "badge" => "Twitch badge", "kick-sub" | "kick-badge" | "kick-own" => "Kick badge", "youtube" => "YouTube", _ => ""
+        "7tv" => ("7TV", .Emote), "bttv" => ("BetterTTV", .Emote), "ffz" | "ffz-moving" => ("FrankerFaceZ", .Emote), "twitch" => ("Twitch", .Emote), "kick-emote" => ("Kick", .Emote)
+        "7tv-badge" | "7tv-moving" => ("7TV", .Badge), "bttv-badge" | "bttv-pro" => ("BetterTTV", .Badge), "ffz-badge" | "ffz-mod" | "ffz-vip" => ("FrankerFaceZ", .Badge), "chatterino" => ("Chatterino", .Badge), "badge" => ("Twitch", .Badge), "kick-sub" | "kick-badge" | "kick-own" => ("Kick", .Badge), "youtube" => ("YouTube", .Neither), _ => ("", .Neither)
     }
 }
 
 /// What a message's menu offers for the emote it was opened on.
-fn emote_choices(o: Menu, mut out: Vec<MenuLine>) {
+fn App.emote_choices(a: App, o: Menu, mut out: Vec<MenuLine>) {
     if o.emote.is_empty() { return }
-    out.push(choice("Copy emote name", .Copy { text: o.word.clone() }))
+    out.push(choice(a.t("Copy emote name"), .Copy { text: o.word.clone() }))
     let address = emote_address(o.emote)
-    if !address.is_empty() { out.push(choice("Copy emote address", .Copy { text: address.clone() })) }
-    if !emote_page(o.emote).is_empty() { out.push(choice("Open emote page", .Follow { url: address })) }
+    if !address.is_empty() { out.push(choice(a.t("Copy emote address"), .Copy { text: address.clone() })) }
+    if !emote_page(o.emote).is_empty() { out.push(choice(a.t("Open emote page"), .Follow { url: address })) }
 }
 
 /// A menu that was opened on an emote knows which.
 fn App.on_emote(a: App, move o: Menu) -> Menu {
     if o.seq == 0 { return o }
-    if a.under() is .Some(s) && s.seq == o.seq && !s.layers.is_empty() && !origin_of(s.layers[0].key).ends_with("badge") { o.emote = s.layers[0].key.clone(); o.word = s.layers[0].name.clone() }
+    if a.under() is .Some(s) && s.seq == o.seq && !s.layers.is_empty() && origin_of(s.layers[0].key).1 != .Badge { o.emote = s.layers[0].key.clone(); o.word = s.layers[0].name.clone() }
     o
 }
 
@@ -210,7 +213,7 @@ fn draw_hover(a: App, mut v: ui.View<Msg>) {
     let wide = a.card_width(s)
     // Everything in it has a height that is known, so that it can stand above what it is about.
     let picture = card_picture(a, s, about, wide - 28.0)
-    let words = if s.link.is_empty() { emote_words(s, about, a.hover.lines) } else { link_words(s, about, a.hover.lines) }
+    let words = if s.link.is_empty() { emote_words(s, about, a.hover.lines, a.words) } else { link_words(s, about, a.hover.lines, a.words) }
     let tall: f32 = 18.0 + (if picture is .Some(p) { p.h + 6.0 } else { 0.0 })
     for w in words { tall += w.lines.to_f32() * 17.0 }
     let x = std.num.clamp<f32>(s.x + s.w / 2.0 - wide / 2.0, 4.0, std.f32.max(4.0, a.window_w - wide - 4.0))
@@ -249,21 +252,26 @@ fn card_picture(a: App, s: Pointed, about: Option<protocol.About>, room: f32) ->
     .Some(Mark { layers, w: w * by, h: h * by, word: s.layers[0].name.clone() })
 }
 
-fn emote_words(s: Pointed, about: Option<protocol.About>, lines: u64) -> Vec<CardLine> {
+fn emote_words(s: Pointed, about: Option<protocol.About>, lines: u64, tongue: words.Words = words.english()) -> Vec<CardLine> {
     let key = s.layers[0].key
-    let from = origin_of(key)
-    let out = [CardLine { text: s.named(), lines: std.num.max<u64>(lines, 1) }]
-    if !from.is_empty() { out.push(CardLine { text: if about is .Some(x) && x.here { "$from of this channel" } else if about is .Some(x) && x.everywhere { "$from for every channel" } else { from } }) }
+    let (from, what) = origin_of(key)
+    let out: Vec<CardLine> = [CardLine { text: s.named(), lines: std.num.max<u64>(lines, 1) }]
+    let site: Vec<(str, words.Value)> = [("site", .Text(from.clone()))]
+    if !from.is_empty() { let said = match what {
+        .Emote => if about is .Some(x) && x.here { tongue.fill("{site} emote of this channel", site) } else if about is .Some(x) && x.everywhere { tongue.fill("{site} emote for every channel", site) } else { tongue.fill("{site} emote", site) }
+        .Badge => tongue.fill("{site} badge", site)
+        .Neither => from
+    }; out.push(CardLine { text: said }) }
     // Its line is there from the start, so the card doesn't grow.
-    if !emote_page(key).is_empty() { out.push(CardLine { text: match about { .Some(x) if !x.by.is_empty() => "Made by ${x.by}", .Some(_) => "Maker unknown", .None => "" } }) }
+    if !emote_page(key).is_empty() { out.push(CardLine { text: match about { .Some(x) if !x.by.is_empty() => tongue.fill("Made by {name}", [("name", .Text(x.by.clone()))]), .Some(_) => tongue.t("Maker unknown"), .None => "" } }) }
     out
 }
 
-fn link_words(s: Pointed, about: Option<protocol.About>, lines: u64) -> Vec<CardLine> {
-    let x = about ?? return [CardLine { text: "Looking at the page…" }]
-    if !x.problem.is_empty() { return [CardLine { text: "No preview" }, CardLine { text: x.problem.clone() }] }
-    let out = [CardLine { text: if x.title.is_empty() { "A page without a title" } else { x.title.clone() }, lines: std.num.max<u64>(lines, 1) }]
-    if !x.by.is_empty() { out.push(CardLine { text: "By ${x.by}" }) }
+fn link_words(s: Pointed, about: Option<protocol.About>, lines: u64, tongue: words.Words = words.english()) -> Vec<CardLine> {
+    let x = about ?? return [CardLine { text: tongue.t("Looking at the page…") }]
+    if !x.problem.is_empty() { return [CardLine { text: tongue.t("No preview") }, CardLine { text: tongue.known(x.problem) }] }
+    let out: Vec<CardLine> = [CardLine { text: if x.title.is_empty() { tongue.t("A page without a title") } else { x.title.clone() }, lines: std.num.max<u64>(lines, 1) }]
+    if !x.by.is_empty() { out.push(CardLine { text: tongue.fill("By {name}", [("name", .Text(x.by.clone()))]) }) }
     out.push(CardLine { text: if x.address.is_empty() { s.link.clone() } else { x.address.clone() } })
     out
 }

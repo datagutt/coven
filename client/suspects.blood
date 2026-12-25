@@ -14,7 +14,7 @@ fn Model.watch_on(m: Model, channel: i64, user_id: str) -> protocol.Watch {
 }
 
 /// The word before a message of theirs, or "".
-fn Model.watch_word(m: Model, channel: i64, user_id: str) -> str { match m.watch_on(channel, user_id) { .Off => "", .Watched => "Watched", .Restricted => "Restricted" } }
+fn Model.watch_word(m: Model, channel: i64, user_id: str) -> str { match m.watch_on(channel, user_id) { .Off => "", .Watched => m.words.t("Watched"), .Restricted => m.words.t("Restricted") } }
 
 fn Model.take_suspects(mut m: Model, all: Vec<protocol.Suspect>, wrote: bool) {
     for s in all {
@@ -69,7 +69,7 @@ fn held_needs(x: protocol.Held) -> str { if x.restricted { SUSPICIOUS.clone() } 
 fn App.watcher(a: App, channel: i64) -> Option<i64> { if a.m.platform(channel) == "twitch" { a.m.decider(a.liked(channel), channel, SUSPICIOUS) } else { .None } }
 
 fn App.watch(mut a: App, channel: i64, user_id: str, how: protocol.Watch) {
-    if !a.m.online { a.m.failed = "Nothing was done: the server is out of reach."; return }
+    if !a.m.online { a.m.failed = words.mark("Nothing was done: the server is out of reach."); return }
     let account = a.watcher(channel) ?? return
     a.m.failed = ""
     a.m.ask(.Moderate { channel, account, act: .Suspect { user_id: user_id.clone(), how } })
@@ -83,17 +83,18 @@ fn App.watch_choices(a: App, channel: i64, user_id: str) -> Vec<MenuLine> {
     // What can be ended says what they are, which viewers of a stream aren't to see.
     if a.hidden(.Held) && !(a.m.watch_on(channel, user_id) is .Off) { return [] }
     match a.m.watch_on(channel, user_id) {
-        .Off => [choice("Watch", watching(channel, user_id, .Watched)), choice("Restrict", watching(channel, user_id, .Restricted), true)]
-        .Watched => [choice("Stop watching", watching(channel, user_id, .Off)), choice("Restrict", watching(channel, user_id, .Restricted), true)]
-        .Restricted => [choice("Only watch", watching(channel, user_id, .Watched)), choice("Stop restricting", watching(channel, user_id, .Off))]
+        .Off => [choice(a.t("Watch#a person"), watching(channel, user_id, .Watched)), choice(a.t("Restrict"), watching(channel, user_id, .Restricted), true)]
+        .Watched => [choice(a.t("Stop watching"), watching(channel, user_id, .Off)), choice(a.t("Restrict"), watching(channel, user_id, .Restricted), true)]
+        .Restricted => [choice(a.t("Only watch"), watching(channel, user_id, .Watched)), choice(a.t("Stop restricting"), watching(channel, user_id, .Off))]
     }
 }
 
 /// A line about it for the card, or "".
 fn Model.watch_fact(m: Model, channel: i64, user_id: str) -> str {
     if m.suspects.lookup("$channel $user_id") is .Some(s) {
-        let what = if s.how is .Restricted { "Restricted: only moderators see what they write" } else { "Watched as suspicious" }
-        if s.why.is_empty() { what } else { "$what. ${s.why}" }
+        if s.why.is_empty() { return if s.how is .Restricted { m.words.t("Restricted: only moderators see what they write") } else { m.words.t("Watched as suspicious") } }
+        let why: Vec<(str, words.Value)> = [("why", .Text(m.words.known(s.why)))]
+        if s.how is .Restricted { m.words.fill("Restricted: only moderators see what they write. {why}", why) } else { m.words.fill("Watched as suspicious. {why}", why) }
     } else { "" }
 }
 
@@ -107,8 +108,8 @@ fn draw_watch(a: App, mut v: ui.View<Msg>, p: Person) {
 }
 
 /// How the strip of held messages names what is in it: some may be from restricted people, not AutoMod's.
-fn held_words(n: u64, restricted: u64) -> str {
-    if restricted == 0 { return match n { 0 => "AutoMod holds nothing", 1 => "AutoMod holds a message", _ => "AutoMod holds $n messages" } }
-    if restricted == n { return if n == 1 { "A message from someone restricted" } else { "$n messages from restricted people" } }
-    "$n messages held back, $restricted from restricted people"
+fn held_words(n: u64, restricted: u64, tongue: words.Words = words.english()) -> str {
+    if restricted == 0 { return if n == 0 { tongue.t("AutoMod holds nothing") } else { tongue.count(n, "AutoMod holds a message", "AutoMod holds {n} messages") } }
+    if restricted == n { return tongue.count(n, "A message from someone restricted", "{n} messages from restricted people") }
+    tongue.fill("{n} messages held back, {some} from restricted people", [("n", .Count(n)), ("some", .Count(restricted))])
 }

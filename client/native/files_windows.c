@@ -34,9 +34,16 @@ static void take(IFileOpenDialog *d) {
     IShellItem_Release(item);
 }
 
+static const wchar_t *said(const char *english, wchar_t out[128]) {
+    char is[128];
+    if (MultiByteToWideChar(CP_UTF8, 0, coven_said(english, is), -1, out, 128) == 0) out[0] = 0;
+    return out;
+}
+
 // Returns once the user has chosen, or closed the dialog.
 void coven_file_pick(uint32_t what) {
-    static const COMDLG_FILTERSPEC kinds[] = { { L"JavaScript", L"*.js" }, { L"JSON", L"*.json" }, { L"Sounds", L"*.wav;*.mp3;*.wma;*.m4a;*.flac" } };
+    wchar_t sounds[128], does[128];
+    const COMDLG_FILTERSPEC kinds[] = { { L"JavaScript", L"*.js" }, { L"JSON", L"*.json" }, { said("Sounds", sounds), L"*.wav;*.mp3;*.wma;*.m4a;*.flac" } };
     HRESULT ready = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     IFileOpenDialog *d = NULL;
     if (SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d))) {
@@ -44,7 +51,7 @@ void coven_file_pick(uint32_t what) {
         (void)IFileOpenDialog_GetOptions(d, &how);
         (void)IFileOpenDialog_SetOptions(d, how | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_FILEMUSTEXIST);
         (void)IFileOpenDialog_SetFileTypes(d, 1, &kinds[what < 3 ? what : 0]);
-        (void)IFileOpenDialog_SetOkButtonLabel(d, what == 0 ? L"Add" : L"Choose");
+        (void)IFileOpenDialog_SetOkButtonLabel(d, said(what == 0 ? "Add" : "Choose", does));
         if (SUCCEEDED(IFileOpenDialog_Show(d, coven_window()))) take(d);
         IFileOpenDialog_Release(d);
     }

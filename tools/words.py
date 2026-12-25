@@ -16,7 +16,7 @@ WORDS = ROOT / "libs/words"
 # These have the language itself, not texts.
 RULES = {"words.blood", "english.blood", "made_up.blood"}
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
-CALL = re.compile(r"(?:\b(?:a|tongue)\.(t|fill|count)|\bwords\.(mark|numbered))\($")
+CALL = re.compile(r"(?:\b(?:a|tongue|[kmp]\.words)\.(t|fill|count)|\bwords\.(mark|numbered))\($")
 # A limit with a name, as in "There can be $MAX_RULES rules.", which `known` finds as "There can be {n} rules.".
 LIMITED = re.compile(r'"([^"$\\]*)\$(?:[A-Z][A-Z0-9_]*\b|\{(?:\w+\.)*[A-Z][A-Z0-9_]*\})([^"$\\]*)"')
 
@@ -156,11 +156,11 @@ def main():
     if [x for x in sys.argv[1:] if x != "--release"]:
         sys.exit(__doc__)
     texts, counts, wrong, elsewhere = {}, {}, [], set()
-    for folder in ("client", "server", "libs"):
+    for folder in ("client", "phone", "server", "libs"):
         for path in sorted((ROOT / folder).rglob("*.blood")):
             if path.name.endswith("_tests.blood") or path.parent == WORDS:
                 continue
-            look(path.read_text("utf-8"), path.relative_to(ROOT), texts, counts, wrong, elsewhere if folder != "client" else set())
+            look(path.read_text("utf-8"), path.relative_to(ROOT), texts, counts, wrong, elsewhere if folder in ("server", "libs") else set())
     missing = 0
     for path in sorted(WORDS.glob("*.blood")):
         if path.name in RULES or path.name in ("package.blood", "words_tests.blood"):
@@ -185,6 +185,10 @@ def main():
                     missing += 1
                     place = all_[english][1] if many else all_[english]
                     print(f"{place}: not in {language}: {english!r}")
+    # What Android shows is in files of its own kind.
+    android = [set(re.findall(r'<string name="(\w+)"', (ROOT / f"phone/res/{of}/words.xml").read_text("utf-8"))) for of in ("values", "values-nb")]
+    for name in sorted(android[0] ^ android[1]):
+        wrong.append(f"phone/res: only one of the words.xml has: {name!r}")
     for line in wrong:
         print(line)
     print(f"{len(texts) + len(counts)} texts, {missing} without a translation, {len(wrong)} wrong")

@@ -136,7 +136,7 @@ fn App.commands(a: App, channel: i64) -> Vec<Known> {
     let i = a.m.at(channel) ?? return out
     for c in a.m.own {
         let (words, more) = c.takes()
-        out.push(Known { name: c.name.clone(), how: "${std.text.join(["<word>" for _ in 0..words], " ")}${if words > 0 && more { " " } else { "" }}${if more { "[words]" } else { "" }}", about: c.text.clone(), by: "yours" })
+        out.push(Known { name: c.name.clone(), how: "${std.text.join(["<word>" for _ in 0..words], " ")}${if words > 0 && more { " " } else { "" }}${if more { "[words]" } else { "" }}", about: c.text.clone(), by: a.t("yours") })
     }
     let platform = a.m.rooms[i].info.platform
     let mod = a.m.accounts[who].mods.contains(channel)
@@ -146,12 +146,22 @@ fn App.commands(a: App, channel: i64) -> Vec<Known> {
         if channel == protocol.WHISPERS && !["w", "whisper", "r", "clearmessages"].any({ n => c.name == n }) { continue }
         if c.name == "reply" && !has_replies(a.m.rooms[i].info.platform) { continue }
         // YouTube takes no reasons.
-        out.push(Known { name: c.name.clone(), how: if a.m.rooms[i].info.platform == "youtube" { c.how.replace(" [reason]", "") } else { c.how.clone() }, about: c.about.clone() })
+        out.push(Known { name: c.name.clone(), how: if a.m.rooms[i].info.platform == "youtube" { c.how.replace(" [reason]", "") } else { c.how.clone() }, about: a.known(c.about) })
     }
     for p in a.m.plugins {
         if channel == protocol.WHISPERS || !p.on { continue }
-        for r in p.rights { if r is .Command { name, about } && !out.any({ k => k.name == name }) { out.push(Known { name: name.clone(), about: if about.is_empty() { "A command of ${p.name}" } else { about.clone() }, by: p.name.clone() }) } }
+        for r in p.rights { if r is .Command { name, about } && !out.any({ k => k.name == name }) { out.push(Known { name: name.clone(), about: if about.is_empty() { a.fill("A command of {plugin}", [("plugin", .Text(p.name.clone()))]) } else { about.clone() }, by: p.name.clone() }) } }
     }
+    out
+}
+
+/// The places in `Known.how`, for the languages.
+const PLACES: Vec<str> = [words.mark("address"), words.mark("choice"), words.mark("color"), words.mark("emote"), words.mark("game"), words.mark("id"), words.mark("name"), words.mark("number"), words.mark("question"), words.mark("reason"), words.mark("text"), words.mark("time"), words.mark("times"), words.mark("title"), words.mark("width"), words.mark("word"), words.mark("words")]
+
+/// `how`, or some whole places of it, as it is shown. What is written after a command is judged by the English.
+fn App.how_said(a: App, how: str, from: u64, to: u64) -> str {
+    let out = how[from..to].clone()
+    for (open, close) in [("<", ">"), ("[", "]")] { for place in PLACES { out = std.text.replace(out, "$open$place$close", "$open${a.known(place)}$close") } }
     out
 }
 
@@ -203,12 +213,12 @@ fn asks_for(text: str, to: u64, commands: Vec<Known>) -> Asked {
 /// Times that make sense for a command, the usual ones first.
 fn times_for(command: str, platform: str) -> Vec<(str, str)> {
     match command {
-        "slow" => [("10s", "10 seconds"), ("30s", "30 seconds"), ("1m", "1 minute"), ("2m", "2 minutes")]
-        "followers" => [("10m", "10 minutes"), ("1h", "1 hour"), ("1d", "1 day"), ("7d", "a week"), ("30d", "30 days")]
-        "commercial" => [("30s", "30 seconds"), ("60s", "a minute"), ("90s", "a minute and a half"), ("120s", "2 minutes"), ("180s", "3 minutes")]
-        "poll" | "prediction" => [("1m", "1 minute"), ("2m", "2 minutes"), ("5m", "5 minutes"), ("10m", "10 minutes")]
+        "slow" => [("10s", words.numbered("{n} seconds", 10)), ("30s", words.numbered("{n} seconds", 30)), ("1m", words.mark("1 minute")), ("2m", words.numbered("{n} minutes", 2))]
+        "followers" => [("10m", words.numbered("{n} minutes", 10)), ("1h", words.mark("1 hour")), ("1d", words.mark("1 day")), ("7d", words.mark("a week")), ("30d", words.numbered("{n} days", 30))]
+        "commercial" => [("30s", words.numbered("{n} seconds", 30)), ("60s", words.mark("a minute")), ("90s", words.mark("a minute and a half")), ("120s", words.numbered("{n} minutes", 2)), ("180s", words.numbered("{n} minutes", 3))]
+        "poll" | "prediction" => [("1m", words.mark("1 minute")), ("2m", words.numbered("{n} minutes", 2)), ("5m", words.numbered("{n} minutes", 5)), ("10m", words.numbered("{n} minutes", 10))]
         // YouTube takes no longer ones.
-        _ if platform == "youtube" => [("10m", "10 minutes"), ("1m", "1 minute"), ("1h", "1 hour"), ("1d", "1 day")]
-        _ => [("10m", "10 minutes"), ("1m", "1 minute"), ("1h", "1 hour"), ("1d", "1 day"), ("7d", "a week")]
+        _ if platform == "youtube" => [("10m", words.numbered("{n} minutes", 10)), ("1m", words.mark("1 minute")), ("1h", words.mark("1 hour")), ("1d", words.mark("1 day"))]
+        _ => [("10m", words.numbered("{n} minutes", 10)), ("1m", words.mark("1 minute")), ("1h", words.mark("1 hour")), ("1d", words.mark("1 day")), ("7d", words.mark("a week"))]
     }
 }

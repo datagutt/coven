@@ -60,7 +60,7 @@ fn App.woven_in(a: App) -> Option<u64> {
 fn Model.note_whisper(mut m: Model, i: u64, x: protocol.Message, live: bool, v: Verdict) {
     if m.sieve.own("twitch", std.text.lower(x.login)) { return }
     m.rooms[i].shown = x.seq
-    if live && (v.notify || v.sound != 0) { m.alerts.push(Alert { channel: protocol.WHISPERS, seq: x.seq, title: "${m.called(x.login, x.name)} whispers", text: m.wording(i, x).text.clone(), show: v.notify, sound: m.sieve.sound(v) }) }
+    if live && (v.notify || v.sound != 0) { m.alerts.push(Alert { channel: protocol.WHISPERS, seq: x.seq, title: m.words.fill("{name} whispers", [("name", .Text(m.called(x.login, x.name)))]), text: m.wording(i, x).text.clone(), show: v.notify, sound: m.sieve.sound(v) }) }
 }
 
 /// Whether there are whispers the user hasn't read, and doesn't see now.
@@ -83,7 +83,7 @@ fn draw_envelope(a: App, mut v: ui.View<Msg>) {
         let id = v.scope_id().child("open")
         let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), focus_for: id, bg: .Some(ui.Color.clear()), hover_bg: .Some(l.line), color: .Some(ui.Color.clear()) })
         // The words are for screen readers, as in `draw_gear`.
-        v.button_box("open", if new { "New whispers" } else { "Whispers" }, .Fill, .Fill, st, whispering(.Open))
+        v.button_box("open", if new { a.t("New whispers") } else { a.t("Whispers") }, .Fill, .Fill, st, whispering(.Open))
         let ink = if new || v.is_hovered(id) { l.text } else { l.muted }
         v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.canvas_static("sign", ui.Size { w: 20.0, h: 16.0 }) { mut c =>
@@ -147,7 +147,7 @@ fn App.answer_whisper(mut a: App, x: protocol.Message) {
     a.aim_at(to)
     a.whisper_to(to, login)
     // The box keeps its account, as others may not expect to see that one here.
-    if a.speaker(to) is .Some(k) && a.m.accounts[k].login != me && account != 0 { a.m.done = "They whispered to $me, and you answer as ${a.m.accounts[k].name}." }
+    if a.speaker(to) is .Some(k) && a.m.accounts[k].login != me && account != 0 { a.m.done = a.fill("They whispered to {login}, and you answer as {name}.", [("login", .Text(me)), ("name", .Text(a.m.accounts[k].name.clone()))]) }
 }
 
 /// `/r ` becomes `/w NAME ` while it is written, so that one sees whom it goes to.
@@ -166,34 +166,34 @@ fn App.whispered(a: App, channel: i64, text: str) -> Result<str, str> {
     let first = std.text.split(typed, " ")[0].clone()
     if first == "/r" && a.m.platform(channel) == "twitch" {
         let who = a.speaker(channel) ?? return .Ok(text.clone())
-        let x = a.m.last_whisper(a.m.accounts[who].login) ?? return .Err("Nobody has whispered to ${a.m.accounts[who].name} yet.")
+        let x = a.m.last_whisper(a.m.accounts[who].login) ?? return .Err(a.fill("Nobody has whispered to {name} yet.", [("name", .Text(a.m.accounts[who].name.clone()))]))
         return .Ok("/w ${x.login}${typed[2..typed.len()]}")
     }
-    if channel == protocol.WHISPERS && !protocol.whispers(text) && first != "/clearmessages" { return .Err("Write it like this: /w name text. Or click a name here.") }
+    if channel == protocol.WHISPERS && !protocol.whispers(text) && first != "/clearmessages" { return .Err(a.t("Write it like this: /w name text. Or click a name here.")) }
     .Ok(text.clone())
 }
 
 /// What the message box of the split says while it is empty.
-fn whisper_hints(name: str) -> Vec<str> { ["Whisper as $name: /w name text", "/w name text"] }
+fn App.whisper_hints(a: App, name: str) -> Vec<str> { [a.fill("Whisper as {name}: /w name text", [("name", .Text(name.clone()))]), a.t("/w name text")] }
 
 /// What the split says while it is empty.
 fn App.no_whispers(a: App) -> str {
-    for c in a.m.accounts { if c.platform == "twitch" && !c.missing.contains("whispers") { return "No whispers yet. Write one below: /w name text" } }
-    "Log in to Twitch again, under Settings, to get whispers here."
+    for c in a.m.accounts { if c.platform == "twitch" && !c.missing.contains("whispers") { return a.t("No whispers yet. Write one below: /w name text") } }
+    a.t("Log in to Twitch again, under Settings, to get whispers here.")
 }
 
 /// The menu of a whisper. Nothing in it moderates, and plugins have no part in it.
 fn App.whisper_choices(a: App, o: Menu, x: protocol.Message) -> Vec<MenuLine> {
     let out: Vec<MenuLine> = []
     let (login, _) = a.m.sides(x)
-    if !o.link.is_empty() { out.push(choice("Open link", .Follow { url: o.link.clone() })); out.push(choice("Copy link", .Copy { text: o.link.clone() })) }
+    if !o.link.is_empty() { out.push(choice(a.t("Open link"), .Follow { url: o.link.clone() })); out.push(choice(a.t("Copy link"), .Copy { text: o.link.clone() })) }
     let name = if x.to is .Some(t) && t.login == login { t.name.clone() } else { x.name.clone() }
-    out.push(choice("Whisper to ${short(a.m.called(login, name), 18)}", .ReplyTo { channel: o.channel, seq: x.seq }))
+    out.push(choice(a.fill("Whisper to {name}", [("name", .Text(short(a.m.called(login, name), 18)))]), .ReplyTo { channel: o.channel, seq: x.seq }))
     a.translate_choices(o.channel, x, mut out)
-    out.push(choice("Copy message", .Copy { text: if a.m.at(o.channel) is .Some(i) { a.m.reworded(i, x).text.clone() } else { x.text.clone() } }))
-    out.push(choice("Copy with name and time", .CopyLine { channel: o.channel, seq: x.seq }))
-    out.push(choice("Copy name", .Copy { text: login.clone() }))
-    out.push(choice("Open on Twitch", .Browse { url: protocol.page_of("twitch", login) }))
+    out.push(choice(a.t("Copy message"), .Copy { text: if a.m.at(o.channel) is .Some(i) { a.m.reworded(i, x).text.clone() } else { x.text.clone() } }))
+    out.push(choice(a.t("Copy with name and time"), .CopyLine { channel: o.channel, seq: x.seq }))
+    out.push(choice(a.t("Copy name"), .Copy { text: login.clone() }))
+    out.push(choice(a.fill("Open on {site}", [("site", .Text("Twitch"))]), .Browse { url: protocol.page_of("twitch", login) }))
     a.ignore_choices(o.channel, x, mut out)
     out
 }
@@ -210,7 +210,7 @@ fn App.on_whisper(mut a: App, what: Whispering) {
 /// On a user card: whispering to them. Only where the user can, and not to themselves.
 fn draw_whisper_chip(a: App, mut v: ui.View<Msg>, channel: i64, login: str) {
     if a.m.platform(channel) != "twitch" || !a.speaks(channel) || a.m.sieve.own("twitch", login) { return }
-    chip(a, mut v, "whisper", "Whisper", a.look.text, whispering(.To { channel, login: login.clone() }))
+    chip(a, mut v, "whisper", a.t("Whisper"), a.look.text, whispering(.To { channel, login: login.clone() }))
 }
 
 // ---- Emotes

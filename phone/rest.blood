@@ -11,6 +11,8 @@ namespace coven
 extern service NativeRest {
     /// A socket on which a byte arrives with each note.
     fn wake() -> i32 = "coven_rest_wake"
+    /// The phone's language, as in `NativePhone`.
+    fn language(mut out: [u8]) -> u64 = "coven_phone_language"
     /// The oldest note from Rest.java, or 0.
     fn take(mut channel: i64, mut seq: i64, mut more: i64, mut text: [u8], mut len: u64) -> u32 = "coven_rest_take"
     /// Waits for a note, at most so many milliseconds, or with -1 as long as it takes.
@@ -67,11 +69,15 @@ fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 
 fn Rester.say(mut s: Rester, what: str) needs { NativeRest } { if s.said != what { s.said = what.clone(); NativeRest.line(std.bytes.of_str(what)) } }
 
 /// Takes in what the window may have changed.
-fn Rester.load(mut s: Rester) needs { std.sys.Fs } {
+fn Rester.load(mut s: Rester) needs { NativeRest, std.sys.Fs } {
     let account = load_account(s.dir)
     if account != s.r.a.account { let last = s.r.last.clone(); s.r = Resting { last } }
     s.r.a.account = move account
     s.r.a.prefs = load_prefs(s.dir)
+    let out = std.buf.filled<u8>(64, 0)
+    let n = { let into: [u8] = std.buf.slice_mut(mut out, 0, 64); NativeRest.language(mut into) }
+    s.r.a.computer_speech = std.text.from_utf8_lossy(std.buf.slice(out, 0, n))
+    s.r.a.speak()
     s.refused = ""
 }
 
@@ -171,7 +177,7 @@ fn Rester.connect(mut s: Rester) needs { NativeRest, wire.NativeWire, std.sys.Fs
                         s.p.tries = REST_PAUSES.len()
                         fail .Closed
                     }
-                    if event is .Welcome { .. } { s.p.since = NativeRest.now(); s.p.came(s.p.since); s.say("Ready to tell you of messages") }
+                    if event is .Welcome { .. } { s.p.since = NativeRest.now(); s.p.came(s.p.since); s.say(s.r.a.t("Ready to tell you of messages")) }
                     s.r.hear(move event, wall_ms())
                 }
                 .Pong(_) => {
@@ -197,8 +203,8 @@ fn run_rest(dir: str) needs { NativeRest, wire.NativeWire, std.sys.Fs, std.sys.C
         let _ = s.heed()
         if s.stop { break }
         let now = NativeRest.now()
-        for a in std.mem.replace(mut s.answers, []) { if now < a.until && s.refused.is_empty() && s.r.a.account.is_some() && s.network != 0 { s.answers.push(a.clone()) } else { Rester.unsent(a, "The server is out of reach.") } }
-        if !s.refused.is_empty() { s.say(s.refused) } else if s.r.a.account.is_none() { s.say("Sign in to a server first") } else if s.network == 0 { s.say("No network") }
+        for a in std.mem.replace(mut s.answers, []) { if now < a.until && s.refused.is_empty() && s.r.a.account.is_some() && s.network != 0 { s.answers.push(a.clone()) } else { Rester.unsent(a, s.r.a.t("The server is out of reach.")) } }
+        if !s.refused.is_empty() { s.say(s.r.a.known(s.refused)) } else if s.r.a.account.is_none() { s.say(s.r.a.t("Sign in to a server first")) } else if s.network == 0 { s.say(s.r.a.t("No network")) }
         if !s.wants() { NativeRest.alarm(0); NativeRest.hold(0); NativeRest.wait(-1); continue }
         if now < s.p.again {
             let until = s.p.again
@@ -218,10 +224,10 @@ fn run_rest(dir: str) needs { NativeRest, wire.NativeWire, std.sys.Fs, std.sys.C
         s.r.lost("")
         if broke {
             // It had been connected, so perhaps this is over in a moment.
-            if !s.why.is_empty() { s.say(s.why) } else if s.p.since == 0 && s.p.tries > 0 { s.say("The server is out of reach") }
+            if !s.why.is_empty() { s.say(s.r.a.known(s.why)) } else if s.p.since == 0 && s.p.tries > 0 { s.say(s.r.a.t("The server is out of reach")) }
             s.p.broke(NativeRest.now())
         } else { s.p.since = 0; s.p.asked = 0 }
-        for a in std.mem.replace(mut s.sent, []) { Rester.unsent(a, "The connection broke, so this may not have been sent.") }
+        for a in std.mem.replace(mut s.sent, []) { Rester.unsent(a, s.r.a.t("The connection broke, so this may not have been sent.")) }
         s.keep()
     }
     s.keep()

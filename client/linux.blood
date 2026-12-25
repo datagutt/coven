@@ -32,6 +32,9 @@ extern service NativeDesktop {
     /// "?" when the desktop has no such dialog.
     @target(os = "linux", os = "windows", os = "macos")
     fn picked(mut out: [u8]) -> u64 = "coven_file_picked"
+    /// Says how one of the words that are shown from C or by the UI library is said, by its English.
+    @target(os = "linux", os = "windows", os = "macos")
+    fn word(english: [u8], said: [u8]) = "coven_desktop_word"
     /// The number on the app's icon in the Dock, or none for 0.
     @target(os = "macos")
     fn badge(number: u64) = "coven_desktop_badge"
@@ -45,6 +48,23 @@ shareable extern service NativeEmoji {
     /// Draws an emoji as `side` by `side` points; 0 when there is no picture of it.
     @target(os = "linux", os = "windows")
     fn draw(text: [u8], side: u32, mut out: [u8]) -> u32 = "coven_look_emoji"
+}
+
+/// What the desktop's own dialogs and notifications say, and what macOS has in the menu bar.
+const DESKTOP_WORDS: Vec<str> = [
+    words.mark("Add"), words.mark("Choose"), words.mark("Sounds"), words.mark("Add a plugin"), words.mark("Choose a sound"), words.mark("Choose a file from Chatterino"), words.mark("Open")
+]
+const MENU_WORDS: Vec<str> = [
+    words.mark("Hide Coven"), words.mark("Hide Others"), words.mark("Show All"), words.mark("Quit Coven"), words.mark("Edit"), words.mark("Undo"), words.mark("Redo"), words.mark("Cut"), words.mark("Copy"), words.mark("Paste"), words.mark("Select All")
+    words.mark("View"), words.mark("Enter Full Screen"), words.mark("Exit Full Screen"), words.mark("Window"), words.mark("Minimize"), words.mark("Zoom"), words.mark("Close"), words.mark("Close Window")
+]
+
+/// Gives the desktop its words in the user's language, when that changed.
+fn App.tell_desktop(mut a: App) needs { NativeDesktop } {
+    if a.desktop_rev == .Some(a.ink.rev) || (a.desktop_rev.is_none() && !a.words.foreign()) { return }
+    a.desktop_rev = .Some(a.ink.rev)
+    for w in DESKTOP_WORDS { NativeDesktop.word(std.bytes.of_str(w), std.bytes.of_str(a.known(w))) }
+    if on_mac() { for w in MENU_WORDS { NativeDesktop.word(std.bytes.of_str(w), std.bytes.of_str(a.known(w))) } }
 }
 
 fn on_mac() -> bool { std.os.target() is .MacOs }
@@ -132,7 +152,7 @@ fn draw_title_bar(a: App, mut v: ui.View<Msg>) {
         v.row("hold", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(PAD_X, 0.0) }) { mut v => say(mut v, "name", "Coven", 12.0, ui.FACE_SEMIBOLD, l.muted) }
         v.on_drag() { e => if e.kind is .Move && std.f32.abs(e.dx) + std.f32.abs(e.dy) > 3.0 { .Some(Msg.Frame { act: .Move }) } else { .None } }
         v.on_input() { move e => if e.kind is .Down { clicks, .. } && clicks == 2 { .Send(Msg.Frame { act: .Resize }) } else { .Pass } }
-        for (key, label, icon, act) in [("minimise", "Minimise", ActionIcon.Minimise, FrameAct.Minimise), ("resize", "Maximise", .Maximise, .Resize), ("close", "Close", .Close, .Close)] {
+        for (key, label, icon, act) in [("minimise", a.t("Minimise"), ActionIcon.Minimise, FrameAct.Minimise), ("resize", a.t("Maximise"), .Maximise, .Resize), ("close", a.t("Close"), .Close, .Close)] {
             icon_button(mut v, key, "btn", label, icon, .Fixed(TITLE + 8.0), .Fill, 0.0, ui.Color.clear(), l.raised, l.muted, l.text, .Frame { act })
         }
     }

@@ -5,6 +5,8 @@ namespace coven
 extern service NativeMouse { fn right_clicks() = "coven_right_clicks" }
 
 const MENU: f32 = 250.0
+/// How wide it may grow for longer words than the English ones.
+const MENU_MOST: f32 = 380.0
 const MENU_ROW: f32 = 26.0
 
 /// Where it was opened, in the window, and on which message.
@@ -54,36 +56,36 @@ fn App.choices(a: App, o: Menu) -> Vec<MenuLine> {
     if x.to.is_some() { return a.whisper_choices(o, x) }
     let alone = x.alone()
     if protocol.is_activity(o.pane) && !alone {
-        out.push(choice("Show in chat", .Find { what: .Show { channel, seq: x.seq } }))
+        out.push(choice(a.t("Show in chat"), .Find { what: .Show { channel, seq: x.seq } }))
     }
-    if !o.link.is_empty() { out.push(choice("Open link", .Follow { url: o.link.clone() })); out.push(choice("Copy link", .Copy { text: o.link.clone() })) }
-    emote_choices(o, mut out)
+    if !o.link.is_empty() { out.push(choice(a.t("Open link"), .Follow { url: o.link.clone() })); out.push(choice(a.t("Copy link"), .Copy { text: o.link.clone() })) }
+    a.emote_choices(o, mut out)
     let gifts = a.gifts_of(channel, x.seq)
     // Many who got a gift on YouTube are in one row, and its first message is only about one of them.
     let someone = !(x.kind is .System) && !x.user_id.is_empty() && !(gifts.is_some() && x.notice.contains(YT_GIFT))
-    if someone && !alone && a.speaks(channel) && has_replies(a.m.platform(channel)) { out.push(choice("Reply", .ReplyTo { channel, seq: x.seq })) }
-    if someone && a.speaks(channel) { out.push(choice("Mention ${short(a.m.called(x.login, x.name), 18)}", .Mention { channel, seq: x.seq })) }
+    if someone && !alone && a.speaks(channel) && has_replies(a.m.platform(channel)) { out.push(choice(a.t("Reply"), .ReplyTo { channel, seq: x.seq })) }
+    if someone && a.speaks(channel) { out.push(choice(a.fill("Mention {name}", [("name", .Text(short(a.m.called(x.login, x.name), 18)))]), .Mention { channel, seq: x.seq })) }
     if !alone { a.thread_choices(channel, x, mut out); a.translate_choices(channel, x, mut out) }
-    out.push(choice("Copy message", .Copy { text: if gifts is .Some(g) { g.text.clone() } else if x.text.is_empty() { x.notice.clone() } else if a.m.at(channel) is .Some(i) { a.m.reworded(i, x).text.clone() } else { x.text.clone() } }))
+    out.push(choice(a.t("Copy message"), .Copy { text: if gifts is .Some(g) { g.text.clone() } else if x.text.is_empty() { x.notice.clone() } else if a.m.at(channel) is .Some(i) { a.m.reworded(i, x).text.clone() } else { x.text.clone() } }))
     if !someone { return out }
-    out.push(choice("Copy with name and time", .CopyLine { channel, seq: x.seq }))
+    out.push(choice(a.t("Copy with name and time"), .CopyLine { channel, seq: x.seq }))
     let name = if x.name.is_empty() { x.login.clone() } else { x.name.clone() }
     let user_id = x.user_id.clone()
-    out.push(choice("Copy name", .Copy { text: name.clone() }))
-    out.push(choice("About ${short(a.m.called(x.login, x.name), 18)}", .Look { channel, user_id: user_id.clone() }))
+    out.push(choice(a.t("Copy name"), .Copy { text: name.clone() }))
+    out.push(choice(a.fill("About {name}", [("name", .Text(short(a.m.called(x.login, x.name), 18)))]), .Look { channel, user_id: user_id.clone() }))
     let platform = a.m.platform(channel)
-    if !x.login.is_empty() { out.push(choice("Open on ${protocol.platform_name(platform)}", .Browse { url: protocol.page_of(platform, x.login) })) }
+    if !x.login.is_empty() { out.push(choice(a.fill("Open on {site}", [("site", .Text(protocol.platform_name(platform)))]), .Browse { url: protocol.page_of(platform, x.login) })) }
     a.rule_choices(channel, x, mut out)
     a.ignore_choices(channel, x, mut out)
     a.plugin_choices(channel, x.seq, mut out)
     a.own_choices(channel, x, mut out)
     if a.m.moderator(a.liked(channel), channel).is_none() { return out }
     out.push(MenuLine { label: "" })
-    if !alone && !x.deleted { out.push(choice("Delete message", .Act { channel, act: .Delete { seq: x.seq } })) }
-    out.push(choice("Time out for 10 minutes", .Act { channel, act: .Timeout { user_id: user_id.clone(), seconds: 600 } }, true))
-    out.push(choice("Time out for 1 day", .Act { channel, act: .Timeout { user_id: user_id.clone(), seconds: 86400 } }, true))
-    out.push(choice("Ban", .Act { channel, act: .Ban { user_id: user_id.clone() } }, true))
-    out.push(choice(unban_label(platform), .Act { channel, act: .Unban { user_id: user_id.clone() } }))
+    if !alone && !x.deleted { out.push(choice(a.t("Delete message"), .Act { channel, act: .Delete { seq: x.seq } })) }
+    out.push(choice(a.t("Time out for 10 minutes"), .Act { channel, act: .Timeout { user_id: user_id.clone(), seconds: 600 } }, true))
+    out.push(choice(a.t("Time out for 1 day"), .Act { channel, act: .Timeout { user_id: user_id.clone(), seconds: 86400 } }, true))
+    out.push(choice(a.t("Ban"), .Act { channel, act: .Ban { user_id: user_id.clone() } }, true))
+    out.push(choice(a.known(unban_label(platform)), .Act { channel, act: .Unban { user_id: user_id.clone() } }))
     for c in a.watch_choices(channel, user_id) { out.push(c.clone()) }
     if !alone { a.pin_choices(channel, x, mut out) }
     out
@@ -101,18 +103,27 @@ fn asks_menu(channel: i64, seq: i64, e: ui.InputEvent, pane: i64 = 0) -> ui.Repl
     }
 }
 
+/// How wide the menu is. Lines in other languages can be longer than any in English.
+fn App.menu_w(a: App, all: Vec<MenuLine>) -> f32 {
+    if !a.words.foreign() { return MENU * a.widen }
+    let most: u64 = 0
+    for c in all { if c.label.char_count() > most { most = c.label.char_count() } }
+    std.f32.min(std.f32.max(MENU, std.f32.min(MENU_MOST, 28.0 + most.to_f32() * 6.7)) * a.widen, std.f32.max(MENU, a.window_w - 8.0))
+}
+
 fn draw_menu(a: App, mut v: ui.View<Msg>) {
     let o = match a.menu { .Some(o) => o, .None => return }
     let all = a.choices(o)
     if all.is_empty() { return }
     let l = a.look
+    let wide = a.menu_w(all)
     let tall: f32 = 10.0
     for c in all { tall += if c.msg.is_some() { MENU_ROW } else { 9.0 } }
     // One that is taller than the window scrolls.
     let fits = tall <= a.window_h - 8.0
     if !fits { tall = a.window_h - 8.0 }
     // Beside the pointer, and inside the window.
-    let x = std.f32.max(4.0, std.f32.min(o.x + 1.0, a.window_w - MENU * a.widen - 4.0))
+    let x = std.f32.max(4.0, std.f32.min(o.x + 1.0, a.window_w - wide - 4.0))
     let y = std.f32.max(4.0, std.f32.min(o.y + 1.0, a.window_h - tall - 4.0))
     // A click anywhere else only closes it.
     let cover = v.style(ui.Style { overlay: true })
@@ -123,7 +134,7 @@ fn draw_menu(a: App, mut v: ui.View<Msg>) {
     }
     v.col("menu_place", ui.Box { h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.raised), radius: 7.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
-        v.col("menu", ui.Box { w: .Fixed(MENU * a.widen), h: if fits { .Hug } else { .Fixed(tall) }, pad: ui.Insets.all(5.0), style: st }) { mut v =>
+        v.col("menu", ui.Box { w: .Fixed(wide), h: if fits { .Hug } else { .Fixed(tall) }, pad: ui.Insets.all(5.0), style: st }) { mut v =>
             if fits { draw_choices(a, mut v, all) } else { v.scroll("choices", ui.Box { h: .Fill }) { mut v => draw_choices(a, mut v, all) } }
         }
     }

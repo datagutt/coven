@@ -86,6 +86,8 @@ javac -nowarn --release 17 -cp "$platform" -d "$apk/java" "$blood"/pkg/ui/androi
 find "$apk/java" -name '*.class' > "$dir/classes"
 "$tools/d8" --release --min-api 28 --lib "$platform" --output "$apk/dex" @"$dir/classes"
 rsync -a "$root/phone/res" "$apk/"
+# Every kind of Norwegian gives Bokmål, as in the app.
+for of in nn no; do cp -R "$apk/res/values-nb" "$apk/res/values-$of"; done
 echo "<resources><string name=\"name\" translatable=\"false\">$label</string></resources>" > "$apk/res/values/name.xml"
 mkdir -p "$apk/assets/licences"; cp "$root/LICENSE" "$apk/assets/licences/"; cp "$root/brand/LICENSE" "$apk/assets/licences/LICENSE-brand"
 for f in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do cp "$HOME/.blood/toolchains/v$version/$f" "$apk/assets/licences/blood-$f"; done

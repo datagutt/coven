@@ -1,6 +1,6 @@
 # Coven in more languages
 
-A plan, made on 25 December 2026. Step 1 and the first half of step 2 are built: all of Settings is in Norwegian. The owner has seen the page *Accounts* and likes how it sounds.
+A plan, made on 25 December 2026. Steps 1 and 2 are built: the whole app and the Android app are in Norwegian, apart from what the server writes. The owner has seen the page *Accounts* and likes how it sounds.
 
 The owner wants the app in Norwegian and English first. This is about Coven's own words: buttons, settings, errors, the server's pages. Translating what people write in chat is there already and stays a setting of its own, since someone can use Coven in English and still want French chat in Norwegian.
 
@@ -73,28 +73,28 @@ What was tried is in [tests.md](tests.md#coven-in-norwegian-the-first-page-of-se
 
 As built:
 
-- The setting is at the end of the first page, *Accounts*, so that the whole page can be judged at once. The list of pages and the search are in Norwegian for all pages, and what is on the others is English.
-- Days, clock times, lengths of time and thousands are in `libs/words` with tests, but nothing on that page shows any. The chat still writes them the English way, until step 2.
+- The setting is at the end of the first page, *Accounts*, so that the whole page can be judged at once. The list of pages and the search are in Norwegian for all pages.
+- Days, clock times, lengths of time and thousands are in `libs/words` with tests.
 - The script also fails for a translation that is there twice, and for a call whose text isn't a plain one written right there, since it can't follow that.
 - A few fixed texts that the server sends to that page are already translated in the app, by their English. Those with names in them stay English until step 3.
 - On Windows the app asks for the language of Windows' own words. What translating chat goes by there is how dates are written, which is often Norwegian where Windows is in English.
 
 *Good enough when:* the owner has seen that page in Norwegian and likes how it sounds. They do.
 
-### 2. The rest of the app: Settings built
+### 2. The rest of the app: built
 
-Every screen, menu, notification and message, in parts small enough to read: message box and splits, moderation, settings, highlights and filters, streaming, plugins, import. Buttons that choose between a word and an icon by room use the width of the translated word. The three words in the native file dialogs come along.
-
-All pages of Settings are in Norwegian, with their forms, the import from Chatterino, *This computer* and the theme editor with its sharing. What was tried is in [tests.md](tests.md#coven-in-norwegian-all-of-settings-passed-in-the-scripted-app).
+Every screen, menu, notification and message. What was tried is in [tests.md](tests.md#coven-in-norwegian-all-of-settings-passed-in-the-scripted-app), for Settings and [for the rest](tests.md#coven-in-norwegian-the-chat-window-passed-in-the-scripted-app).
 
 - The search in Settings finds every part by its Norwegian and by its English words. It draws every setting twice for that, once for each letter typed, and that can't be told from English by the time it takes.
-- Buttons that don't fit beside each other go to the next line. `client/button_rows.blood` guesses their width from the number of letters, since the window library doesn't wrap rows.
-- The mod buttons everybody starts with have English words, which are kept with the user's own. Settings shows them in Norwegian, and the chat in English.
-- The chat's functions are used by the theme editor's sample too, so "Replying to" is in English there.
+- Buttons in Settings that don't fit beside each other go to the next line. `client/button_rows.blood` guesses their width from the number of letters, since the window library doesn't wrap rows.
+- `client/word_room.blood` measures the words whose width decides what fits in a bar or a title, and says how much more room they need than the English ones. *Filter* and *Translate* are words or icons by that, and menus and the mod tools get wider by it. In English it says 0, so nothing moves there.
+- Rows of chat are kept laid out, with Coven's own words in them. Changing the language lays them out again. A new place that keeps translated text must be emptied in `App.say_with`.
+- The mod buttons everybody starts with have English words, which are kept with the user's own. They are shown translated, and a word the user wrote stays as it is.
+- The menu bar of the Mac is made by the window library, in English. `client/native/desktop_mac.m` finds its items by their English and names them anew. The words in the file dialogs come from the same list, `DESKTOP_WORDS` and `MENU_WORDS` in `client/linux.blood`. On Windows and Linux `client/native/said.c` keeps them.
+- macOS only shows its own dialogs in Norwegian for an app that says it has Norwegian. `tools/bundle.sh` says so.
+- The Android app asks Android for the phone's language before each picture, since it can be changed while the app is open. The texts that Android itself shows are in `phone/res/values/words.xml` and `phone/res/values-nb/words.xml`, and `tools/words.py` compares the two.
 
-What is left of this step: the first screen, the chat and its message box, tabs, menus, titles of splits, the user card, mod tools beside the chat, find, mentions, whispers, what is on air, and notifications. So are the words in the system's file dialogs, and most of the reasons why a pattern doesn't work, which come from the library.
-
-Settings names a few buttons that are still in English, such as Reply. Those names change when the buttons do.
+In English are most of the reasons why a pattern doesn't work, which come from the library, and what the server writes: its own lines in chat, such as who was timed out, why a message is held, the history on a user card and the moderation log.
 
 *Good enough when:* the pictures in the made-up language show no English and nothing cut off, also in narrow splits.
 
@@ -120,7 +120,7 @@ By the owner. They are everywhere, so they came before the rest:
 | timeout, mod, raid, emote, streamer, sub | the same |
 | highlight, plugin, prediction | utheving, tillegg, spådom |
 
-And these, which are only proposals: badge is "merke", whisper is "hvisking". In Settings the rest is "mønster" for a pattern, "hurtigtaster" for keys, "strøm" for a stream and "går direkte" for going live. "Watch streak" stays as it is.
+And these, which are only proposals: badge is "merke", whisper is "hvisking". The rest is "mønster" for a pattern, "hurtigtaster" for keys, "strøm" for a stream and "går direkte" for going live. "Watch streak" stays as it is. In chat an activity feed is "aktivitetsstrøm", an unban request "forespørsel", a bet "innsats", slow mode "sakte modus" and Shield Mode "skjoldmodus".
 
 The tone is as in English: short, "du", no "vennligst".
 

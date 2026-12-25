@@ -17,6 +17,8 @@
     static __typeof__(&name) real_##name = NULL; \
     __attribute__((constructor)) static void find_##name(void) { real_##name = (__typeof__(&name))dlsym(RTLD_NEXT, #name); }
 
+// Writes one of our words in the user's language.
+const char *coven_said(const char *english, char out[128]);
 // Any thread: ends the window's wait for the next event.
 void coven_wake(void);
 // The window's thread: brings the window to the front. `token` is what a clicked notification gives

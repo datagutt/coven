@@ -28,12 +28,12 @@ fn Model.wait_out(mut m: Model, now: u64) {
 
 fn seconds_left(until: u64, now: u64) -> u64 { if until <= now { 0 } else { (until - now + SECOND_NS - 1) / SECOND_NS } }
 
-/// A time that is counted down, such as `45 s`, `2 min 5 s` or `3 h 20 min`.
-fn countdown(s: u64) -> str {
-    if s < 60 { "$s s" } else if s < 3600 { both(s / 60, "min", s % 60, "s") } else if s < 86400 { both(s / 3600, "h", s % 3600 / 60, "min") } else { both(s / 86400, "days", s % 86400 / 3600, "h") }
+/// A time that is counted down, such as `45 s`, `2 min 5 s`, `3 h 20 min` or `2 days 3 h`.
+fn countdown(s: u64, tongue: words.Words = words.english()) -> str {
+    if s < 86400 { return tongue.length(s) }
+    let hours = s % 86400 / 3600
+    if hours == 0 { tongue.count(s / 86400, "1 day", "{n} days") } else { tongue.count(s / 86400, "1 day {hours}", "{n} days {hours}", [("hours", .Span(hours * 3600))]) }
 }
-
-fn both(a: u64, x: str, b: u64, y: str) -> str { if b == 0 { "$a $x" } else { "$a $x $b $y" } }
 
 /// Whether what holds for ordinary chatters doesn't for the account that writes in a channel.
 fn App.exempt(a: App, channel: i64) -> bool { a.speaker(channel) is .Some(who) && a.m.accounts[who].mods.contains(channel) }
@@ -44,11 +44,11 @@ fn App.modes_said(a: App, channel: i64) -> str {
     let m = a.m.modes.lookup(channel) ?? return ""
     if a.exempt(channel) { return "" }
     let out: Vec<str> = []
-    if m.subscribers { out.push("subscribers only") }
-    if m.followers is .Some(n) { out.push(if n == 0 { "followers only" } else { "followers only (${countdown(n * 60)})" }) }
-    if m.emotes { out.push("emotes only") }
-    if m.slow > 0 { out.push("slow (${countdown(m.slow)})") }
-    if m.unique { out.push("no repeated messages") }
+    if m.subscribers { out.push(a.t("subscribers only")) }
+    if m.followers is .Some(n) { out.push(if n == 0 { a.t("followers only") } else { a.fill("followers only ({time})", [("time", .Text(countdown(n * 60, a.words)))]) }) }
+    if m.emotes { out.push(a.t("emotes only")) }
+    if m.slow > 0 { out.push(a.fill("slow ({time})", [("time", .Text(countdown(m.slow, a.words)))])) }
+    if m.unique { out.push(a.t("no repeated messages")) }
     std.text.join(out, ", ")
 }
 
@@ -63,11 +63,12 @@ fn App.slow_left(a: App, channel: i64) -> u64 {
 
 /// What stands above the message box: why the last message wasn't sent, or that the account can't write.
 fn App.note(a: App, channel: i64) -> str {
-    if a.writing_of(channel) is .Some(i) && !a.writings[i].why.is_empty() { return "Not sent. ${a.writings[i].why}" }
+    if a.writing_of(channel) is .Some(i) && !a.writings[i].why.is_empty() { return a.fill("Not sent. {why}", [("why", .Text(a.known(a.writings[i].why)))]) }
     let who = a.speaker(channel) ?? return ""
     for s in a.m.silences {
         if s.channel != channel || s.account != a.m.accounts[who].id { continue }
-        return if s.seconds.is_none() { "${a.m.accounts[who].name} is banned here." } else { "${a.m.accounts[who].name} is timed out here for ${countdown(seconds_left(s.until, a.now))}." }
+        let name = a.m.accounts[who].name.clone()
+        return if s.seconds.is_none() { a.fill("{name} is banned here.", [("name", .Text(name))]) } else { a.fill("{name} is timed out here for {time}.", [("name", .Text(name)), ("time", .Text(countdown(seconds_left(s.until, a.now), a.words)))]) }
     }
     ""
 }
@@ -79,7 +80,8 @@ fn App.tell_box(mut a: App, sh: ui.Window, n: u64, width: f32) -> bool needs { u
     let name = a.m.accounts[who].name.clone()
     let modes = a.modes_said(channel)
     let place = if a.m.at(channel) is .Some(i) { a.m.rooms[i].info.name.clone() } else { "" }
-    let hints: Vec<str> = if channel == protocol.WHISPERS { whisper_hints(name) } else if modes.is_empty() { ["Message $place as $name", "Message as $name"] } else { ["Message $place as $name: $modes", "As $name: $modes", modes.clone()] }
+    let with: Vec<(str, words.Value)> = [("channel", .Text(place)), ("name", .Text(name.clone())), ("modes", .Text(modes.clone()))]
+    let hints: Vec<str> = if channel == protocol.WHISPERS { a.whisper_hints(name) } else if modes.is_empty() { [a.fill("Message {channel} as {name}", with), a.fill("Message as {name}", with)] } else { [a.fill("Message {channel} as {name}: {modes}", with), a.fill("As {name}: {modes}", with), modes.clone()] }
     let hint = hints[hints.len() - 1].clone()
     for h in hints { if a.ink.width(sh, h, BODY) <= width { hint = h.clone(); break } }
     let note = a.note(channel)
@@ -101,7 +103,7 @@ fn draw_note(a: App, mut v: ui.View<Msg>, channel: i64) {
     let st = v.style(ui.Style { bg: .Some(a.look.side), pad: ui.Insets { left: PAD_X, top: 4.0, right: 2.0, bottom: 4.0, specified: true }, clip_children: true })
     v.row("note", ui.Box { h: .Fixed(a.writings[i].note_h), gap: 6.0, align: .Center, style: st }) { mut v =>
         say(mut v, "why", a.writings[i].note, 12.0, ui.FACE_REGULAR, a.look.warn)
-        if !a.writings[i].why.is_empty() { close_icon(a, mut v, "forget", "Dismiss", .ForgetWhy { channel }) }
+        if !a.writings[i].why.is_empty() { close_icon(a, mut v, "forget", a.t("Dismiss"), .ForgetWhy { channel }) }
     }
 }
 

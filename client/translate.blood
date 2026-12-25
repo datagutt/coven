@@ -32,11 +32,12 @@ const AGAIN_NS: u64 = 30000000000
 const MAX_DONE: u64 = 3000
 /// The most an answer can take: a message of 500 characters, with room to grow.
 const ANSWER: u64 = 8192
-const WORKING: str = "Translating…"
+const WORKING: str = words.mark("Translating…")
 
 /// What came of translating a message: what stands under it, or "" when nothing does. `asked` means the
-/// user wanted this one; `again_ns` is when to try again, for want of the language `lacks`.
-pub struct Under { channel: i64, text: str = "", asked: bool = false, lacks: str = "", again_ns: u64 = 0 }
+/// user wanted this one; `again_ns` is when to try again, for want of the language `lacks`. A translation says
+/// which language it is `from`.
+pub struct Under { channel: i64, text: str = "", from: str = "", asked: bool = false, lacks: str = "", again_ns: u64 = 0 }
 
 struct Asking { id: i64, channel: i64, seq: i64, asked: bool, since_ns: u64 }
 
@@ -85,7 +86,14 @@ pub fn telling(clue: str) -> bool {
 pub fn Tongue.at(t: Tongue, seq: i64) -> Option<Under> { let u = t.done.lookup(seq); if u.is_some() { u } else { t.older.lookup(seq) } }
 
 /// What stands under a message.
-pub fn Tongue.under(t: Tongue, seq: i64) -> str { if t.at(seq) is .Some(u) { u.text.clone() } else { "" } }
+pub fn Tongue.under(t: Tongue, seq: i64, tongue: words.Words = words.english()) -> str {
+    let u = t.at(seq) ?? return ""
+    if u.text.is_empty() || u.from.is_empty() { return if u.text == WORKING { tongue.known(WORKING) } else { u.text } }
+    tongue.fill("{language}: {text}", [("language", .Text(first_big(tongue.known(u.from)))), ("text", .Text(u.text))])
+}
+
+/// A name as it starts a line. Norwegian writes the names of languages small.
+fn first_big(name: str) -> str { if name.is_empty() || name.byte(0) >= 128 { name.clone() } else { "${std.text.upper(name[0..1])}${name[1..name.len()]}" } }
 
 pub fn Tongue.put(mut t: Tongue, seq: i64, move u: Under) {
     if t.done.len() >= MAX_DONE { t.older = std.mem.replace(mut t.done, Map.new()) }
@@ -152,8 +160,8 @@ pub fn App.translate(mut a: App, what: Translating) {
 fn App.translate_choices(a: App, channel: i64, x: protocol.Message, mut out: Vec<MenuLine>) {
     if a.reads().is_none() || x.kind is .System || protocol.words_of(x).text.is_empty() || (a.by_server() && x.to.is_some()) { return }
     let u = a.ink.tongue.at(x.seq) ?? Under { channel }
-    if !u.text.is_empty() { out.push(choice("Hide the translation", .Translate { what: .Hide { channel, seq: x.seq } })) }
-    else { out.push(choice("Translate", .Translate { what: .One { channel, seq: x.seq } })) }
+    if !u.text.is_empty() { out.push(choice(a.t("Hide the translation"), .Translate { what: .Hide { channel, seq: x.seq } })) }
+    else { out.push(choice(a.t("Translate"), .Translate { what: .One { channel, seq: x.seq } })) }
 }
 
 /// Takes in one answer.
@@ -175,14 +183,16 @@ fn App.settle(mut a: App, x: Asking, what: str, language: str, text: str, now: u
     // The user hid it meanwhile.
     if x.asked && a.ink.tongue.under(x.seq) != WORKING { return }
     let own = if a.reads() is .Some((_, name)) { name } else { "" }
-    let who = if a.by_server() { SERVER } else { "macOS" }
+
     let i = a.m.at(x.channel) ?? return
     let (at, here) = place(a.m.rooms[i].messages, x.seq)
     let same = here && std.text.lower(protocol.words_of(a.m.reworded(i, a.m.rooms[i].messages[at])).text) == std.text.lower(text)
     let u = Under { channel: x.channel, asked: x.asked }
+    let with: Vec<(str, words.Value)> = [("from", .Text(a.known(language))), ("language", .Text(a.known(own)))]
+    let server = a.by_server()
     let why = ""
     if what == "1" && !same && !text.is_empty() {
-        u.text = "$language: $text"
+        u.text = text.clone(); u.from = language.clone()
         a.ink.tongue.lacking = [l.clone() for l in a.ink.tongue.lacking if l != language]
     } else if what == "2" {
         u.lacks = language.clone()
@@ -190,13 +200,13 @@ fn App.settle(mut a: App, x: Asking, what: str, language: str, text: str, now: u
         let new = !a.ink.tongue.lacking.contains(language)
         if new { a.ink.tongue.lacking.push(language.clone()) }
         // Without being asked, once is enough.
-        if new || x.asked { a.m.done = "To translate $language into $own, macOS must download it first. Settings shows where." }
-    } else if what == "5" || what == "1" { why = "That is already in $own." }
-    else if what == "3" { why = "$who can't translate $language into $own." }
-    else if what == "6" { why = "$who can't tell what language that is." }
+        if new || x.asked { a.m.done = a.fill("To translate {from} into {language}, macOS must download it first. Settings shows where.", with) }
+    } else if what == "5" || what == "1" { why = a.fill("That is already in {language}.", with) }
+    else if what == "3" { why = if server { a.fill("The server can't translate {from} into {language}.", with) } else { a.fill("macOS can't translate {from} into {language}.", with) } }
+    else if what == "6" { why = if server { a.t("The server can't tell what language that is.") } else { a.t("macOS can't tell what language that is.") } }
     else {
-        why = if what == DOWN { "The server's translator doesn't answer. Try again later." } else if what == BUSY { "The server has too much to translate now. Try again in a moment." } else if what == REWORDED { "Your ignores changed this message, so the server can't translate it." } else { "$who couldn't translate that." }
-        if a.by_server() && what != REWORDED { u.again_ns = now + AGAIN_NS }
+        why = if what == DOWN { a.t("The server's translator doesn't answer. Try again later.") } else if what == BUSY { a.t("The server has too much to translate now. Try again in a moment.") } else if what == REWORDED { a.t("Your ignores changed this message, so the server can't translate it.") } else if server { a.t("The server couldn't translate that.") } else { a.t("macOS couldn't translate that.") }
+        if server && what != REWORDED { u.again_ns = now + AGAIN_NS }
     }
     if x.asked && !why.is_empty() { a.m.done = why }
     a.ink.tongue.put(x.seq, move u)
@@ -333,7 +343,7 @@ fn draw_translates(a: App, mut v: ui.View<Msg>, i: u64) {
     if a.reads().is_none() { return }
     let channel = a.panes[i].frame.channel
     let on = a.translates(channel)
-    title_button(a, mut v, "translates", "Translate", if on { "Stop translating" } else { "" }, .Translate, on, a.title_room(i) >= WORDS_ROOM, .Translate { what: .Split { channel } })
+    title_button(a, mut v, "translates", a.t("Translate"), if on { a.t("Stop translating") } else { "" }, .Translate, on, a.title_words(i), .Translate { what: .Split { channel } })
 }
 
 /// The part of the settings about translation.
