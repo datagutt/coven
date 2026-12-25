@@ -1,0 +1,172 @@
+namespace coven_server
+
+fn follow_body(account: i64, user_id: str, login: str, name: str, at: str) -> Overheard {
+    .Event { account, kind: FOLLOW_EVENT, body: "{\"metadata\":{\"message_id\":\"f\",\"message_type\":\"notification\",\"subscription_type\":\"channel.follow\",\"subscription_version\":\"2\",\"message_timestamp\":\"$at\"},\"payload\":{\"subscription\":{\"id\":\"s\"},\"event\":{\"broadcaster_user_id\":\"22484632\",\"broadcaster_user_login\":\"forsen\",\"broadcaster_user_name\":\"Forsen\",\"user_id\":\"$user_id\",\"user_login\":\"$login\",\"user_name\":\"$name\",\"followed_at\":\"$at\"}}}" }
+}
+
+fn redemption_body(id: str, user_id: str, login: str, name: str, title: str, cost: u64, input: str) -> Overheard {
+    .Event { account: 1, kind: REDEMPTION_EVENT, body: "{\"metadata\":{\"message_id\":\"r\",\"message_type\":\"notification\",\"subscription_type\":\"channel.channel_points_custom_reward_redemption.add\",\"subscription_version\":\"1\",\"message_timestamp\":\"2026-04-01T12:05:00Z\"},\"payload\":{\"subscription\":{\"id\":\"s\"},\"event\":{\"id\":\"$id\",\"broadcaster_user_id\":\"22484632\",\"user_id\":\"$user_id\",\"user_login\":\"$login\",\"user_name\":\"$name\",\"user_input\":\"$input\",\"reward\":{\"id\":\"rw1\",\"title\":\"$title\",\"cost\":$cost},\"redeemed_at\":\"2026-04-01T12:05:00Z\"}}}" }
+}
+
+/// Logged-in broadcaster (user 1, account 1, Twitch id "22484632") + viewer Zork (user 2) in channel 1 ("forsen").
+fn broadcaster_hub(scopes: Vec<str>) -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let h = logged_in(["22484632"])?
+    for at in 0..2u64 { h.ask(at, .Open { channel: 1, after: 0 }, 12000)? }
+    h.keys[0].id = "22484632"
+    h.keys[0].scopes = .Some(set_of(scopes))
+    h.tell_accounts(1)?
+    h.tend(12000)?
+    h.overheard(.Ready { account: 1, session: "s1", kept: false }, 12000)?
+    h.tend(12000)?
+    h
+}
+
+test "Twitch follows stay private to moderators, deduplicate, and work for cards and bans" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in(["22484632"])?
+        h.keys[0].scopes = .Some(set_of([READ_FOLLOWERS]))
+        h.tell_accounts(1)?
+        h.tend(12000)?
+        h.overheard(.Ready { account: 1, session: "s1", kept: false }, 12000)?
+        h.tend(12000)?
+        assert h.errands.any({ e => e.task is .Subscribe { kind, version, room, .. } && kind == FOLLOW_EVENT && version == "2" && room == "22484632" })
+        h.errands = []
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+
+        // Deliver the same follow event twice (simulating two moderators subscribed to the same room).
+        let before_msgs = page(1, 99)?.0.len()
+        h.overheard(follow_body(1, "44", "ada", "Ada", "2026-04-01T12:10:00Z"), 30000)?
+        h.overheard(follow_body(1, "44", "ada", "Ada", "2026-04-01T12:10:00Z"), 30001)?
+        let mod_heard = heard(mut h, 0)
+        let viewer_heard = heard(mut h, 1)
+        assert mod_heard.len() == 1 && mod_heard[0].contains("\"ActivityItem\"") && mod_heard[0].contains("Ada followed.")
+        assert viewer_heard.is_empty()
+        // Never stored in public `messages`.
+        assert page(1, 99)?.0.len() == before_msgs
+
+        // Request.Activity returns the follow to moderator Kaia, and omits it for non-mod Zork.
+        h.ask(0, .Activity { id: 1, channel: 1, before: 0 }, 31000)?
+        h.ask(1, .Activity { id: 2, channel: 1, before: 0 }, 31000)?
+        let mod_page = heard(mut h, 0)[0]
+        let viewer_page = heard(mut h, 1)[0]
+        assert mod_page.contains("\"Activity\"") && mod_page.contains("Ada followed.")
+        assert viewer_page.contains("\"Activity\"") && !viewer_page.contains("Ada followed.")
+
+        // Follower who never chatted: moderator can open their card and ban them; non-mod gets no card.
+        h.ask(0, .Card { channel: 1, user_id: "44" }, 31500)?
+        h.ask(1, .Card { channel: 1, user_id: "44" }, 31500)?
+        assert heard(mut h, 0).any({ s => s.contains("\"Card\"") && s.contains("\"login\":\"ada\"") })
+        assert heard(mut h, 1).is_empty()
+        h.errands = []
+        h.ask(0, .Moderate { channel: 1, account: 1, act: .Ban { user_id: "44" } }, 31600)?
+        assert h.errands.len() == 1 && h.errands[0].task is .Ban { whom, .. } && whom.id == "44" && whom.login == "ada"
+
+        // Once Kaia loses moderator status, follows are no longer delivered or returned.
+        h.keys[0].mods = Set.new()
+        h.overheard(follow_body(1, "45", "bob", "Bob", "2026-04-01T12:11:00Z"), 32000)?
+        assert heard(mut h, 0).is_empty()
+        h.ask(0, .Activity { id: 3, channel: 1, before: 0 }, 32500)?
+        let after_demote = heard(mut h, 0)[0]
+        assert !after_demote.contains("Ada followed.") && !after_demote.contains("Bob followed.")
+    }
+}
+
+test "non-text channel point redemptions are recorded, while text redemptions wait for IRC" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = broadcaster_hub([REWARDS])?
+        assert h.errands.any({ e => e.task is .Subscribe { kind, version, room, .. } && kind == REDEMPTION_EVENT && version == "1" && room == "22484632" })
+        h.errands = []
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+
+        h.overheard(redemption_body("red-1", "9", "spam", "Spam", "Hydrate", 1500, ""), 20000)?
+        h.overheard(redemption_body("red-1", "9", "spam", "Spam", "Hydrate", 1500, ""), 20001)?
+        h.overheard(redemption_body("red-2", "9", "spam", "Spam", "Ask a question", 500, "hello!"), 20002)?
+        let out = heard(mut h, 0)
+        assert out.len() == 1 && out[0].contains("Spam redeemed Hydrate (1,500 points).")
+        h.ask(1, .Activity { id: 1, channel: 1, before: 0 }, 21000)?
+        let act = heard(mut h, 1)[0]
+        assert act.contains("Spam redeemed Hydrate (1,500 points).") && !act.contains("Ask a question")
+    }
+}
+
+test "activity index queries by channel, signals backfill in progress, backfills, and expires old rows" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in(["22484632"])?
+        h.keys[0].scopes = .Some(set_of([READ_FOLLOWERS]))
+        h.ask(0, .Add { platform: "twitch", name: "other" }, 2000)?
+        h.hear(.In { platform: "twitch", name: "other", id: "999" }, 2000)?
+        // Record regular chat + sub + cheer in channel 1 (day 1) and raid in channel 2 (day 5).
+        let day: i64 = 86400000
+        let d1 = day + 3000
+        let d5 = 5 * day + 6000
+        h.hear(lines([
+            "@id=c1;user-id=1;display-name=A;tmi-sent-ts=$d1 :a!x@x PRIVMSG #forsen :plain chat"
+            "@id=s1;user-id=2;display-name=B;msg-id=resub;system-msg=B\\ssubscribed.;tmi-sent-ts=${d1 + 1000} :tmi.twitch.tv USERNOTICE #forsen :yay"
+            "@id=b1;user-id=3;display-name=C;bits=500;tmi-sent-ts=${d1 + 2000} :c!x@x PRIVMSG #forsen :cheer500"
+            "@id=r1;user-id=4;display-name=D;msg-id=raid;system-msg=D\\sraided.;tmi-sent-ts=$d5 :tmi.twitch.tv USERNOTICE #other"
+        ]), d5)?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+
+        // Channel 1 query returns only channel 1's sub & cheer (not plain chat, not channel 2).
+        h.ask(0, .Activity { id: 1, channel: 1, before: 0 }, d5 + 1000)?
+        let ch1 = heard(mut h, 0)[0]
+        assert ch1.contains("B subscribed.") && ch1.contains("cheer500") && !ch1.contains("plain chat") && !ch1.contains("D raided.") && ch1.contains("\"indexing\":false")
+
+        // Channel 2 query returns only channel 2's raid.
+        h.ask(0, .Activity { id: 2, channel: 2, before: 0 }, d5 + 1000)?
+        let ch2 = heard(mut h, 0)[0]
+        assert ch2.contains("D raided.") && !ch2.contains("B subscribed.")
+
+        // Backfill in progress signals `indexing: true`, then `false` once `tend_activity` finishes.
+        let _ = sql"DELETE FROM activity".exec()?
+        let _ = sql"UPDATE activity_indexed SET low = 999999".exec()?
+        h.activity_indexed = false
+        h.activity_ms = 0
+        h.ask(0, .Activity { id: 3, channel: 1, before: 0 }, d5 + 2000)?
+        assert heard(mut h, 0)[0].contains("\"indexing\":true")
+        let _ = h.tend_activity(d5 + 5000)?
+        assert h.activity_indexed
+        h.ask(0, .Activity { id: 4, channel: 1, before: 0 }, d5 + 6000)?
+        let rebuilt = heard(mut h, 0)[0]
+        assert rebuilt.contains("B subscribed.") && rebuilt.contains("cheer500") && rebuilt.contains("\"indexing\":false")
+
+        // Add a private follow on day 1, then expire everything older than 2 days (before day 4).
+        h.overheard(follow_body(1, "44", "ada", "Ada", "1970-01-02T00:00:05Z"), d1 + 5000)?
+        let _ = heard(mut h, 0)
+        let _ = expire(6 * day, .Some(2))?
+        h.ask(0, .Activity { id: 5, channel: 1, before: 0 }, 6 * day + 1000)?
+        h.ask(0, .Activity { id: 6, channel: 2, before: 0 }, 6 * day + 1000)?
+        let after = heard(mut h, 0)
+        assert !after[0].contains("B subscribed.") && !after[0].contains("Ada followed.") && after[1].contains("D raided.")
+    }
+}
+
+test "refused EventSub subscriptions back off longer than transient errors" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = broadcaster_hub([REWARDS])?
+        let k = h.errands.find_index({ e => e.task is .Subscribe { kind, .. } && kind == REDEMPTION_EVENT }) ?? 999
+        let e = h.errands[k].clone()
+        h.errands = []
+        h.ran(Ran { errand: move e, answer: .Refused { why: "403" } }, 12000)?
+        h.tend(12000 + RESUBSCRIBE_MS + 1000)?
+        assert !h.errands.any({ x => x.task is .Subscribe { kind, .. } && kind == REDEMPTION_EVENT })
+        h.tend(12000 + REFUSED_SUB_MS + 1000)?
+        assert h.errands.any({ x => x.task is .Subscribe { kind, .. } && kind == REDEMPTION_EVENT })
+    }
+}
+
+test "broadcaster-only EventSub subscriptions omit moderator_user_id" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let sub_red = Task.Subscribe { kind: REDEMPTION_EVENT, version: "1", room: "22", session: "s1" }
+        let (sent_r, ans_r) = try_task(sub_red, ["202 {}"])?
+        assert ans_r is .Fine && sent_r[0].ends_with("{\"type\":\"channel.channel_points_custom_reward_redemption.add\",\"version\":\"1\",\"condition\":{\"broadcaster_user_id\":\"22\"},\"transport\":{\"method\":\"websocket\",\"session_id\":\"s1\"}}")
+
+        let sub_follow = Task.Subscribe { kind: FOLLOW_EVENT, version: "2", room: "22", session: "s1" }
+        let (sent_f, ans_f) = try_task(sub_follow, ["202 {}"])?
+        assert ans_f is .Fine && sent_f[0].ends_with("{\"type\":\"channel.follow\",\"version\":\"2\",\"condition\":{\"broadcaster_user_id\":\"22\",\"moderator_user_id\":\"7\"},\"transport\":{\"method\":\"websocket\",\"session_id\":\"s1\"}}")
+    }
+}

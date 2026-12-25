@@ -90,6 +90,9 @@ pub struct Hub {
     /// All older answers are listed by thread.
     threaded: bool = false
     threaded_ms: i64 = 0
+    /// All older activity events are listed in `activity`.
+    activity_indexed: bool = false
+    activity_ms: i64 = 0
     /// Questions about what is under pointers, for `abouts.blood`.
     curious: Vec<Curious> = []
     pins: Pins = Pins {}
@@ -101,7 +104,7 @@ pub struct Hub {
 
 /// Starts from the stored channels. Anything sent since the last `mark_alive` was missed.
 pub fn Hub.new() -> Hub needs { sql.Db } fails { sql.Error } {
-    let h = Hub {}
+    let h = Hub { activity_indexed: sql"SELECT low FROM activity_indexed".scalar<i64>()? == 0 }
     let alive = sql"SELECT alive_ms FROM counter".scalar<i64>()?
     h.refresh_channels(alive)?
     if alive > 0 { for c in wanted()? { h.lost.insert(c.id, alive) } }
@@ -284,6 +287,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .Inspect { channel, account, part, after } => h.inspect(at, user, channel, account, part, after, now_ms)?
         .Search { id, text, channels, before } => h.search(at, user, id, text, channels, before)?
         .Mentions { id, before } => h.look_out(at, user, id, before)?
+        .Activity { id, channel, before } => h.ask_activity(at, user, id, channel, before)?
         .Streams => h.streams(at, user, now_ms)
         .Around { channel, seq } => if has_channel(user, channel)? { h.seats[at].out.push(h.for_user(user, around(channel, seq)?)?) }
         .Newer { channel, after } => if has_channel(user, channel)? {

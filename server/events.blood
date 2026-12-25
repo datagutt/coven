@@ -165,10 +165,11 @@ fn overhear(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, move o: Overheard
 }
 
 /// What an account is subscribed to, each written as `kind room`.
-pub struct Subscribed { session: str = "", to: Set<str> = Set.new(), failed: Set<str> = Set.new(), retry: i64 = 0 }
+pub struct Subscribed { session: str = "", to: Set<str> = Set.new(), failed: Set<str> = Set.new(), retry: i64 = 0, refused: Map<str, i64> = Map.new() }
 
-/// How long after a failure we ask again.
+/// How long after a failure we ask again, and after Twitch refused it (such as for a non-affiliate).
 const RESUBSCRIBE_MS: i64 = 60000
+const REFUSED_SUB_MS: i64 = 3600000
 
 /// What an account is told about a room, and Twitch's version of it.
 fn Key.events(k: Key) -> Vec<(str, str)> {
@@ -176,6 +177,14 @@ fn Key.events(k: Key) -> Vec<(str, str)> {
     if k.allows(AUTOMOD) { for kind in AUTOMOD_EVENTS { out.push((kind.clone(), "2")) } }
     if k.allows(MOD_LOG) { out.push((MOD_EVENT, "2")) }
     if k.allows(READ_SUSPECTS) { for kind in SUSPECT_EVENTS { out.push((kind.clone(), "1")) } }
+    if k.allows(READ_FOLLOWERS) { out.push((FOLLOW_EVENT, "2")) }
+    out
+}
+
+/// What only the broadcaster is told about their own room.
+fn Key.owner_events(k: Key) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if k.allows(REWARDS) { out.push((REDEMPTION_EVENT, "1")) }
     out
 }
 
@@ -184,17 +193,24 @@ fn condition_of(kind: str, room: str, me: str) -> Map<str, str> {
     let out: Map<str, str> = Map.new()
     if kind == WHISPER_EVENT { out.insert("user_id", me.clone()); return out }
     out.insert("broadcaster_user_id", room.clone())
-    out.insert("moderator_user_id", me.clone())
+    if kind != REDEMPTION_EVENT { out.insert("moderator_user_id", me.clone()) }
     out
 }
 
 /// Keeps every account subscribed to its whispers, and in the user's channels that it moderates. Runs about once a second.
 fn Hub.subscribe(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     for i in 0..h.keys.len() {
-        if h.keys[i].subscribed.retry == 0 || now_ms < h.keys[i].subscribed.retry { continue }
-        for f in std.mem.replace(mut h.keys[i].subscribed.failed, Set.new()).items_view() { let _ = h.keys[i].subscribed.to.remove(f) }
-        h.keys[i].subscribed.retry = 0
-        h.resubscribe = true
+        if h.keys[i].subscribed.retry != 0 && now_ms >= h.keys[i].subscribed.retry {
+            for f in std.mem.replace(mut h.keys[i].subscribed.failed, Set.new()).items_view() { let _ = h.keys[i].subscribed.to.remove(f) }
+            h.keys[i].subscribed.retry = 0
+            h.resubscribe = true
+        }
+        let expired: Vec<str> = [k.clone() for k in h.keys[i].subscribed.refused.keys_view() if (h.keys[i].subscribed.refused.lookup(k) ?? 0) <= now_ms]
+        for k in expired {
+            let _ = h.keys[i].subscribed.refused.remove(k)
+            let _ = h.keys[i].subscribed.to.remove(k)
+            h.resubscribe = true
+        }
     }
     if !h.resubscribe { return }
     h.resubscribe = false
@@ -205,6 +221,7 @@ fn Hub.subscribe(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
         for r in h.listed {
             if r.platform != "twitch" || h.keys[i].platform != "twitch" || !h.keys[i].can_moderate(r.id) || !has_channel(user, r.channel)? { continue }
             for (kind, version) in h.keys[i].events() { needed.push((kind.clone(), version.clone(), r.id.clone())) }
+            if h.keys[i].id == r.id { for (kind, version) in h.keys[i].owner_events() { needed.push((kind.clone(), version.clone(), r.id.clone())) } }
         }
         if h.keys[i].platform == "twitch" && !h.keys[i].refresh.is_empty() && h.keys[i].allows(WHISPER) { needed.push((WHISPER_EVENT, "1", "")) }
         // The connection goes, and its subscriptions with it.
@@ -220,9 +237,12 @@ fn Hub.subscribe(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     if ears != h.ears { h.ears = move ears; h.relisten = true }
 }
 
-/// Notes that a subscription is missing, to try again in a while.
-fn Hub.unsubscribed(mut h: Hub, k: u64, kind: str, room: str, now_ms: i64) {
-    let _ = h.keys[k].subscribed.failed.insert("$kind $room")
+/// Notes that a subscription is missing, to try again in a while. A refusal waits much longer so
+/// non-affiliate channels aren't asked every minute.
+fn Hub.unsubscribed(mut h: Hub, k: u64, kind: str, room: str, now_ms: i64, refused: bool = false) {
+    let key = "$kind $room"
+    if refused { h.keys[k].subscribed.refused.insert(key, now_ms + REFUSED_SUB_MS); return }
+    let _ = h.keys[k].subscribed.failed.insert(key)
     if h.keys[k].subscribed.retry == 0 { h.keys[k].subscribed.retry = now_ms + RESUBSCRIBE_MS }
 }
 
@@ -242,6 +262,6 @@ pub fn Hub.overheard(mut h: Hub, o: Overheard, now_ms: i64) needs { sql.Db } fai
             // Most likely the login ended or the account no longer moderates there. Ask now.
             h.keys[k].checked = 0
         }
-        .Event { account, kind, body } => if AUTOMOD_EVENTS.contains(kind) { h.automod(kind, body, now_ms)? } else if SUSPECT_EVENTS.contains(kind) { h.hear_suspect(kind, body, now_ms)? } else if kind == MOD_EVENT { h.hear_act(body, now_ms)? } else if kind == WHISPER_EVENT { h.hear_whisper(account, body, now_ms)? }
+        .Event { account, kind, body } => if AUTOMOD_EVENTS.contains(kind) { h.automod(kind, body, now_ms)? } else if SUSPECT_EVENTS.contains(kind) { h.hear_suspect(kind, body, now_ms)? } else if kind == MOD_EVENT { h.hear_act(body, now_ms)? } else if kind == WHISPER_EVENT { h.hear_whisper(account, body, now_ms)? } else if kind == FOLLOW_EVENT { h.hear_follow(body, now_ms)? } else if kind == REDEMPTION_EVENT { h.hear_redemption(body, now_ms)? }
     }
 }
