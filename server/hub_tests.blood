@@ -83,7 +83,17 @@ test "lost chat is said in the history, after a dropped connection and after a r
         mark_alive(30000)?
         let again = Hub.new()?
         again.hear(.In { platform: "twitch", name: "forsen", id: "22484632" }, 30000 + 7200000)?
-        assert page(1, 99)?.0[1].notice.contains("for 2 h")
+        // Without chat in between, the second gap folds into the first.
+        let folded = page(1, 99)?.0
+        assert folded.len() == 1 && folded[0].notice.contains("2 times (2 h in all)")
+        // After a real chat message, a later restart makes a separate gap line.
+        let back_at: i64 = 30000 + 7201000
+        again.hear(lines(["@id=m1;user-id=7;tmi-sent-ts=$back_at :x!x@x PRIVMSG #forsen :back"]), back_at)?
+        mark_alive(back_at + 1000)?
+        let third = Hub.new()?
+        third.hear(.In { platform: "twitch", name: "forsen", id: "22484632" }, back_at + 1000 + 7200000)?
+        let after = page(1, 99)?.0
+        assert after.len() == 3 && after[2].notice.contains("for 2 h")
     }
 }
 

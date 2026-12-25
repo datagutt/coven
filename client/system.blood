@@ -1,0 +1,358 @@
+/// Keeps inactive chats from filling with Coven's own grey lines: hides retired lines, keeps only
+/// the latest live or offline line in a silent stretch, and folds gaps and runs of system lines into
+/// a slim grey divider that opens and closes on click.
+namespace coven
+
+/// A group of Coven's own lines folded under one divider.
+pub struct SystemGroup {
+    label: str
+    seqs: Vec<i64>
+    /// In a merged split, the channels represented in the group; empty in a single-channel split.
+    channels: Vec<i64> = []
+}
+
+/// How one of Coven's own lines appears in a split.
+pub enum SystemRow {
+    /// Not one of Coven's own collapsible lines.
+    None
+    /// One non-gap line shown directly, such as the latest live notice.
+    Alone
+    /// Folded into one slim grey divider line; clicking opens `group.seqs`.
+    Closed { group: SystemGroup }
+    /// The first row of an opened group, carrying the clickable divider above it.
+    Head { group: SystemGroup }
+    /// A following row of an opened group.
+    Body
+}
+
+@derive(Copy, std.Eq, std.Show)
+enum NoticeKind { None, Gap, Air, Emotes, Other }
+
+/// A visible non-mod system message waiting to be pruned or grouped with its neighbours.
+@derive(Copy)
+struct SystemItem {
+    channel: i64
+    room: u64
+    at: u64
+    seq: i64
+    kind: NoticeKind
+}
+
+fn Row.is_system(r: Row) -> bool { !(r.system is .None) }
+
+/// Height of the clickable divider above an opened group's first row, or 0 for every other row.
+fn Row.head_h(r: Row, s: Shape) -> f32 { if r.system is .Head { .. } { system_line_h(s) } else { 0.0 } }
+
+/// Whether trimming messages before `first` cuts into a folded or opened system group at this row.
+fn Row.cuts_at(r: Row, first: i64) -> bool {
+    match r.system {
+        .Closed { group } | .Head { group } => !group.seqs.is_empty() && group.seqs[0] < first
+        .Body => true
+        .None | .Alone => false
+    }
+}
+
+/// How many real messages (not Coven's own lines) arrived below what the user is reading.
+pub fn Rows.news_below(r: Rows) -> u64 {
+    let start = r.rows.len() - std.num.min<u64>(r.below, r.rows.len())
+    let n: u64 = 0
+    for i in start..r.rows.len() { if !r.rows[i].is_system() { n += 1 } }
+    n
+}
+
+/// The row that shows `seq`, either directly or folded inside a collapsed divider.
+fn Rows.row_with(r: Rows, seq: i64) -> Option<u64> {
+    let n = r.find(seq)
+    if n >= r.rows.len() { return .None }
+    if r.rows[n].seq == seq { return .Some(n) }
+    if r.rows[n].system is .Closed { group } && group.seqs.contains(seq) { return .Some(n) }
+    .None
+}
+
+/// Whether `seq` already has a visible non-collapsed row of its own.
+fn Rows.has_exact(r: Rows, seq: i64) -> bool {
+    let n = r.find(seq)
+    n < r.rows.len() && r.rows[n].seq == seq && !(r.rows[n].system is .Closed { .. })
+}
+
+/// Whether the server retired this system line.
+fn is_retired_system(x: protocol.Message) -> bool {
+    x.kind is .System && (x.deleted || x.notice.is_empty())
+}
+
+/// Whether a room has no messages left besides retired system lines.
+fn no_live_messages(messages: Vec<protocol.Message>) -> bool {
+    for x in messages { if !is_retired_system(x) { return false } }
+    true
+}
+
+/// What kind of non-mod system line `x` is, if any.
+fn notice_kind(x: protocol.Message) -> NoticeKind {
+    if !(x.kind is .System) || x.modded.is_some() || is_retired_system(x) { return .None }
+    if x.facts is .Some(f) {
+        match f.what {
+            "gap" => return .Gap
+            "air" => return .Air
+            "emotes" => return .Emotes
+            _ => {}
+        }
+    }
+    .Other
+}
+
+fn is_system_groupable(x: protocol.Message) -> bool { !(notice_kind(x) is .None) }
+
+/// Whether an edited `seq` belongs to a non-mod system message or an existing system row.
+fn is_edited_system(messages: Vec<protocol.Message>, rows: Vec<Row>, seq: i64) -> bool {
+    let (at, here) = place(messages, seq)
+    if here && messages[at].kind is .System && messages[at].modded.is_none() { return true }
+    let n = std.slice.partition_point(rows.view_of()) { row => row.seq < seq }
+    n < rows.len() && rows[n].is_system()
+}
+
+fn system_font_size(s: Shape) -> f32 { std.f32.max(10.0, time_size(s.size) * 0.92) }
+
+fn system_line_h(s: Shape) -> f32 { std.f32.ceil(s.size * 1.15) + 6.0 }
+
+/// Short centered label for a folded divider, built from the messages' facts.
+fn system_label(m: Model, items: Vec<SystemItem>) -> str {
+    let all_gaps = true
+    let all_emotes = true
+    for it in items {
+        if !(it.kind is .Gap) { all_gaps = false }
+        if !(it.kind is .Emotes) { all_emotes = false }
+    }
+    if all_gaps {
+        let count: u64 = 0
+        let total_ms: i64 = 0
+        let filled = true
+        for it in items {
+            let x = m.rooms[it.room].messages[it.at]
+            if x.facts is .Some(f) {
+                count += if f.times > 0 { f.times } else { 1 }
+                total_ms += std.num.max<i64>(0, f.span_ms)
+                if !f.filled { filled = false }
+            } else {
+                count += 1
+                filled = false
+            }
+        }
+        let head = if count <= 1 { if filled { "Gap filled" } else { "Gap" } } else { if filled { "$count gaps filled" } else { "$count gaps" } }
+        return if total_ms > 0 { "$head · ${protocol.duration(total_ms)}" } else { head }
+    }
+    if all_emotes { return "${items.len()} emote changes" }
+    "${items.len()} notices"
+}
+
+/// Whether a non-mod system line passes the user's rules and this split's filters.
+fn system_visible(k: Ink, m: Model, i: u64, x: protocol.Message, among: i64) -> bool {
+    if is_retired_system(x) || k.skips(x) { return false }
+    let v = m.weigh(i, x)
+    if v.hidden { return false }
+    let at = if among != 0 { m.at(among) ?? i } else { i }
+    m.passes(k.filters, at, x, v.marked)
+}
+
+/// Drops superseded live and offline lines within one silent stretch, keeping the latest per
+/// channel and any line the user explicitly jumped to.
+fn prune_system(items: Vec<SystemItem>, expanded: Set<i64>) -> Vec<SystemItem> {
+    let last_air: Map<i64, u64> = Map.new()
+    for idx in 0..items.len() {
+        if items[idx].kind is .Air { last_air.insert(items[idx].channel, idx) }
+    }
+    let kept: Vec<SystemItem> = []
+    for idx in 0..items.len() {
+        let keep = match items[idx].kind {
+            .Air => last_air.lookup(items[idx].channel) == .Some(idx) || expanded.contains(items[idx].seq)
+            _ => true
+        }
+        if keep { kept.push(items[idx]) }
+    }
+    kept
+}
+
+fn closed_row(k: Ink, move group: SystemGroup, from: i64) -> Row {
+    let seq = group.seqs[group.seqs.len() - 1]
+    Row {
+        seq, h: system_line_h(k.shape), doc: ui.tokens.RichDoc.new(), lay: ui.tokens.RichLayout.new(), marks: []
+        color: k.look.muted, notice: false, deleted: false, tints: [], user_id: "", mixed: false, from
+        system: .Closed { group: move group }
+    }
+}
+
+/// Whether removing a message between two system groups left them sitting directly next to each other.
+fn has_split_system(rows: Vec<Row>) -> bool {
+    for i in 1..rows.len() {
+        if rows[i - 1].is_system() && rows[i].is_system() && !(rows[i].system is .Body) { return true }
+    }
+    false
+}
+
+fn build_item(mut k: Ink, sh: ui.Window, m: Model, at: (u64, u64), width: f32, channels: Vec<i64>, blended: bool) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+    if blended { marked(mut k, sh, m, at, width, channels) } else { row_for(mut k, sh, m, at.0, at.1, width) }
+}
+
+fn flush_system(mut k: Ink, sh: ui.Window, m: Model, mut pending: Vec<SystemItem>, mut out: Vec<Row>, width: f32, channels: Vec<i64>, blended: bool) needs { ui.WindowHost, std.sys.Clock } {
+    let kept = prune_system(std.mem.replace(mut pending, []), k.expanded)
+    if kept.is_empty() { return }
+    // A single non-gap notice (such as the latest live line or one emote change) shows directly.
+    if kept.len() == 1 && !(kept[0].kind is .Gap) {
+        if build_item(mut k, sh, m, (kept[0].room, kept[0].at), width, channels, blended) is .Some(row) {
+            row.system = .Alone
+            out.push(move row)
+        }
+        return
+    }
+    let seqs = [it.seq for it in kept]
+    let label = system_label(m, kept)
+    let from_channels: Vec<i64> = []
+    if channels.len() > 1 {
+        for it in kept { if !from_channels.contains(it.channel) { from_channels.push(it.channel) } }
+    }
+    let group = SystemGroup { label: move label, seqs: move seqs, channels: move from_channels }
+    let open = group.seqs.any({ s => k.expanded.contains(s) })
+    if !open {
+        let from = if channels.len() > 1 { kept[kept.len() - 1].channel } else { 0 }
+        out.push(closed_row(k, move group, from))
+        return
+    }
+    let first = true
+    for it in kept {
+        if build_item(mut k, sh, m, (it.room, it.at), width, channels, blended) is .Some(row) {
+            if first {
+                row.system = .Head { group: group.clone() }
+                row.h += system_line_h(k.shape)
+                first = false
+            } else {
+                row.system = .Body
+            }
+            out.push(move row)
+        }
+    }
+}
+
+/// Builds rows for `items`, folding gaps and consecutive non-mod system lines.
+fn collect_rows(mut k: Ink, sh: ui.Window, m: Model, items: Vec<(u64, u64)>, width: f32, channels: Vec<i64>, blended: bool) -> Vec<Row> needs { ui.WindowHost, std.sys.Clock } {
+    let out: Vec<Row> = []
+    let pending: Vec<SystemItem> = []
+    for at in items {
+        let x = m.rooms[at.0].messages[at.1]
+        if is_retired_system(x) { continue }
+        let id = m.rooms[at.0].info.id
+        let nk = notice_kind(x)
+        // A line that a plugin put notes on stays visible on its own so the notes never vanish.
+        if nk is .None || !m.notes_on(id, x.seq).is_empty() {
+            if build_item(mut k, sh, m, at, width, channels, blended) is .Some(row) {
+                if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, width, channels, blended) }
+                out.push(move row)
+            }
+            continue
+        }
+        let among = if blended && !channels.contains(id) { channels[0] } else { 0 }
+        if system_visible(k, m, at.0, x, among) {
+            pending.push(SystemItem { channel: id, room: at.0, at: at.1, seq: x.seq, kind: nk })
+        }
+    }
+    if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, width, channels, blended) }
+    out
+}
+
+/// Drops rows older than `first` after trimming, rebuilding the leading system run if `first`
+/// cut through a folded or opened group.
+priv fn trim_front(mut r: Rows, mut k: Ink, sh: ui.Window, m: Model, channels: Vec<i64>, first: i64, width: f32, blended: bool, inline: bool) needs { ui.WindowHost, std.sys.Clock } {
+    if r.rows.is_empty() || (r.rows[0].seq >= first && !r.rows[0].cuts_at(first)) { return }
+    let kept: Vec<Row> = []
+    for row in move std.mem.replace(mut r.rows, []) { if row.seq >= first { kept.push(move row) } }
+    if !kept.is_empty() && kept[0].cuts_at(first) {
+        let cut: u64 = 0
+        while cut < kept.len() && kept[cut].is_system() { cut += 1 }
+        let stop = if cut < kept.len() { kept[cut].seq } else { std.i64.MAX }
+        let spans: Vec<Span> = []
+        for id in channels {
+            if m.at(id) is .Some(i) {
+                let (from, _) = place(m.rooms[i].messages, first)
+                let (end, _) = place(m.rooms[i].messages, stop)
+                if from < end { spans.push(Span { room: i, at: from, end }) }
+            }
+        }
+        if inline && m.at(protocol.WHISPERS) is .Some(i) {
+            let (from, _) = place(m.rooms[i].messages, first)
+            let (end, _) = place(m.rooms[i].messages, stop)
+            if from < end { spans.push(Span { room: i, at: from, end }) }
+        }
+        let rebuilt = collect_rows(mut k, sh, m, weave(m, spans), width, channels, blended)
+        let n: u64 = 0
+        for row in move kept {
+            if n >= cut { rebuilt.push(move row) }
+            n += 1
+        }
+        r.rows = move rebuilt
+    } else {
+        r.rows = move kept
+    }
+    r.relist(0, 0)
+}
+
+/// Opens a folded grey divider, or folds an opened group back into one.
+fn App.toggle_system(mut a: App, channel: i64, seqs: Vec<i64>) {
+    if seqs.is_empty() { return }
+    let open = seqs.any({ s => a.ink.expanded.contains(s) })
+    for s in seqs {
+        if open { let _ = a.ink.expanded.remove(s) } else { let _ = a.ink.expanded.insert(s) }
+    }
+    if a.pane(channel) is .Some(n) {
+        // Opening the last row while following reveals its lines right away instead of waiting out the pointer hold.
+        if !open && a.panes[n].rows.follow && a.panes[n].rows.below == 0 && !a.panes[n].rows.rows.is_empty() {
+            let last = a.panes[n].rows.rows[a.panes[n].rows.rows.len() - 1].seq
+            if seqs.contains(last) {
+                if a.pane(a.held) == .Some(n) { a.held = 0 }
+                a.panes[n].rows.held = false
+            }
+        }
+        for id in a.panes[n].all() { if a.m.at(id) is .Some(i) { a.m.rooms[i].change.sifted = true } }
+    } else if a.m.at(channel) is .Some(i) {
+        a.m.rooms[i].change.sifted = true
+    }
+}
+
+/// If split `n` is about to jump to a folded or superseded system line, opens it first so it shows.
+fn App.reveal_target(mut a: App, n: u64, all: Vec<i64>) -> bool {
+    if a.m.turning(all) { return false }
+    let target: i64 = 0
+    for id in all { if a.m.at(id) is .Some(i) { target = std.num.max<i64>(target, a.m.rooms[i].past.target) } }
+    if target == 0 || a.panes[n].rows.has_exact(target) || a.ink.expanded.contains(target) { return false }
+    let found = for id in all {
+        if a.m.message(id, target) is .Some(x) && is_system_groupable(x) { break true }
+    } else { false }
+    if !found { return false }
+    let _ = a.ink.expanded.insert(target)
+    for id in all { if a.m.at(id) is .Some(i) { a.m.rooms[i].change.sifted = true } }
+    true
+}
+
+/// Right-click opens the menu and scrolling passes through, without copying a word on double-click.
+fn on_system_line(channel: i64, seq: i64, e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { .. } if e.mods.ctrl => .Send(Msg.OpenMenu { menu: Menu { channel, seq, x: e.rect.x + e.x, y: e.rect.y + e.y } })
+        .Wheel { dx, dy, .. } => wheel(channel, dx, dy)
+        _ => .Pass
+    }
+}
+
+/// Draws a folded divider (or the header above an opened group) that toggles on click.
+fn draw_system_line(a: App, mut v: ui.View<Msg>, origins: Vec<Origin>, l: Look, s: Shape, channel: i64, group: SystemGroup, open: bool) {
+    let bar = v.style(ui.Style { pad: ui.Insets.xy(s.margin, 0.0), hover_bg: .Some(l.stripe) })
+    v.row("system_line", ui.Box { h: .Fixed(system_line_h(s)), gap: 6.0, align: .Center, style: bar }) { mut v =>
+        v.on_click(displaying(.ToggleSystem { channel, seqs: group.seqs.clone() }))
+        let rule = v.style(ui.Style { bg: .Some(l.line), hover_bg: .Some(l.muted), inherit_hover: true })
+        let label = v.style(ui.Style { font: chat_font(s, system_font_size(s), ui.FACE_REGULAR), color: .Some(l.muted), hover_color: .Some(l.text), inherit_hover: true })
+        v.rect("left", ui.Box { h: .Fixed(1.0), style: rule })
+        let side = std.f32.round(system_font_size(s) * 1.05)
+        for id in group.channels {
+            for o in origins { if o.id == id { draw_origin(a, mut v, "from$id", o, side) } }
+        }
+        v.text("label", group.label, label)
+        draw_action_icon(mut v, "chevron", if open { .ChevronUp } else { .ChevronDown }, l.muted, 11.0)
+        v.rect("right", ui.Box { h: .Fixed(1.0), style: rule })
+    }
+}
