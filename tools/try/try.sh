@@ -128,7 +128,7 @@ front)
   # The app itself is what a browser starts, with the same words after it.
   echo "${3:-}" > "$dir/front.t"; mv "$dir/front.t" "$dir/front"
   if [ -n "${3:-}" ] && ! { [ -f "$dir/browser.pid" ] && kill -0 "$(cat "$dir/browser.pid")" 2> /dev/null; }; then
-    HOME=$dir/home/me COVEN_HOME=$dir/home node "$here/browser.mjs" "$dir/app" "$dir/front" > "$dir/browser.log" 2>&1 & echo $! > "$dir/browser.pid"; cat "$dir/browser.pid" >> "$dir/pids"
+    COVEN_HOME=$dir/home node "$here/browser.mjs" "$dir/app" "$dir/front" > "$dir/browser.log" 2>&1 & echo $! > "$dir/browser.pid"; cat "$dir/browser.pid" >> "$dir/pids"
   fi ;;
 tokens) grep -rlF made-up-token "$dir" --exclude-dir=src ;;
 down)

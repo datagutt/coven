@@ -1,4 +1,4 @@
-// Tests the app as the program that a browser starts: node tools/host_test.mjs APP
+// Tests the app as the program that a browser starts: APP=PATH node --test tools/host_test.mjs
 // It speaks to it as a browser does, in a folder of its own.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
