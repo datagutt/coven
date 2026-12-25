@@ -1,0 +1,92 @@
+namespace words
+
+fn norsk() -> Words { Words.of(.Norwegian) }
+
+fn on(year: i32, month: std.time.Month, day: std.time.Day) -> std.time.Date fails { std.Malformed } { std.time.date(year, month, day)? }
+
+test "the computer's language, however the system writes it" {
+    for id in ["nb", "nb-NO", "nn-NO", "no", "NO_no", "nb_NO.UTF-8", "nn_NO@euro", "nb-Latn-SJ"] { assert Language.of(id) == .Norwegian }
+    for id in ["", "C", "C.UTF-8", "POSIX", "en-GB", "sv-SE", "da_DK.UTF-8", "nob", "nl-NO", "æ"] { assert Language.of(id) == .English }
+}
+
+test "a text is found by its English, and is English without a translation" {
+    assert norsk().t("Log out") == "Logg ut" && english().t("Log out") == "Log out"
+    assert norsk().t("Nobody translated this.") == "Nobody translated this."
+}
+
+test "a note tells two uses apart and is never shown" {
+    let w = english()
+    assert w.t("Open#the filter is open") == "Open" && norsk().t("Open#the filter is open") == "Open"
+    assert w.t("Open #coven, or #7") == "Open #coven, or #7" && w.t("#coven") == "#coven" && w.t("") == "" && w.t("#") == "#"
+    w.texts.insert("Open#the filter is open", "Åpent")
+    w.texts.insert("Open", "Åpne")
+    assert w.t("Open#the filter is open") == "Åpent" && w.t("Open") == "Åpne"
+    assert w.count(2, "1 left#seats", "{n} left#seats") == "2 left" && w.count(1, "1 left#seats", "{n} left#seats") == "1 left"
+}
+
+test "a text from elsewhere is translated if it is known and otherwise left alone" {
+    assert norsk().known("Chat") == "Chat" && norsk().known("The code has expired. Start again.") == "Koden er utløpt. Start på nytt."
+    for w in [english(), norsk(), made_up()] { assert w.known("see http://a.b/c#d {x}") == "see http://a.b/c#d {x}" }
+}
+
+test "values go to their names, in whatever order the language has them" {
+    let w = english()
+    w.texts.insert("{who} banned {whom}", "{whom} ble utestengt av {who}")
+    assert w.fill("{who} banned {whom}", [("who", .Text("mia")), ("whom", .Text("kaia"))]) == "kaia ble utestengt av mia"
+    // What people call themselves is never read as a place, and a name nobody gave stays to be seen.
+    assert w.fill("{a} and {b}", [("a", .Text("{b}")), ("b", .Text("{a}"))]) == "{b} and {a}"
+    assert w.fill("{a}, {c} {", [("a", .Text("æ"))]) == "æ, {c} {"
+    assert norsk().fill("Log in as {name}", [("name", .Text("mia"))]) == "Logg inn som mia"
+}
+
+test "one and many go by the language's rule" {
+    let w = norsk()
+    w.counts.insert("{n} messages from {who}", ["1 melding fra {who}", "{n} meldinger fra {who}"])
+    let said: Vec<str> = [w.count(n, "1 message from {who}", "{n} messages from {who}", [("who", .Text("{n}"))]) for n in [0u64, 1, 2, 21, 1234]]
+    assert said == ["0 meldinger fra {n}", "1 melding fra {n}", "2 meldinger fra {n}", "21 meldinger fra {n}", "1\u{a0}234 meldinger fra {n}"]
+    // Without a translation, and one that lacks a form.
+    assert w.count(1, "1 day", "{n} days") == "1 day" && w.count(1500, "1 day", "{n} days") == "1\u{a0}500 days"
+    w.counts.insert("{n} days", ["{n} dager"])
+    assert w.count(3, "1 day", "{n} days") == "3 dager"
+    assert english().count(1500, "1 day", "{n} days") == "1,500 days"
+}
+
+test "numbers have their thousands apart" {
+    for (n, en, no) in [(0u64, "0", "0"), (999, "999", "999"), (1234, "1,234", "1\u{a0}234"), (1234567, "1,234,567", "1\u{a0}234\u{a0}567")] {
+        assert english().number(n) == en && norsk().number(n) == no
+    }
+}
+
+test "lengths of time, days, times of day and lists are written as the language does" {
+    let (en, no) = (english(), norsk())
+    for (seconds, e, n) in [(0u64, "0 s", "0 s"), (45, "45 s", "45 s"), (60, "1 min", "1 min"), (4500, "1 h 15 min", "1 t 15 min"), (3600, "1 h", "1 t"), (3601, "1 h", "1 t"), (97200, "1 d 3 h", "1 d 3 t"), (86400000, "1,000 d", "1\u{a0}000 d")] {
+        assert en.length(seconds) == e && no.length(seconds) == n
+    }
+    let eve = on(2026, 12, 24)?
+    assert en.day(eve, false) == "24 Dec" && no.day(eve, false) == "24. des." && en.day(eve, true) == "24 Dec 2026" && no.day(eve, true) == "24. des. 2026"
+    assert no.day(on(2026, 5, 17)?, false) == "17. mai"
+    assert no.clock(9, 7) == "09:07" && no.clock(21, 7, .Some(5)) == "21:07:05" && en.clock(0, 7, .None, true) == "12:07 AM" && en.clock(13, 0, .None, true) == "1:00 PM"
+    assert en.listed(["raids"]) == "raids" && en.listed(["raids", "polls", "AutoMod"]) == "raids, polls and AutoMod" && no.listed(["a", "b"]) == "a og b" && no.listed([]) == ""
+    // A shortened month at the end of a sentence has one full stop.
+    assert no.fill("Since {day}.", [("day", .Day { date: eve, year: false })]) == "Since 24. des." && en.fill("Since {day}.", [("day", .Day { date: eve, year: false })]) == "Since 24 Dec."
+    assert no.fill("{n} in {time}", [("n", .Count(5000)), ("time", .Length(90))]) == "5\u{a0}000 in 1 min 30 s"
+}
+
+test "the made-up language is longer, marked, and keeps the places" {
+    let w = made_up()
+    assert w.t("Close split") == "[Ċļöšé šþļîţ ~~~]"
+    for text in ["Off", "Close split", "Log in to send messages and moderate. Reading needs no account."] {
+        let long = w.t(text)
+        let (n, was) = (long.char_count(), text.char_count())
+        assert long.starts_with("[") && long.ends_with("]") && n * 10 >= was * 13 && n <= was + was / 3 + 4
+    }
+    let said = w.fill("Log in as {name}#x", [("name", .Text("mia"))])
+    assert said.contains(" mia ") && !said.contains("{") && !said.contains("#")
+    assert w.count(2, "1 day", "{n} days").contains("2 ") && w.known("Log out") == w.t("Log out") && w.known("never heard of") == "never heard of"
+}
+
+test "every translation is there once, and nothing in it is empty" {
+    let w = norsk()
+    assert w.texts.len() == NORWEGIAN.len() && w.counts.len() == NORWEGIAN_COUNTS.len()
+    for (from, to) in NORWEGIAN { assert !from.is_empty() && !to.trim().is_empty() }
+}
