@@ -1007,7 +1007,7 @@ These are one run of 22 seconds each, with the pretend translator for Coven's ow
 
 Not covered: the app on real Linux and Windows, where only the few lines of C that find the computer's language were compiled, and on Linux run; a Mac that really has an older macOS; a real LibreTranslate with a key, with other languages, or on a slow computer; YouTube; two real devices or many users at once; Coven and LibreTranslate together in Docker.
 
-## Coven for Android, a prototype: works on an emulator, not tried on a phone
+## Coven for Android, a prototype: works on an emulator and a Pixel 11 Pro XL
 
 Run on 25 December 2026 on Google's emulator without a window, with Android 16, four cores and an M3 Pro's graphics, against `tools/try`. [phone/README.md](../phone/README.md) says how to build and measure it.
 
@@ -1037,4 +1037,16 @@ What didn't work:
 - On Android 9 the app started but the screen stayed black: that emulator image has no working Vulkan. So whether it runs on Android 9 is not known, and a phone without Vulkan would show the same without a word.
 - The channel's name and *Send* don't grow with larger text.
 
-Not covered: a real phone, any version between 9 and 16, a real Coven server over https, typing a link by hand, hours in the background, Kick and YouTube chats, merged chats, other keyboards, and TalkBack, which can't read anything Blood draws.
+Not covered: a phone slower than the Pixel below, any version between 9 and 16, a real Coven server over https, typing a link by hand, hours in the background, Kick and YouTube chats, merged chats, other keyboards, and TalkBack, which can't read anything Blood draws.
+
+The same package on a Pixel 11 Pro XL with Android 17, plugged in, its screen at up to 120 Hz, with the pretend services over the USB cable, 25 seconds following and 25 scrolling:
+
+| Two moving emotes in every message | 10 messages a second | 50 messages a second |
+|---|---|---|
+| Cold start until the first chat is on the screen, three times | 0.29 to 0.37 s | 0.31 to 0.33 s |
+| Frames a second, scrolling | 109 | 106 |
+| Late frames while scrolling (more than 25 ms) | 2 of 2,727 | 2 of 2,632 |
+| CPU, following and scrolling | 26% and 87% of a core | 34% and 86% of a core |
+| Memory at the end (PSS) | 278 MB | 335 MB |
+
+Of the 335 MB, 176 are graphics memory, which the emulator didn't count. The battery was 26.6 °C before and 26.9 °C after. Not covered there: writing, coming back from the background, mobile data, an hour of use, and what it takes from the battery.
