@@ -31,8 +31,11 @@ const char *coven_said(const char *english, char out[128]) {
     const char *is = english;
     hold();
     for (int i = 0; i < WORDS; i++) if (strcmp(words[i].english, english) == 0) is = words[i].said;
-    strncpy(out, is, LONGEST - 1);
-    out[LONGEST - 1] = 0;
+    // Windows' headers call `strncpy` outdated, which stops the build.
+    size_t n = strlen(is);
+    if (n >= LONGEST) n = LONGEST - 1;
+    memcpy(out, is, n);
+    out[n] = 0;
     let();
     return out;
 }
