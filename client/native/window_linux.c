@@ -81,15 +81,15 @@ xcb_generic_event_t *our_xcb_poll_for_event(xcb_connection_t *c) {
 }
 
 // The library's window is the first on its connection. It may be hidden until it has its place.
-REAL(xcb_create_window)
-xcb_void_cookie_t our_xcb_create_window(xcb_connection_t *c, uint8_t depth, xcb_window_t w, xcb_window_t parent, int16_t x, int16_t y, uint16_t wide, uint16_t tall, uint16_t border, uint16_t class, xcb_visualid_t visual, uint32_t mask, const void *values) INSTEAD_OF(xcb_create_window);
-xcb_void_cookie_t our_xcb_create_window(xcb_connection_t *c, uint8_t depth, xcb_window_t w, xcb_window_t parent, int16_t x, int16_t y, uint16_t wide, uint16_t tall, uint16_t border, uint16_t class, xcb_visualid_t visual, uint32_t mask, const void *values) {
+REAL(xcb_create_window_aux_checked)
+xcb_void_cookie_t our_xcb_create_window_aux_checked(xcb_connection_t *c, uint8_t depth, xcb_window_t w, xcb_window_t parent, int16_t x, int16_t y, uint16_t wide, uint16_t tall, uint16_t border, uint16_t class, xcb_visualid_t visual, uint32_t mask, const xcb_create_window_value_list_t *values) INSTEAD_OF(xcb_create_window_aux_checked);
+xcb_void_cookie_t our_xcb_create_window_aux_checked(xcb_connection_t *c, uint8_t depth, xcb_window_t w, xcb_window_t parent, int16_t x, int16_t y, uint16_t wide, uint16_t tall, uint16_t border, uint16_t class, xcb_visualid_t visual, uint32_t mask, const xcb_create_window_value_list_t *values) {
     if (x11_own(c) == NULL) {
         coming = (struct own){ .x11 = c, .window = w };
         net_state = atom(c, "_NET_WM_STATE");
         net_hidden = atom(c, "_NET_WM_STATE_HIDDEN");
     }
-    return real_xcb_create_window(c, depth, w, parent, x, y, wide, tall, border, class, visual, mask, values);
+    return real_xcb_create_window_aux_checked(c, depth, w, parent, x, y, wide, tall, border, class, visual, mask, values);
 }
 
 // How large the desktop wants things to be, in thousandths. The library asks under Wayland only.

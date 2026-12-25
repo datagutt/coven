@@ -165,7 +165,7 @@ fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>) -> str needs { std.sys.Fs, s
             "up" => w.input_with(mut a, .Wheel { x: 600.0, y: 300.0, dy: 0.0 - (std.num.parse_u64(p[1]) ?? 0).to_f32() }, draw, on)
             "down" => w.input_with(mut a, .Wheel { x: 600.0, y: 300.0, dy: (std.num.parse_u64(p[1]) ?? 0).to_f32() }, draw, on)
             "size" => w.input_with(mut a, .Resize { width: (std.num.parse_u64(p[1]) ?? 0).to_f32(), height: (std.num.parse_u64(p[2]) ?? 0).to_f32() }, draw, on)
-            "alert" => a.alerts.push(Alert { channel: (std.num.parse_u64(p[1]) ?? 0).to_i64(), seq: 1000000 + a.alerts.len().to_i64(), title: "someone", text: rest })
+            "alert" => a.alerts.push(Alert { channel: (std.num.parse_u64(p[1]) ?? 0).to_i64(), seq: (std.sys.Clock.now() / 1000000).to_i64(), title: "someone", text: rest })
             "set" => { let _ = try std.sys.Fs.write("$dir/${p[1]}", std.bytes.of_str("")) }
             "unset" => { let _ = try std.sys.Fs.remove("$dir/${p[1]}") }
             "blur" => {}

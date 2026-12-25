@@ -96,6 +96,32 @@ int main(void) { @autoreleasepool {
     CHECK(coven_window_full() == 0);
     settle();
 
+    // A second window has everything for itself. Neither is ever on the screen.
+    Pane *two = [[Pane alloc] initWithContentRect:NSMakeRect(-9000, -9000, 300, 200) styleMask:style backing:NSBackingStoreBuffered defer:YES];
+    two.shown = NSWindowOcclusionStateVisible;
+    coven_window_follow(1, two); coven_window_at(1);
+    two.shown = 0; [posts postNotificationName:NSWindowDidChangeOcclusionStateNotification object:two];
+    [posts postNotificationName:NSWindowDidEnterFullScreenNotification object:two];
+    CHECK(coven_window_visible() == 0 && coven_window_full() == 1);
+    coven_window_at(0);
+    CHECK(coven_window_visible() == 1 && coven_window_full() == 0);
+    coven_window_at(1);
+    int32_t place[2] = { 0, 0 };
+    NSRect screen = NSScreen.mainScreen.visibleFrame;
+    int64_t x = (int64_t)screen.origin.x + 40, y = (int64_t)screen.origin.y + 50;
+    CHECK(coven_window_put(x, y) == 1 && coven_window_place(place, 2) == 1 && place[0] == x && place[1] == y);
+    CHECK(coven_window_put(90000, 90000) == 0 && coven_window_place(place, 2) == 1 && place[0] == x);  // That screen is gone.
+    coven_window_to_pointer();
+    CHECK(NSPointInRect(NSEvent.mouseLocation, two.frame) && !two.isVisible);
+    CHECK(coven_window_under(place, 2) == -1);  // What isn't on the screen isn't under the pointer.
+    coven_window_raise();
+    CHECK(two.fronted == 1 && w.fronted == 0 && activated == 1);
+    activated = 0;
+    coven_window_stop(1);
+    CHECK(coven_window_visible() == 1 && coven_window_place(place, 2) == 0);
+    coven_window_at(0);
+    settle();
+
     Centre *c = [Centre new]; c.added = [NSMutableArray array]; c.removed = [NSMutableArray array];
     center = (UNUserNotificationCenter *)c; delegate = [CovenAlerts new];
     show(7, 1, "Ada in one", "", "hé 👋", true);
