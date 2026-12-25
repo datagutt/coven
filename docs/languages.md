@@ -48,7 +48,7 @@ Tried with 1,500 made-up texts: it builds in a second, loads in under a millisec
 
 **The server's pages**, such as the landing page and the ones for logging in, follow the language the browser asks for.
 
-**Which language:** a setting in the app, *As this computer*, *English* or *Norsk*, kept for each device. Every kind of Norwegian (`nb`, `nn`, `no`) gives Bokmål. It changes at once, without a restart. The search in Settings finds the English words too, as guides and other people use them.
+**Which language:** a setting in the app, *As this computer*, *English* or *Norsk*, kept for each device. It follows the computer by itself, which the owner decided. Every kind of Norwegian (`nb`, `nn`, `no`) gives Bokmål. It changes at once, without a restart. The search in Settings finds the English words too, as guides and other people use them.
 
 ## What stays English
 
@@ -85,21 +85,18 @@ The texts it sends, the descriptions of commands, errors in filters, and its pag
 
 By the owner, on a page with the English beside the Norwegian and a picture of where it is. Then a note in the README on how to add a language: one file and one line.
 
-## Words to agree on first
+## Words agreed on
 
-They are everywhere, so they come before the rest. Proposals, none decided:
+By the owner. They are everywhere, so they came before the rest:
 
-| English | Norwegian | |
-|---|---|---|
-| split | rute | |
-| tab | fane | |
-| highlight | utheving | |
-| badge | merke | |
-| whisper | hvisking | |
-| ban, unban | utestenge, slippe inn igjen | or "banne", which also means to swear |
-| timeout | timeout | what people say; "pause" is close but unclear |
-| mod, raid, emote, streamer | the same | |
-| sub | sub | "abonnent" in longer texts |
+| English | Norwegian |
+|---|---|
+| split | rute |
+| tab | fane |
+| ban, unban | utestenge, slippe inn igjen |
+| timeout, mod, raid, emote, streamer, sub | the same |
+
+And these, which are only proposals: highlight is "utheving", badge is "merke", whisper is "hvisking".
 
 The tone is as in English: short, "du", no "vennligst".
 
@@ -107,11 +104,5 @@ The tone is as in English: short, "du", no "vennligst".
 
 - Languages written from right to left. Blood's window library still has faults with them on Windows and Linux ([blood#2076](https://github.com/anomalyco/blood/issues/2076), [blood#2487](https://github.com/anomalyco/blood/issues/2487)), and every screen would have to be mirrored.
 - Nynorsk, until someone wants to write it.
-- The website, coven.im.
+- The website, coven.im, which stays in English. Decided by the owner.
 - Translations by machine that nobody has read. The first Norwegian is a draft until step 4 is done, and the app says so beside the setting.
-
-## Undecided
-
-- Whether the app follows the computer's language by itself, or starts in English for everyone. The plan has it follow.
-- Norwegian words or the English ones people use in chat, as in the table.
-- Whether the website should be in Norwegian too.
