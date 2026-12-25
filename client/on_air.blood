@@ -73,7 +73,7 @@ fn Model.take_airs(mut m: Model, all: Vec<protocol.OnAir>) -> bool {
 }
 
 /// "2 h 5 min".
-fn lasted(ms: i64) -> str { let long = std.num.max<i64>(ms, 0) / 60000; if long < 60 { "$long min" } else { "${long / 60} h ${long % 60} min" } }
+fn lasted(ms: i64, tongue: words.Words) -> str { tongue.hours((std.num.max<i64>(ms, 0) / 60000).to_u64()) }
 
 /// Takes the server's news and says whether something on screen changes besides titles, which `say_air` sees to.
 fn App.hear_airs(mut a: App, all: Vec<protocol.OnAir>) -> bool {
@@ -92,7 +92,7 @@ fn App.rise(mut a: App, now_ms: i64) {
         let s = a.m.airs.lookup(id) ?? continue
         if !a.prefs.air.tells(id) || (s.since_ms != 0 && now_ms - s.since_ms > BEGINS_MS) { continue }
         let name = a.m.rooms[i].info.name.clone()
-        a.alerts.push(Alert { channel: id, seq: a.m.rooms[i].info.newest, title: "$name is live", text: about_stream(s, ["${protocol.platform_name(a.m.rooms[i].info.platform)}"]), sound: a.prefs.air.sound.clone() })
+        a.alerts.push(Alert { channel: id, seq: a.m.rooms[i].info.newest, title: a.fill("{name} is live", [("name", .Text(name))]), text: about_stream(s, ["${protocol.platform_name(a.m.rooms[i].info.platform)}"]), sound: a.prefs.air.sound.clone() })
     }
 }
 
@@ -148,14 +148,14 @@ fn draw_tab_edge(a: App, mut v: ui.View<Msg>, t: protocol.Tab) {
 fn App.air_words(a: App, s: protocol.OnAir) -> str {
     let p = a.prefs.air
     let out: Vec<str> = []
-    if p.uptime && s.since_ms != 0 { out.push(lasted(a.air.now_ms - s.since_ms)) }
-    if p.viewers && !a.hidden(.Viewers) { out.push(watched(s.viewers)) }
+    if p.uptime && s.since_ms != 0 { out.push(lasted(a.air.now_ms - s.since_ms, a.words)) }
+    if p.viewers && !a.hidden(.Viewers) { out.push(watched(s.viewers, a.words)) }
     if p.game && !s.game.is_empty() { out.push(s.game.clone()) }
     if p.title && !s.title.is_empty() { out.push(s.title.clone()) }
     std.text.join(out, " · ")
 }
 
-fn watched(n: i64) -> str { "${grouped(std.num.max<i64>(n, 0).to_u64())} watching" }
+fn watched(n: i64, tongue: words.Words) -> str { tongue.fill("{n} watching", [("n", .Count(std.num.max<i64>(n, 0).to_u64()))]) }
 
 /// Brings what the titles say up to date; false when it is as it was.
 fn App.say_air(mut a: App, sh: ui.Window) -> bool needs { ui.WindowHost, std.sys.Clock } {
@@ -219,13 +219,13 @@ fn draw_tip(a: App, mut v: ui.View<Msg>) {
         v.col("card", ui.Box { w: .Fixed(wide), h: .Hug, gap: 4.0, pad: ui.Insets.xy(12.0, 9.0), style: st }) { mut v =>
             v.row("who", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 live_dot(a, mut v, "live", true, l.raised)
-                say(mut v, "name", "${a.m.rooms[i].info.name} is live on ${protocol.platform_name(a.m.rooms[i].info.platform)}", 12.5, ui.FACE_SEMIBOLD, l.text)
+                say(mut v, "name", a.fill("{name} is live on {site}", [("name", .Text(a.m.rooms[i].info.name.clone())), ("site", .Text(protocol.platform_name(a.m.rooms[i].info.platform)))]), 12.5, ui.FACE_SEMIBOLD, l.text)
             }
             if !s.title.is_empty() { say(mut v, "title", s.title, 13.0, ui.FACE_REGULAR, l.text) }
             if !s.game.is_empty() { say(mut v, "game", s.game, 12.0, ui.FACE_REGULAR, l.muted) }
             let more: Vec<str> = []
-            if s.since_ms != 0 { more.push("For ${lasted(a.air.now_ms - s.since_ms)}") }
-            if !a.hidden(.Viewers) { more.push(watched(s.viewers)) }
+            if s.since_ms != 0 { more.push(a.fill("For {time}", [("time", .Text(lasted(a.air.now_ms - s.since_ms, a.words)))])) }
+            if !a.hidden(.Viewers) { more.push(watched(s.viewers, a.words)) }
             if !more.is_empty() { say(mut v, "more", std.text.join(more, " · "), 12.0, ui.FACE_REGULAR, l.muted) }
         }
     }
@@ -233,11 +233,11 @@ fn draw_tip(a: App, mut v: ui.View<Msg>) {
 
 /// What `/uptime` answers.
 fn App.uptime(a: App, i: u64) -> str {
-    let name = a.m.rooms[i].info.name
+    let name = a.m.rooms[i].info.name.clone()
     match a.m.live(a.m.rooms[i].info.id) {
-        .None => "Coven doesn't know whether $name is live."
-        .Some(false) => "$name isn't live."
-        .Some(true) => if a.m.airs.lookup(a.m.rooms[i].info.id) is .Some(s) && s.since_ms != 0 { "$name has been live for ${lasted(a.air.now_ms - s.since_ms)}." } else { "$name is live." }
+        .None => a.fill("Coven doesn't know whether {name} is live.", [("name", .Text(name))])
+        .Some(false) => a.fill("{name} isn't live.", [("name", .Text(name))])
+        .Some(true) => if a.m.airs.lookup(a.m.rooms[i].info.id) is .Some(s) && s.since_ms != 0 { a.fill("{name} has been live for {time}.", [("name", .Text(name)), ("time", .Text(lasted(a.air.now_ms - s.since_ms, a.words)))]) } else { a.fill("{name} is live.", [("name", .Text(name))]) }
     }
 }
 
