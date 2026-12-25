@@ -296,7 +296,7 @@ Plugins are small JavaScript files that your server runs for you: they add notes
 
 ## Hosting
 
-To host it for other devices, use `compose.yaml`, which puts Caddy in front for HTTPS.
+To host it for other devices, use `compose.yaml`, which puts Caddy in front for HTTPS. A phone that waits for notifications keeps a connection on which nothing is said for up to half an hour. If you put another proxy in front, it must leave such a connection open, which nginx does only with a longer `proxy_read_timeout`.
 
 Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app against a pretend Twitch, Kick and YouTube, without a window, and takes pictures of it.
 
