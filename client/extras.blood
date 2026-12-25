@@ -85,8 +85,8 @@ fn Model.look_more(mut m: Model, channel: i64, user_id: str) {
 
 /// Whether a bet may be placed or a comment added is unknown when the server goes away.
 fn More.lost(mut m: More) {
-    if m.adding { m.adding = false; m.card_why = "The server was lost before it answered. Look whether the comment is there." }
-    if m.placing.is_some() { m.placing = .None; m.bet_why = "The server was lost before it answered. Look at your bet before you bet again." }
+    if m.adding { m.adding = false; m.card_why = words.mark("The server was lost before it answered. Look whether the comment is there.") }
+    if m.placing.is_some() { m.placing = .None; m.bet_why = words.mark("The server was lost before it answered. Look at your bet before you bet again.") }
 }
 
 fn Model.hear_more(mut m: Model, channel: i64, move extra: protocol.Extra) {
@@ -102,7 +102,7 @@ fn Model.hear_more(mut m: Model, channel: i64, move extra: protocol.Extra) {
         .Log { deeds, why } => if m.more.at == channel { m.more.log = .Some(deeds); m.more.log_why = why }
         .Bets { bets, points, why } => if m.more.at == channel { m.more.bets = .Some(bets); m.more.points = points; m.more.bets_why = why }
         .Placed { why } => {
-            if m.more.placing is .Some(s) && why.is_empty() { m.done = "You bet ${grouped(s.points)} points on ${s.title}." }
+            if m.more.placing is .Some(s) && why.is_empty() { m.done = m.words.fill("You bet {n} points on {choice}.", [("n", .Count(s.points)), ("choice", .Text(s.title.clone()))]) }
             m.more.placing = .None
             m.more.bet_why = why
             let who = m.more.who
@@ -146,8 +146,8 @@ fn App.on_more(mut a: App, msg: MoreMsg) {
             let p = match a.m.person { .Some(p) => p.clone(), .None => return }
             let text = a.m.more.typed.trim().clone()
             if text.is_empty() || a.m.more.adding { return }
-            if text.char_count() > protocol.MAX_COMMENT { a.m.more.card_why = "A comment has at most ${protocol.MAX_COMMENT} characters."; return }
-            if !a.m.online { a.m.more.card_why = "Nothing was done: the server is out of reach."; return }
+            if text.char_count() > protocol.MAX_COMMENT { a.m.more.card_why = a.fill("A comment has at most {n} characters.", [("n", .Count(protocol.MAX_COMMENT))]); return }
+            if !a.m.online { a.m.more.card_why = words.mark("Nothing was done: the server is out of reach."); return }
             let who = a.m.keeper(p.channel) ?? return
             a.m.more.adding = true
             a.m.more.card_why = ""
@@ -157,15 +157,15 @@ fn App.on_more(mut a: App, msg: MoreMsg) {
             a.m.more.bet_why = ""
             if stake is .Some(s) {
                 let most = a.m.more.points ?? protocol.MAX_BET
-                if s.points == 0 || s.points > protocol.MAX_BET { a.m.more.bet_why = "Write above how many points to bet, up to ${grouped(protocol.MAX_BET)}."; return }
-                if s.points > most { a.m.more.bet_why = "You have only ${grouped(most)} points here."; return }
+                if s.points == 0 || s.points > protocol.MAX_BET { a.m.more.bet_why = a.fill("Write above how many points to bet, up to {n}.", [("n", .Count(protocol.MAX_BET))]); return }
+                if s.points > most { a.m.more.bet_why = a.fill("You have only {n} points here.", [("n", .Count(most))]); return }
             }
             a.stake(stake)
         }
         .Bet => {
             let s = match a.m.panel { .Some(p) => match p.stake { .Some(s) => s.clone(), .None => return }, .None => return }
             a.stake(.None)
-            if !a.m.online { a.m.more.bet_why = "Nothing was done: the server is out of reach."; return }
+            if !a.m.online { a.m.more.bet_why = words.mark("Nothing was done: the server is out of reach."); return }
             if a.m.more.placing.is_some() { return }
             a.m.ask(.Wish { channel: a.m.more.at, account: a.m.more.who, wish: .Bet { prediction: s.prediction.clone(), choice: s.choice.clone(), points: s.points } })
             a.m.more.placing = .Some(s)
@@ -246,13 +246,13 @@ fn draw_second(a: App, mut v: ui.View<Msg>, c: protocol.Account) {
 fn draw_pages(a: App, mut v: ui.View<Msg>) {
     let m = a.m.more
     v.row("pages", ui.Box { h: .Fixed(PAGES_H - 8.0), gap: 2.0, align: .Center }) { mut v =>
-        small(a, mut v, "said", "Messages", m.page is .Said, 12.0, more_msg(.Turn { page: .Said }))
-        small(a, mut v, "comments", "Comments", m.page is .Comments, 12.0, more_msg(.Turn { page: .Comments }))
-        small(a, mut v, "history", "History", m.page is .History, 12.0, more_msg(.Turn { page: .History }))
+        small(a, mut v, "said", a.t("Messages"), m.page is .Said, 12.0, more_msg(.Turn { page: .Said }))
+        small(a, mut v, "comments", a.t("Comments"), m.page is .Comments, 12.0, more_msg(.Turn { page: .Comments }))
+        small(a, mut v, "history", a.t("History"), m.page is .History, 12.0, more_msg(.Turn { page: .History }))
         v.space()
         let st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(if m.comments.is_empty() { a.look.muted } else { a.look.text }) })
         let past = if m.deeds is .Some(d) { d.len() } else { 0 }
-        v.text("count", if m.comments.len() == 1 { "1 comment" } else if !m.comments.is_empty() { "${m.comments.len()} comments" } else if past > 0 { "$past in history" } else { "" }, st)
+        v.text("count", if !m.comments.is_empty() { a.count(m.comments.len(), "1 comment", "{n} comments") } else if past > 0 { a.fill("{n} in history", [("n", .Count(past))]) } else { "" }, st)
     }
 }
 
@@ -267,15 +267,15 @@ fn draw_page(a: App, mut v: ui.View<Msg>) {
                 pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(12.5, ui.FACE_REGULAR), focus_for: v.scope_id().child("text")
                 bg: .Some(l.bg), color: .Some(if m.typed.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
             })
-            v.field("text", "A comment for the moderators", m.typed, ui.FieldSpec { h: .Fixed(27.0), style: st }) { move typed => more_msg(.Write { text: typed }) }
+            v.field("text", a.t("A comment for the moderators"), m.typed, ui.FieldSpec { h: .Fixed(27.0), style: st }) { move typed => more_msg(.Write { text: typed }) }
             v.on_key(.Enter, .{}, more_msg(.Comment))
-            chip(a, mut v, "go", if m.adding { "Adding…" } else { "Add" }, if m.adding { l.muted } else { l.text }, more_msg(.Comment))
+            chip(a, mut v, "go", if m.adding { a.t("Adding…") } else { a.t("Add") }, if m.adding { l.muted } else { l.text }, more_msg(.Comment))
         }
     }
-    if !m.card_why.is_empty() { say(mut v, "why", m.card_why, 12.0, ui.FACE_REGULAR, l.warn) }
-    let deeds = match m.deeds { .Some(d) => d, .None => { if m.card_why.is_empty() { quiet(a, mut v, "wait", "Asking Twitch…") }; return } }
+    if !m.card_why.is_empty() { say(mut v, "why", a.known(m.card_why), 12.0, ui.FACE_REGULAR, l.warn) }
+    let deeds = match m.deeds { .Some(d) => d, .None => { if m.card_why.is_empty() { quiet(a, mut v, "wait", a.fill("Asking {site}…", [("site", .Text("Twitch"))])) }; return } }
     if m.page is .Comments {
-        if m.comments.is_empty() && m.card_why.is_empty() { quiet(a, mut v, "none", "No comments.") }
+        if m.comments.is_empty() && m.card_why.is_empty() { quiet(a, mut v, "none", a.t("No comments.")) }
         for i in 0..m.comments.len() {
             v.col_ix(i, ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
                 say(mut v, "by", "${m.comments[i].by} · ${at_of(m.comment_times, i)}", 11.0, ui.FACE_REGULAR, l.muted)
@@ -284,12 +284,12 @@ fn draw_page(a: App, mut v: ui.View<Msg>) {
         }
         return
     }
-    if deeds.is_empty() && m.card_why.is_empty() { quiet(a, mut v, "none", "No bans, timeouts or warnings.") }
+    if deeds.is_empty() && m.card_why.is_empty() { quiet(a, mut v, "none", a.t("No bans, timeouts or warnings.")) }
     for i in 0..deeds.len() {
         v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
             let st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(l.muted) })
             v.text_box("day", at_of(m.deed_times, i), .Fixed(68.0), .Hug, st)
-            say(mut v, "what", deeds[i].what, 12.5, ui.FACE_REGULAR, l.text)
+            say(mut v, "what", a.known(deeds[i].what), 12.5, ui.FACE_REGULAR, l.text)
         }
     }
 }
@@ -298,9 +298,9 @@ fn draw_page(a: App, mut v: ui.View<Msg>) {
 fn draw_log(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let m = a.m.more
-    if !m.log_why.is_empty() { say(mut v, "why", m.log_why, 12.0, ui.FACE_REGULAR, l.warn); return }
-    let log = match m.log { .Some(all) => all, .None => { quiet(a, mut v, "wait", "Asking Twitch…"); return } }
-    if log.is_empty() { quiet(a, mut v, "none", "Nothing was moderated lately.") }
+    if !m.log_why.is_empty() { say(mut v, "why", a.known(m.log_why), 12.0, ui.FACE_REGULAR, l.warn); return }
+    let log = match m.log { .Some(all) => all, .None => { quiet(a, mut v, "wait", a.fill("Asking {site}…", [("site", .Text("Twitch"))])); return } }
+    if log.is_empty() { quiet(a, mut v, "none", a.t("Nothing was moderated lately.")) }
     for i in 0..log.len() {
         let d = log[i]
         v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
@@ -318,37 +318,41 @@ fn draw_log(a: App, mut v: ui.View<Msg>) {
 fn draw_bets(a: App, mut v: ui.View<Msg>, p: Panel) {
     let l = a.look
     let m = a.m.more
-    if !m.bets_why.is_empty() { say(mut v, "why", m.bets_why, 12.0, ui.FACE_REGULAR, l.warn); return }
-    let bets = match m.bets { .Some(all) => all, .None => { quiet(a, mut v, "wait", "Asking Twitch…"); return } }
-    if bets.is_empty() { quiet(a, mut v, "none", "No prediction is running."); return }
+    if !m.bets_why.is_empty() { say(mut v, "why", a.known(m.bets_why), 12.0, ui.FACE_REGULAR, l.warn); return }
+    let bets = match m.bets { .Some(all) => all, .None => { quiet(a, mut v, "wait", a.fill("Asking {site}…", [("site", .Text("Twitch"))])); return } }
+    if bets.is_empty() { quiet(a, mut v, "none", a.t("No prediction is running.")); return }
     let name = ""
     for c in a.m.accounts { if c.id == m.who { name = c.name.clone() } }
-    quiet(a, mut v, "points", if m.points is .Some(n) { "$name has ${grouped(n)} points here." } else { "Twitch didn't say how many points $name has here." })
+    quiet(a, mut v, "points", if m.points is .Some(n) { a.fill("{name} has {n} points here.", [("name", .Text(name)), ("n", .Count(n))]) } else { a.fill("Twitch didn't say how many points {name} has here.", [("name", .Text(name))]) })
     let typed = p.typed.lookup("bet") ?? ""
     let st = v.style(ui.Style {
         pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(12.5, ui.FACE_REGULAR), focus_for: v.scope_id().child("amount")
         bg: .Some(l.bg), color: .Some(if typed.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
     })
-    v.field("amount", "How many points to bet", typed, ui.FieldSpec { h: .Fixed(27.0), style: st }) { move text => panel_msg(.Write { key: "bet", text }) }
+    v.field("amount", a.t("How many points to bet"), typed, ui.FieldSpec { h: .Fixed(27.0), style: st }) { move text => panel_msg(.Write { key: "bet", text }) }
     let points = std.num.parse_u64(p.text("bet")) ?? 0
     // Its line is always there, so nothing moves.
-    say(mut v, "state", if m.placing.is_some() { "Placing your bet…" } else if m.bet_why.is_empty() { " " } else { m.bet_why.clone() }, 12.0, ui.FACE_REGULAR, if m.placing.is_some() { l.muted } else { l.warn })
+    say(mut v, "state", if m.placing.is_some() { a.t("Placing your bet…") } else if m.bet_why.is_empty() { " " } else { a.known(m.bet_why) }, 12.0, ui.FACE_REGULAR, if m.placing.is_some() { l.muted } else { l.warn })
     for i in 0..bets.len() {
         let b = bets[i]
         let back = v.style(ui.Style { bg: .Some(l.bg), radius: 5.0 })
         v.col_ix(i, ui.Box { gap: 5.0, pad: ui.Insets.all(8.0), style: back }) { mut v =>
             say(mut v, "title", b.vote.title, 13.0, ui.FACE_SEMIBOLD, l.text)
-            let mine = ""
-            for c in b.vote.choices { if c.id == b.choice { mine = " You bet ${grouped(b.points)} points on ${c.title}." } }
-            quiet(a, mut v, "state", "${match b.vote.stage { .Open => "Betting is open.", .Locked => "Betting is closed.", .Over => "It is over." }}$mine")
+            let mine: Vec<(str, words.Value)> = []
+            for c in b.vote.choices { if c.id == b.choice { mine = [("n", .Count(b.points)), ("choice", .Text(c.title.clone()))] } }
+            quiet(a, mut v, "state", match b.vote.stage {
+                .Open => if mine.is_empty() { a.t("Betting is open.") } else { a.fill("Betting is open. You bet {n} points on {choice}.", mine) }
+                .Locked => if mine.is_empty() { a.t("Betting is closed.") } else { a.fill("Betting is closed. You bet {n} points on {choice}.", mine) }
+                .Over => if mine.is_empty() { a.t("It is over.") } else { a.fill("It is over. You bet {n} points on {choice}.", mine) }
+            })
             for k in 0..b.vote.choices.len() {
                 let c = b.vote.choices[k]
                 v.row_ix(k, ui.Box { min_h: 24.0, gap: 6.0, align: .Center }) { mut v =>
                     say(mut v, "name", c.title, 12.5, ui.FACE_REGULAR, if c.id == b.choice { l.accent } else { l.text })
                     let count = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) })
-                    v.text("votes", "${c.votes} · ${grouped(c.points)} points", count)
+                    v.text("votes", a.fill("{votes} · {n} points", [("votes", .Count(c.votes)), ("n", .Count(c.points))]), count)
                     if b.vote.stage is .Open && m.placing.is_none() && (b.choice.is_empty() || b.choice == c.id) {
-                        chip(a, mut v, "bet", "Bet…", l.text, more_msg(.Stake { stake: .Some(Stake { prediction: b.vote.id.clone(), choice: c.id.clone(), title: c.title.clone(), points }) }))
+                        chip(a, mut v, "bet", a.t("Bet…"), l.text, more_msg(.Stake { stake: .Some(Stake { prediction: b.vote.id.clone(), choice: c.id.clone(), title: c.title.clone(), points }) }))
                     }
                 }
             }
@@ -361,9 +365,9 @@ fn draw_stake(a: App, mut v: ui.View<Msg>, s: Stake) {
     let l = a.look
     let name = ""
     for c in a.m.accounts { if c.id == a.m.more.who { name = c.name.clone() } }
-    say(mut v, "ask", "Bet ${grouped(s.points)} of $name's channel points on \"${s.title}\"? If it loses they are gone, and a bet can't be taken back.", 13.0, ui.FACE_REGULAR, l.text)
+    say(mut v, "ask", a.fill("Bet {n} of {name}'s channel points on \"{choice}\"? If it loses they are gone, and a bet can't be taken back.", [("n", .Count(s.points)), ("name", .Text(name)), ("choice", .Text(s.title.clone()))]), 13.0, ui.FACE_REGULAR, l.text)
     v.row("sure", ui.Box { gap: 6.0 }) { mut v =>
-        button(a, mut v, "yes", "Bet ${grouped(s.points)} points", true, more_msg(.Bet))
-        button(a, mut v, "back", "Go back", false, more_msg(.Stake { stake: .None }))
+        button(a, mut v, "yes", a.fill("Bet {n} points", [("n", .Count(s.points))]), true, more_msg(.Bet))
+        button(a, mut v, "back", a.t("Go back"), false, more_msg(.Stake { stake: .None }))
     }
 }

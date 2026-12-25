@@ -30,7 +30,7 @@ pub enum Modded {
 pub struct ButtonForm { button: protocol.ModButton, old: Option<protocol.ModButton> = .None }
 
 /// The settings about buttons, and how wide the buttons are.
-pub struct Modshop { form: Option<ButtonForm> = .None, length: str = "", wides: Vec<f32> = [], widen: f32 = 0.0 }
+pub struct Modshop { form: Option<ButtonForm> = .None, length: str = "", wides: Vec<f32> = [], widen: f32 = 0.0, said: str = "" }
 
 /// Around the words on a button.
 const ACT_PAD: f32 = 7.0
@@ -54,6 +54,19 @@ fn button_words(b: protocol.ModButton) -> str {
         .Timeout { seconds, .. } => span(seconds)
         .Unban => "Unban"
         .Other => short(b.text.trim(), protocol.MAX_BUTTON_LABEL)
+    }
+}
+
+/// The words on a button, in Coven's language where they are its own.
+fn App.face_words(a: App, b: protocol.ModButton) -> str {
+    if !b.label.is_empty() { return if protocol.first_modding().buttons.contains(b) { a.known(b.label) } else { b.label.clone() } }
+    match protocol.does_of(b.text) {
+        .Reply => a.t("Reply")
+        .Delete => a.t("Delete")
+        .Ban { .. } => a.t("Ban")
+        .Timeout { seconds, .. } => a.words.span(seconds)
+        .Unban => a.t("Unban")
+        .Other => button_words(b)
     }
 }
 
@@ -99,7 +112,7 @@ fn App.act_buttons(a: App, channel: i64, seq: i64, user_id: str, deleted: bool) 
             .Unban => .Some(.Act { channel, act: .Unban { user_id: user_id.clone() } })
             _ => .Some(modding(.Press { channel, seq, text: b.text.clone(), reply: false }))
         }
-        let one = ActButton { label: button_words(b), sign: b.sign, harsh: is_harsh(b.text), msg: move msg, text: b.text.clone(), said: button_said(b) }
+        let one = ActButton { label: a.face_words(b), sign: b.sign, harsh: is_harsh(b.text), msg: move msg, text: b.text.clone(), said: button_said(b) }
         let wide = a.button_wide(n, one)
         // Once one doesn't fit those after it don't either, or their order would be another.
         if rest.is_empty() && wide <= room { room -= wide; shown.push(move one) } else { rest.push(move one) }
@@ -114,10 +127,12 @@ fn App.button_wide(a: App, n: u64, b: ActButton) -> f32 {
 
 /// Measures the buttons when they changed; false when they didn't.
 fn App.tend_buttons(mut a: App, sh: ui.Window) -> bool needs { ui.WindowHost } {
-    if !a.m.modding_new && a.modshop.widen == a.widen { return false }
+    // The language is another one when a word of theirs is.
+    if !a.m.modding_new && a.modshop.widen == a.widen && a.modshop.said == a.t("Delete") { return false }
     a.m.modding_new = false
     a.modshop.widen = a.widen
-    a.modshop.wides = [std.f32.ceil(sh.measure_text(button_words(b), 11.5, a.look.shape.app + ui.FACE_MEDIUM, "")) + 2.0 * ACT_PAD for b in a.m.modding.buttons]
+    a.modshop.said = a.t("Delete")
+    a.modshop.wides = [std.f32.ceil(sh.measure_text(a.face_words(b), 11.5, a.look.shape.app + ui.FACE_MEDIUM, "")) + 2.0 * ACT_PAD for b in a.m.modding.buttons]
     // There may now be another one under the pointer.
     for i in 0..a.panes.len() { a.panes[i].rows.slid = true }
     true
@@ -198,10 +213,10 @@ fn App.setting(a: App, channel: i64, seq: i64, rest: str) -> protocol.Setting {
 /// Does what a button says, as if it had been typed while answering the message.
 fn App.press(mut a: App, channel: i64, seq: i64, text: str, reply: bool) {
     a.m.failed = ""
-    if a.m.message(channel, seq).is_none() { a.m.failed = "That message is gone, so nothing was done."; return }
-    if !a.m.online { a.m.failed = "Nothing was done: the server is out of reach."; return }
+    if a.m.message(channel, seq).is_none() { a.m.failed = words.mark("That message is gone, so nothing was done."); return }
+    if !a.m.online { a.m.failed = words.mark("Nothing was done: the server is out of reach."); return }
     let with = a.setting(channel, seq, a.typed.lookup(channel) ?? "")
-    let filled = match (protocol.OwnCommand { name: "x", text: text.clone() }).fill("", with) { .Ok(t) => t, .Err(why) => { a.m.failed = if why.contains("/x ") { "Nothing was done: that needs something the message doesn't have." } else { why }; return } }
+    let filled = match (protocol.OwnCommand { name: "x", text: text.clone() }).fill("", with) { .Ok(t) => t, .Err(why) => { a.m.failed = if why.contains("/x ") { words.mark("Nothing was done: that needs something the message doesn't have.") } else { why }; return } }
     let first = std.text.split(filled, " ")[0].clone()
     for c in a.m.own.clone() {
         if first != "/${c.name}" { continue }
@@ -222,7 +237,7 @@ fn App.press(mut a: App, channel: i64, seq: i64, text: str, reply: bool) {
     if a.does(channel, filled) is .Some(why) { a.m.failed = why; return }
     let account = match a.m.moderator(a.liked(channel), channel) { .Some(id) => id, .None => match a.speaker(channel) { .Some(k) => a.m.accounts[k].id, .None => return } }
     let most = protocol.max_text(a.m.platform(channel))
-    if protocol.counted(filled).char_count() > most { a.m.failed = "${protocol.platform_name(a.m.platform(channel))} allows $most characters."; return }
+    if protocol.counted(filled).char_count() > most { a.m.failed = a.fill("{site} allows {n} characters.", [("site", .Text(protocol.platform_name(a.m.platform(channel)))), ("n", .Count(most))]); return }
     a.m.ask(.Send { channel, account, text: filled.clone(), reply: if needs_message(filled) || (reply && has_replies(a.m.platform(channel)) && protocol.command_of(filled).is_none()) { seq } else { 0 } })
 }
 
@@ -245,17 +260,17 @@ fn draw_times(a: App, mut v: ui.View<Msg>, p: Person, wide: f32) {
     let n: u64 = 0
     while n < all.len() {
         let first = n
-        let used = 62.0 * a.widen
+        let used = 62.0 * a.widen + a.more_for(["Time out:"])
         while n < all.len() {
-            let more = (span(all[n]).char_count().to_f32() * 7.0 + 22.0) * a.widen
+            let more = (a.words.span(all[n]).char_count().to_f32() * 7.0 + 22.0) * a.widen
             if n > first && used + more > wide { break }
             used += more
             n += 1
         }
         v.row_at("time", first, ui.Box { gap: 4.0, align: .Center }) { mut v =>
             let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) })
-            v.text_box("for", if first == 0 { "Time out:" } else { "" }, .Fixed(58.0 * a.widen), .Hug, st)
-            for k in first..n { chip(a, mut v, "t${all[k]}", span(all[k]), l.text, .Act { channel: p.channel, act: .Timeout { user_id: p.user_id.clone(), seconds: all[k] } }) }
+            v.text_box("for", if first == 0 { a.t("Time out:") } else { "" }, .Fixed(58.0 * a.widen + a.more_for(["Time out:"])), .Hug, st)
+            for k in first..n { chip(a, mut v, "t${all[k]}", a.words.span(all[k]), l.text, .Act { channel: p.channel, act: .Timeout { user_id: p.user_id.clone(), seconds: all[k] } }) }
             v.space()
         }
     }
@@ -382,7 +397,7 @@ fn draw_times_page(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     say(mut v, "title", "Timeout lengths", 15.0, ui.FACE_SEMIBOLD, l.text)
     say(mut v, "why", "On the user card, which opens when you press a name. Press one here to remove it.", 13.0, ui.FACE_REGULAR, l.muted)
-    draw_wrapped(a, mut v, "times", a.room(), [("${span(t)} ×", false, modding(.DropLength { seconds: t })) for t in a.m.modding.times])
+    draw_wrapped(a, mut v, "times", a.room(), [("${a.words.span(t)} ×", false, modding(.DropLength { seconds: t })) for t in a.m.modding.times])
     v.row("more", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         mod_field(a, mut v, "length", "Another one, such as 30s, 5m, 2h or 1d", a.modshop.length, .AddLength) { move text => modding(.Length { text }) }
         button(a, mut v, "add", "Add", false, modding(.AddLength))
