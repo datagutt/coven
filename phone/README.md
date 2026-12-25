@@ -2,7 +2,7 @@
 
 It answers one question: is Blood good enough on Android for a real Coven app? It isn't released and may be thrown away. What it showed is in [docs/tests.md](../docs/tests.md).
 
-It signs in with a link, lists the channels, and shows one live chat at a time that you can write in. Swipe sideways or use the list to change channel. Press a message for a while to answer it, copy it, or, for moderators, delete it or time out and ban who wrote it; the last two ask for a second press. Tap a name for the user card, and a link to open it. Nothing else is there.
+It signs in with a link, lists the channels, and shows one live chat at a time that you can write in. Swipe sideways or use the list to change channel. Press a message for a while to answer it, copy it, or, for moderators, delete it or time out and ban who wrote it; the last two ask for a second press. Tap a name for the user card, and a link to open it. *Notifications*, in the list of channels, has a switch for telling of mentions and the like while the app isn't on screen; [docs/android.md](../docs/android.md#how-notifications-work) says how that works. Nothing else is there.
 
 ## Build
 
@@ -28,8 +28,22 @@ It takes a little over a minute. An emulator draws with the computer's own graph
 - `phone.blood` and `screens.blood` are the app, `android.blood` is what Android calls.
 - `finger.blood` decides what a moving finger means and needs only `std`. Its tests aren't among the workspace's: put it and `finger_tests.blood` in a folder with a `package.blood` of their own and run `blood test` there.
 - A long press is passed on as the desktop's right-click, so `sheets.blood` shows the desktop's own menu, less what the phone can't do.
+- `rest.blood` keeps the connection while the app isn't on screen. It is the only thread in a process of its own, which `java/…/Rest.java` runs as a service, with `native/rest.c` between the two. What it hears is judged in `client/resting.blood`, which has tests. `tidings.blood` is the page with the switch.
+- The switch is a file, `rest`, in the app's folder, because both processes and Android's start of the phone need it.
+- While the app is on screen it is bound to the service, and that is how the service knows. It then has no connection.
 - `java/` is the Activity, and TLS with Android's own list of whom to trust. `native/wire_android.c` takes the place of the desktop's connection.
 - The token is in the app's private folder and backups are off. A real app should encrypt it with a key from Android's Keystore.
+
+## Try notifications
+
+In Android's emulator Doze is off. This turns it on, and the phone must be unplugged and its screen off:
+
+    adb -s SERIAL shell dumpsys deviceidle enable all
+    adb -s SERIAL shell dumpsys battery unplug
+    adb -s SERIAL shell input keyevent SLEEP
+    adb -s SERIAL shell dumpsys deviceidle force-idle
+
+`dumpsys deviceidle unforce` and `dumpsys battery reset` undo it. `adb logcat -s coven` shows why the service didn't start.
 
 ## Blood's files
 

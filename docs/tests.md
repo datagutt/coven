@@ -1058,6 +1058,33 @@ Later the same day the owner used it on the Pixel with their own server and chat
 - The user card opened, scrolled, and showed the timeout it gave.
 - Not tried: any of it on Kick, and any moderating on the Pixel.
 
+## Notifications on Android: work on an emulator
+
+Run on 25 December 2026 on Google's emulator without a window, with Android 16 and an M3 Pro, against `tools/try`. [android.md](android.md#how-notifications-work) says how they work.
+
+- The switch asked for Android's permission. With the switch off there was no process in the background. After *Don't allow*, and after the permission was taken back later, the page said that none come and offered Android's settings, and nothing ran. Allowed again, it went on once the app was opened. Turning the switch off took all notifications away and ended the process and its alarm.
+- With the app off screen a mention showed, and reading it on another device took it away. Of five in a row in each of two channels, each channel had one notification that said "and 4 more before it". Tapping one opened that chat. With the app on screen nothing was shown.
+- An answer from the notification reached the pretend Twitch as a reply to that message, and the notification went. One that Twitch refused gave "Not sent" with Twitch's reason, and the mention stayed. One sent while the server was away gave "Not sent" after 20 seconds.
+- A whisper, a message AutoMod held, with a highlight for those that notifies, a highlighted word, a mention in the user's own channel and a chosen channel going live each showed within 3 seconds.
+- It went on after the app was swiped away and after an update. When its process was killed, Android started it again within 8 seconds, and a mention from in between was shown. After a restart of the phone it began 2 seconds after Android was up, without the app being opened, and showed a mention from before that.
+- In flight mode the lasting notification said that there is no network. A mention from that time was shown 3 seconds after flight mode ended.
+- In Doze, forced, unplugged and with the screen off, a mention showed after 1 second, reading elsewhere took it away, and killing the process cost 2 seconds. The phone stayed in Doze and nothing kept it awake.
+- Also in Doze, the network dropped everything on the connection without a word. Android's alarm rang 15 minutes after the last message, the server didn't answer in 20 seconds, and the phone dialled again. The mention from the silence showed 4 seconds later, 10 minutes after it was said. The phone was still in Doze.
+- The server was away for 3 minutes. The phone tries again after 2, 10 and 60 seconds, then after 5 minutes and then every 15, so it was back 3 minutes after the server was. In the 2.5 minutes that were measured this took 10 ms of processor time.
+- Coven's Caddy file was checked with Caddy 2.11.1 to 2.11.3, and chat came through 2.11.3 with it. 2.10.2 refuses it.
+
+Ten minutes with the screen off, in two channels with 12,367 messages between them, 20 a second, one of which was a mention:
+
+| | Resting | Following the chat |
+|---|---|---|
+| Received | 330 bytes in one packet | about 7.5 MB |
+| Processor time | less than 10 ms | about 30 s |
+| Memory (PSS) | 24 MB | 141 MB |
+
+What following receives was counted for one minute by a script that follows both channels, 753 KB. Processor time is five times that of two minutes with the app on screen, 6 seconds, and the memory is from then. With new emotes in every message the app received 2.7 MB a minute there. The server used 1.1% of one of the M3 Pro's cores in that chat, with one phone that rested and one app that followed it.
+
+Not covered: a real phone, whose processor really sleeps, which the emulator's never does, so nothing here says what it takes from a battery; phones whose makers stop apps in the background; mobile networks, and how soon they forget a silent connection; Doze that comes by itself and lasts for hours; the way through Caddy with TLS on a phone; Android 9 to 15; Kick and YouTube.
+
 ## The split that follows the browser: passed, in a real Chrome and against made-up platforms
 
 Run on 25 December 2026 on an M3 Pro with `tools/try`. No window was opened, and nobody's browser was touched.
