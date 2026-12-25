@@ -6,7 +6,7 @@ It signs in with a link, lists the channels, and shows one live chat at a time t
 
 ## Build
 
-    blood toolchain install 0.0.22
+    blood toolchain install 0.0.23
     JAVA_HOME=/path/to/jdk tools/phone/build.sh ~/coven-phone
 
 This makes `~/coven-phone/coven.apk`. It needs JDK 17 or newer, and an Android SDK with build-tools, a platform and an NDK. The script says what is missing. It runs on a Mac and on Linux.
@@ -48,4 +48,4 @@ In Android's emulator Doze is off. This turns it on, and the phone must be unplu
 
 ## Blood's files
 
-The compiler is 0.0.22, the first whose `BloodView` has a real text field for the keyboard. `ui`, `ui.android`, `ui.tokens` and `image` are from Blood's own repository at `ee8ac868` (24 December 2026), which also blends colours as Android does and shows no grey tint. The build fetches them, with the C and Java of `ui.android`, from <https://github.com/anomalyco/blood>. They have the MIT licence, and none of them is kept here.
+The compiler and the packages `ui`, `ui.android`, `ui.tokens` and `image` are those of the rest of Coven. The build also needs the C and Java of `ui.android`, which it fetches from <https://github.com/anomalyco/blood> at the commit in `package.lock`. They have the MIT licence, and none of them is kept here.

@@ -1,16 +1,14 @@
 #!/bin/bash
-# get-blood.sh DIR [VERSION]: puts the Blood compiler for this computer into DIR, on Windows into DIR/bin.
-# Without VERSION it is the one everything but the Android app is built with. A new version needs new sums.
+# get-blood.sh DIR: puts the Blood compiler for this computer into DIR, on Windows into DIR/bin.
+# A new version needs new sums.
 # On Windows this runs in Git Bash.
 set -eu
-version=${2:-0.0.21}
-case "$version-$(uname -s)-$(uname -m)" in
-  0.0.21-Linux-x86_64) what=linux-x86_64 sum=d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c;;
-  0.0.21-Linux-aarch64) what=linux-arm64 sum=6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870;;
-  0.0.21-Darwin-arm64) what=macos-arm64 sum=6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a;;
-  0.0.21-MINGW64_NT-*-x86_64 | 0.0.21-MSYS_NT-*-x86_64) what=windows-x86_64 sum=14a9f40f751ad9c623b910f37febeb1b6077b25432b237b0650890751e27f664;;
-  0.0.22-Linux-x86_64) what=linux-x86_64 sum=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b;;
-  0.0.22-Darwin-arm64) what=macos-arm64 sum=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4;;
+version=0.0.23
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) what=linux-x86_64 sum=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a;;
+  Linux-aarch64) what=linux-arm64 sum=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e;;
+  Darwin-arm64) what=macos-arm64 sum=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355;;
+  MINGW64_NT-*-x86_64 | MSYS_NT-*-x86_64) what=windows-x86_64 sum=5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc;;
   *) echo "There is no Blood $version for this computer." >&2; exit 1;;
 esac
 kind=tar.gz check="shasum -a 256"

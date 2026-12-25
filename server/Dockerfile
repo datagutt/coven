@@ -1,7 +1,7 @@
 # Build from the repository root: docker build -f server/Dockerfile -t coven-server .
 FROM debian:trixie-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git libssl-dev lld
-ARG BLOOD=0.0.21
+ARG BLOOD=0.0.23
 RUN set -eu; case "$(uname -m)" in aarch64) a=linux-arm64;; x86_64) a=linux-x86_64;; esac; \
     cd /tmp; u=https://github.com/anomalyco/blood/releases/download/v$BLOOD; f=blood-$BLOOD-$a.tar.gz; \
     curl -fsSLO "$u/$f"; curl -fsSLO "$u/SHA256SUMS.txt"; grep "  $f\$" SHA256SUMS.txt | sha256sum -c -; \

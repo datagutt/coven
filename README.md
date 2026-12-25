@@ -6,7 +6,7 @@ Twitch, Kick and YouTube chat in one native app for Mac, Linux and Windows, with
 
 It has tabs, splits and merged channels, emotes and badges, search, themes and translation. Log in, and you can write, reply and moderate too.
 
-**This is an early version.** [Download it](https://github.com/datagutt/coven/releases) for a Mac with Apple silicon, Windows or Linux. Things change without warning, and the Linux and Windows apps are new and haven't been on many computers. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.21, which you only need to build them yourself.
+**This is an early version.** [Download it](https://github.com/datagutt/coven/releases) for a Mac with Apple silicon, Windows or Linux. Things change without warning, and the Linux and Windows apps are new and haven't been on many computers. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.23, which you only need to build them yourself.
 
 ## Use it on your own computer
 

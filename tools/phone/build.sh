@@ -5,7 +5,7 @@
 #   JAVA_HOME         a JDK, 17 or newer
 #   ANDROID_SDK       an SDK with build-tools and a platform, 36 or newer; by default ~/Library/Android/sdk
 #   ANDROID_NDK_HOME  an NDK, 27 or newer; by default the newest in that SDK
-# and Blood 0.0.22 (`blood toolchain install 0.0.22`), which only this uses.
+# and Blood 0.0.23 (`blood toolchain install 0.0.23`).
 #
 # DIR/src is a copy of the workspace in which phone/ and client/ are one package, so the phone can use the
 # desktop app's code as it is.
@@ -21,7 +21,7 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd); mkdir -p "$1"; dir=$(cd "$1" && pwd)
 say() { echo "build.sh: $*" >&2; exit 1; }
 newest() { ls -d "$1"/* 2> /dev/null | sort -V | tail -1; }
-version=0.0.22
+version=0.0.23
 
 sdk=${ANDROID_SDK:-$HOME/Library/Android/sdk}
 [ -d "$sdk" ] || say "no Android SDK in $sdk; set ANDROID_SDK"
@@ -44,24 +44,21 @@ echo "== the workspace"
 src=$dir/src; mkdir -p "$src"
 rsync -a --delete --exclude .git --exclude .blood --exclude /spikes --exclude /server --exclude /vendor --exclude /phone --exclude /package.lock --exclude /client/android --exclude '/client/ui_*' --exclude /client/mac "$root/" "$src/"
 rsync -a "$root"/phone/*.blood "$src/client/"; rsync -a "$root/phone/native/" "$src/client/native/"
-/usr/bin/python3 -I - "$src" "$version" <<'PY'
-import pathlib, re, sys
-src, version = pathlib.Path(sys.argv[1]), sys.argv[2]
-git = re.search(r'\.Git \{[^}]*', (src / 'client/package.blood').read_text()).group(0).split(', path:')[0]
+/usr/bin/python3 -I - "$src" <<'PY'
+import pathlib, sys
+src = pathlib.Path(sys.argv[1])
 def change(name, *pairs):
     p = src / name; s = p.read_text()
     for a, b in pairs:
         if a not in s: sys.exit(f'build.sh: {name} no longer has: {a}')
         s = s.replace(a, b)
     p.write_text(s)
-change('workspace.blood', (', "spikes/*"', ''), ('"server", ', ''), (', "vendor/*"', ''), ('        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }\n', ''), ('toolchain: "0.0.21"', f'toolchain: "{version}"'))
-# 0.0.22 hides what a GIF's frame is read from, and gave it back later as a function.
-change('libs/pictures/package.blood', ('name: "image", source: .Blood', f'name: "image", source: {git}, path: "pkg/image" }}'))
-change('libs/pictures/pictures.blood', ('r.frame.', 'r.frame().'))
+change('workspace.blood', (', "spikes/*"', ''), ('"server", ', ''), (', "vendor/*"', ''), ('        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }\n', ''))
 PY
 
 echo "== Blood's part for Android"
-url=$(sed -n 's/.*url: "\([^"]*\)".*/\1/p' "$root/phone/package.blood" | head -1); rev=$(sed -n 's/.*rev: "\([^"]*\)".*/\1/p' "$root/phone/package.blood" | head -1)
+url=https://github.com/anomalyco/blood.git; rev=$(grep -A4 'name: "ui"' "$root/package.lock" | sed -n 's/.*commit: "\([^"]*\)".*/\1/p')
+[ -n "$rev" ] || say "package.lock doesn't say which ui"
 blood=$dir/blood
 if [ "$(git -C "$blood" rev-parse HEAD 2> /dev/null)" != "$rev" ]; then
   rm -rf "$blood"; git init -q "$blood"; git -C "$blood" sparse-checkout set pkg/ui
