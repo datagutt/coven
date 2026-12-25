@@ -1054,9 +1054,9 @@ Of the 335 MB, 176 are graphics memory, which the emulator didn't count. The bat
 Later the same day the owner used it on the Pixel with their own server and chats, over USB. Writing with emotes and æøå, scrolling a busy channel, locking and switching apps were fine. Swiping between channels didn't work, and messages and names did nothing. Then, on the emulator against `tools/try`:
 
 - The direction of a swipe was decided by its first bit, and a thumb moves in a curve. Now it is decided later and can be changed. Curved swipes both ways, turning back, and scrolling at a slant did what they should, as do four tests of `finger.blood`.
-- A long press opened the menu on a message and on a link. Answering, mentioning, opening a link, banning and a timeout worked, the last two only at the second press.
+- A long press opened the menu on a message and on a link. Answering, mentioning, copying, opening a link, deleting, banning and a timeout worked, the last two only at the second press.
 - The user card opened, scrolled, and showed the timeout it gave.
-- Not tried: copying, deleting a message, and any of it on Kick.
+- Not tried: any of it on Kick, and any moderating on the Pixel.
 
 ## The split that follows the browser: passed, in a real Chrome and against made-up platforms
 
