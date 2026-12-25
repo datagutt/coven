@@ -23,9 +23,10 @@ fn charitied(move what: Charitied) -> Msg { .Charity { what: move what } }
 
 struct CharityBar { channel: i64, charity: protocol.Charity, open: bool, lines: Vec<str> = [], h: f32 = 28.0 }
 
-struct CharityBars { split: i64, bars: Vec<CharityBar> = [], width: f32 = 0.0, room: f32 = 0.0, size: f32 = 0.0 }
+/// `pressed` lets a split change under the pointer once: a chat and a feed beside it can show the same campaign.
+struct CharityBars { split: i64, bars: Vec<CharityBar> = [], width: f32 = 0.0, room: f32 = 0.0, size: f32 = 0.0, pressed: bool = false }
 
-pub struct CharityBoard { splits: Vec<CharityBars> = [], open: Vec<i64> = [], pressed: i64 = 0 }
+pub struct CharityBoard { splits: Vec<CharityBars> = [], open: Vec<i64> = [] }
 
 fn CharityBars.height(p: CharityBars) -> f32 { let h: f32 = 0.0; for b in p.bars { h += b.h }; h }
 
@@ -47,10 +48,10 @@ fn App.lay_charities(mut a: App, sh: ui.Window, f: Frame, sources: Vec<i64>) -> 
     let base_h = CHARITY_H + CHARITY_BAR_H + 1.0
     let (size, room) = (a.ink.size, std.f32.max(base_h, std.f32.round(f.h * CHARITY_PART)))
     let resized = a.charity_board.splits[i].width != f.w || a.charity_board.splits[i].room != room || a.charity_board.splits[i].size != size
-    let pressed = sources.contains(a.charity_board.pressed)
+    let pressed = a.charity_board.splits[i].pressed
     let holding = a.held == f.channel || sources.contains(a.held)
     if holding && !pressed && (!resized || a.charity_board.splits[i].bars.is_empty()) { return false }
-    if pressed { a.charity_board.pressed = 0 }
+    a.charity_board.splits[i].pressed = false
     let want: Vec<CharityBar> = []
     for id in sources {
         if a.m.charities.lookup(id) is .Some(c) && !a.prefs.closed_charities.contains(charity_key(id, c)) {
@@ -90,7 +91,7 @@ fn App.on_charity(mut a: App, what: Charitied) {
     match what {
         .Fold { channel } => {
             if a.charity_board.open.contains(channel) { a.charity_board.open = [c for c in a.charity_board.open if c != channel] } else { a.charity_board.open.push(channel) }
-            a.charity_board.pressed = channel
+            a.press_charities()
         }
         .Close { channel } => a.close_charity(channel, true)
         .Show { channel } => a.close_charity(channel, false)
@@ -104,8 +105,10 @@ fn App.close_charity(mut a: App, channel: i64, shut: bool) {
     let n = a.prefs.closed_charities.len()
     if n > CHARITIES_KEPT { a.prefs.closed_charities = a.prefs.closed_charities.slice(n - CHARITIES_KEPT, n) }
     a.save_prefs = true
-    a.charity_board.pressed = channel
+    a.press_charities()
 }
+
+fn App.press_charities(mut a: App) { for s in mut a.charity_board.splits { s.pressed = true } }
 
 /// Brings back a dismissed charity campaign bar, in the menu of a split's title.
 fn App.closed_charity_choice(a: App, channel: i64, mut out: Vec<MenuLine>) {
