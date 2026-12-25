@@ -20,12 +20,13 @@ import android.view.View;
 import android.view.WindowInsetsController;
 import android.widget.Toast;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import org.bloodlang.ui.BloodView;
 
 /** What the app's own code (phone.c) asks of Android. Called from any thread. */
 final class Phone {
-    private static final int NEWS = 1, AWAKE = 2;
+    private static final int NEWS = 1, AWAKE = 2, LEFT = 3, GO = 4;
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final Runnable frame = () -> { BloodView v = Phone.view; if (v != null) v.requestFrame(); };
     static volatile BloodView view;
@@ -99,6 +100,36 @@ final class Phone {
     static void awake() {
         BloodView v = view;
         if (v != null) v.postEvent(AWAKE, null);
+    }
+
+    /** The app isn't on screen any more. */
+    static void left() {
+        BloodView v = view;
+        if (v != null) v.postEvent(LEFT, null);
+    }
+
+    /** Goes to a channel, for whoever pressed its notification. */
+    static void go(long channel) {
+        BloodView v = view;
+        if (v != null) v.postEvent(GO, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(channel).array());
+    }
+
+    /** Whether there are notifications while the app isn't on screen: 0 for no, 1 for yes, 2 when Android doesn't let them through. */
+    static int rests() {
+        BloodView v = view;
+        if (v == null || !Rest.on(v.getContext())) return 0;
+        return Rest.allowed(v.getContext()) ? 1 : 2;
+    }
+
+    /** Turns them on (1) or off (0), or opens Android's settings about them (2). */
+    static void rest(int what) {
+        BloodView v = view;
+        if (v != null) main.post(() -> ((MainActivity) v.getContext()).rest(what));
+    }
+
+    static void seen(long channel) {
+        BloodView v = view;
+        if (v != null) Rest.seen(v.getContext(), channel);
     }
 
     /** An emoji as `side` by `side` RGBA pixels, or null when the phone's font has none. */

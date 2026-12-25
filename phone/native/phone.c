@@ -12,7 +12,7 @@
 static JavaVM *vm;
 static pthread_key_t attached;
 static jclass phone, tls;
-static jmethodID m_news, m_later, m_dark, m_emoji, m_bars, m_shown, m_open, m_copy, m_buzz;
+static jmethodID m_news, m_later, m_dark, m_emoji, m_bars, m_shown, m_open, m_copy, m_buzz, m_rests, m_rest, m_seen;
 
 int32_t blood_android_register_view(uint64_t java_vm);
 
@@ -50,11 +50,15 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *java_vm, void *reserved) {
     m_open = (*env)->GetStaticMethodID(env, phone, "open", "([B)V");
     m_copy = (*env)->GetStaticMethodID(env, phone, "copy", "([B)V");
     m_buzz = (*env)->GetStaticMethodID(env, phone, "buzz", "()V");
-    if (!m_open || !m_copy || !m_buzz || !m_shown || !m_bars || !m_news || !m_later || !m_dark || !m_emoji) return JNI_ERR;
+    m_rests = (*env)->GetStaticMethodID(env, phone, "rests", "()I");
+    m_rest = (*env)->GetStaticMethodID(env, phone, "rest", "(I)V");
+    m_seen = (*env)->GetStaticMethodID(env, phone, "seen", "(J)V");
+    if (!m_rests || !m_rest || !m_seen || !m_open || !m_copy || !m_buzz || !m_shown || !m_bars || !m_news || !m_later || !m_dark || !m_emoji) return JNI_ERR;
+    if (!coven_rest_known(env)) return JNI_ERR;
     return blood_android_register_view((uint64_t)(uintptr_t)java_vm);
 }
 
-static void forget_exception(JNIEnv *env) {
+void coven_forget(JNIEnv *env) {
     if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionDescribe(env); (*env)->ExceptionClear(env); }
 }
 
@@ -68,15 +72,17 @@ static void *run(void *mail) {
     return NULL;
 }
 
-void coven_phone_start(uint64_t mail) {
+void coven_thread(void *(*body)(void *), void *with) {
     pthread_t t;
     pthread_attr_t a;
     pthread_attr_init(&a);
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&a, 4 << 20);
-    pthread_create(&t, &a, run, (void *)(uintptr_t)mail);
+    pthread_create(&t, &a, body, with);
     pthread_attr_destroy(&a);
 }
+
+void coven_phone_start(uint64_t mail) { coven_thread(run, (void *)(uintptr_t)mail); }
 
 void coven_phone_wait(int32_t fd) {
     struct pollfd w = {.fd = fd, .events = POLLIN};
@@ -90,7 +96,7 @@ void coven_phone_poke(int32_t fd) { (void)!write(fd, ".", 1); }
 void coven_phone_news(void) {
     JNIEnv *env = coven_env();
     (*env)->CallStaticVoidMethod(env, phone, m_news);
-    forget_exception(env);
+    coven_forget(env);
 }
 
 // ---- What the desktop app asks of its system
@@ -98,13 +104,13 @@ void coven_phone_news(void) {
 void coven_phone_later(uint64_t ms) {
     JNIEnv *env = coven_env();
     (*env)->CallStaticVoidMethod(env, phone, m_later, (jlong)ms);
-    forget_exception(env);
+    coven_forget(env);
 }
 
 uint32_t coven_look_dark(void) {
     JNIEnv *env = coven_env();
     jboolean d = (*env)->CallStaticBooleanMethod(env, phone, m_dark);
-    forget_exception(env);
+    coven_forget(env);
     return d ? 1 : 0;
 }
 
@@ -114,10 +120,10 @@ uint32_t coven_look_emoji(const uint8_t *text, uint64_t len, uint32_t side, uint
     JNIEnv *env = coven_env();
     if ((uint64_t)side * side * 4 > cap || len > 256) return 0;
     jbyteArray said = (*env)->NewByteArray(env, (jsize)len);
-    if (!said) { forget_exception(env); return 0; }
+    if (!said) { coven_forget(env); return 0; }
     (*env)->SetByteArrayRegion(env, said, 0, (jsize)len, (const jbyte *)text);
     jbyteArray got = (*env)->CallStaticObjectMethod(env, phone, m_emoji, said, (jint)side);
-    forget_exception(env);
+    coven_forget(env);
     uint32_t ok = 0;
     if (got && (uint64_t)(*env)->GetArrayLength(env, got) == (uint64_t)side * side * 4) {
         (*env)->GetByteArrayRegion(env, got, 0, (jsize)(side * side * 4), (jbyte *)out);
@@ -133,16 +139,16 @@ uint64_t coven_look_fonts(uint8_t *out, uint64_t cap) { (void)out; (void)cap; re
 void coven_phone_bars(uint32_t dark) {
     JNIEnv *env = coven_env();
     (*env)->CallStaticVoidMethod(env, phone, m_bars, (jboolean)(dark != 0));
-    forget_exception(env);
+    coven_forget(env);
 }
 
 static void give(jmethodID to, const uint8_t *text, uint64_t len) {
     JNIEnv *env = coven_env();
     jbyteArray said = (*env)->NewByteArray(env, (jsize)len);
-    if (!said) { forget_exception(env); return; }
+    if (!said) { coven_forget(env); return; }
     (*env)->SetByteArrayRegion(env, said, 0, (jsize)len, (const jbyte *)text);
     (*env)->CallStaticVoidMethod(env, phone, to, said);
-    forget_exception(env);
+    coven_forget(env);
     (*env)->DeleteLocalRef(env, said);
 }
 
@@ -152,13 +158,34 @@ void coven_phone_copy(const uint8_t *text, uint64_t len) { give(m_copy, text, le
 void coven_phone_buzz(void) {
     JNIEnv *env = coven_env();
     (*env)->CallStaticVoidMethod(env, phone, m_buzz);
-    forget_exception(env);
+    coven_forget(env);
 }
 
 void coven_phone_shown(void) {
     JNIEnv *env = coven_env();
     (*env)->CallStaticVoidMethod(env, phone, m_shown);
-    forget_exception(env);
+    coven_forget(env);
+}
+
+// ---- Notifications while the app isn't on screen
+
+uint32_t coven_phone_rests(void) {
+    JNIEnv *env = coven_env();
+    jint how = (*env)->CallStaticIntMethod(env, phone, m_rests);
+    coven_forget(env);
+    return (uint32_t)how;
+}
+
+void coven_phone_rest(uint32_t what) {
+    JNIEnv *env = coven_env();
+    (*env)->CallStaticVoidMethod(env, phone, m_rest, (jint)what);
+    coven_forget(env);
+}
+
+void coven_phone_seen(int64_t channel) {
+    JNIEnv *env = coven_env();
+    (*env)->CallStaticVoidMethod(env, phone, m_seen, (jlong)channel);
+    coven_forget(env);
 }
 
 // ---- What Blood's Android host lacks. A `ui.Window` can only measure text and take pictures with a host's

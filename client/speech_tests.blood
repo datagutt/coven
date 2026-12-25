@@ -51,6 +51,13 @@ test "a setting is found by its Norwegian and by its English words" {
     }
     assert a.words.language == .Norwegian && looked(mut a, "xyzzy").is_empty()
     for p in a.parts() { for name in [p.page.clone(), a.known(p.page)] { assert looked(mut a, name).contains(p.topic) } }
+    // Every part, by all that people may search for, in both languages.
+    let full = with_all()
+    full.words = words.english()
+    let english = full.parts()
+    full.choose_speech(.Norwegian)
+    for p in english { assert looked(mut full, p.words).contains(p.topic) }
+    for p in full.parts() { assert looked(mut full, p.words).contains(p.topic) }
     // English doesn't find by Norwegian words.
     a.choose_speech(.English)
     assert looked(mut a, "hurtigtaster").is_empty()
@@ -132,5 +139,193 @@ test "nothing on the first page of Settings is forgotten, whatever state it is i
         assert forgotten(a).is_empty()
         let _ = looked(mut a, "norwegian")
         assert forgotten(a).is_empty()
+    }
+}
+
+/// Somebody with one of everything that Settings can show.
+fn with_all() -> App {
+    let a = in_settings(true)
+    a.words = words.made_up()
+    a.m.online = true
+    a.account = .Some(Account { host: "127.0.0.1", port: 5, tls: false, token: "key", local: true })
+    a.m.hear(.Channels { channels: [channel(1, "one", 0), channel(2, "two", 0), channel(protocol.WHISPERS, "Whispers", 0)] })
+    a.m.rules = [protocol.Rule { text: "cake" }, protocol.Rule { text: "zork", chatter: true, sound: .File { name: "a.wav" } }, protocol.Rule { text: "vip", badge: true, color: "#112233" }, protocol.Rule { text: "(x", how: .Regex, channel: 1, on: false }, protocol.Rule { text: "gone", channel: 9, never: true }]
+    a.m.ignores = protocol.Ignores { phrases: [protocol.Ignore { text: "spam" }, protocol.Ignore { text: "a+", how: .Regex, with: "b", hide: false, channel: 1 }, protocol.Ignore { text: "bob", chatter: true, exact: true }], blocked: true }
+    a.m.blocks = [protocol.Blocked { account: 1, user_id: "7", login: "bob", name: "bob" }]
+    a.m.nicknames = [protocol.Nickname { name: "bob", shown: "Rob" }, protocol.Nickname { name: "^x", pattern: true, exact: true, shown: "Y" }]
+    a.m.filters.kept.list = [protocol.Filter { id: 1, name: "f1", text: "flags.highlighted" }]
+    a.m.own = [protocol.OwnCommand { name: "hug", text: "/me hugs {1}", menu: true }]
+    a.m.plugins = [
+        protocol.Plugin { id: 1, name: "P1", about: "says hi", rights: [.Messages, .Notes, .Highlight, .Hide, .Alerts, .Store, .Write, .Moderate, .Lines, .Channels, .Complete, .Fetch { host: "a.b" }, .Command { name: "hi", about: "greets" }, .Menu { name: "m", label: "Greet" }], on: true, channels: [1], writes: [1], moderates: [2] }
+        protocol.Plugin { id: 2, name: "P2", about: "", rights: [], problem: "" }
+    ]
+    a.m.devices = [protocol.Device { id: 1, name: "laptop", seen_ms: 0, this: true }, protocol.Device { id: 2, name: "phone", seen_ms: 0, this: false }]
+    a.browser.reach = [Host { names: ["Chrome"], hosts: "/x", fox: false, on: true }, Host { names: ["Firefox", "Zen"], hosts: "/y", fox: true, on: false }]
+    a.m.jotted.insert("twitch 7", protocol.Note { platform: "twitch", user_id: "7", text: "nice" })
+    a.local.state = served(5)
+    a.import.dir = "/old"
+    a.import.read = true
+    a.import.brought = brought()
+    a
+}
+
+/// Names, signs, codes, commands and what a filter knows, which nobody translates.
+const NOT_WORDS: Vec<str> = [
+    "Me2", "Me3", "×0.5", "×1", "×1.5", "×2", "×3", "7TV", "BTTV", "FFZ", "BetterTTV", "FrankerFaceZ", "Chatterino", "Aa", "bob → Rob", "f1: flags.highlighted", "phone", "laptop"
+    "/reply", "/delete {msg.id}", "10 min", "/timeout {user} 10m", "/ban {user}", "1 min ×", "10 min ×", "1 h ×", "1 d ×", "/hug: /me hugs {1}", "/hug", "P1: says hi", "Chrome", "Firefox, Zen"
+    "one", "two", "9:07 PM", "hug", "/me hugs {1}", "/zork", "cake", "vip", "(x", "gone", "spam", "a+", "b", "bob", "Rob", "▮", "Dark", "Light", "High contrast", "Mine", "Zapf", "coven", "A", "B", "C", "D", "E", "F"
+    // What is wrong with a filter comes from libs/filter, which isn't translated yet.
+    "The end is missing: here comes a value, like author.name, \"text\" or 5.", "There is nothing called author.zork. Text goes in quotes: \"author.zork\"."
+    "one, red, green and blue", "coven and ^x$", "!drop!", "zork", "/hug and /w2", "/ban {user} and /timeout {user} 300"
+]
+
+/// Colours, numbers, and what stands in filters, which has dots inside.
+fn is_code(x: str) -> bool {
+    let letters = false
+    for i in 0..x.len() { if x.byte(i) >= 128 || std.text.is_ascii_alpha(x.byte(i)) { letters = true } }
+    !letters || x.starts_with("#") || (x.contains(".") && !x.ends_with("."))
+}
+
+/// Draws what is open in Settings and gives back what isn't in the made-up language.
+fn left_plain(a: App, what: str) -> Vec<str> {
+    let keys: Vec<str> = []
+    for x in KEY_ACTIONS { for c in chords_of(x.always) { keys.push(c.shown(key_system())) } }
+    ["$what: $x" for x in forgotten(a) if !NOT_WORDS.contains(x) && !x.ends_with("  ×") && !keys.contains(x) && !is_code(x) && !x.starts_with("• [")]
+}
+
+fn note_plain(mut left: Vec<str>, a: App, what: str) { for x in left_plain(a, what) { left.push(x.clone()) } }
+
+test "nothing on the other pages of Settings is forgotten" {
+    for wide in [1000.0f32, 340.0] {
+        let a = with_all()
+        a.window_w = wide
+        for name in pages_of(a.parts()) {
+            page(mut a, .Open { page: name.clone() })
+            a.import.read = true
+            assert left_plain(a, name).is_empty()
+        }
+    }
+}
+
+test "nothing in the forms of Settings is forgotten" {
+    let a = with_all()
+    let left: Vec<str> = []
+    page(mut a, .Open { page: RULES })
+    for r in a.m.lights() { light(mut a, .Edit { rule: .Some(r.clone()) }); note_plain(mut left, a, "highlight") }
+    light(mut a, .New)
+    light(mut a, .Save)
+    note_plain(mut left, a, "new highlight")
+    a.m.rules = []
+    light(mut a, .Edit { rule: .None })
+    note_plain(mut left, a, "no highlights")
+    page(mut a, .Open { page: IGNORED })
+    for p in a.m.ignores.phrases.clone() { a.ignoring.form = .Some(IgnoreForm { it: p.clone(), old: .Some(p.clone()) }); note_plain(mut left, a, "ignore") }
+    a.ignoring.form = .None
+    a.ignoring.people = true
+    a.ignoring.sure = "7"
+    note_plain(mut left, a, "blocked")
+    a.m.ignores.phrases = []
+    a.m.blocks = []
+    note_plain(mut left, a, "nothing ignored")
+    page(mut a, .Open { page: NICKNAMES })
+    a.nicking = NickForm { it: a.m.nicknames[0].clone(), old: .Some(a.m.nicknames[0].clone()), more: true }
+    note_plain(mut left, a, "nickname")
+    a.m.nicknames = []
+    note_plain(mut left, a, "no nicknames")
+    page(mut a, .Open { page: FILTERS })
+    for text in ["", "flags.highlighted", "message.content &&", "author.zork"] {
+        a.on_filters(.Open { id: 0 })
+        a.on_filters(.Text { text: text.clone() })
+        a.on_filters(.Help)
+        note_plain(mut left, a, "filter $text")
+    }
+    a.filtering = .None
+    a.m.filters.kept.list = []
+    note_plain(mut left, a, "no filters")
+    page(mut a, .Open { page: MODERATION })
+    for text in ["", "/ban {user}", "/zork"] { mods(mut a, .Edit { form: .Some(ButtonForm { button: protocol.ModButton { text: text.clone() } }) }); note_plain(mut left, a, "button $text") }
+    page(mut a, .Open { page: COMMANDS })
+    a.owning = .Some(OwnForm { command: a.m.own[0].clone(), old: "hug" })
+    note_plain(mut left, a, "command")
+    a.owning = .None
+    a.m.own = []
+    note_plain(mut left, a, "no commands")
+    page(mut a, .Open { page: KEYS })
+    a.keying = Keying { does: "find", at: chord_of("cmd+k"), taker: "switch" }
+    note_plain(mut left, a, "a key that is taken")
+    a.keying = Keying { does: "find", at: chord_of("a"), why: refused_key(Chord { key: .Char { ch: 'a' }, mods: .{} }, key_system(), a.words) }
+    note_plain(mut left, a, "a key that can't be")
+    a.keying = Keying {}
+    page(mut a, .Open { page: PLUGINS })
+    a.plugging = .Some(PlugForm { id: 1, channels: [0], writes: [1], moderates: [2] })
+    note_plain(mut left, a, "plugin")
+    a.plugging = .None
+    a.m.plugins = []
+    note_plain(mut left, a, "no plugins")
+    assert left.is_empty()
+}
+
+test "nothing in the other states of Settings is forgotten" {
+    let a = with_all()
+    let left: Vec<str> = []
+    page(mut a, .Open { page: CHAT })
+    a.prefs.display.off = ["7tv"]
+    a.prefs.hide_tabs = true
+    note_plain(mut left, a, "chat")
+    page(mut a, .Open { page: NOTIFICATIONS })
+    for state in [NO_BUNDLE, REFUSED] { a.bell.state = state; note_plain(mut left, a, "alerts") }
+    a.prefs.air.all = true
+    a.prefs.sound = "a.wav"
+    note_plain(mut left, a, "sounds")
+    for when in [Hiding.Off, .On, .Auto] { a.prefs.streamer.when = when; for name in pages_of(a.parts()) { page(mut a, .Open { page: name.clone() }); note_plain(mut left, a, "streaming, $name") } }
+    a.prefs.streamer.when = .Off
+    page(mut a, .Open { page: BROWSER })
+    a.browser.seen = .Some(InFront { platform: "twitch", name: "one" })
+    a.browser.talks = true
+    note_plain(mut left, a, "browser")
+    a.browser.reach = []
+    a.browser.talks = false
+    note_plain(mut left, a, "no browsers")
+    page(mut a, .Open { page: IMPORT })
+    a.import.run = .Some(ImportRun { want: brought(), before: [] })
+    note_plain(mut left, a, "importing")
+    a.import.run = .None
+    a.import.brought = Brought {}
+    a.import.problems = ["commands.json could not be read, so commands stay behind."]
+    note_plain(mut left, a, "nothing to import")
+    a.import.dir = ""
+    note_plain(mut left, a, "no Chatterino")
+    page(mut a, .Open { page: HERE })
+    a.local.choice.network = true
+    a.local.fewer = .Some(30)
+    note_plain(mut left, a, "this computer")
+    a.local.choice.days = 365
+    a.local.fewer = .Some(365)
+    a.local.address = "10.0.0.2"
+    a.local.choice.stay = false
+    note_plain(mut left, a, "this computer, open to others")
+    a.local.choice.on = false
+    a.local.state = .None
+    note_plain(mut left, a, "a server that stands still")
+    assert left.is_empty()
+}
+
+test "nothing in the theme editor is forgotten" {
+    for (wide, target) in [(1000.0f32, 0i64), (340.0, 0), (1000.0, 1)] {
+        let a = with_all()
+        a.tells = true
+        a.window_w = wide
+        a.m.themes.own = [protocol.OwnTheme { theme: protocol.Theme { name: "Mine" }, shared: true }]
+        a.m.offered = [protocol.Offered { by: "bob", theme: protocol.Theme { name: "Theirs" } }]
+        a.theming(.Open)
+        a.theming(.For { channel: target })
+        a.studio.more = true
+        a.prefs.look = .Some(protocol.Picked { follow: true })
+        a.sample = [sample_app(0, a.words)]
+        a.sample[0].look = a.look
+        for sheet in [StudioPart.Themes, .Colors, .Text, .Messages, .Channels, .Share] {
+            a.theming(.Sheet { sheet })
+            for theme in [protocol.Theme {}, protocol.Theme { chat_font: .Some("Zapf") }] { a.theming(.Set { theme: theme.clone() }); assert left_plain(a, "studio").is_empty() }
+        }
     }
 }

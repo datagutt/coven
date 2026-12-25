@@ -24,11 +24,20 @@ extern service NativePhone {
     fn buzz() = "coven_phone_buzz"
     /// Says that there is a chat on screen, for measuring how long starting takes.
     fn shown() = "coven_phone_shown"
+    /// Whether there are notifications while the app isn't on screen: 0 for no, 1 for yes, 2 when Android
+    /// doesn't let them through. `rest` turns them on (1) or off (0), or opens Android's settings about them (2).
+    fn rests() -> u32 = "coven_phone_rests"
+    fn rest(what: u32) = "coven_phone_rest"
+    /// Takes away the notification of a channel that is on screen now.
+    fn seen(channel: i64) = "coven_phone_seen"
 }
 
 /// What Phone.java sends: something came from the server, and the app or the network came back.
 const NEWS: i32 = 1
 const AWAKE: i32 = 2
+/// The app isn't on screen any more, and the user pressed the notification of a channel.
+const LEFT: i32 = 3
+const GO: i32 = 4
 
 /// The smallest thing a finger can hit.
 const TOUCH: f32 = 48.0
@@ -58,6 +67,15 @@ pub struct Phone {
     sure: str = ""
     /// Where the user was when Android last stopped the app.
     back_to: Option<(i64, i64)> = .None
+    /// The channel of a notification that was pressed, until there is such a channel to go to, or 0.
+    going: i64 = 0
+    /// The chat whose notifications were taken away last.
+    seen: i64 = 0
+    /// The page about notifications is on screen (tidings.blood), and what `NativePhone.rests` said last.
+    tidings: bool = false
+    rests: u32 = 0
+    /// It is to be told so, or 9 when not.
+    turn: u32 = 9
     /// The system's icons are dark now.
     dark_icons: Option<bool> = .None
 }
@@ -90,6 +108,16 @@ fn Phone.settle(mut p: Phone) {
     p.a.m.give_chats()
     let places = p.a.places()
     if places.is_empty() { return }
+    if p.going != 0 {
+        for at in places { if at.1 == p.going || (tab_at(p.a.m.tabs, at.0) is .Some(t) && mates(p.a.m.tabs[t], at.1).contains(p.going)) {
+            p.going = 0
+            p.back_to = .None
+            p.a.goes(at.0, at.1)
+            return
+        } }
+        // Once the server said which channels there are, it isn't among them.
+        if p.a.m.online { p.going = 0 }
+    }
     if p.back_to is .Some(at) { p.back_to = .None; if places.contains(at) { p.a.goes(at.0, at.1); return } }
     if p.a.place_now(places) is .Some(i) { if p.a.m.shown() != p.a.m.mates(places[i].1) { p.a.goes(places[i].0, places[i].1) }; return }
     p.a.goes(places[0].0, places[0].1)
@@ -224,6 +252,7 @@ impl ui.App<Msg> for Phone {
             .Browse { url } => p.a.browse = url.clone()
             .Copy { text } => p.a.copy = text.clone()
             .CopyLine { channel, seq } => p.a.copy_line = .Some((channel, seq))
+            .Air { what } if p.tidings => p.a.on_air(what)
             .Act { channel, act } => p.a.moderate(channel, act)
             // A press on a folded line, or on the end of a long message.
             .Display { what } => if what is .ToggleSystem { .. } | .Unfold { .. } { p.a.on_display(what) }
@@ -232,6 +261,9 @@ impl ui.App<Msg> for Phone {
                 // The keyboard stays for the next one.
                 "phone.send" => { p.send(); cmds.focus(phone_field("words")) }
                 "phone.shut" => p.shut()
+                "phone.tidings" => p.tidings = !p.tidings
+                "phone.rest" => p.turn = if p.rests == 0 { 1 } else { 0 }
+                "phone.allow" => p.turn = 2
                 "phone.call" => { let name = p.a.told.login.clone(); p.shut(); p.add_words("@$name"); cmds.focus(phone_field("words")) }
                 _ => if does.starts_with("phone.do ") {
                     let n = std.num.parse_u64(does[9..does.len()]) ?? return

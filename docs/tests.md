@@ -1058,6 +1058,33 @@ Later the same day the owner used it on the Pixel with their own server and chat
 - The user card opened, scrolled, and showed the timeout it gave.
 - Not tried: any of it on Kick, and any moderating on the Pixel.
 
+## Notifications on Android: work on an emulator
+
+Run on 25 December 2026 on Google's emulator without a window, with Android 16 and an M3 Pro, against `tools/try`. [android.md](android.md#how-notifications-work) says how they work.
+
+- The switch asked for Android's permission. With the switch off there was no process in the background. After *Don't allow*, and after the permission was taken back later, the page said that none come and offered Android's settings, and nothing ran. Allowed again, it went on once the app was opened. Turning the switch off took all notifications away and ended the process and its alarm.
+- With the app off screen a mention showed, and reading it on another device took it away. Of five in a row in each of two channels, each channel had one notification that said "and 4 more before it". Tapping one opened that chat. With the app on screen nothing was shown.
+- An answer from the notification reached the pretend Twitch as a reply to that message, and the notification went. One that Twitch refused gave "Not sent" with Twitch's reason, and the mention stayed. One sent while the server was away gave "Not sent" after 20 seconds.
+- A whisper, a message AutoMod held, with a highlight for those that notifies, a highlighted word, a mention in the user's own channel and a chosen channel going live each showed within 3 seconds.
+- It went on after the app was swiped away and after an update. When its process was killed, Android started it again within 8 seconds, and a mention from in between was shown. After a restart of the phone it began 2 seconds after Android was up, without the app being opened, and showed a mention from before that.
+- In flight mode the lasting notification said that there is no network. A mention from that time was shown 3 seconds after flight mode ended.
+- In Doze, forced, unplugged and with the screen off, a mention showed after 1 second, reading elsewhere took it away, and killing the process cost 2 seconds. The phone stayed in Doze and nothing kept it awake.
+- Also in Doze, the network dropped everything on the connection without a word. Android's alarm rang 15 minutes after the last message, the server didn't answer in 20 seconds, and the phone dialled again. The mention from the silence showed 4 seconds later, 10 minutes after it was said. The phone was still in Doze.
+- The server was away for 3 minutes. The phone tries again after 2, 10 and 60 seconds, then after 5 minutes and then every 15, so it was back 3 minutes after the server was. In the 2.5 minutes that were measured this took 10 ms of processor time.
+- Coven's Caddy file was checked with Caddy 2.11.1 to 2.11.3, and chat came through 2.11.3 with it. 2.10.2 refuses it.
+
+Ten minutes with the screen off, in two channels with 12,367 messages between them, 20 a second, one of which was a mention:
+
+| | Resting | Following the chat |
+|---|---|---|
+| Received | 330 bytes in one packet | about 7.5 MB |
+| Processor time | less than 10 ms | about 30 s |
+| Memory (PSS) | 24 MB | 141 MB |
+
+What following receives was counted for one minute by a script that follows both channels, 753 KB. Processor time is five times that of two minutes with the app on screen, 6 seconds, and the memory is from then. With new emotes in every message the app received 2.7 MB a minute there. The server used 1.1% of one of the M3 Pro's cores in that chat, with one phone that rested and one app that followed it.
+
+Not covered: a real phone, whose processor really sleeps, which the emulator's never does, so nothing here says what it takes from a battery; phones whose makers stop apps in the background; mobile networks, and how soon they forget a silent connection; Doze that comes by itself and lasts for hours; the way through Caddy with TLS on a phone; Android 9 to 15; Kick and YouTube.
+
 ## The split that follows the browser: passed, in a real Chrome and against made-up platforms
 
 Run on 25 December 2026 on an M3 Pro with `tools/try`. No window was opened, and nobody's browser was touched.
@@ -1163,3 +1190,16 @@ Run on 25 December 2026 on an M3 Pro with `tools/try`, after pull requests #5, #
 The database was made up, with 400,000 messages in 21 channels, 192 MB. The server listened after 0.05 seconds, and after up to 1 second the first time a new binary ran. It indexed the old messages in 37 seconds in the background, with about 6% of a core. Answers took 51 ms at most meanwhile. With 20 channels at 5 messages a second each it used 3.5% of a core and 46 MB, and the one before the feeds 3.7% and 48 MB.
 
 Not covered: the real Twitch, and so whether a campaign and its subscriptions behave as documented there; more than 50 moderated channels, beyond a test; a real window; feeds on a phone, beyond building the app and a test.
+
+## Coven in Norwegian, all of Settings: passed in the scripted app
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x720, in Dark. This is the first half of step 2 of [languages.md](languages.md).
+
+- Seen in Norwegian and in the made-up language, wide and narrow: all sixteen pages, the forms for a highlight, an ignored word, a nickname, a filter with its help, a mod button, a command, a key and a plugin, the import from Chatterino before it, the links for a device and an invite, *This computer* with its server running and stopped, a search, and the six parts of the theme editor.
+- Rows of buttons that were cut off in a narrow window go to a second line now. So do the choices of the theme editor, and the words at its foot, which were cut off in English too.
+- In the made-up language two buttons are still cut off at 340 points: *Cut it out, or put something else* in the form for an ignored word, and *Word* in the one for a mod button. They fit in English and Norwegian. Some long hints in text fields end in "…", as they do in English.
+- Every text of Settings in English was compared with the one before the translation, page by page and form by form. Nothing that is shown had changed, but for one line that is given on purpose: the one beside the language, which says what is translated.
+- Tests draw the pages, forms, other states and the theme editor in the made-up language, and fail for any text that isn't in it. Another searches for every part by all its words in both languages.
+- Typing 60 letters in the search took a median of 4.1 to 4.7 ms from key to picture in Norwegian, and 5.2 to 5.4 ms in English, three times each. The slowest letter took 16.5 ms, in English. Drawing every setting twice is lost in that.
+
+Not covered: a real window; Windows and Linux, where the words in the file dialogs are in English; the app on a phone, which was only built; opening Coven to the network, whose texts are seen in the tests only.

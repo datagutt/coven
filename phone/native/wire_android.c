@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -45,7 +46,8 @@ static int wait_fd(int fd, short events, int wake, int64_t deadline) {
     for (;;) {
         int64_t left = deadline - now_ms();
         if (left < 0) left = 0;
-        if (left > 60000) left = 60000;
+        // Every return wakes the processor, and a phone that rests waits for a quarter of an hour.
+        if (left > INT_MAX) left = INT_MAX;
         struct pollfd p[2] = {{.fd = fd, .events = events}, {.fd = wake, .events = POLLIN}};
         int n = poll(p, 2, (int)left);
         if (n > 0 && p[0].revents) return 1;

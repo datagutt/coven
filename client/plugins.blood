@@ -42,7 +42,7 @@ fn App.plugin(mut a: App, what: Plugging) {
         .Paste => a.paste_plugin = true
         .Pick => a.pick_plugin = true
         .Set { form: f, on, rights } => {
-            if on && rights.contains(.Messages) && f.channels.is_empty() { a.m.failed = "Choose at least one channel for it to read."; return }
+            if on && rights.contains(.Messages) && f.channels.is_empty() { a.m.failed = a.t("Choose at least one channel for it to read."); return }
             a.m.ask(.SetPlugin { id: f.id, on, channels: f.channels.clone(), writes: f.writes.clone(), moderates: f.moderates.clone(), rights: rights.clone() })
             a.plugging = .None
         }
@@ -68,8 +68,8 @@ fn App.plugin_choices(a: App, channel: i64, seq: i64, mut out: Vec<MenuLine>) {
 
 /// Sends a plugin, or a link to one, to the server.
 fn App.add_plugin(mut a: App, text: str) {
-    if text.trim().is_empty() { a.m.failed = "Copy the text of a plugin, or a link to it, and try again." }
-    else if text.len() > protocol.MAX_PLUGIN { a.m.failed = "That is too big for a plugin. It can have ${protocol.MAX_PLUGIN} bytes." }
+    if text.trim().is_empty() { a.m.failed = a.t("Copy the text of a plugin, or a link to it, and try again.") }
+    else if text.len() > protocol.MAX_PLUGIN { a.m.failed = a.known(words.numbered("That is too big for a plugin. It can have {n} bytes.", protocol.MAX_PLUGIN)) }
     else { a.m.adding_plugin = true; a.m.ask(.AddPlugin { text: text.clone() }) }
 }
 
@@ -81,15 +81,15 @@ fn App.fetch_plugin(mut a: App, sh: ui.Window) -> bool needs { NativeDesktop, ui
     let path = picked_file() ?? return false
     if a.took_sound(path) { return true }
     if a.took_old(path) { return true }
-    if path == "?" { a.m.failed = "Your desktop has no dialog for choosing a file. Copy the plugin and add it from the clipboard." } else { a.add_plugin_file(path) }
+    if path == "?" { a.m.failed = a.t("Your desktop has no dialog for choosing a file. Copy the plugin and add it from the clipboard.") } else { a.add_plugin_file(path) }
     true
 }
 
 fn App.add_plugin_file(mut a: App, path: str) needs { std.sys.Fs } {
     // One byte more than fits, to tell when it doesn't.
     match (try std.sys.Fs.read_regular_bounded(path, 1048576)) {
-        .Ok(b) => match (try b.to_str()) { .Ok(text) => a.add_plugin(text), .Err(_) => a.m.failed = "That file isn't text." }
-        .Err(_) => a.m.failed = "That file could not be read."
+        .Ok(b) => match (try b.to_str()) { .Ok(text) => a.add_plugin(text), .Err(_) => a.m.failed = a.t("That file isn't text.") }
+        .Err(_) => a.m.failed = a.t("That file could not be read.")
     }
 }
 
@@ -104,21 +104,18 @@ fn Model.take_plugins(mut m: Model, plugins: Vec<protocol.Plugin>) {
 
 fn draw_plugins(a: App, mut v: ui.View<Msg>) {
     let l = a.look
-    say(mut v, "plugins", "Plugins", 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "plugins_why", "Small programs that your Coven server runs for you alone. They never see your logins, and only do what you allow here. Only add one you trust with the chats you choose for it.", 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "plugins", a.t("Plugins"), 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "plugins_why", a.t("Small programs that your Coven server runs for you alone. They never see your logins, and only do what you allow here. Only add one you trust with the chats you choose for it."), 13.0, ui.FACE_REGULAR, l.muted)
     for p in a.m.plugins {
         if a.plugging is .Some(f) && f.id == p.id { draw_plugin_form(a, mut v, p, f); continue }
         v.row_at("plugin", p.id.to_u64(), ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            say(mut v, "what", "${p.name}${if p.on { "" } else { " (off)" }}${if p.about.is_empty() { "" } else { ": ${p.about}" }}", 13.0, ui.FACE_REGULAR, if p.on { l.text } else { l.muted })
-            if p.on { icon_chip(a, mut v, "edit", "Edit", .Edit, .Plugin { what: .Open { id: p.id } }) } else { chip(a, mut v, "edit", "Turn on", l.text, .Plugin { what: .Open { id: p.id } }) }
-            icon_chip(a, mut v, "remove", "Remove", .Trash, .Plugin { what: .Remove { id: p.id } }, true)
+            say(mut v, "what", "${if p.on { p.name.clone() } else { a.fill("{name} (off)", [("name", .Text(p.name.clone()))]) }}${if p.about.is_empty() { "" } else { ": ${p.about}" }}", 13.0, ui.FACE_REGULAR, if p.on { l.text } else { l.muted })
+            if p.on { icon_chip(a, mut v, "edit", a.t("Edit"), .Edit, .Plugin { what: .Open { id: p.id } }) } else { chip(a, mut v, "edit", a.t("Turn on"), l.text, .Plugin { what: .Open { id: p.id } }) }
+            icon_chip(a, mut v, "remove", a.t("Remove"), .Trash, .Plugin { what: .Remove { id: p.id } }, true)
         }
-        if !p.problem.is_empty() { v.row_at("problem", p.id.to_u64(), ui.Box {}) { mut v => say(mut v, "said", p.problem, 12.0, ui.FACE_REGULAR, l.warn) } }
+        if !p.problem.is_empty() { v.row_at("problem", p.id.to_u64(), ui.Box {}) { mut v => say(mut v, "said", a.known(p.problem), 12.0, ui.FACE_REGULAR, l.warn) } }
     }
-    v.row("plugin_add", ui.Box { gap: 8.0 }) { mut v =>
-        button(a, mut v, "paste", "Add from clipboard", false, .Plugin { what: .Paste })
-        button(a, mut v, "pick", "Add from a file", false, .Plugin { what: .Pick })
-    }
+    draw_button_rows(a, mut v, "plugin_add", [row_button("paste", a.t("Add from clipboard"), .Plugin { what: .Paste }), row_button("pick", a.t("Add from a file"), .Plugin { what: .Pick })])
 }
 
 fn draw_plugin_form(a: App, mut v: ui.View<Msg>, p: protocol.Plugin, f: PlugForm) {
@@ -126,36 +123,45 @@ fn draw_plugin_form(a: App, mut v: ui.View<Msg>, p: protocol.Plugin, f: PlugForm
     let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
     v.col("plugin_form", ui.Box { gap: 10.0, style: card }) { mut v =>
         say(mut v, "name", "${p.name}${if p.about.is_empty() { "" } else { ": ${p.about}" }}", 13.0, ui.FACE_SEMIBOLD, l.text)
-        if !p.problem.is_empty() { say(mut v, "problem", p.problem, 12.0, ui.FACE_REGULAR, l.warn) }
-        if p.rights.is_empty() { say(mut v, "can", "It asks for nothing.", 13.0, ui.FACE_REGULAR, l.text) }
+        if !p.problem.is_empty() { say(mut v, "problem", a.known(p.problem), 12.0, ui.FACE_REGULAR, l.warn) }
+        if p.rights.is_empty() { say(mut v, "can", a.t("It asks for nothing."), 13.0, ui.FACE_REGULAR, l.text) }
         else {
-            say(mut v, "can", if p.on { "It can:" } else { "If you turn it on, it can:" }, 13.0, ui.FACE_REGULAR, l.text)
-            v.col("rights", ui.Box { gap: 3.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => for i in 0..p.rights.len() { say(mut v, "r$i", "• ${p.rights[i].words()}", 13.0, ui.FACE_REGULAR, l.text) } }
+            say(mut v, "can", if p.on { a.t("It can:") } else { a.t("If you turn it on, it can:") }, 13.0, ui.FACE_REGULAR, l.text)
+            v.col("rights", ui.Box { gap: 3.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => for i in 0..p.rights.len() { say(mut v, "r$i", "• ${a.right_said(p.rights[i])}", 13.0, ui.FACE_REGULAR, l.text) } }
         }
-        if p.rights.contains(.Messages) { draw_places(a, mut v, f, .Reads, "The channels it reads:") }
-        if p.rights.contains(.Write) { draw_places(a, mut v, f, .Writes, "The channels it may write in${as_whom(a)}:") }
-        if p.rights.contains(.Moderate) { draw_places(a, mut v, f, .Moderates, "The channels where it may use moderator commands:") }
+        if p.rights.contains(.Messages) { draw_places(a, mut v, f, .Reads, a.t("The channels it reads:")) }
+        if p.rights.contains(.Write) { draw_places(a, mut v, f, .Writes, writes_as(a)) }
+        if p.rights.contains(.Moderate) { draw_places(a, mut v, f, .Moderates, a.t("The channels where it may use moderator commands:")) }
         if a.m.plugin_log is .Some((id, lines)) && id == p.id && (p.on || !lines.is_empty()) {
             v.row("log_top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                say(mut v, "log_what", if lines.is_empty() { "It hasn't logged anything lately." } else { "What it did and logged lately:" }, 13.0, ui.FACE_REGULAR, l.text)
-                chip(a, mut v, "again", "Look again", l.text, .Plugin { what: .Log { id } })
+                say(mut v, "log_what", if lines.is_empty() { a.t("It hasn't logged anything lately.") } else { a.t("What it did and logged lately:") }, 13.0, ui.FACE_REGULAR, l.text)
+                chip(a, mut v, "again", a.t("Look again"), l.text, .Plugin { what: .Log { id } })
             }
             if !lines.is_empty() { v.col("log", ui.Box { gap: 2.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => for i in 0..lines.len() { say(mut v, "l$i", lines[i], 11.5, ui.FACE_MONO, l.muted) } } }
         }
-        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-            button(a, mut v, "save", if p.on { "Save" } else { "Turn on" }, true, .Plugin { what: .Set { form: f.clone(), on: true, rights: p.rights.clone() } })
-            if p.on { button(a, mut v, "off", "Turn off", false, .Plugin { what: .Set { form: f.clone(), on: false, rights: p.rights.clone() } }) }
-            button(a, mut v, "cancel", "Cancel", false, .Plugin { what: .Edit { form: .None } })
-        }
+        let last: Vec<RowButton> = [row_button("save", if p.on { a.t("Save") } else { a.t("Turn on") }, .Plugin { what: .Set { form: f.clone(), on: true, rights: p.rights.clone() } }, true)]
+        if p.on { last.push(row_button("off", a.t("Turn off"), .Plugin { what: .Set { form: f.clone(), on: false, rights: p.rights.clone() } })) }
+        last.push(row_button("cancel", a.t("Cancel"), .Plugin { what: .Edit { form: .None } }))
+        draw_button_rows(a, mut v, "buttons", last, 28.0)
     }
 }
 
-/// Such as ` as Kaia`: the first account on each platform is the one plugins use.
-fn as_whom(a: App) -> str {
+/// What a plugin may do, in words that follow "It can:". Those in libs/protocol are plain English.
+fn App.right_said(a: App, r: protocol.Right) -> str {
+    match r {
+        .Fetch { host } => a.fill("contact {host}, and send it anything it reads here", [("host", .Text(host.clone()))])
+        .Command { name, about } => if about.is_empty() { a.fill("answer /{name}", [("name", .Text(name.clone()))]) } else { a.fill("answer /{name}: {about}", [("name", .Text(name.clone())), ("about", .Text(about.clone()))]) }
+        .Menu { label, .. } => a.fill("add \"{label}\" to the menu of a message, and see the message you use it on", [("label", .Text(label.clone()))])
+        _ => a.known(r.words())
+    }
+}
+
+/// Says as whom plugins write: the first account on each platform is the one they use.
+fn writes_as(a: App) -> str {
     let seen: Vec<str> = []
     let names: Vec<str> = []
     for c in a.m.accounts { if !c.broken && !seen.contains(c.platform) { seen.push(c.platform.clone()); if !names.contains(c.name) { names.push(c.name.clone()) } } }
-    if names.is_empty() { "" } else { " as ${std.text.join(names, " or ")}" }
+    if names.is_empty() { a.t("The channels it may write in:") } else { a.fill("The channels it may write in as {names}:", [("names", .Text(a.words.one_of(names)))]) }
 }
 
 /// The channels to choose from for one thing. Reading can be for all, those added later included.
@@ -163,10 +169,10 @@ fn draw_places(a: App, mut v: ui.View<Msg>, f: PlugForm, r: Reach, what: str) {
     let key = match r { .Reads => "reads", .Writes => "writes", .Moderates => "moderates" }
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
         say(mut v, "why", what, 13.0, ui.FACE_REGULAR, a.look.text)
-        let names: Vec<(i64, str)> = if r == .Reads { [(0, "Every channel")] } else { [] }
+        let names: Vec<(i64, str)> = if r == .Reads { [(0, a.t("Every channel"))] } else { [] }
         // Those where they stopped being a moderator stay, to be taken away.
         for x in a.m.rooms { if x.info.id < 0 { continue }; if r != .Moderates || a.m.moderator(0, x.info.id).is_some() || f.moderates.contains(x.info.id) { names.push((x.info.id, x.info.name.clone())) } }
-        if names.is_empty() { say(mut v, "none", "You aren't a moderator in any of your channels.", 13.0, ui.FACE_REGULAR, a.look.muted) }
+        if names.is_empty() { say(mut v, "none", a.t("You aren't a moderator in any of your channels."), 13.0, ui.FACE_REGULAR, a.look.muted) }
         // The library doesn't wrap rows, so guess how many names fit in one.
         let room = a.room() - 28.0
         let n: u64 = 0

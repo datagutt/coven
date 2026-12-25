@@ -1,0 +1,237 @@
+/// Notifications while the app isn't on screen. Rest.java is a service of Android's in a process of its own,
+/// without a window, and this is the one thread in it: it keeps a connection that rests (client/resting.blood)
+/// and tells the service what to show. While the app is on screen it has none, as the app has its own.
+///
+/// The phone sleeps while nothing happens. What arrives wakes it, and so does Android's alarm when it is time
+/// to ask whether the server is still there: a timer of our own would stand still. It is kept awake only
+/// between `hold(1)` and `hold(0)`.
+namespace coven
+
+/// native/rest.c.
+extern service NativeRest {
+    /// A socket on which a byte arrives with each note.
+    fn wake() -> i32 = "coven_rest_wake"
+    /// The oldest note from Rest.java, or 0.
+    fn take(mut channel: i64, mut seq: i64, mut more: i64, mut text: [u8], mut len: u64) -> u32 = "coven_rest_take"
+    /// Waits for a note, at most so many milliseconds, or with -1 as long as it takes.
+    fn wait(ms: i64) = "coven_rest_wait"
+    fn now() -> i64 = "coven_rest_now"
+    /// Has Android wake the phone after so many milliseconds, about, or with 0 not any more.
+    fn alarm(ms: i64) = "coven_rest_alarm"
+    fn hold(on: u32) = "coven_rest_hold"
+    fn show(channel: i64, seq: i64, unread: i64, answers: i64, loud: u32, can: u32, title: [u8], text: [u8], before: [u8]) = "coven_rest_show"
+    fn drop(channel: i64) = "coven_rest_drop"
+    fn unsent(channel: i64, text: [u8], why: [u8]) = "coven_rest_unsent"
+    /// What the lasting notification says.
+    fn line(text: [u8]) = "coven_rest_line"
+}
+
+/// The notes that Rest.java leaves.
+const NOTE_HERE: u32 = 1
+const NOTE_AWAY: u32 = 2
+/// `seq` names the network, or is 0 when there is none.
+const NOTE_NETWORK: u32 = 3
+const NOTE_ALARM: u32 = 4
+/// The user answered from the notification of `channel`; `more` is the message it is for.
+const NOTE_ANSWER: u32 = 5
+/// They put it away.
+const NOTE_GONE: u32 = 6
+/// It is there from before this process, for `more` messages.
+const NOTE_THERE: u32 = 7
+const NOTE_STOP: u32 = 8
+
+/// How long an answer waits for a connection.
+const ANSWER_MS: i64 = 20000
+
+@derive(std.Eq) struct Answer { channel: i64, seq: i64, answers: i64, text: str, until: i64 }
+
+struct Rester {
+    dir: str
+    r: Resting = Resting {}
+    p: Pace = Pace {}
+    here: bool = false
+    network: i64 = 0
+    stop: bool = false
+    /// The server won't have us, for this reason, until the user did something in the app.
+    refused: str = ""
+    /// It won't for now, for this reason.
+    why: str = ""
+    answers: Vec<Answer> = []
+    /// Those the server may have, until it answers our question.
+    sent: Vec<Answer> = []
+    said: str = ""
+}
+
+fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+fn Rester.say(mut s: Rester, what: str) needs { NativeRest } { if s.said != what { s.said = what.clone(); NativeRest.line(std.bytes.of_str(what)) } }
+
+/// Takes in what the window may have changed.
+fn Rester.load(mut s: Rester) needs { std.sys.Fs } {
+    let account = load_account(s.dir)
+    if account != s.r.a.account { let last = s.r.last.clone(); s.r = Resting { last } }
+    s.r.a.account = move account
+    s.r.a.prefs = load_prefs(s.dir)
+    s.refused = ""
+}
+
+fn Rester.keep(s: Rester) needs { std.sys.Fs } { let _ = try store_private(s.dir, "rested.json", .Some(std.json.encode(s.r.last))) }
+
+fn Rester.wants(s: Rester) -> bool { !s.stop && s.network != 0 && s.refused.is_empty() && s.r.a.account.is_some() && (!s.here || !s.answers.is_empty() || !s.sent.is_empty()) }
+
+/// Reads the notes. True when the connection there is must go.
+fn Rester.heed(mut s: Rester) -> bool needs { NativeRest, std.sys.Fs, std.sys.Clock } {
+    let cut = false
+    let text: [u8; 8192] = [0; 8192]
+    loop {
+        let (channel, seq, more, len): (i64, i64, i64, u64) = (0, 0, 0, 0)
+        let what = NativeRest.take(mut channel, mut seq, mut more, mut text, mut len)
+        let now = NativeRest.now()
+        match what {
+            0 => break
+            NOTE_HERE => s.here = true
+            NOTE_AWAY => {
+                if s.here { s.r.looks(wall_ms()); s.keep() }
+                s.here = false
+                s.load()
+                s.p.again = now
+                cut = true
+            }
+            NOTE_NETWORK => if seq != s.network { s.network = seq; if seq != 0 { s.p.moved(now) }; cut = true }
+            NOTE_ANSWER => { let said = (try std.bytes.to_str(text[0..len])).ok() ?? ""; s.answers.push(Answer { channel, seq, answers: more, text: said, until: now + ANSWER_MS }); s.p.again = std.num.min<i64>(s.p.again, now) }
+            NOTE_GONE => s.r.forget(channel)
+            NOTE_THERE => s.r.remember(channel, seq, more.to_u64())
+            NOTE_STOP => s.stop = true
+            _ => {}
+        }
+    }
+    cut || !s.wants()
+}
+
+fn Rester.unsent(a: Answer, why: str) needs { NativeRest } { NativeRest.unsent(a.channel, std.bytes.of_str(a.text), std.bytes.of_str(why)) }
+
+/// Hands Android what changed.
+fn Rester.show(mut s: Rester) needs { NativeRest, std.sys.Clock } {
+    for n in s.r.news(wall_ms()) {
+        match n {
+            .Show { channel, seq, unread, title, text, loud, can, answers, before } => NativeRest.show(channel, seq, unread.to_i64(), answers, if loud { 1 } else { 0 }, if can { 1 } else { 0 }, std.bytes.of_str(title), std.bytes.of_str(text), std.bytes.of_str(before))
+            .Drop { channel } => NativeRest.drop(channel)
+            .Unsent { channel, text, why } => NativeRest.unsent(channel, std.bytes.of_str(text), std.bytes.of_str(why))
+        }
+    }
+}
+
+/// One connection, from dialling until it breaks, or until the notes say that it must go.
+fn Rester.connect(mut s: Rester) needs { NativeRest, wire.NativeWire, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { wire.Fault, http.WsError, std.os.Errno } {
+    let me = match s.r.a.account { .Some(x) => x.clone(), .None => return }
+    let w = wire.Wire.open(me.host, me.port, me.tls, 10000, NativeRest.wake())?
+    defer wire.Wire.close(move w)
+    let c = begin(me)?
+    // The server must answer this soon, as it must a question.
+    s.p.asked = NativeRest.now()
+    s.why = ""
+    loop {
+        if s.heed() { return }
+        if s.r.ready && !s.answers.is_empty() {
+            for a in std.mem.replace(mut s.answers, []) {
+                match s.r.answer(a.channel, a.seq, a.answers, a.text, wall_ms()) {
+                    .Ok(all) => { for q in all { c.send_text(std.json.encode(q), mask()?)? }; s.sent.push(a.clone()) }
+                    .Err(why) => Rester.unsent(a, why)
+                }
+            }
+            // When this is answered, the server has them.
+            if !s.sent.is_empty() { s.p.asked = NativeRest.now(); c.send_ping("", mask()?)? }
+        }
+        let now = NativeRest.now()
+        if now >= s.p.due() {
+            if s.p.asked != 0 { fail .Timeout }
+            s.p.asked = now
+            c.send_ping("", mask()?)?
+        }
+        flush(w, mut c)?
+        let wait = std.num.max<i64>(s.p.due() - now, 1)
+        if s.p.asked == 0 { s.keep(); NativeRest.alarm(wait); NativeRest.hold(0) }
+        let rx = std.bytes.Bytes.new()
+        w.read(mut rx, wait.to_u64())?
+        NativeRest.hold(1)
+        if rx.len() == 0 { continue }
+        // Before we are signed in this proves little.
+        if s.p.since != 0 { s.p.came(NativeRest.now()); s.r.last.ms = wall_ms() }
+        let events: Vec<http.WsEvent> = []
+        c.receive(rx.view_of(), mut events)?
+        for e in events {
+            match e {
+                .Opened { .. } => c.send_text(std.json.encode(s.r.hello(me.token, wall_ms())), mask()?)?
+                .Message(.Text(text)) => {
+                    let .Ok(event) = (try std.json.decode<protocol.Event>(text)) else { continue }
+                    if event is .Refused { why } {
+                        if why is .BadToken { s.refused = refusal(why); return }
+                        // One of the two will be updated some day.
+                        s.why = refusal(why)
+                        s.p.tries = REST_PAUSES.len()
+                        fail .Closed
+                    }
+                    if event is .Welcome { .. } { s.p.since = NativeRest.now(); s.p.came(s.p.since); s.say("Ready to tell you of messages") }
+                    s.r.hear(move event, wall_ms())
+                }
+                .Pong(_) => {
+                    // Answered is read, also where nothing is left to read.
+                    for a in s.sent { s.r.forget(a.channel); NativeRest.drop(a.channel) }
+                    s.sent = []
+                }
+                .Closed(_) => fail .Closed
+                _ => {}
+            }
+        }
+        s.show()
+    }
+}
+
+/// Dials when it should, and otherwise lets the phone sleep, until it is stopped.
+fn run_rest(dir: str) needs { NativeRest, wire.NativeWire, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let s = Rester { dir: dir.clone() }
+    let kept: Option<str> = try std.sys.Fs.read_text("$dir/rested.json")
+    if kept is .Some(text) { let last: Option<Rested> = try std.json.decode<Rested>(text); s.r.last = last ?? Rested {} }
+    s.load()
+    loop {
+        let _ = s.heed()
+        if s.stop { break }
+        let now = NativeRest.now()
+        for a in std.mem.replace(mut s.answers, []) { if now < a.until && s.refused.is_empty() && s.r.a.account.is_some() && s.network != 0 { s.answers.push(a.clone()) } else { Rester.unsent(a, "The server is out of reach.") } }
+        if !s.refused.is_empty() { s.say(s.refused) } else if s.r.a.account.is_none() { s.say("Sign in to a server first") } else if s.network == 0 { s.say("No network") }
+        if !s.wants() { NativeRest.alarm(0); NativeRest.hold(0); NativeRest.wait(-1); continue }
+        if now < s.p.again {
+            let until = s.p.again
+            // The user looks at an answer that waits, so the phone is awake.
+            for a in s.answers { until = std.num.min<i64>(until, a.until) }
+            NativeRest.alarm(until - now)
+            NativeRest.hold(0)
+            NativeRest.wait(until - now)
+            continue
+        }
+        NativeRest.hold(1)
+        let broke = try { s.connect()?; false } catch {
+            wire.Fault.Timeout | wire.Fault.Closed | wire.Fault.NoAddress | wire.Fault.Untrusted | wire.Fault.Failed => true
+            std.os.Errno { .. } => true
+            _ => true
+        }
+        s.r.lost("")
+        if broke {
+            // It had been connected, so perhaps this is over in a moment.
+            if !s.why.is_empty() { s.say(s.why) } else if s.p.since == 0 && s.p.tries > 0 { s.say("The server is out of reach") }
+            s.p.broke(NativeRest.now())
+        } else { s.p.since = 0; s.p.asked = 0 }
+        for a in std.mem.replace(mut s.sent, []) { Rester.unsent(a, "The connection broke, so this may not have been sent.") }
+        s.keep()
+    }
+    s.keep()
+    NativeRest.alarm(0)
+    NativeRest.hold(0)
+}
+
+@export("coven_rest_run")
+pub fn rest_run() {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, wire.NativeWire, NativeRest } {
+        run_rest(std.sys.Env.var("COVEN_HOME") ?? ".")
+    }
+}

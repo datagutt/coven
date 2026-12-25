@@ -1,0 +1,191 @@
+/// Coven on a device that rests: a phone whose app isn't on screen. It hears little (server/resting.blood),
+/// draws nothing, and judges what it hears as the window would, for Android to show. What a phone does with
+/// it is in phone/rest.blood.
+namespace coven
+
+/// How often it asks whether the server is still there. A phone sleeps in between, and most networks forget
+/// a silent connection only later. One that forgot sooner is asked more often from then on.
+const REST_EVERY_MS: i64 = 900000
+const REST_OFTEN_MS: i64 = 225000
+/// How long an answer may take.
+const REST_ANSWER_MS: i64 = 20000
+/// How long to wait before dialling again, longer each time, as each time wakes the phone.
+const REST_PAUSES: Vec<i64> = [2000, 10000, 60000, 300000, 900000]
+/// A connection that lasted this long was a good one.
+const REST_GOOD_MS: i64 = 60000
+/// What waits for a moderator comes with the welcome too, and then isn't new.
+const REST_WELCOME_MS: i64 = 3000
+/// A refusal this soon after an answer from a notification is about that.
+const REST_SENT_MS: i64 = 30000
+
+/// When to look after the connection. All times are in milliseconds, of a clock that goes on while the phone sleeps.
+pub struct Pace {
+    /// When something came last, and when we asked since, or 0.
+    heard: i64 = 0
+    asked: i64 = 0
+    every: i64 = REST_EVERY_MS
+    /// Since when it is connected, or 0. Else when to dial, and how often that failed.
+    since: i64 = 0
+    again: i64 = 0
+    tries: u64 = 0
+}
+
+pub fn Pace.came(mut p: Pace, now: i64) { p.heard = now; p.asked = 0 }
+
+/// When there is something to do: to ask, or to give up waiting for an answer.
+pub fn Pace.due(p: Pace) -> i64 { if p.asked != 0 { p.asked + REST_ANSWER_MS } else { p.heard + p.every } }
+
+/// The connection broke, or there was none.
+pub fn Pace.broke(mut p: Pace, now: i64) {
+    // Nobody answered after a long silence, so the network forgot us.
+    if p.asked != 0 && p.since != 0 { p.every = std.num.max<i64>(p.every / 2, REST_OFTEN_MS) }
+    if p.since != 0 && now - p.since >= REST_GOOD_MS { p.tries = 0 }
+    p.again = now + REST_PAUSES[std.num.min<u64>(p.tries, REST_PAUSES.len() - 1)]
+    p.tries += 1
+    p.since = 0
+    p.asked = 0
+}
+
+/// There is another network, so what was learned of the old one doesn't count.
+pub fn Pace.moved(mut p: Pace, now: i64) { p.every = REST_EVERY_MS; p.tries = 0; p.again = now }
+
+/// What the phone is to show, or to take away.
+@derive(std.Eq, std.Show)
+pub enum Notice {
+    /// One notification stands for all `unread` of a channel. `answers` is the message that an answer from it
+    /// is for, and `before` what goes before the words; without an account that can write there it `can`'t.
+    Show { channel: i64, seq: i64, unread: u64, title: str, text: str, loud: bool, can: bool, answers: i64, before: str }
+    Drop { channel: i64 }
+    /// An answer that wasn't sent.
+    Unsent { channel: i64, text: str, why: str }
+}
+
+/// What must outlive the process: when it last heard something, by the wall clock, and the newest message then.
+@derive(std.Json, std.Eq)
+pub struct Rested { ms: i64 = 0, seq: i64 = 0 }
+
+pub struct Resting {
+    a: App = App {}
+    last: Rested = Rested {}
+    /// Messages up to this one were heard over an earlier connection.
+    floor: i64 = 0
+    /// Since when nothing was heard when this connection began.
+    away_ms: i64 = 0
+    /// Everything that judging needs is here.
+    ready: bool = false
+    welcomed_ms: i64 = 0
+    /// The held messages the user was told of or knows.
+    held: Set<str> = Set.new()
+    /// The app was on screen since the last connection.
+    looked: bool = false
+    sent_ms: i64 = 0
+    other: Vec<Notice> = []
+}
+
+/// What it says first over a new connection.
+pub fn Resting.hello(mut r: Resting, token: str, now_ms: i64) -> protocol.Request {
+    r.ready = false
+    r.floor = r.last.seq
+    r.away_ms = r.last.ms
+    r.welcomed_ms = 0
+    // A stream that began while the app was on screen is no news.
+    if r.looked { r.a.m.airs = Map.new(); r.a.m.risen = [] }
+    // A clock that was set back says nothing about how long that was.
+    .Hello { version: protocol.VERSION, token: token.clone(), rests: .Some(if r.last.ms == 0 { 0 } else { std.num.max<i64>(now_ms - r.last.ms, 1) }) }
+}
+
+/// The app is on screen, or was until now, so the user knows what there is.
+pub fn Resting.looks(mut r: Resting, now_ms: i64) { r.last.ms = now_ms; r.looked = true }
+
+/// The connection broke.
+pub fn Resting.lost(mut r: Resting, why: str) {
+    if r.ready { r.looked = false }
+    r.ready = false
+    let _ = r.a.hear(.Lost { why: why.clone(), again: true })
+}
+
+pub fn Resting.hear(mut r: Resting, move e: protocol.Event, now_ms: i64) needs { std.sys.Clock } {
+    let late: Vec<(i64, protocol.Message)> = []
+    match e {
+        .Welcome { .. } => r.welcomed_ms = now_ms
+        .Threads { .. } => r.ready = true
+        .Messages { channel, rev, fresh, messages } => {
+            let new = [x.clone() for x in messages if x.seq > r.floor]
+            for x in new { r.last.seq = std.num.max<i64>(r.last.seq, x.seq) }
+            r.last.ms = now_ms
+            // Twitch says only later that somebody is suspicious, and then newer ones may be here.
+            if r.a.m.at(channel) is .Some(i) { let n = r.a.m.rooms[i].messages.len(); for x in new { if n > 0 && r.a.m.rooms[i].messages[n - 1].seq > x.seq && r.a.m.message(channel, x.seq).is_none() { late.push((channel, x.clone())) } } }
+            e = .Messages { channel, rev, fresh, messages: new }
+        }
+        .Held { held } => {
+            let known = r.looked && now_ms - r.welcomed_ms < REST_WELCOME_MS
+            let new: Vec<protocol.Held> = []
+            for x in held { if r.held.insert(x.id.clone()) && !known { new.push(x.clone()) } }
+            e = .Held { held: new }
+        }
+        .Unsent { channel, text, why, .. } => { r.other.push(.Unsent { channel, text: text.clone(), why: why.clone() }); return }
+        .Failed { what } => { if now_ms - r.sent_ms < REST_SENT_MS { r.other.push(.Unsent { channel: 0, text: "", why: what.clone() }) }; return }
+        _ => {}
+    }
+    let began: Vec<i64> = []
+    // Of these it didn't know whether they were live, but that they weren't when it last heard something.
+    if e is .OnAir { all } && !r.looked && r.away_ms != 0 { for x in all { if x.live == .Some(true) && r.a.m.live(x.channel).is_none() && x.since_ms > r.away_ms { began.push(x.channel) } } }
+    let _ = r.a.hear(.Heard { event: e })
+    r.a.m.risen.append_move(move began)
+    for (channel, x) in late { if r.a.m.at(channel) is .Some(i) { r.a.m.note(i, x, true) } }
+    // It follows no channel, so each message is news, and nothing it would ask for is of use.
+    for i in 0..r.a.m.rooms.len() { r.a.m.rooms[i].behind = false }
+    r.a.m.out = []
+    r.a.tell = []
+    let _ = r.a.m.try_patterns()
+    let _ = r.a.m.tend_veil()
+    r.a.m.out = []
+}
+
+/// What changed for the notifications. Unlike `Bell.next` this shows everything at once and only holds back
+/// the sound: waiting would take a timer, and those don't run while a phone sleeps.
+pub fn Resting.news(mut r: Resting, now_ms: i64) -> Vec<Notice> {
+    let out = std.mem.replace(mut r.other, [])
+    if !r.ready { return out }
+    r.a.rise(now_ms)
+    r.a.alerts.append_move(std.mem.replace(mut r.a.m.alerts, []))
+    // What isn't a message counts as read with whatever is read there next.
+    for i in 0..r.a.alerts.len() { if r.a.alerts[i].other && r.a.m.at(r.a.alerts[i].channel) is .Some(k) { r.a.alerts[i].seq = r.a.m.rooms[k].info.read + 1 } }
+    for channel in r.a.hush(false) { out.push(.Drop { channel }) }
+    r.a.bell.play = .None
+    let now = now_ms.to_u64() * 1000000
+    for i in 0..r.a.bell.rings.len() {
+        let x = match r.a.bell.rings[i].waiting { .Some(x) => x.clone(), .None => continue }
+        r.a.bell.rings[i].waiting = .None
+        r.a.bell.rings[i].more = 0
+        let soon = now < r.a.bell.shown_ns + ANY_NS || now < (r.a.bell.shown.lookup(x.channel) ?? 0) + SAME_NS
+        let loud = !soon && r.a.sound_for(x.channel, x.sound).is_some()
+        if loud { r.a.bell.shown_ns = now; r.a.bell.shown.insert(x.channel, now) }
+        let (answers, before) = r.answer_to(x)
+        out.push(.Show { channel: x.channel, seq: r.a.bell.rings[i].seq, unread: r.a.bell.rings[i].unread, title: x.title.clone(), text: x.text.clone(), loud, can: !x.other && r.a.speaks(x.channel), answers, before })
+    }
+    out
+}
+
+/// What an answer to it is for, and starts with.
+fn Resting.answer_to(r: Resting, x: Alert) -> (i64, str) {
+    if x.other { return (0, "") }
+    let m = r.a.m.message(x.channel, x.seq) ?? return (0, "")
+    if x.channel == protocol.WHISPERS { (0, "/w ${m.login} ") } else if has_replies(r.a.m.platform(x.channel)) { (x.seq, "") } else { (0, "${calling(m)} ") }
+}
+
+/// What to ask of the server for an answer from a notification, or why it can't be sent.
+pub fn Resting.answer(mut r: Resting, channel: i64, seq: i64, answers: i64, text: str, now_ms: i64) -> Result<Vec<protocol.Request>, str> {
+    // A whisper is answered by whom it was for.
+    r.a.whisper_as = 0
+    if channel == protocol.WHISPERS && r.a.m.message(channel, seq) is .Some(x) && x.to is .Some(me) { for c in r.a.m.accounts { if c.platform == "twitch" && c.login == me.login && !c.broken { r.a.whisper_as = c.id } } }
+    let who = r.a.speaker(channel) ?? return .Err("There is no login that can write there.")
+    let most = protocol.max_text(r.a.m.platform(channel))
+    if protocol.counted(text.trim()).char_count() > most { return .Err("${protocol.platform_name(r.a.m.platform(channel))} allows $most characters.") }
+    r.sent_ms = now_ms
+    .Ok([.Send { channel, account: r.a.m.accounts[who].id, text: text.clone(), reply: answers }, .Read { channel, seq }])
+}
+
+/// The user put a notification away, or it is there from an earlier process.
+pub fn Resting.forget(mut r: Resting, channel: i64) { r.a.bell.rings.retain { x => x.channel != channel } }
+pub fn Resting.remember(mut r: Resting, channel: i64, seq: i64, unread: u64) { r.forget(channel); r.a.bell.rings.push(Ring { channel, seq, unread }) }
