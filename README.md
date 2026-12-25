@@ -135,7 +135,7 @@ Settings, *Highlights* takes a word and Enter. *More* finds parts of words, patt
 
 ## Between the messages
 
-Coven says in the chat who was timed out or banned and for how long, and whose message was deleted. Where you moderate on Twitch you also see who did it and why; on Kick everybody sees who. Before a message it says what is special about it: a first message, bits, a reward, or which channel of a shared chat it is from. In a merged split, a message of a shared chat is there once. Twitch only tells the names of a channel's rewards to its owner. Sub gifts from a gift bomb are folded into one notice, with the rest of the names behind *Show … more*.
+Coven says in the chat who was timed out or banned and for how long, and whose message was deleted. Where you moderate on Twitch you also see who did it and why; on Kick everybody sees who. Before a message it says what is special about it: a first message, bits, a reward, or which channel of a shared chat it is from. In a merged split, a message of a shared chat is there once. Twitch only tells the names of a channel's rewards to its owner. When somebody gifts many subs, one notice says who got them, with the rest of the names behind *Show … more names*. A gift to you always has a line of its own.
 
 When you come back to a chat, a line shows where you stopped reading. The scrollbar has marks for that, and for highlights, mentions and subs. Settings, *Between the messages* under *Chat*, turns each of these off.
 
@@ -183,7 +183,7 @@ Messages are translated one at a time and remembered for an hour or two. Everybo
 
 ## How chat behaves
 
-Settings, *Chat* has what is only for this device: how fast the wheel scrolls, whether messages that nearly repeat another are dimmed or hidden, whether emotes move always, only while you are in Coven or never, and whether emotes from 7TV, BTTV and FFZ show. *Window* there keeps Coven above other windows, but not on Linux with Wayland. Right-click a message to copy it, also with its name and time.
+Settings, *Chat* has what is only for this device: how fast the wheel scrolls, whether messages that nearly repeat another are dimmed or hidden, whether many gifted subs share one line and how many names it has, whether Coven's own grey lines fold, whether emotes move always, only while you are in Coven or never, and whether emotes from 7TV, BTTV and FFZ show. *Window* there keeps Coven above other windows, but not on Linux with Wayland. Right-click a message to copy it, also with its name and time.
 
 ## Themes
 
