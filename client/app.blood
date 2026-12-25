@@ -164,7 +164,7 @@ pub struct App {
     stops: Stops = Stops {}
     /// What AutoMod holds back, by split, and the channel whose strip the pointer is on.
     strips: Vec<Strip> = []
-    /// The bars with pinned messages, and the settings about buttons beside messages.
+    /// The bars with pinned messages, charity campaigns, and the settings about buttons beside messages.
     board: Pinboard = Pinboard {}
     charity_board: CharityBoard = CharityBoard {}
     modshop: Modshop = Modshop {}
@@ -209,7 +209,8 @@ pub struct App {
 pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, badges_off: Vec<str> = [], room_badges: bool = true, badges_move: bool = true, emote_lines: bool = true, notes: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, closed_pins: Vec<str> = [], closed_charities: Vec<str> = [], language: str = "", speech: Speech = .Computer, translate: Vec<i64> = [], without: Vec<Between> = [], previews: Previews = .Off, look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {}, air: AirPrefs = AirPrefs {}, streamer: StreamerPrefs = StreamerPrefs {}, keys: Vec<OwnKey> = [], display: Display = Display {}, window: Berth = Berth {}, windows: Vec<OwnWindow> = [] }
 
 /// `also` has the other channels of a merged split, and `inline` says that whispers are among the messages.
-pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, rows: Rows = Rows {} }
+/// For an activity split, `sources`, `activity_off`, `activity_all` and `activity_seen` track its view state.
+pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, sources: Vec<i64> = [], activity_off: Vec<protocol.ActivityKind> = [], activity_all: bool = false, activity_seen: Vec<(i64, u64, u64)> = [], rows: Rows = Rows {} }
 
 fn Pane.all(p: Pane) -> Vec<i64> { channels_of(protocol.Split { channel: p.frame.channel, also: p.also.clone() }) }
 
@@ -339,6 +340,7 @@ pub enum Msg {
     /// Copies a message with its time and its writer's name.
     CopyLine { channel: i64, seq: i64 }
     Mod { what: Modded }
+    Activity { what: ActivityMsg }
     Charity { what: Charitied }
 }
 
@@ -376,6 +378,12 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
             if event is .OnAir { all } { return a.hear_airs(all) }
             if event is .Language { id } { a.take_language(id); return true }
             if event is .Translated { id, came, language, text } { a.take_translated(id, came, language, text); return true }
+            if event is .ActivityItem { .. } {
+                let waited = a.m.mentions_wait()
+                a.m.hear(move event)
+                a.alerts.append_move(std.mem.replace(mut a.m.alerts, []))
+                return a.m.mentions_wait() != waited || a.m.has_activity()
+            }
             if a.m.unseen(event) { a.m.hear(move event); return false }
             if lit_channel(event) is .Some(ch) {
                 let was = a.m.lit_of(ch)
@@ -524,7 +532,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .AddDevice => { a.copied = false; a.m.ask(.AddDevice) }
         .Invite => { a.copied = false; a.m.ask(.Invite { user: "" }) }
         .Copy { text } => a.copy = text.clone()
-        .OpenMenu { menu } => { if a.pane(menu.channel) is .Some(i) { a.m.choose(a.panes[i].frame.channel) }; a.menu = .Some(a.on_emote(menu.clone())) }
+        .OpenMenu { menu } => { let target = if protocol.is_activity(menu.pane) { menu.pane } else { menu.channel }; if a.pane(target) is .Some(i) { a.m.choose(a.panes[i].frame.channel) }; a.menu = .Some(a.on_emote(menu.clone())) }
         .CloseMenu => if a.speaks() { a.to_box = a.m.current }
         .CopyCode => { a.copy = a.code_link(); a.copied = true }
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
@@ -599,6 +607,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Speech { to } => a.choose_speech(to)
         .CopyLine { channel, seq } => a.copy_line = .Some((channel, seq))
         .Mod { what } => a.on_mod(what)
+        .Activity { what } => a.on_activity(what)
         .Charity { what } => a.on_charity(what)
     }
     move cmds
@@ -609,15 +618,24 @@ fn App.title(a: App, t: protocol.Tab) -> str {
     if !t.name.is_empty() { return t.name.clone() }
     // A streamer's channels on several platforms often have one name.
     let names: Vec<str> = []
+    let all_leaves = leaves(t.columns)
     let ids = plain_channels(t)
-    for id in ids {
-        if is_special(id) { names.push(special_name(id)); continue }
-        let i = a.m.at(id) ?? continue
-        let c = a.m.rooms[i].info
-        let shared = false
-        for other in ids { if other != id && a.m.at(other) is .Some(o) && a.m.rooms[o].info.name == c.name { shared = true } }
-        let name = if shared { c.name.clone() } else { titled(c) }
-        if !names.contains(name) { names.push(name) }
+    let has_chat = ids.any({ id => id > 0 })
+    for s in all_leaves {
+        if protocol.is_activity(s.channel) {
+            let label = if has_chat { "Activity" } else { a.activity_split_title(s) }
+            if !names.contains(label) { names.push(label) }
+            continue
+        }
+        for id in channels_of(plain_leaf(s)) {
+            if is_special(id) { let n = special_name(id); if !names.contains(n) { names.push(n) }; continue }
+            let i = a.m.at(id) ?? continue
+            let c = a.m.rooms[i].info
+            let shared = false
+            for other in ids { if other != id && a.m.at(other) is .Some(o) && a.m.rooms[o].info.name == c.name { shared = true } }
+            let name = if shared { c.name.clone() } else { titled(c) }
+            if !names.contains(name) { names.push(name) }
+        }
     }
     std.text.join(names, " + ")
 }
@@ -673,10 +691,23 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         let all = a.m.mates(f.channel)
         let also = all.slice(1, all.len())
         let inline = a.weaves(all)
-        for i in 0..old.len() { if old[i].frame.channel == f.channel && old[i].also == also && old[i].inline == inline { rows = std.mem.replace(mut old[i].rows, Rows {}); known = true } }
+        let prev_sources: Vec<i64> = []
+        let prev_off: Vec<protocol.ActivityKind> = []
+        let prev_all = false
+        let prev_seen: Vec<(i64, u64, u64)> = []
+        for i in 0..old.len() {
+            if old[i].frame.channel == f.channel && old[i].also == also && old[i].inline == inline {
+                rows = std.mem.replace(mut old[i].rows, Rows {})
+                prev_sources = std.mem.replace(mut old[i].sources, [])
+                prev_off = std.mem.replace(mut old[i].activity_off, [])
+                prev_all = old[i].activity_all
+                prev_seen = std.mem.replace(mut old[i].activity_seen, [])
+                known = true
+            }
+        }
         if !known { changed = true; a.m.held_rev += 1; for id in all { if a.m.at(id) is .Some(i) { a.m.rooms[i].change = Change { reset: true } } } }
         a.m.strain_rows(mut rows, all)
-        a.panes.push(Pane { frame: f, also: move also, inline, rows: move rows })
+        a.panes.push(Pane { frame: f, also: move also, inline, sources: move prev_sources, activity_off: move prev_off, activity_all: prev_all, activity_seen: move prev_seen, rows: move rows })
         let n = a.panes.len() - 1
         if is_special(f.channel) { if a.fill_special(sh, n) { changed = true }; continue }
         if known && a.slide.holds_any(all) { continue }
@@ -709,6 +740,7 @@ fn App.tab_width(mut a: App, sh: ui.Window, n: u64) -> f32 needs { ui.WindowHost
 pub fn App.attend(mut a: App, looking: bool) {
     if !(a.screen is .Chat) { return }
     a.m.tend_mentions()
+    a.m.tend_activity(a.now)
     a.m.tend_streams(a.now)
     for i in 0..a.panes.len() {
         if is_special(a.panes[i].frame.channel) { a.attend_special(i, looking); continue }

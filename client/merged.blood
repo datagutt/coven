@@ -4,22 +4,53 @@
 /// A split goes by its first channel: that one names its pane and is `Model.current`.
 namespace coven
 
-/// A split's channels, first the one it goes by.
+/// A split's own handle(s): for a chat split, its channels (first the one it goes by); for an
+/// activity split, only its unique negative split id so it never collides with a chat split in the same tab.
 pub fn channels_of(s: protocol.Split) -> Vec<i64> {
+    if protocol.is_activity(s.channel) { return [s.channel] }
     let out = [s.channel]
     for id in s.also { out.push(id) }
     out
 }
 
-/// The split `s` with only the channels `ids`.
-fn split_of(s: protocol.Split, ids: Vec<i64>) -> Option<protocol.Split> {
-    if ids.is_empty() { .None } else { .Some(protocol.Split { channel: ids[0], also: ids.slice(1, ids.len()), ..s.clone() }) }
+/// The positive channel ids a split reads from (for both chat splits and activity splits).
+pub fn sources_of(s: protocol.Split) -> Vec<i64> {
+    if protocol.is_activity(s.channel) { return [id for id in s.also if id > 0] }
+    [id for id in channels_of(s) if id > 0]
 }
 
-/// What is left of a split with only `channels`, each of them once in a tab: `here` has those so far.
-fn sift(s: protocol.Split, channels: Vec<i64>, mut here: Vec<i64>) -> Option<protocol.Split> {
+/// The split `s` with only the handles `ids`.
+fn split_of(s: protocol.Split, ids: Vec<i64>) -> Option<protocol.Split> {
+    if ids.is_empty() { return .None }
+    if protocol.is_activity(s.channel) { return .Some(protocol.Split { channel: ids[0], ..s.clone() }) }
+    .Some(protocol.Split { channel: ids[0], also: ids.slice(1, ids.len()), ..s.clone() })
+}
+
+/// What is left of a split with only `channels`, each chat channel once in a tab: `here` has the handles
+/// used so far in this tab, and `used` collects every positive channel referenced by any split.
+fn sift(s: protocol.Split, channels: Vec<i64>, mut here: Vec<i64>, mut used: Vec<i64>) -> Option<protocol.Split> {
+    if protocol.is_activity(s.channel) {
+        let id = s.channel
+        while here.contains(id) { id -= 1 }
+        if s.also.is_empty() {
+            here.push(id)
+            return .Some(protocol.Split { channel: id, also: [], ..s.clone() })
+        }
+        let kept: Vec<i64> = []
+        for c in s.also { if c > 0 && channels.contains(c) && !kept.contains(c) { kept.push(c) } }
+        if kept.is_empty() { return .None }
+        here.push(id)
+        for c in kept { if !used.contains(c) { used.push(c) } }
+        return .Some(protocol.Split { channel: id, also: kept, ..s.clone() })
+    }
     let left: Vec<i64> = []
-    for id in channels_of(s) { if may_stay(id, channels) && !here.contains(id) && (!is_special(id) || s.also.is_empty()) { here.push(id); left.push(id) } }
+    for id in channels_of(s) {
+        if may_stay(id, channels) && !here.contains(id) && (!is_special(id) || s.also.is_empty()) {
+            here.push(id)
+            left.push(id)
+            if id > 0 && !used.contains(id) { used.push(id) }
+        }
+    }
     split_of(s, left)
 }
 
@@ -37,11 +68,33 @@ pub fn put_at(mut tabs: Vec<protocol.Tab>, id: i64, by: i64, channel: i64, place
         let old = mates(tabs[t], by)
         if old.is_empty() || old == [channel] { return false }
         let next: Vec<Option<protocol.Split>> = []
-        for s in leaves(tabs[t].columns) { next.push(split_of(s, if channels_of(s) == old { [channel] } else { [x for x in channels_of(s) if x != channel] })) }
+        for s in leaves(tabs[t].columns) {
+            if channels_of(s) == old {
+                next.push(.Some(protocol.Split { share: s.share, channel, filters: s.filters.clone() }))
+            } else {
+                next.push(split_of(s, [x for x in channels_of(s) if x != channel]))
+            }
+        }
         if with_leaves(tabs[t], next) is .Some(new) { tabs[t] = new }
         return true
     }
-    // Only channels can be merged.
+    // Merging a channel into an activity split adds it to `also` without touching any chat split.
+    if place == .Merge && protocol.is_activity(by) && channel > 0 {
+        let t = tab_at(tabs, id) ?? return false
+        let target = split_in(tabs[t], by) ?? return false
+        if target.also.contains(channel) { return false }
+        let joined: Vec<Option<protocol.Split>> = []
+        for s in leaves(tabs[t].columns) {
+            if s.channel == by {
+                let also = s.also.clone()
+                also.push(channel)
+                joined.push(.Some(protocol.Split { also, ..s.clone() }))
+            } else { joined.push(.Some(s.clone())) }
+        }
+        if with_leaves(tabs[t], joined) is .Some(new) { tabs[t] = new }
+        return true
+    }
+    // Only channels can be merged into chat splits.
     if place != .Merge || is_special(by) || is_special(channel) { return put(mut tabs, id, by, channel, place is .Below) }
     let t = tab_at(tabs, id) ?? return false
     let all = mates(tabs[t], by)

@@ -52,10 +52,32 @@ fn Model.move_split(mut m: Model, from: i64, channel: i64, goal: Goal) {
             for id in ids { take(mut next, from, id) }
             if tab_at(next, from).is_none() { return }
             to = m.free_id()
-            next.push(protocol.Tab { id: to, columns: [protocol.Column { splits: [protocol.Split { share: 100, ..what.clone() }] }] })
+            let moved = if protocol.is_activity(what.channel) { protocol.Split { share: 100, channel: protocol.ACTIVITY, ..what.clone() } } else { protocol.Split { share: 100, ..what.clone() } }
+            let dest = moved.channel
+            next.push(protocol.Tab { id: to, columns: [protocol.Column { splits: [moved] }] })
+            m.tabs = next
+            m.go(to, dest)
+            m.ask(.Arrange { tabs: m.tabs.clone() })
+            return
         }
         .Beside { .. } | .Along { .. } => {
-            // The other tab may show some of these already.
+            // The other tab may show some of these already; activity splits get a fresh id there instead of replacing another.
+            if protocol.is_activity(what.channel) {
+                take(mut next, from, what.channel)
+                let t = tab_at(next, to) ?? return
+                let dest = if to == from { what.channel } else { next_activity_id(next[t]) }
+                what = protocol.Split { channel: dest, ..what.clone() }
+                match goal {
+                    .Beside { channel: by, edge } => if !insert_at(mut next[t].columns, by, what, edge) { return }
+                    .Along { edge } => insert_along(mut next[t].columns, what, edge)
+                    _ => {}
+                }
+                next[t] = with_leaves(next[t], [.Some(s.clone()) for s in leaves(next[t].columns)]) ?? return
+                m.tabs = next
+                m.go(to, dest)
+                m.ask(.Arrange { tabs: m.tabs.clone() })
+                return
+            }
             for id in ids { take(mut next, from, id); take(mut next, to, id) }
             let t = tab_at(next, to) ?? return
             match goal {
@@ -217,11 +239,12 @@ fn draw_ghost(a: App, mut v: ui.View<Msg>) {
     for p in a.panes { if p.frame.channel == m.channel { return } }
     let none = ui.Box { w: .Fixed(0.0), h: .Fixed(0.0) }
     let t = tab_at(a.m.tabs, m.tab) ?? return
-    let ids = channels_of(split_in(a.m.tabs[t], m.channel) ?? return)
+    let split = split_in(a.m.tabs[t], m.channel) ?? return
+    let ids = if protocol.is_activity(split.channel) { sources_of(split) } else { channels_of(split) }
     v.row_at("at", split_key(m.channel), none) { mut v => v.col("in", none) { mut v =>
         v.col_at("split", split_key(m.channel), none) { mut v => v.row("head", none) { mut v =>
             v.on_click(.CloseMenu)
-            if ids.len() == 1 { v.rect("name", none) } else { v.row("sources", none) { mut v => for id in ids { v.row_ix(id.to_u64(), none) { mut v => v.spacer("x", .Fixed(0.0), .Fixed(0.0)) }; v.on_drag() { e => .Some(laying(.Drag { tab: m.tab, channel: m.channel, e })) } } } }
+            if ids.len() <= 1 { v.rect("name", none) } else { v.row("sources", none) { mut v => for id in ids { v.row_ix(id.to_u64(), none) { mut v => v.spacer("x", .Fixed(0.0), .Fixed(0.0)) }; v.on_drag() { e => .Some(laying(.Drag { tab: m.tab, channel: m.channel, e })) } } } }
             v.on_drag() { e => .Some(laying(.Drag { tab: m.tab, channel: m.channel, e })) }
         } }
         v.on_input() { move e => .Pass }
