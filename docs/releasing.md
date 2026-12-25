@@ -9,6 +9,7 @@ What a release has:
 | `coven-VERSION-linux-ARCH.tar.gz` | The app, for other Linux distributions |
 | `Coven-VERSION-windows-setup.exe` | The app, for 64-bit Windows 10 and 11. It needs no administrator |
 | `coven-VERSION-windows-x64.zip` | The app, for those who don't want an installer |
+| `Coven-VERSION-android.apk` | The app, for phones with Android 9 or later and a 64-bit ARM processor |
 | `coven-server-VERSION-….tar.gz`, `….zip` | The server alone, for Linux, Macs and Windows |
 | `coven-extension-VERSION.zip` | The browser extension, with a version of its own in `extension/manifest.json` |
 | `ghcr.io/datagutt/coven-server` | The server's Docker image |
@@ -17,12 +18,12 @@ Blood has no compiler for Macs with Intel processors, so there is nothing for th
 
 ## Making one
 
-1. Give `client/package.blood` and `server/package.blood` the new version, and commit that without pushing `main`: the website takes its download links from there, and they lead nowhere until the release is public.
+1. Give `client/package.blood`, `server/package.blood` and `phone/package.blood` the new version, and commit that without pushing `main`: the website takes its download links from there, and they lead nowhere until the release is public.
 2. `git tag v0.2.0 && git push origin v0.2.0`. GitHub tests, builds and packs everything, and puts it in a draft release that only people with access to the repository see.
 3. Download from the draft and try it, also over the version before. Then write what is new, and publish. That makes the Docker image.
 4. Push `main`, and see that the website's downloads work.
 
-To try the build without a release, start *Release* by hand under Actions. The same files can be made on one's own computer: `tools/release/mac.sh DIR` on a Mac, `docker build -f tools/release/linux.Dockerfile --output DIR .`, and `tools\release\windows.ps1 DIR` on Windows.
+To try the build without a release, start *Release* by hand under Actions. The same files can be made on one's own computer: `tools/release/mac.sh DIR` on a Mac, `tools/release/android.sh DIR` there or on Linux, `docker build -f tools/release/linux.Dockerfile --output DIR .`, and `tools\release\windows.ps1 DIR` on Windows.
 
 ## Signing the Mac app
 
@@ -33,13 +34,25 @@ With an account it would open like any other app. Then these secrets go in an en
 - `MAC_CERTIFICATE`: a *Developer ID Application* certificate with its key, exported as `.p12`, in base64 (`base64 -i certificate.p12 | pbcopy`), and `MAC_CERTIFICATE_PASSWORD`.
 - `NOTARY_KEY`: the text of an App Store Connect API key (`.p8`, role Developer), with its `NOTARY_KEY_ID` and `NOTARY_ISSUER`.
 
+## The Android app
+
+A phone takes an update only when it is signed with the same key as the version before. If the key is lost, everybody has to remove Coven and sign in again to go on. If somebody else gets it, they can make an update that phones take for ours. So there is one key, for good. It isn't in the repository. Its SHA-256 fingerprint is
+
+    0e805a73474ddfaccd724bb8f3fd6c2943755ec26cf3de25818d3e62c0ca325e
+
+which `apksigner verify --print-certs FILE` shows for a file that was signed with it.
+
+For GitHub to sign, the environment `release` needs two secrets: `ANDROID_KEY`, the key file in base64, and `ANDROID_KEY_PASSWORD`. Without them a release gets no Android app. To sign on one's own computer instead, put the path of the key file and its password in the environment under the same names, and run `tools/release/android.sh DIR`.
+
+The number Android compares versions by is the number of commits. So build a release from a commit that has more behind it than the last one had.
+
 ## The browser extension
 
 `tools/release/mac.sh` packs it with the rest, and `tools/release/extension.sh DIR` alone. Give `extension/manifest.json` a higher version when something in `extension/` changed. `extension/store.md` has what the stores ask for, and `extension/README.md` how its key was made.
 
 ## A new Blood
 
-`tools/release/get-blood.sh` and `server/Dockerfile` name the version. The first also has the checksums.
+`tools/release/get-blood.sh` and `server/Dockerfile` name the version. The first also has the checksums. The Android app is built with a newer one, which `tools/phone/build.sh`, `tools/phone/test.sh` and the two workflows name.
 
 ## Windows
 

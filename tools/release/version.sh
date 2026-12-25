@@ -4,6 +4,8 @@ set -eu
 cd "$(dirname "$0")/../.."
 of() { sed -n 's/^ *version: "\(.*\)"/\1/p' "$1/package.blood"; }
 version=$(of client)
-[ "$version" = "$(of server)" ] || { echo "The app is $version and the server $(of server). Give both the same version." >&2; exit 1; }
-[ -z "${1:-}" ] || [ "$1" = "v$version" ] || { echo "The tag is $1, but client/package.blood and server/package.blood say $version." >&2; exit 1; }
+for part in server phone; do
+  [ "$version" = "$(of $part)" ] || { echo "client/package.blood says $version and $part/package.blood $(of $part). Give all the same version." >&2; exit 1; }
+done
+[ -z "${1:-}" ] || [ "$1" = "v$version" ] || { echo "The tag is $1, but client/, server/ and phone/package.blood say $version." >&2; exit 1; }
 echo "$version"

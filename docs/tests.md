@@ -1007,7 +1007,7 @@ These are one run of 22 seconds each, with the pretend translator for Coven's ow
 
 Not covered: the app on real Linux and Windows, where only the few lines of C that find the computer's language were compiled, and on Linux run; a Mac that really has an older macOS; a real LibreTranslate with a key, with other languages, or on a slow computer; YouTube; two real devices or many users at once; Coven and LibreTranslate together in Docker.
 
-## Coven for Android, a prototype: works on an emulator and a Pixel 11 Pro XL
+## Coven for Android: works on an emulator and a Pixel 11 Pro XL
 
 Run on 25 December 2026 on Google's emulator without a window, with Android 16, four cores and an M3 Pro's graphics, against `tools/try`. [phone/README.md](../phone/README.md) says how to build and measure it.
 
