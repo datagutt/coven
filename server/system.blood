@@ -1,0 +1,138 @@
+/// Keeps silent chats from filling with Coven's own lines: folds consecutive unfilled gaps into one,
+/// replaces superseded live and offline lines while nobody writes, and retires gaps confirmed empty.
+namespace coven_server
+
+const GAP_TAG: str = "msg-id=gap"
+const AIR_TAG: str = "msg-id=air"
+/// How far back to look for an earlier system line to fold or replace in a silent stretch.
+const SYSTEM_SCAN: i64 = 50
+/// Excludes system lines retired when a newer one took their place or a gap turned out empty.
+const SHOWN: str = "NOT (kind = 3 AND deleted = 1)"
+
+@derive(Copy, std.Eq, std.Show)
+enum SystemKind { None, Gap, Air }
+
+@derive(sql.Row)
+struct TrailRow { seq: i64, kind: i64, tags: str, deleted: bool }
+
+/// A line telling of a gap in the history, tagged so consecutive ones fold into one.
+pub fn gap_message(platform: str, span_ms: i64, now_ms: i64) -> Happening {
+    let ms = std.num.max<i64>(0, span_ms)
+    let notice = gap_words(platform, 1, ms)
+    let tags = "$GAP_TAG;gap-count=1;gap-ms=$ms;gap-platform=$platform"
+    .Said { platform_id: "", tags, message: protocol.Message { seq: 0, kind: .System, notice, sent_ms: now_ms } }
+}
+
+/// A line telling that a stream started or stopped; a later one replaces it while nobody chats.
+pub fn air_message(text: str, now_ms: i64) -> Happening {
+    .Said { platform_id: "", tags: AIR_TAG.clone(), message: protocol.Message { seq: 0, kind: .System, notice: text.clone(), sent_ms: now_ms } }
+}
+
+fn gap_tail(platform: str) -> str {
+    if platform == "youtube" { "Of the messages sent then, only the newest follow." } else { "Messages sent then are missing." }
+}
+
+fn gap_prefix(platform: str, count: u64, total_ms: i64) -> str {
+    let who = protocol.platform_name(platform)
+    if count <= 1 { "The server wasn't getting this chat from $who for ${protocol.duration(total_ms)}." }
+    else { "The server wasn't getting this chat from $who $count times (${protocol.duration(total_ms)} in all)." }
+}
+
+fn gap_words(platform: str, count: u64, total_ms: i64) -> str {
+    "${gap_prefix(platform, count, total_ms)} ${gap_tail(platform)}"
+}
+
+/// The first sentence of a gap line, before what happened to the messages sent then.
+fn gap_head(notice: str) -> str {
+    if (try notice.find(". ")) is .Ok(at) { notice[0..at + 1].clone() } else { notice.clone() }
+}
+
+fn tag_value(tags: str, key: str) -> str {
+    for pair in std.text.split_views(tags, ";") {
+        let at = pair.find("=") ?? continue
+        if pair[0..at] == key { return pair[at + 1..pair.len()].clone() }
+    }
+    ""
+}
+
+/// Replaces `key=...` in a semicolon-separated tag list, or appends it when absent.
+fn set_tag(tags: str, key: str, value: str) -> str {
+    if tags.is_empty() { return "$key=$value" }
+    let parts: Vec<str> = []
+    let replaced = false
+    for pair in std.text.split_views(tags, ";") {
+        if (try pair.find("=")) is .Ok(at) && pair[0..at] == key {
+            if !replaced { parts.push("$key=$value"); replaced = true }
+            continue
+        }
+        parts.push(pair.to_owned())
+    }
+    if !replaced { parts.push("$key=$value") }
+    std.text.join(parts, ";")
+}
+
+fn system_kind_of(tags: str) -> SystemKind {
+    match tag_value(tags, "msg-id") {
+        "gap" => .Gap
+        "air" => .Air
+        _ => .None
+    }
+}
+
+/// Whether a gap line is still unfilled and may fold into a later gap.
+fn gap_foldable(tags: str) -> bool { tag_value(tags, "gap-filled").is_empty() }
+
+fn push_or_replace(mut news: Vec<protocol.Message>, move m: protocol.Message) {
+    for i in 0..news.len() { if news[i].seq == m.seq { news[i] = move m; return } }
+    news.push(move m)
+}
+
+/// Marks a system line gone and returns the updated row so watching clients hide it too.
+fn retire(tx: sql.Tx, seq: i64, rev: i64) -> Option<protocol.Message> needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"UPDATE messages SET deleted = 1, notice = '', rev = $rev WHERE seq = $seq")?
+    if tx.query_opt<Stored>(sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = $seq")? is .Some(s) { .Some(to_message(s)) } else { .None }
+}
+
+/// Retires earlier matching system lines in the trailing silent stretch of `channel` and returns
+/// the tags and message to insert at the new `seq`. Retiring and inserting keeps timestamps in
+/// order and lets a new line appear after a user empties the chat.
+fn fold_system(tx: sql.Tx, channel: i64, mut rev: i64, tags: str, m: protocol.Message, mut news: Vec<protocol.Message>) -> (str, protocol.Message) needs { sql.Db } fails { sql.Error } {
+    if !(m.kind is .System) { return (tags.clone(), m.clone()) }
+    let incoming = system_kind_of(tags)
+    if incoming is .None || (incoming is .Gap && !gap_foldable(tags)) { return (tags.clone(), m.clone()) }
+    let trail = tx.query_as<TrailRow>(sql"SELECT seq, kind, tags, deleted FROM messages WHERE channel_id = $channel ORDER BY seq DESC LIMIT $SYSTEM_SCAN")?
+    // What was said during a visit is erased after it, so a line from before that stays out of it.
+    let from = tx.scalar_opt<i64>(sql"SELECT coalesce(visit_from, 0) FROM channels WHERE id = $channel")? ?? 0
+    let hits: Vec<TrailRow> = []
+    for row in trail {
+        // Real messages and lines about moderators end the silent stretch.
+        if row.seq <= from || row.kind < 3 || row.tags.starts_with(ACT_TAG) { break }
+        if row.deleted { continue }
+        if system_kind_of(row.tags) != incoming { continue }
+        if incoming is .Gap && !gap_foldable(row.tags) { continue }
+        hits.push(row.clone())
+    }
+    if hits.is_empty() { return (tags.clone(), m.clone()) }
+    let new_tags = tags.clone()
+    let next = m.clone()
+    if incoming is .Gap {
+        let count: u64 = std.num.parse_u64(tag_value(tags, "gap-count")) ?? 1
+        let total_ms: i64 = std.num.parse_i64(tag_value(tags, "gap-ms")) ?? 0
+        let platform = tag_value(tags, "gap-platform")
+        if platform.is_empty() { platform = "twitch" }
+        for h in hits {
+            count += std.num.parse_u64(tag_value(h.tags, "gap-count")) ?? 1
+            total_ms += std.num.parse_i64(tag_value(h.tags, "gap-ms")) ?? 0
+        }
+        new_tags = "$GAP_TAG;gap-count=$count;gap-ms=$total_ms;gap-platform=$platform"
+        next.notice = gap_words(platform, count, total_ms)
+    }
+    // Retire oldest first so `news` stays in `seq` order before the new row.
+    let k = hits.len()
+    while k > 0 {
+        k -= 1
+        rev += 1
+        if retire(tx, hits[k].seq, rev)? is .Some(gone) { push_or_replace(mut news, move gone) }
+    }
+    (move new_tags, move next)
+}

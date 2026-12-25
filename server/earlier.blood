@@ -43,8 +43,12 @@ struct Gap {
     until: i64 = std.i64.MAX
     /// The first of the numbers left out.
     first: i64
+    /// Only messages before this `seq` were here before the gap (or any earlier gap folded into it).
+    origin: i64 = 0
     /// The line that tells of the gap, or 0, and how it begins.
     note: i64 = 0
+    /// If a later gap folded this one's line, that combined line's `seq`, or 0.
+    folded_into: i64 = 0
     words: str = ""
     asked: bool = false
     /// When the answer came, or 0.
@@ -108,13 +112,34 @@ fn Hub.open_gap(mut h: Hub, channel: i64, name: str, since: i64, now_ms: i64) ne
     h.earlier.last += 1
     let g = Gap { id: h.earlier.last, channel, name: name.clone(), born: now_ms, after: last, first: 0 }
     if since > 0 {
-        g.words = "The server wasn't getting this chat from Twitch for ${duration(now_ms - since)}."
-        for e in record([Incoming { channel, what: system_message("${g.words} Messages sent then are missing.", now_ms) }], now_ms)? {
-            if e is .Messages { messages, .. } { g.note = messages[0].seq }
+        let retired: Vec<i64> = []
+        for e in record([Incoming { channel, what: gap_message("twitch", now_ms - since, now_ms) }], now_ms)? {
+            if e is .Messages { messages, .. } {
+                for msg in messages {
+                    if msg.deleted { retired.push(msg.seq) }
+                    else { g.note = msg.seq; g.words = gap_head(msg.notice); g.origin = msg.seq }
+                }
+            }
             h.tell_channel(channel, e)
+        }
+        if !retired.is_empty() {
+            let kept: Vec<Gap> = []
+            for old in move std.mem.replace(mut h.earlier.gaps, []) {
+                let entry = move old
+                if entry.channel == channel && (retired.contains(entry.note) || retired.contains(entry.folded_into)) {
+                    if entry.origin > 0 && (g.origin == 0 || entry.origin < g.origin) { g.origin = entry.origin }
+                    // An un-asked gap with the same start is covered by the new combined one.
+                    if !entry.asked && entry.came == 0 && entry.after == g.after { continue }
+                    entry.note = 0
+                    entry.folded_into = g.note
+                }
+                kept.push(move entry)
+            }
+            h.earlier.gaps = move kept
         }
     }
     g.first = sql"SELECT rev FROM counter".scalar<i64>()? + 1
+    if g.origin == 0 { g.origin = g.first }
     let _ = sql"UPDATE counter SET rev = rev + $ROOM".exec()?
     h.earlier.gaps.push(move g)
 }
@@ -209,8 +234,8 @@ fn Hub.fill(mut h: Hub, move g: Gap, now_ms: i64) needs { sql.Db } fails { sql.E
         }
     }
     let (events, last) = store_earlier(g, heard)?
-    if last == 0 { return }
-    index_late(g.first, last + 1)?
+    if events.is_empty() { return }
+    if last >= g.first { index_late(g.first, last + 1)? }
     // Nobody has missed what was said before they had the channel.
     if g.after == 0 && last >= g.first {
         for user in sql.column<i64>(sql"SELECT user_id FROM user_channels WHERE channel_id = ${g.channel}")? {
@@ -240,7 +265,8 @@ fn store_earlier(g: Gap, heard: Sorted) -> (Vec<protocol.Event>, i64) needs { sq
             m.seq = seq
             if seq < g.first + ROOM && insert_message(tx, seq, rev, channel, id, tags, m)? { seq += 1; m.facts = facts_of(tags); news.push(move m); continue }
             let old = tx.query_opt<Stored>(sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE channel_id = $channel AND platform_id = $id")? ?? continue
-            if old.seq < g.first { whole = true }
+            let before_gap = if g.origin > 0 { g.origin } else { g.first }
+            if old.seq < before_gap { whole = true }
             if m.deleted && !old.deleted { mark_deleted(tx, old.seq, rev)?; news.push(marked(old)) }
         }
         for id in heard.gone {
@@ -258,11 +284,25 @@ fn store_earlier(g: Gap, heard: Sorted) -> (Vec<protocol.Event>, i64) needs { sq
             for p in hit { if p.sent_ms <= until { mark_deleted(tx, p.seq, rev)?; some = true } }
             if some { cleared.push(.Cleared { channel, rev, user_id: who.clone(), since_ms: since, until_ms: until }) }
         }
-        let then = if seq > g.first { if whole { "What was sent then comes from $EARLIER_HOST." } else { "Some of what was sent then comes from $EARLIER_HOST. The rest may be missing." } }
-            else if whole { "Nothing was sent then, says $EARLIER_HOST." } else { "" }
-        if g.note > 0 && !then.is_empty() {
-            let _ = tx.exec(sql"UPDATE messages SET notice = ${"${g.words} $then"}, rev = $rev WHERE seq = ${g.note}")?
-            if tx.query_opt<Stored>(sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = ${g.note}")? is .Some(s) { news.push(to_message(s)) }
+        let got_any = seq > g.first || (g.origin > 0 && g.origin < g.first && tx.scalar_opt<i64>(sql"SELECT seq FROM messages WHERE channel_id = $channel AND seq >= ${g.origin} AND seq < ${g.first} AND kind < 3 LIMIT 1")?.is_some())
+        if g.note > 0 {
+            if !got_any && whole {
+                if retire(tx, g.note, rev)? is .Some(gone) { news.push(move gone) }
+            } else if got_any {
+                let then = if whole { "What was sent then comes from $EARLIER_HOST." } else { "Some of what was sent then comes from $EARLIER_HOST. The rest may be missing." }
+                let old_tags = tx.scalar_opt<str>(sql"SELECT tags FROM messages WHERE seq = ${g.note}")? ?? ""
+                let next_tags = set_tag(old_tags, "gap-filled", if whole { "1" } else { "part" })
+                let _ = tx.exec(sql"UPDATE messages SET notice = ${"${g.words} $then"}, tags = $next_tags, rev = $rev WHERE seq = ${g.note}")?
+                if tx.query_opt<Stored>(sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = ${g.note}")? is .Some(s) { news.push(to_message(s)) }
+            }
+        } else if g.folded_into > 0 && seq > g.first {
+            // Messages for an earlier gap arrived before the combined gap's own answer (which may fail).
+            if tx.query_opt<Stored>(sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = ${g.folded_into}")? is .Some(s) && !s.deleted {
+                let next_tags = set_tag(s.tags, "gap-filled", "part")
+                let next_notice = "${gap_head(s.notice)} Some of what was sent then comes from $EARLIER_HOST. The rest may be missing."
+                let _ = tx.exec(sql"UPDATE messages SET notice = $next_notice, tags = $next_tags, rev = $rev WHERE seq = ${g.folded_into}")?
+                if tx.query_opt<Stored>(sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = ${g.folded_into}")? is .Some(updated) { news.push(to_message(updated)) }
+            }
         }
         if news.is_empty() && cleared.is_empty() { return ([], 0) }
         let _ = tx.exec(sql"UPDATE counter SET rev = $rev")?
