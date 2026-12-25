@@ -173,6 +173,7 @@ fn Hub.undone(mut h: Hub, e: Errand, why: str, refused: bool = false) {
         .Review { message, .. } => { if h.waiting(message) is .Some(i) { h.held[i].asked = 0 }; h.tell_seat(e.seat, .Failed { what: why.clone() }) }
         .Extra { wish, .. } => if wish.failed(why) is .Some(extra) { h.tell_seat(e.seat, .Extra { channel: e.channel, extra }) }
         .Pins { .. } => h.pins.due.insert(e.channel, e.born + PIN_REST_MS)
+        .Charity { .. } => h.charity.asked.insert(e.channel, e.born + CHARITY_REST_MS)
         .Subscribe { kind, room, .. } => if h.key(e.account) is .Some(k) { h.unsubscribed(k, kind, room, e.born, refused) }
         _ => {}
     }
@@ -367,6 +368,7 @@ pub fn Hub.tend(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     }
     h.expire_held(now_ms)?
     h.watch_pins(now_ms)
+    h.watch_charity(now_ms)?
     h.subscribe(now_ms)?
 }
 
@@ -460,6 +462,7 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
         .Whispered { to } => if e.task is .Whisper { text, .. } { h.whisper_sent(k, e, to, text, now_ms)? }
         .Names { names } => h.take_names(names)?
         .Pins { pin } => h.pin_came(e.channel, pin)?
+        .Charity { charity } => { h.charity.asked.insert(e.channel, std.i64.MAX); h.charity_came(e.channel, charity)? }
         .Suspected { whom, how } => {
             h.tell_seat(e.seat, .Done { what: watch_done(whom.login, how) })
             h.suspect(protocol.Suspect { channel: e.channel, user_id: whom.id.clone(), login: whom.login.clone(), name: whom.login.clone(), how })?

@@ -1,14 +1,29 @@
-/// Activity index, Twitch follows, and non-text channel point redemptions.
+/// Activity feeds, Twitch charity campaigns and donations, Twitch follows, and non-text channel point
+/// redemptions.
 ///
-/// Public activity (subs, cheers, rewards, raids and watch streaks) lives in `messages` and is also
-/// listed in `activity` so opening or scrolling an activity feed never scans regular chat. Follows
-/// on Twitch live only in `activity` with `private = 1`, take their `seq` from the shared counter,
-/// and are only shown to users who moderate that channel.
+/// Public activity (subs, cheers, charity donations, rewards, raids and watch streaks) lives in
+/// `messages` and is also listed in `activity` so opening or scrolling an activity feed never scans
+/// regular chat. Follows on Twitch live only in `activity` with `private = 1`, take their `seq` from
+/// the shared counter, and are only shown to users who moderate that channel.
+///
+/// Active Twitch charity campaigns are kept in memory, like pinned messages, and shown to everyone
+/// who has the channel.
 namespace coven_server
 
 const READ_FOLLOWERS: str = "moderator:read:followers"
 const FOLLOW_EVENT: str = "channel.follow"
+const CHARITY_SCOPE: str = "channel:read:charity"
+const CHARITY_DONATE: str = "channel.charity_campaign.donate"
+const CHARITY_START: str = "channel.charity_campaign.start"
+const CHARITY_PROGRESS: str = "channel.charity_campaign.progress"
+const CHARITY_STOP: str = "channel.charity_campaign.stop"
+const CHARITY_EVENTS: Vec<str> = [CHARITY_DONATE, CHARITY_START, CHARITY_PROGRESS, CHARITY_STOP]
 const REDEMPTION_EVENT: str = "channel.channel_points_custom_reward_redemption.add"
+
+/// How long to wait before asking Twitch about a channel's charity campaign again after a failure.
+const CHARITY_REST_MS: i64 = 600000
+/// How far apart IRC `charitydonation` and EventSub `charity_campaign.donate` may arrive for the same donation.
+const CHARITY_DEDUP_MS: i64 = 15000
 
 const ACTIVITY_TABLES: str = """
 CREATE TABLE activity(
@@ -25,8 +40,12 @@ CREATE TABLE activity_indexed(low INTEGER NOT NULL);
 INSERT INTO activity_indexed SELECT CASE WHEN rev = 0 THEN 0 ELSE rev + 1 END FROM counter;
 """
 
+/// Active charity campaigns by channel, and when Twitch may next be asked for each channel (`MAX` means synced).
+pub struct Charities { now: Map<i64, protocol.Charity> = Map.new(), asked: Map<i64, i64> = Map.new() }
+
 @derive(sql.Row) struct ActivityRow { seq: i64, channel_id: i64, private: bool, message: str }
 @derive(sql.Row) struct OldActivity { seq: i64, channel_id: i64, sent_ms: i64, tags: str }
+@derive(sql.Row) struct RecentCharity { platform_id: Option<str>, user_id: str, tags: str, sent_ms: i64 }
 
 /// Lists a message that was just stored in `messages` if it is an activity event.
 fn list_activity(tx: sql.Tx, seq: i64, channel: i64, facts: Option<protocol.Facts>, m: protocol.Message) needs { sql.Db } fails { sql.Error } {
@@ -162,10 +181,191 @@ fn Hub.hear_follow(mut h: Hub, body: str, now_ms: i64) needs { sql.Db } fails { 
     }
 }
 
+// ---- Twitch Charity (Helix + EventSub)
+
+@derive(std.Json) struct CharityMoney { value: i64 = 0, decimal_places: u64 = 2, currency: str = "USD" }
+@derive(std.Json) struct CharityRow {
+    id: str = "", broadcaster_id: str = "", charity_name: str = "", charity_description: str = "", charity_website: str = ""
+    current_amount: Option<CharityMoney> = .None, target_amount: Option<CharityMoney> = .None
+}
+@derive(std.Json) struct CharityPage { data: Vec<CharityRow> = [] }
+
+@derive(std.Json) struct CharityEvent {
+    id: str = "", campaign_id: str = "", broadcaster_user_id: str = "", broadcaster_user_login: str = "", broadcaster_user_name: str = ""
+    user_id: str = "", user_login: str = "", user_name: str = ""
+    charity_name: str = "", charity_description: str = "", charity_website: str = ""
+    amount: Option<CharityMoney> = .None
+    current_amount: Option<CharityMoney> = .None
+    target_amount: Option<CharityMoney> = .None
+}
+@derive(std.Json) struct CharityPayload { event: CharityEvent }
+@derive(std.Json) struct CharityMessage { metadata: FollowMeta = FollowMeta {}, payload: CharityPayload }
+
+fn safe_web(url: str) -> str { if url.starts_with("https://") || url.starts_with("http://") { url.clone() } else { "" } }
+
+fn charity_of(id: str, name: str, description: str, website: str, cur: Option<CharityMoney>, goal: Option<CharityMoney>) -> Option<protocol.Charity> {
+    if name.is_empty() { return .None }
+    let c = cur ?? CharityMoney {}
+    let g = goal ?? CharityMoney { decimal_places: c.decimal_places, currency: c.currency.clone() }
+    let decimals = if c.currency.is_empty() { g.decimal_places } else { c.decimal_places }
+    let currency = if c.currency.is_empty() { g.currency.clone() } else { c.currency.clone() }
+    .Some(protocol.Charity { id: id.clone(), name: name.clone(), description: description.clone(), website: safe_web(website), current: c.value, target: g.value, decimals, currency })
+}
+
+/// Asks Twitch for the active charity campaign on the broadcaster's own channel.
+fn Desk.charity(mut d: Desk, e: Errand, room: str) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+    let r = d.helix(e.token, "charity/campaigns?broadcaster_id=$room", "")?
+    if r.status == 404 { return .Charity { charity: .None } }
+    if r.status != 200 { return no(r) }
+    let rows = std.json.decode<CharityPage>(body_of(r))?.data
+    if rows.is_empty() { return .Charity { charity: .None } }
+    let x = rows[0]
+    .Charity { charity: charity_of(x.id, x.charity_name, x.charity_description, x.charity_website, x.current_amount, x.target_amount) }
+}
+
+/// Fetches the active charity campaign for each Twitch channel whose owner is logged in here, and
+/// clears the banner when nobody logged in can say any more.
+fn Hub.watch_charity(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let seen: Vec<i64> = []
+    for r in h.listed.clone() {
+        if r.platform != "twitch" { continue }
+        seen.push(r.channel)
+        let who: Option<u64> = .None
+        for i in 0..h.keys.len() {
+            if h.keys[i].platform == "twitch" && h.keys[i].id == r.id && !h.keys[i].refresh.is_empty() && h.keys[i].allows(CHARITY_SCOPE) { who = .Some(i); break }
+        }
+        // Nobody can say any more what campaign is running here.
+        let k = who ?? { h.charity_came(r.channel, .None)?; let _ = h.charity.asked.remove(r.channel); continue }
+        if h.keys[k].token.is_empty() { continue }
+        let due = h.charity.asked.lookup(r.channel) ?? 0
+        if due > now_ms { continue }
+        h.charity.asked.insert(r.channel, now_ms + CHARITY_REST_MS)
+        h.run(k, Errand { task: .Charity { room: r.id.clone() }, user: h.keys[k].user, seat: 0, born: now_ms, channel: r.channel })
+    }
+    let gone: Vec<i64> = [ch for ch in h.charity.now.keys_view() if !seen.contains(ch)]
+    for ch in gone { h.charity_came(ch, .None)?; let _ = h.charity.asked.remove(ch) }
+}
+
+/// Updates the active charity campaign for `channel` and tells every user who has it.
+fn Hub.charity_came(mut h: Hub, channel: i64, charity: Option<protocol.Charity>) needs { sql.Db } fails { sql.Error } {
+    if h.charity.now.lookup(channel) == charity { return }
+    if charity is .Some(c) { h.charity.now.insert(channel, c.clone()) } else { let _ = h.charity.now.remove(channel) }
+    for i in 0..h.seats.len() {
+        if h.seats[i].session is .Some(s) && has_channel(s.user_id, channel)? {
+            h.seats[i].out.push(.Charity { channel, charity: charity.clone() })
+        }
+    }
+}
+
+/// Tells a device about active charity campaigns in its user's channels, after `Welcome` or `Add`.
+fn Hub.show_charities(mut h: Hub, at: u64, user: i64) needs { sql.Db } fails { sql.Error } {
+    for id in h.charity.now.keys_view() {
+        if has_channel(user, id)? && h.charity.now.lookup(id) is .Some(c) {
+            h.seats[at].out.push(.Charity { channel: id, charity: .Some(c) })
+        }
+    }
+}
+
+fn Hub.trim_charity(mut h: Hub) {
+    let kept = Charities {}
+    for key in h.names.keys_view() {
+        let id = h.names.lookup(key) ?? continue
+        if h.charity.now.lookup(id) is .Some(c) { kept.now.insert(id, c) }
+        if h.charity.asked.lookup(id) is .Some(t) { kept.asked.insert(id, t) }
+    }
+    h.charity = move kept
+}
+
+fn matches_other_charity(rows: Vec<RecentCharity>, amount: i64, from_eventsub: bool) -> bool {
+    for r in rows {
+        let pid = r.platform_id ?? ""
+        let is_es = pid.starts_with("charity:")
+        if is_es == from_eventsub { continue }
+        if facts_of(r.tags) is .Some(f) && protocol.is_charity_what(f.what) && (amount == 0 || f.charity_amount == 0 || f.charity_amount == amount) { return true }
+    }
+    false
+}
+
+/// Whether a recent charity donation from the other source (IRC or EventSub) already recorded this donation.
+fn has_other_charity(channel: i64, user_id: str, amount: i64, from_eventsub: bool, at_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if user_id.is_empty() { return false }
+    let since = at_ms - CHARITY_DEDUP_MS
+    let until = at_ms + CHARITY_DEDUP_MS
+    let rows = sql"SELECT platform_id, user_id, tags, sent_ms FROM messages WHERE channel_id = $channel AND user_id = $user_id AND sent_ms >= $since AND sent_ms <= $until ORDER BY seq DESC LIMIT 20".query_as<RecentCharity>()?
+    matches_other_charity(rows, amount, from_eventsub)
+}
+
+/// The same check inside a write transaction, for gap-filling from recent-messages.
+fn has_other_charity_tx(tx: sql.Tx, channel: i64, user_id: str, amount: i64, from_eventsub: bool, at_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if user_id.is_empty() { return false }
+    let since = at_ms - CHARITY_DEDUP_MS
+    let until = at_ms + CHARITY_DEDUP_MS
+    let rows = tx.query_as<RecentCharity>(sql"SELECT platform_id, user_id, tags, sent_ms FROM messages WHERE channel_id = $channel AND user_id = $user_id AND sent_ms >= $since AND sent_ms <= $until ORDER BY seq DESC LIMIT 20")?
+    matches_other_charity(rows, amount, from_eventsub)
+}
+
+/// Whether an IRC `USERNOTICE` charity donation was already recorded via EventSub.
+fn dup_charity_irc(channel: i64, what: Happening, now_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Said { tags, message, .. } = what else { return false }
+    if !tags.contains("msg-id=charity") { return false }
+    let .Some(f) = facts_of(tags) else { return false }
+    if !protocol.is_charity_what(f.what) { return false }
+    has_other_charity(channel, message.user_id, f.charity_amount, false, if message.sent_ms > 0 { message.sent_ms } else { now_ms })?
+}
+
 /// Records one notice into `messages` + `activity` and broadcasts it to viewers and plugins.
 fn Hub.record_notice(mut h: Hub, channel: i64, platform_id: str, tags: str, m: protocol.Message, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     for e in record([Incoming { channel, what: .Said { platform_id: platform_id.clone(), tags: tags.clone(), message: m.clone() } }], now_ms)? {
         if e is .Messages { channel: ch, messages, .. } { h.tell_channel(ch, e); h.offer(ch, messages, now_ms) }
+    }
+}
+
+fn Hub.hear_charity(mut h: Hub, kind: str, body: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let .Ok(b) = (try std.json.decode<CharityMessage>(body)) else { return }
+    let e = b.payload.event.clone()
+    let channel = h.twitch_channel(e.broadcaster_user_id)
+    if channel == 0 { return }
+    let at = millis_of(b.metadata.message_timestamp)
+    let sent_ms = if at > 0 { at } else { now_ms }
+    if kind == CHARITY_START {
+        let c = charity_of(e.id, e.charity_name, e.charity_description, e.charity_website, e.current_amount, e.target_amount) ?? return
+        let already = h.charity.now.lookup(channel) is .Some(old) && old.id == c.id
+        h.charity_came(channel, .Some(c.clone()))?
+        h.charity.asked.insert(channel, std.i64.MAX)
+        if already { return }
+        let host = if e.broadcaster_user_name.is_empty() { e.broadcaster_user_login.clone() } else { e.broadcaster_user_name.clone() }
+        let goal = if c.target > 0 { " (goal: ${protocol.format_money(c.target, c.decimals, c.currency)})" } else { "" }
+        let notice = "$host started a charity campaign for ${c.name}$goal."
+        let tags = tags_for(protocol.Facts { what: "charitystart", charity_decimals: c.decimals, charity_currency: c.currency.clone(), charity_name: c.name.clone() })
+        let m = protocol.Message { seq: 0, kind: .Notice, notice, sent_ms }
+        h.record_notice(channel, "charity-start:${c.id}:${sent_ms / 60000}", tags, m, now_ms)?
+    } else if kind == CHARITY_PROGRESS {
+        let c = charity_of(e.id, e.charity_name, e.charity_description, e.charity_website, e.current_amount, e.target_amount) ?? return
+        h.charity_came(channel, .Some(c))?
+        h.charity.asked.insert(channel, std.i64.MAX)
+    } else if kind == CHARITY_STOP {
+        let c = charity_of(e.id, e.charity_name, e.charity_description, e.charity_website, e.current_amount, e.target_amount)
+        h.charity_came(channel, .None)?
+        h.charity.asked.insert(channel, std.i64.MAX)
+        let ended = c ?? return
+        let raised = protocol.format_money(ended.current, ended.decimals, ended.currency)
+        let of = if ended.target > 0 { " of ${protocol.format_money(ended.target, ended.decimals, ended.currency)}" } else { "" }
+        let notice = "The charity campaign for ${ended.name} ended at $raised$of."
+        let tags = tags_for(protocol.Facts { what: "charitystop", charity_decimals: ended.decimals, charity_currency: ended.currency.clone(), charity_name: ended.name.clone() })
+        let m = protocol.Message { seq: 0, kind: .Notice, notice, sent_ms }
+        h.record_notice(channel, "charity-stop:${ended.id}:${sent_ms / 60000}", tags, m, now_ms)?
+    } else if kind == CHARITY_DONATE {
+        let amt = e.amount ?? return
+        if e.id.is_empty() { return }
+        if has_other_charity(channel, e.user_id, amt.value, true, sent_ms)? { return }
+        let who = if !e.user_name.is_empty() { e.user_name.clone() } else if !e.user_login.is_empty() { e.user_login.clone() } else { "Someone" }
+        let money = protocol.format_money(amt.value, amt.decimal_places, amt.currency)
+        let notice = "$who donated $money${if e.charity_name.is_empty() { " to charity." } else { " to ${e.charity_name}." }}"
+        let tags = tags_for(protocol.Facts { what: "charitydonation", charity_amount: amt.value, charity_decimals: amt.decimal_places, charity_currency: amt.currency.clone(), charity_name: e.charity_name.clone() })
+        let m = protocol.Message { seq: 0, kind: .Notice, user_id: e.user_id.clone(), login: e.user_login.clone(), name: who, color: channel_color(channel, e.user_id)?, notice, sent_ms }
+        h.record_notice(channel, "charity:${e.id}", tags, m, now_ms)?
+        // If we missed the campaign start, fetch the live campaign progress now.
+        if h.charity.now.lookup(channel).is_none() { h.charity.asked.insert(channel, 0) }
     }
 }
 
