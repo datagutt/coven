@@ -60,6 +60,8 @@ pub struct Row {
     under: str = ""
     /// Whether this row is one of Coven's own lines, folded or opened.
     system: SystemRow = .None
+    /// The gifts that are folded into it.
+    gift: Option<GiftRow> = .None
 }
 
 /// How many of its lines show.
@@ -153,11 +155,14 @@ pub struct Ink {
     without: Vec<Between> = []
     /// Leaves out who is suspicious.
     coy: bool = false
-    /// The choices the rows were laid out for, the long messages shown in full, and opened system lines.
+    /// The choices the rows were laid out for, the long messages shown in full, and the folded lines and gifts that
+    /// were opened.
     display: Display = Display {}
     opened: Set<i64> = Set.new()
     expanded: Set<i64> = Set.new()
     plates: Plates = Plates {}
+    /// For what Coven itself writes in a row.
+    words: words.Words = words.english()
 }
 
 pub fn Ink.set_size(mut k: Ink, size: f32) {
@@ -361,7 +366,7 @@ fn own_color(color: str, login: str = "") -> ui.Color {
 
 fn plain(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
 
-fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<protocol.Bit> = [], called: bool = false, from: str = "") -> Row needs { ui.WindowHost, std.sys.Clock } {
+fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<protocol.Bit> = [], called: bool = false, from: str = "", whole: bool = false) -> Row needs { ui.WindowHost, std.sys.Clock } {
     let d = Draft { doc: ui.tokens.RichDoc.new(), marks: [] }
     let from = k.labelled(from, m)
     let own = own_color(m.color, m.login)
@@ -404,7 +409,7 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
     let wrapped = indent > 0.0 && lay.lines.len() > 1
     if wrapped { let _ = ui.tokens.layout_rich(d.doc, pt64(width - 2.0 * s.margin - indent), k.measurer(), mut lay) }
     // What a plugin or a translation adds stands at the end, so nothing is cut off there.
-    let folded = if s.longest > 0 && lay.lines.len() > s.longest + 1 && under.is_empty() && notes.is_empty() && !k.opened.contains(m.seq) { lay.lines.len() - s.longest } else { 0 }
+    let folded = if !whole && s.longest > 0 && lay.lines.len() > s.longest + 1 && under.is_empty() && notes.is_empty() && !k.opened.contains(m.seq) { lay.lines.len() - s.longest } else { 0 }
     let tall = if folded == 0 { lay.total_height.to_f32() / 64.0 } else { fold_height(s) }
     if folded > 0 { for n in 0..s.longest { tall += lay.lines[n].height.to_f32() / 64.0 } }
     let Draft { doc, marks, tints, links, quote } = move d
@@ -414,13 +419,14 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
 /// The row for a message, or none when the user's rules, the split's filters or the theme hide it. A
 /// whisper among the messages of channel `among` is as that channel's are, also to a filter, and stands
 /// out as the platform's own words do.
-fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32, among: i64 = 0) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
-    match m.see(i, m.rooms[i].messages[n]) { .Hidden => .None, .Same => row_seen(mut k, sh, m, i, m.rooms[i].messages[n], width, among, "", n), .Changed { message } => row_seen(mut k, sh, m, i, message, width, among, "", n) }
+fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32, among: i64 = 0, told: str = "") -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+    match m.see(i, m.rooms[i].messages[n]) { .Hidden => .None, .Same => row_seen(mut k, sh, m, i, m.rooms[i].messages[n], width, among, "", n, false, told), .Changed { message } => row_seen(mut k, sh, m, i, message, width, among, "", n, false, told) }
 }
 
 /// The row for a message as the user sees it. Among the mentions it says that it is `from` a channel, and
 /// has no colour behind it, as all of them would. Activity rows keep their tint even with `from`.
-fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, width: f32, among: i64, from: str = "", at: u64 = 0, activity: bool = false) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+/// A row for several messages says `told` for its notice, and is never shortened.
+fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, width: f32, among: i64, from: str = "", at: u64 = 0, activity: bool = false, told: str = "") -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
     if is_retired_system(x) || k.skips(x) { return .None }
     let v = m.weigh(i, x)
     if v.hidden || !m.passes(k.filters, if among != 0 { m.at(among) ?? i } else { i }, x, v.marked) || (x.deleted && k.shape.gone is .Hidden) { return .None }
@@ -433,7 +439,11 @@ fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, wi
     notes.append_move(m.notes_on(m.rooms[i].info.id, x.seq))
     // Everybody suspicious has a word before their name, except among the mentions.
     let word = if from.is_empty() && !k.coy { m.watch_word(m.rooms[i].info.id, x.user_id) } else { from.clone() }
-    let row = match m.veil.renamed(x) { .Some((y, called)) => build(mut k, sh, y, width, notes, called, word), .None => build(mut k, sh, x, width, notes, false, word) }
+    let whole = !told.is_empty()
+    let row = match m.veil.renamed(x) {
+        .Some((y, called)) => { if whole { y.notice = told.clone() }; build(mut k, sh, y, width, notes, called, word, whole) }
+        .None => if whole { build(mut k, sh, protocol.Message { notice: told.clone(), ..x.clone() }, width, notes, false, word, true) } else { build(mut k, sh, x, width, notes, false, word) }
+    }
     row.marked = v.marked
     row.mention = v.mention
     row.tint = v.tint
@@ -463,8 +473,7 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
     let shed_cut = false
     if !m.elsewhere.others.is_empty() && !m.rooms[i].messages.is_empty() {
         let first_msg = m.rooms[i].messages[0].seq
-        let _ = r.shed(first_msg)
-        if !r.rows.is_empty() && r.rows[0].cuts_at(first_msg) { shed_cut = true }
+        shed_cut = r.shed(first_msg)
     }
     let c = std.mem.replace(mut m.rooms[i].change, Change {})
     if shed_cut { c.sifted = true }
@@ -491,25 +500,33 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
     let all = m.rooms[i].messages.len()
     let first_added = if c.added == 0 { std.i64.MAX } else { m.rooms[i].messages[all - c.added].seq }
     let anew = c.reset || c.sifted || rewrap
-    // System lines changed, so which of them fold together may have too.
-    let refold = c.older > 0 && !r.rows.is_empty() && r.rows[0].is_system()
+    let p = Fold { channels: [channel], width }
+    // System lines or gifts came or changed, so which of them fold together may have too.
+    let refold = !anew && ((c.older > 0 && !r.rows.is_empty() && r.rows[0].is_system())
+        || k.folds_gifts(m, i, 0, std.num.min<u64>(c.older, all)) || k.folds_gifts(m, i, all - std.num.min<u64>(c.added, all), all))
     let edited: Vec<i64> = []
+    let stale: Vec<i64> = []
     for seq in c.edited {
-        if !is_edited_system(m.rooms[i].messages, r.rows, seq) { edited.push(seq) }
+        let (at, here) = place(m.rooms[i].messages, seq)
+        if here && k.folds_gift(m.rooms[i].messages[at]) { refold = true; stale.push(seq) }
+        else if !is_edited_system(m.rooms[i].messages, r.rows, seq) { edited.push(seq) }
         else if !anew && r.waits(m.rooms[i].messages, seq) { if !r.late.contains(seq) { r.late.push(seq) } }
-        else { refold = true }
+        else { refold = true; stale.push(seq) }
     }
     let same = !anew && !taller && c.older == 0 && c.edited.is_empty()
     let tail_changed = false
     if anew {
-        r.rows = collect_rows(mut k, sh, m, [(i, n) for n in 0..all], width, [channel], false)
+        r.rows = collect_rows(mut k, sh, m, [(i, n) for n in 0..all], p)
+        r.late = []
         r.renew(first, within, odd)
     } else {
         if c.older > 0 && !refold {
-            let rows = collect_rows(mut k, sh, m, [(i, n) for n in 0..c.older], width, [channel], false)
+            let rows = collect_rows(mut k, sh, m, [(i, n) for n in 0..c.older], p)
             for row in move std.mem.replace(mut r.rows, []) { rows.push(move row) }
             r.rows = move rows
         }
+        // The messages after a gift bomb can't be told apart from its gifts by their rows alone.
+        if !refold && c.added > 0 && r.ends_in_system() && r.rows.any({ row => row.gift.is_some() }) { refold = true }
         if !refold && (c.older > 0 || taller) { r.relist(r.find(first), within) }
         let added_system = false
         let added = if refold { 0 } else { c.added }
@@ -517,15 +534,16 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
             let x = m.rooms[i].messages[n]
             if !is_retired_system(x) && is_system_groupable(x) { added_system = true; break }
         }
-        if added > 0 && (added_system || (!r.rows.is_empty() && r.rows[r.rows.len() - 1].is_system())) {
+        if added > 0 && (added_system || r.ends_in_system()) {
             let cut = r.rows.len()
             while cut > 0 && r.rows[cut - 1].is_system() { cut -= 1 }
-            let start = if cut == 0 { 0 } else { place(m.rooms[i].messages, r.rows[cut - 1].seq + 1).0 }
             let old_len = r.rows.len()
+            // The last row may stand for gifts that came after it, so without lines to fold anew only what's new counts.
+            let start = if cut == old_len { all - added } else if cut == 0 { 0 } else { place(m.rooms[i].messages, r.rows[cut - 1].seq + 1).0 }
             let kept: Vec<Row> = []
             let idx: u64 = 0
             for row in move std.mem.replace(mut r.rows, []) { if idx < cut { kept.push(move row) }; idx += 1 }
-            let tail = collect_rows(mut k, sh, m, [(i, n) for n in start..all], width, [channel], false)
+            let tail = collect_rows(mut k, sh, m, [(i, n) for n in start..all], p)
             if added_system { tail_changed = true }
             if cut == old_len {
                 r.rows = move kept
@@ -550,6 +568,7 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
             }
         }
         let hidden: Vec<i64> = []
+        let whole = r.rows.len()
         for seq in edited {
             let n = r.find(seq)
             let (from, here) = place(m.rooms[i].messages, seq)
@@ -558,25 +577,26 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
             if row.is_none() && m.rooms[i].messages[from].deleted { hidden.push(seq) } else { r.redo(n, move row) }
         }
         r.drop(hidden)
-        if refold || (!edited.is_empty() && has_split_system(r.rows)) {
-            r.rows = fold_rows(mut k, sh, m, [(i, n) for n in 0..all], width, [channel], false, std.mem.replace(mut r.rows, []), r.late)
-            r.renew(first, within, odd)
-        }
+        // What stood on both sides of a message that went may belong together.
+        if r.rows.len() < whole { refold = true }
+        if refold { r.refold(mut k, sh, m, [(i, n) for n in 0..all], p, stale, first, within, odd) }
     }
     let news = if c.added == 0 { 0 } else { r.rows.len() - r.find(first_added) }
     let moved = r.rows.len() != before_len || r.list.rows.total() != before_h
     // More hidden messages change nothing to see.
-    let changed = !same || news > 0 || moved || tail_changed || r.rows.is_empty()
+    let changed = !same || news > 0 || moved || tail_changed || refold || r.rows.is_empty()
     // When all of it is in view nothing is below, even if the user scrolled up before.
     if (news > 0 || c.sifted || (moved && c.older == 0)) && r.short() && !r.past { r.follow = true }
     if !c.reset && (!r.follow || r.held) { r.below = r.rows.len() - r.find(std.num.min<i64>(unseen, first_added)); return changed }
     r.below = 0
     if news > 0 || moved { r.slid = true }
     let gone = m.trim(channel)
-    if gone > 0 { trim_front(mut r, mut k, sh, m, [channel], m.rooms[i].messages[0].seq, width, false, false) }
+    if gone > 0 { r.trim_front(mut k, sh, m, [(i, n) for n in 0..m.rooms[i].messages.len()], p, m.rooms[i].messages[0].seq) }
     let _ = r.list.scroll_to(BOTTOM)
     changed
 }
+
+fn Rows.ends_in_system(r: Rows) -> bool { !r.rows.is_empty() && r.rows[r.rows.len() - 1].is_system() }
 
 /// Adds the pictures on screen to `keys`.
 pub fn Rows.pictures(r: Rows, mut keys: Vec<str>) {
