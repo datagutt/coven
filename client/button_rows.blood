@@ -1,0 +1,82 @@
+/// Buttons in the rows of Settings, and what they do when the words get too long for the window. The library
+/// doesn't wrap rows, so these guess how wide buttons are.
+namespace coven
+
+pub enum ButtonLook { Main, Plain, Small, Icon { icon: ActionIcon, warn: bool } }
+
+/// A button that isn't drawn yet.
+pub struct RowButton { key: str, label: str, look: ButtonLook, msg: Msg }
+
+fn row_button(key: str, move label: str, move msg: Msg, main: bool = false) -> RowButton { RowButton { key: key.clone(), label, look: if main { .Main } else { .Plain }, msg } }
+
+fn small_button(key: str, move label: str, move msg: Msg) -> RowButton { RowButton { key: key.clone(), label, look: .Small, msg } }
+
+fn picture_button(key: str, move label: str, icon: ActionIcon, move msg: Msg, warn: bool = false) -> RowButton { RowButton { key: key.clone(), label, look: .Icon { icon, warn }, msg } }
+
+/// What is always left for the words or the field beside buttons.
+const WORDS_LEAST: f32 = 78.0
+const FIELD_LEAST: f32 = 120.0
+const BUTTON_GAP: f32 = 6.0
+
+fn RowButton.wide(p: RowButton, a: App) -> f32 {
+    let n = p.label.char_count().to_f32()
+    match p.look { .Icon { .. } => ICON_CHIP_W, .Small => (n * 6.6 + 18.0) * a.widen, _ => (n * 7.3 + 24.0) * a.widen } + BUTTON_GAP
+}
+
+fn all_wide(a: App, all: Vec<RowButton>) -> f32 { let sum: f32 = 0.0; for p in all { sum += p.wide(a) }; sum }
+
+fn draw_row_button(a: App, mut v: ui.View<Msg>, p: RowButton) {
+    match p.look {
+        .Icon { icon, warn } => icon_chip(a, mut v, p.key, p.label, icon, p.msg.clone(), warn)
+        .Small => chip(a, mut v, p.key, p.label, a.look.text, p.msg.clone())
+        .Main => button(a, mut v, p.key, p.label, true, p.msg.clone())
+        .Plain => button(a, mut v, p.key, p.label, false, p.msg.clone())
+    }
+}
+
+/// Buttons in as many rows as they need. They are in something that takes `inset` of the page's width.
+fn draw_button_rows(a: App, mut v: ui.View<Msg>, key: str, all: Vec<RowButton>, inset: f32 = 0.0) {
+    let room = a.room() - inset + BUTTON_GAP
+    let n: u64 = 0
+    v.col(key, ui.Box { gap: BUTTON_GAP }) { mut v =>
+        while n < all.len() {
+            let first = n
+            let used: f32 = 0.0
+            while n < all.len() && (n == first || used + all[n].wide(a) <= room) { used += all[n].wide(a); n += 1 }
+            v.row_ix(first, ui.Box { gap: BUTTON_GAP, align: .Center }) { mut v =>
+                for k in first..n { draw_row_button(a, mut v, all[k]) }
+                v.space()
+            }
+        }
+    }
+}
+
+/// Words with buttons after them, or under them where there is too little room.
+fn say_with_buttons(a: App, mut v: ui.View<Msg>, key: str, words: str, color: ui.Color, all: Vec<RowButton>, inset: f32 = 0.0) {
+    if all_wide(a, all) + WORDS_LEAST * a.widen <= a.room() - inset {
+        v.row(key, ui.Box { gap: BUTTON_GAP, align: .Center }) { mut v =>
+            say(mut v, "what", words, 13.0, ui.FACE_REGULAR, color)
+            for p in all { draw_row_button(a, mut v, p) }
+        }
+        return
+    }
+    v.col(key, ui.Box { gap: BUTTON_GAP }) { mut v =>
+        say(mut v, "what", words, 13.0, ui.FACE_REGULAR, color)
+        draw_button_rows(a, mut v, "buttons", all, inset)
+    }
+}
+
+/// The same for a text field.
+fn field_with_buttons(a: App, mut v: ui.View<Msg>, key: str, all: Vec<RowButton>, field: |mut ui.View<Msg>| -> ()) {
+    if all_wide(a, all) + FIELD_LEAST * a.widen <= a.room() {
+        v.row(key, ui.Box { gap: BUTTON_GAP, align: .Center }) { mut v =>
+            field(mut v)
+            for p in all { draw_row_button(a, mut v, p) }
+        }
+        return
+    }
+    v.col(key, ui.Box { gap: BUTTON_GAP }) { mut v =>
+        field(mut v)
+        draw_button_rows(a, mut v, "buttons", all)
+    }
+}

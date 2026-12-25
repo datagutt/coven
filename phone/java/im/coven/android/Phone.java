@@ -20,17 +20,24 @@ import android.view.View;
 import android.view.WindowInsetsController;
 import android.widget.Toast;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import org.bloodlang.ui.BloodView;
 
 /** What the app's own code (phone.c) asks of Android. Called from any thread. */
 final class Phone {
-    private static final int NEWS = 1, AWAKE = 2;
+    private static final int NEWS = 1, AWAKE = 2, LEFT = 3, GO = 4;
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final Runnable frame = () -> { BloodView v = Phone.view; if (v != null) v.requestFrame(); };
     static volatile BloodView view;
     private static volatile boolean dark = true;
+
+    /** By name, as the code isn't built with the numbers of resources. The app's own id may be another than that of its resources. */
+    static int resource(Context c, String name, String kind) { return c.getResources().getIdentifier(name, kind, c.getResources().getResourcePackageName(c.getApplicationInfo().icon)); }
+
+    /** One of the texts Android shows for us, from res/values/words.xml, in the phone's language. */
+    static String word(Context c, String name) { return c.getString(resource(c, name, "string")); }
 
     /** The phone's language, such as "nb-NO". */
     static byte[] language() { return Locale.getDefault().toLanguageTag().getBytes(StandardCharsets.UTF_8); }
@@ -75,7 +82,7 @@ final class Phone {
         BloodView v = view;
         if (v != null) main.post(() -> {
             try { v.getContext().startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(new String(url, StandardCharsets.UTF_8)))); }
-            catch (ActivityNotFoundException no) { Toast.makeText(v.getContext(), "This phone has no app that opens it.", Toast.LENGTH_SHORT).show(); }
+            catch (ActivityNotFoundException no) { Toast.makeText(v.getContext(), word(v.getContext(), "no_app"), Toast.LENGTH_SHORT).show(); }
         });
     }
 
@@ -84,7 +91,7 @@ final class Phone {
         if (v != null) main.post(() -> {
             v.getContext().getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Coven", new String(text, StandardCharsets.UTF_8)));
             // From Android 13 on the system says so itself.
-            if (Build.VERSION.SDK_INT < 33) Toast.makeText(v.getContext(), "Copied", Toast.LENGTH_SHORT).show();
+            if (Build.VERSION.SDK_INT < 33) Toast.makeText(v.getContext(), word(v.getContext(), "copied"), Toast.LENGTH_SHORT).show();
         });
     }
 
@@ -103,6 +110,36 @@ final class Phone {
     static void awake() {
         BloodView v = view;
         if (v != null) v.postEvent(AWAKE, null);
+    }
+
+    /** The app isn't on screen any more. */
+    static void left() {
+        BloodView v = view;
+        if (v != null) v.postEvent(LEFT, null);
+    }
+
+    /** Goes to a channel, for whoever pressed its notification. */
+    static void go(long channel) {
+        BloodView v = view;
+        if (v != null) v.postEvent(GO, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(channel).array());
+    }
+
+    /** Whether there are notifications while the app isn't on screen: 0 for no, 1 for yes, 2 when Android doesn't let them through. */
+    static int rests() {
+        BloodView v = view;
+        if (v == null || !Rest.on(v.getContext())) return 0;
+        return Rest.allowed(v.getContext()) ? 1 : 2;
+    }
+
+    /** Turns them on (1) or off (0), or opens Android's settings about them (2). */
+    static void rest(int what) {
+        BloodView v = view;
+        if (v != null) main.post(() -> ((MainActivity) v.getContext()).rest(what));
+    }
+
+    static void seen(long channel) {
+        BloodView v = view;
+        if (v != null) Rest.seen(v.getContext(), channel);
     }
 
     /** An emoji as `side` by `side` RGBA pixels, or null when the phone's font has none. */

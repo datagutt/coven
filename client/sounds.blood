@@ -81,9 +81,9 @@ fn App.took_sound(mut a: App, path: str) -> bool {
     if path != "?" && !is_sound(path) {
         // It is from another dialog, if this one was closed without a choice.
         if path.ends_with(".js") || path.ends_with(".json") { return false }
-        a.m.failed = "Coven can't play that file. Choose a sound, such as an MP3 or WAV."
+        a.m.failed = a.t("Coven can't play that file. Choose a sound, such as an MP3 or WAV.")
     }
-    else if path == "?" { a.m.failed = "Your desktop has no dialog for choosing a file." }
+    else if path == "?" { a.m.failed = a.t("Your desktop has no dialog for choosing a file.") }
     else if !rule { a.prefs.sound = path.clone(); a.save_prefs = true }
     else {
         let name = keep_sound(mut a.prefs.sounds, path)
@@ -103,12 +103,16 @@ fn App.play(mut a: App, now: u64) -> bool needs { NativeAlerts } {
     if NativeAlerts.play(std.bytes.of_str(path)) != 0 { return false }
     if !path.is_empty() { let _ = NativeAlerts.play(std.bytes.of_str("")) }
     if !trying { return false }
-    a.m.failed = "${if path.is_empty() { "The sound" } else { file_name(path) }} could not be played."
+    a.m.failed = if path.is_empty() { a.t("The sound could not be played.") } else { a.fill("{name} could not be played.", [("name", .Text(file_name(path)))]) }
     true
 }
 
 fn App.sound_name(a: App, sound: protocol.Sound) -> str {
-    match sound { .None => "None", .File { name } => if a.prefs.sound_file(name).is_some() { name.clone() } else { "$name, which isn't on this ${computer()}" }, _ => "Usual" }
+    match sound {
+        .None => a.t("None#sound")
+        .File { name } => if a.prefs.sound_file(name).is_some() { name.clone() } else if on_mac() { a.fill("{name}, which isn't on this Mac", [("name", .Text(name.clone()))]) } else { a.fill("{name}, which isn't on this computer", [("name", .Text(name.clone()))]) }
+        _ => a.t("Usual#sound")
+    }
 }
 
 /// One of a few things to choose from.
@@ -125,33 +129,29 @@ fn option(a: App, mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg:
 fn draw_sounds(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let p = a.prefs
-    switch(a, mut v, "alert_sound", "Play sounds", p.alert_sound, .AlertSound { on: !p.alert_sound })
+    switch(a, mut v, "alert_sound", a.t("Play sounds"), p.alert_sound, .AlertSound { on: !p.alert_sound })
     if p.alert_sound {
-        v.row("sound", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            say(mut v, "which", if p.sound.is_empty() { "The usual sound is the system's." } else { "The usual sound is ${file_name(p.sound)}." }, 13.0, ui.FACE_REGULAR, l.text)
-            icon_chip(a, mut v, "play", "Play sound", .Play, sounding(.Play { sound: .Usual }))
-            chip(a, mut v, "choose", "Choose a file", l.text, sounding(.Choose { rule: false }))
-        }
-        if !p.sound.is_empty() { v.row("sound_back", ui.Box {}) { mut v => chip(a, mut v, "usual", "Use the system's sound", l.text, sounding(.Usual)) } }
+        say_with_buttons(a, mut v, "sound", if p.sound.is_empty() { a.t("The usual sound is the system's.") } else { a.fill("The usual sound is {name}.", [("name", .Text(file_name(p.sound)))]) }, l.text, [picture_button("play", a.t("Play sound"), .Play, sounding(.Play { sound: .Usual })), small_button("choose", a.t("Choose a file"), sounding(.Choose { rule: false }))])
+        if !p.sound.is_empty() { v.row("sound_back", ui.Box {}) { mut v => chip(a, mut v, "usual", a.t("Use the system's sound"), l.text, sounding(.Usual)) } }
     }
-    say(mut v, "near_what", "While you use Coven", 13.0, ui.FACE_REGULAR, l.text)
-    draw_options(a, mut v, "near", ["Chats out of view", "Nothing", "Sounds for the chat in view too"], match p.near { .Unseen => 0, .Quiet => 1, .Also => 2 }) { n => sounding(.While { near: match n { 0 => .Unseen, 1 => .Quiet, _ => .Also } }) }
+    say(mut v, "near_what", a.t("While you use Coven"), 13.0, ui.FACE_REGULAR, l.text)
+    draw_options(a, mut v, "near", [a.t("Chats out of view"), a.t("Nothing#alerts"), a.t("Sounds for the chat in view too")], match p.near { .Unseen => 0, .Quiet => 1, .Also => 2 }) { n => sounding(.While { near: match n { 0 => .Unseen, 1 => .Quiet, _ => .Also } }) }
     if !p.alert_sound { return }
     for channel in p.muted {
         let i = a.m.at(channel) ?? continue
         v.row("muted$channel", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            say(mut v, "what", "No sounds from ${a.m.rooms[i].info.name}", 13.0, ui.FACE_REGULAR, l.text)
-            chip(a, mut v, "unmute", "Allow them", l.text, sounding(.Mute { channel }))
+            say(mut v, "what", a.fill("No sounds from {channel}", [("channel", .Text(a.room_name(a.m.rooms[i].info)))]), 13.0, ui.FACE_REGULAR, l.text)
+            chip(a, mut v, "unmute", a.t("Allow them"), l.text, sounding(.Mute { channel }))
         }
     }
     let rest = [r.info.id for r in a.m.rooms if !r.info.visit && !p.muted.contains(r.info.id)]
     if rest.is_empty() { return }
-    if !a.lights.muting { v.row("mute", ui.Box {}) { mut v => chip(a, mut v, "one", "Turn off sounds of a channel", l.text, lighting(.Muting)) }; return }
+    if !a.lights.muting { v.row("mute", ui.Box {}) { mut v => chip(a, mut v, "one", a.t("Turn off sounds of a channel"), l.text, lighting(.Muting)) }; return }
     v.row("which", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        say(mut v, "say", "Which channel is to be without sounds?", 13.0, ui.FACE_REGULAR, l.text)
-        chip(a, mut v, "none", "Cancel", l.text, lighting(.Muting))
+        say(mut v, "say", a.t("Which channel is to be without sounds?"), 13.0, ui.FACE_REGULAR, l.text)
+        chip(a, mut v, "none", a.t("Cancel"), l.text, lighting(.Muting))
     }
-    draw_options(a, mut v, "mute", [r.info.name.clone() for r in a.m.rooms if rest.contains(r.info.id)], rest.len()) { n => sounding(.Mute { channel: rest[n] }) }
+    draw_options(a, mut v, "mute", [a.room_name(r.info) for r in a.m.rooms if rest.contains(r.info.id)], rest.len()) { n => sounding(.Mute { channel: rest[n] }) }
 }
 
 /// Choices in as many rows as they need, `on` being the one that is chosen. The library doesn't wrap rows, so

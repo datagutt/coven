@@ -1,0 +1,247 @@
+/// Devices that rest: phones whose app isn't on screen. One hears only of messages that may be worth a
+/// notification, and of what it needs to judge them, so that a busy chat doesn't wake it. What may be worth
+/// one is found as the mentions are (mentions.blood), and the app has the last word there too.
+///
+/// It is never asked whether it is still there, as that would wake it: it asks us.
+namespace coven_server
+
+/// A resting device asks every 15 minutes, and Android may take nearly twice as long about it.
+const RESTING_SILENT_MS: i64 = 2400000
+/// How far back it is told what it missed, and how much further than it says: it doesn't notice at once that it hears nothing.
+const REST_BACK_MS: i64 = 43200000
+const REST_MORE_MS: i64 = 5000
+/// While the user has Coven open elsewhere, they get this long to read a message there first.
+const REST_WAIT_MS: i64 = 5000
+/// The most messages that wait for one device, the oldest going first.
+const REST_MOST: u64 = 200
+/// How many of the newest answers are looked through for threads the user takes part in.
+const REST_ANSWERS: i64 = 500
+
+pub struct Rest {
+    seat: u64
+    user: i64
+    wants: Wants = Wants {}
+    /// The user's channels and their platforms.
+    channels: Map<i64, str> = Map.new()
+    /// Something changed that these two depend on.
+    stale: bool = true
+    /// The threads the user takes part in. An app that follows a chat finds them itself.
+    joined: Vec<protocol.Followed> = []
+    /// Messages to tell of once `due`, oldest first, but not before `looking` for those it missed is over.
+    waits: Vec<protocol.Hit> = []
+    due: i64 = 0
+    looking: bool = false
+    /// The channels it knows to stream, or not to.
+    airs: Map<i64, bool> = Map.new()
+    /// How far each channel must be read before it can have no notification left. Until then the device
+    /// is told what the user reads, and after that not: they may be reading a busy chat for hours.
+    until: Map<i64, i64> = Map.new()
+}
+
+fn Hub.rests(h: Hub, at: u64) -> bool { !h.resting.is_empty() && h.resting.any({ r => r.seat == h.seats[at].id }) }
+
+/// The device in seat `at` rests from now on, and heard nothing for `ago` milliseconds.
+fn Hub.lie_down(mut h: Hub, at: u64, ago: i64, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let me = match h.seats[at].session { .Some(s) => s.clone(), .None => return }
+    let seat = h.seats[at].id
+    // An older connection of the same device is dead, though nobody told us.
+    for i in 0..h.seats.len() {
+        if i == at || !h.rests(i) || !(h.seats[i].session is .Some(s) && s.device_id == me.device_id) { continue }
+        h.seats[i].leave = true
+        let old = h.seats[i].id
+        h.resting.retain { r => r.seat != old }
+    }
+    // Whispers are few, and `settle_rest` looks at each.
+    let _ = h.seats[at].opened.insert(protocol.WHISPERS)
+    let r = Rest { seat, user: me.user_id, looking: ago > 0 }
+    // It may still show notifications of what it heard before.
+    for c in channels_of(me.user_id, h.live)? { if c.newest > c.read { r.until.insert(c.id, c.newest) } }
+    r.until.insert(protocol.WHISPERS, sql"SELECT COALESCE(MAX(seq), 0) FROM whispers WHERE user_id = ${me.user_id}".scalar<i64>()?)
+    h.resting.push(move r)
+    let k = h.resting.len() - 1
+    h.refresh_rest(k)?
+    h.resting[k].joined = joined_by(h.resting[k])?
+    h.resting[k].stale = true
+    if ago > 0 {
+        let wants = wants_of(me.user_id, true)?
+        wants.threads = h.resting[k].threads(wants.threads)
+        let before = sql"SELECT rev FROM counter".scalar<i64>()? + 1
+        h.lookouts.push(Lookout { seat, user: me.user_id, id: 0, channels: h.platforms_of(me.user_id)?, wants: move wants, before, since: now_ms - std.num.min<i64>(ago, REST_BACK_MS) - REST_MORE_MS })
+    }
+}
+
+@derive(sql.Row) struct Answered { seq: i64, channel_id: i64, thread: i64, login: str, reply: str }
+
+/// The threads in which the user answered or was answered lately.
+fn joined_by(r: Rest) -> Vec<protocol.Followed> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<protocol.Followed> = []
+    if r.wants.names.is_empty() { return out }
+    for a in sql"SELECT a.seq AS seq, a.channel_id AS channel_id, a.thread AS thread, m.login AS login, m.reply AS reply FROM answers a JOIN messages m ON m.seq = a.seq ORDER BY a.seq DESC LIMIT $REST_ANSWERS".query_as<Answered>()? {
+        let platform = r.channels.lookup(a.channel_id) ?? continue
+        let known = false
+        // Newest first, so this is where they came in.
+        for i in 0..out.len() { if out[i].channel == a.channel_id && out[i].thread == a.thread { out[i].since = a.seq; known = true } }
+        if known { continue }
+        if r.wants.is_me(platform, a.login) || (reply_of(a.reply, "") is .Some(to) && r.wants.is_me(platform, to.name)) { out.push(protocol.Followed { channel: a.channel_id, thread: a.thread, on: true, since: a.seq }) }
+    }
+    out
+}
+
+/// Those the user chose, and those they take part in unless they chose otherwise.
+fn Rest.threads(r: Rest, chosen: Vec<protocol.Followed>) -> Vec<protocol.Followed> {
+    let out = chosen.clone()
+    for f in r.joined { if !chosen.any({ c => c.channel == f.channel && c.thread == f.thread }) { out.push(f.clone()) } }
+    out
+}
+
+fn Hub.refresh_rest(mut h: Hub, k: u64) needs { sql.Db } fails { sql.Error } {
+    if !h.resting[k].stale { return }
+    let user = h.resting[k].user
+    let w = wants_of(user, true)?
+    w.threads = h.resting[k].threads(w.threads)
+    h.resting[k].wants = move w
+    h.resting[k].channels = h.platforms_of(user)?
+    h.resting[k].stale = false
+}
+
+/// Keeps new messages for the devices that rest, as far as they may want them.
+fn Hub.rouse(mut h: Hub, channel: i64, messages: Vec<protocol.Message>, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    for k in 0..h.resting.len() { for x in messages { h.weigh(k, channel, x, now_ms)? } }
+}
+
+fn Hub.weigh(mut h: Hub, k: u64, channel: i64, x: protocol.Message, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    if x.deleted || x.fetched || x.kind is .System { return }
+    h.refresh_rest(k)?
+    let platform = if channel == protocol.WHISPERS { "twitch" } else { h.resting[k].channels.lookup(channel) ?? return }
+    let mine = h.resting[k].wants.is_me(platform, x.login)
+    if x.reply is .Some(to) && to.thread != 0 && (mine || h.resting[k].wants.is_me(platform, to.name)) { h.join_in(k, channel, to.thread, x.seq)? }
+    // Nobody is told of what they said themselves.
+    if mine { return }
+    if h.resting[k].wants.fits(platform, channel, x) || (h.resting[k].wants.has(.Suspicious, channel) && h.suspects.any({ s => s.channel == channel && s.user_id == x.user_id })) { h.keep_for(k, channel, x, now_ms) }
+}
+
+/// Notes that the user takes part in a thread, and tells the device.
+fn Hub.join_in(mut h: Hub, k: u64, channel: i64, thread: i64, seq: i64) needs { sql.Db } fails { sql.Error } {
+    if h.resting[k].joined.any({ f => f.channel == channel && f.thread == thread }) { return }
+    h.resting[k].joined.push(protocol.Followed { channel, thread, on: true, since: seq })
+    let at = h.seat(h.resting[k].seat) ?? return
+    h.seats[at].out.push(.Threads { threads: follows_of(h.resting[k].user)? })
+    h.resting[k].stale = true
+}
+
+fn Hub.keep_for(mut h: Hub, k: u64, channel: i64, x: protocol.Message, now_ms: i64) {
+    let user = h.resting[k].user
+    if h.resting[k].waits.any({ w => w.message.seq == x.seq }) { return }
+    if h.resting[k].waits.is_empty() {
+        let awake = false
+        for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user && !h.rests(i) { awake = true } }
+        h.resting[k].due = if awake { now_ms + REST_WAIT_MS } else { now_ms }
+    }
+    // A notification has no pictures.
+    h.resting[k].waits.push(protocol.Hit { channel, message: protocol.Message { badges: [], emotes: [], ..x.clone() } })
+    if h.resting[k].waits.len() > REST_MOST { let _ = try h.resting[k].waits.remove(0) }
+}
+
+/// Takes what was found of the time in which a device heard nothing.
+fn Hub.missed(mut h: Hub, move l: Lookout) {
+    for k in 0..h.resting.len() {
+        if h.resting[k].seat != l.seat { continue }
+        let all: Vec<protocol.Hit> = [protocol.Hit { channel: x.channel, message: protocol.Message { badges: [], emotes: [], ..x.message.clone() } } for x in l.hits if !x.message.deleted && !x.message.fetched]
+        all.reverse()
+        all.append_move(std.mem.replace(mut h.resting[k].waits, []))
+        h.resting[k].waits = move all
+        h.resting[k].looking = false
+        return
+    }
+}
+
+/// Leaves out what a device that rests has no use for, and adds the messages that are due. Returns how many
+/// nanoseconds the hub may sleep.
+fn Hub.tend_resting(mut h: Hub, now_ms: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let sleep: i64 = 1000
+    if h.resting.is_empty() { return 1000000000 }
+    let here: Set<u64> = Set.new()
+    for s in h.seats { let _ = here.insert(s.id) }
+    h.resting.retain { r => here.contains(r.seat) }
+    for k in 0..h.resting.len() {
+        let at = h.seat(h.resting[k].seat) ?? continue
+        h.settle_rest(k, at, now_ms)?
+        if h.resting[k].looking || h.resting[k].waits.is_empty() { continue }
+        if now_ms < h.resting[k].due { sleep = std.num.min<i64>(sleep, h.resting[k].due - now_ms) } else { h.tell_waiting(k, at)? }
+    }
+    sleep.to_u64() * 1000000
+}
+
+fn Hub.settle_rest(mut h: Hub, k: u64, at: u64, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    if h.seats[at].out.is_empty() { return }
+    let out: Vec<protocol.Event> = []
+    for e in move std.mem.replace(mut h.seats[at].out, []) {
+        match e {
+            .Rules { .. } | .Accounts { .. } | .Channels { .. } => { h.resting[k].stale = true; out.push(move e) }
+            .Threads { threads } => { h.resting[k].stale = true; out.push(.Threads { threads: h.resting[k].threads(threads) }) }
+            .Welcome { .. } | .Refused { .. } | .Ignores { .. } | .Nicknames { .. } | .Blocks { .. } | .Unsent { .. } | .Failed { .. } => out.push(move e)
+            .Read { channel, seq } => {
+                let until = h.resting[k].until.lookup(channel) ?? continue
+                if seq >= until { let _ = h.resting[k].until.remove(channel) }
+                out.push(move e)
+            }
+            .Alerted { channel, seq, .. } => { h.resting[k].told(channel, seq); out.push(move e) }
+            // Only whispers come this way.
+            .Messages { channel, messages, fresh, .. } => if !fresh { for x in messages { h.weigh(k, channel, x, now_ms)? } }
+            .OnAir { all } => {
+                let news: Vec<protocol.OnAir> = []
+                for a in all { if a.live is .Some(on) && h.resting[k].airs.lookup(a.channel) != .Some(on) { h.resting[k].airs.insert(a.channel, on); h.resting[k].told(a.channel, 0); news.push(a.clone()) } }
+                if !news.is_empty() { out.push(.OnAir { all: move news }) }
+            }
+            .Held { held } => {
+                h.refresh_rest(k)?
+                if !h.resting[k].wants.own.any({ o => o.1 is .AutoMod | .Suspicious }) { continue }
+                for x in held { h.resting[k].told(x.channel, 0) }
+                out.push(move e)
+            }
+            .Suspects { suspects, wrote } => {
+                h.refresh_rest(k)?
+                if !h.resting[k].wants.own.any({ o => o.1 is .Suspicious }) { continue }
+                // The message that Twitch tells of went by before.
+                if wrote { for s in suspects { if last_said(s.channel, s.user_id)? is .Some(x) { h.keep_for(k, s.channel, x, now_ms) } } }
+                out.push(move e)
+            }
+            _ => {}
+        }
+    }
+    h.seats[at].out = move out
+}
+
+/// Notes that it may have a notification for a channel until `seq` is read, or with 0 until anything is.
+fn Rest.told(mut r: Rest, channel: i64, seq: i64) { r.until.insert(channel, std.num.max<i64>(r.until.lookup(channel) ?? 0, seq)) }
+
+fn last_said(channel: i64, user_id: str) -> Option<protocol.Message> needs { sql.Db } fails { sql.Error } {
+    let s = sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE channel_id = $channel AND user_id = $user_id ORDER BY seq DESC LIMIT 1".query_opt<Stored>()? ?? return .None
+    .Some(to_message(s))
+}
+
+/// Sends what waits, but not what the user has read meanwhile.
+fn Hub.tell_waiting(mut h: Hub, k: u64, at: u64) needs { sql.Db } fails { sql.Error } {
+    let user = h.resting[k].user
+    let order: Vec<i64> = []
+    let by: Map<i64, Vec<protocol.Message>> = Map.new()
+    for x in move std.mem.replace(mut h.resting[k].waits, []) {
+        if !by.contains(x.channel) { order.push(x.channel) }
+        let some = by.remove(x.channel) ?? []
+        some.push(x.message.clone())
+        by.insert(x.channel, move some)
+    }
+    for channel in order {
+        let read = read_by(user, channel)?
+        let news = [x.clone() for x in by.remove(channel) ?? [] if x.seq > read]
+        if news.is_empty() { continue }
+        h.resting[k].told(channel, news[news.len() - 1].seq)
+        h.seats[at].out.push(.Messages { channel, rev: news[news.len() - 1].seq, fresh: false, messages: move news })
+    }
+}
+
+/// The newest message a user has read in a channel.
+fn read_by(user: i64, channel: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    if channel == protocol.WHISPERS { return sql"SELECT whispers_read FROM users WHERE id = $user".scalar_opt<i64>()? ?? 0 }
+    sql"SELECT read FROM user_channels WHERE user_id = $user AND channel_id = $channel".scalar_opt<i64>()? ?? 0
+}

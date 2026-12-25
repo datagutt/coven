@@ -14,8 +14,9 @@ const OLD_CHANNELS: u64 = 300
 /// What can be brought over.
 @derive(std.Eq, std.Show, Copy) pub enum Bring { Tabs, Highlights, Ignores, Nicknames, Filters, Commands, Streams, Keys, Display, Notes, Badges, Buttons }
 
-/// Things that stay behind for one reason. `what` is one of them, such as `highlight`.
-@derive(std.Eq, std.Show) pub struct Behind { from: Bring, what: str, why: str, names: Vec<str> }
+/// Things that stay behind for one reason. `why` says what they are too, and is translated where it is shown.
+/// With `{what}` in it, `what` goes there.
+@derive(std.Eq, std.Show) pub struct Behind { from: Bring, why: str, what: str = "", names: Vec<str> }
 
 /// A platform and a channel's name there.
 @derive(std.Eq, std.Show) pub struct Address { platform: str, name: str }
@@ -70,9 +71,9 @@ const OLD_CHANNELS: u64 = 300
     behind: Vec<Behind> = []
 }
 
-fn Brought.leave(mut b: Brought, from: Bring, what: str, why: str, name: str) {
+fn Brought.leave(mut b: Brought, from: Bring, why: str, name: str, what: str = "") {
     for i in 0..b.behind.len() { if b.behind[i].from == from && b.behind[i].what == what && b.behind[i].why == why { b.behind[i].names.push(name.clone()); return } }
-    b.behind.push(Behind { from, what: what.clone(), why: why.clone(), names: [name.clone()] })
+    b.behind.push(Behind { from, why: why.clone(), what: what.clone(), names: [name.clone()] })
 }
 
 /// The channels in all tabs, each once.
@@ -141,7 +142,7 @@ pub fn Brought.take_layout(mut b: Brought, file: [u8]) -> bool {
                 let here: Vec<Address> = []
                 let left = b.once(columns, mut known, mut here)
                 if left.is_empty() { continue }
-                if b.tabs.len() >= OLD_CHANNELS { b.leave(.Tabs, "tab", "after the first $OLD_CHANNELS, which is as many as Coven brings", old_name(old_text(t, "title"))); continue }
+                if b.tabs.len() >= OLD_CHANNELS { b.leave(.Tabs, words.numbered("Tabs after the first {n}, which is as many as Coven brings", OLD_CHANNELS), old_name(old_text(t, "title"))); continue }
                 b.tabs.push(OldTab { name: short(old_text(t, "title").trim(), NAME_MOST), quiet: !old_flag(t, "highlightsEnabled", true), columns: left, window })
             }
             if !main && b.tabs.len() > had { b.windows.push((old_size(w, "width"), old_size(w, "height"))) }
@@ -161,9 +162,9 @@ fn Brought.once(mut b: Brought, columns: Vec<OldColumn>, mut known: Vec<Address>
         for s in c.splits {
             let channels: Vec<Address> = []
             for x in s.channels {
-                if here.contains(x) { b.leave(.Tabs, "channel", "that a tab had twice", x.name); continue }
+                if here.contains(x) { b.leave(.Tabs, words.mark("Channels that a tab had twice"), x.name); continue }
                 if !known.contains(x) {
-                    if known.len() >= OLD_CHANNELS { b.leave(.Tabs, "channel", "after the first $OLD_CHANNELS, which is as many as Coven brings", x.name); continue }
+                    if known.len() >= OLD_CHANNELS { b.leave(.Tabs, words.numbered("Channels after the first {n}, which is as many as Coven brings", OLD_CHANNELS), x.name); continue }
                     known.push(x.clone())
                 }
                 here.push(x.clone())
@@ -238,7 +239,7 @@ fn Brought.channels_at(mut b: Brought, c: std.json.Cursor) -> Vec<Address> {
         "live" => out.push(old_special_at(protocol.STREAMS))
         "automod" => out.push(old_special_at(protocol.AUTOMOD))
         "watching" => out.push(old_special_at(protocol.WATCHING))
-        _ => b.leave(.Tabs, "split", "of a kind that Coven doesn't know", "")
+        _ => b.leave(.Tabs, words.mark("Splits of a kind that Coven doesn't know"), "")
     }
     out
 }
@@ -250,7 +251,7 @@ fn Brought.address(mut b: Brought, mut out: Vec<Address>, platform: str, c: std.
     // A split whose channel wasn't chosen yet.
     if name.trim().is_empty() { return }
     let known = if platform == "twitch" || platform == "kick" { protocol.channel_name(platform, name) } else { Option<str>.None }
-    match known { .Some(n) => out.push(Address { platform: platform.clone(), name: n }), .None => b.leave(.Tabs, "channel", "with a name that Twitch and Kick don't have", old_name(name)) }
+    match known { .Some(n) => out.push(Address { platform: platform.clone(), name: n }), .None => b.leave(.Tabs, words.mark("Channels with a name that Twitch and Kick don't have"), old_name(name)) }
 }
 
 // ---- Highlights, ignores and where the tabs are
@@ -304,10 +305,6 @@ pub fn Brought.take_settings(mut b: Brought, file: [u8]) -> bool {
     true
 }
 
-const TOO_LONG: str = "with more than ${protocol.MAX_RULE} characters, which is as long as Coven's can be"
-const NO_LETTERS: str = "with characters that can't be written"
-const BAD_PATTERN: str = "with a pattern (regex) that doesn't work"
-
 /// Small letters and capitals are the same in some scripts, and in numbers.
 fn caseless(s: str) -> bool { std.text.lower(s) == std.text.upper(s) }
 
@@ -321,12 +318,12 @@ fn Brought.ignore(mut b: Brought, x: std.json.Cursor) {
     if p.text.trim().is_empty() { return }
     // Whether Chatterino hid the message or not, it kept what was to be put there.
     if p.hide { p.with = "" }
-    let why = if has_control(p.text) || has_control(p.with) { NO_LETTERS }
-        else if !p.wrong().is_empty() { "that are longer than Coven's can be" }
-        else if finder.Finder.of(p.text, p.how, p.exact).is_err() { BAD_PATTERN }
-        else if b.ignores.len() >= protocol.MAX_IGNORES { "over the ${protocol.MAX_IGNORES} Coven has room for" }
+    let why = if has_control(p.text) || has_control(p.with) { words.mark("Ignored phrases with characters that can't be written") }
+        else if !p.wrong().is_empty() { words.mark("Ignored phrases that are longer than Coven's can be") }
+        else if finder.Finder.of(p.text, p.how, p.exact).is_err() { words.mark("Ignored phrases with a pattern (regex) that doesn't work") }
+        else if b.ignores.len() >= protocol.MAX_IGNORES { words.numbered("Ignored phrases over the {n} Coven has room for", protocol.MAX_IGNORES) }
         else { "" }
-    if !why.is_empty() { b.leave(.Ignores, "ignored phrase", why, old_name(p.text)); return }
+    if !why.is_empty() { b.leave(.Ignores, why, old_name(p.text)); return }
     if caseless(p.text) && p.how != .Regex { p.exact = false }
     if !b.ignores.contains(p) { b.ignores.push(move p) }
 }
@@ -334,13 +331,13 @@ fn Brought.ignore(mut b: Brought, x: std.json.Cursor) {
 fn Brought.nickname(mut b: Brought, x: std.json.Cursor) {
     let n = protocol.Nickname { name: old_text(x, "name"), pattern: old_flag(x, "isRegex", false), exact: old_flag(x, "isCaseSensitive", false), shown: old_text(x, "replace") }
     if n.name.trim().is_empty() { return }
-    let why = if n.shown.trim().is_empty() { "that put nothing in place of a name" }
-        else if has_control(n.name) || has_control(n.shown) { NO_LETTERS }
-        else if !n.wrong().is_empty() { "that are longer than Coven's can be" }
-        else if n.pattern && finder.Finder.of(n.name, .Regex, n.exact).is_err() { BAD_PATTERN }
-        else if b.nicknames.len() >= protocol.MAX_NICKNAMES { "over the ${protocol.MAX_NICKNAMES} Coven has room for" }
+    let why = if n.shown.trim().is_empty() { words.mark("Nicknames that put nothing in place of a name") }
+        else if has_control(n.name) || has_control(n.shown) { words.mark("Nicknames with characters that can't be written") }
+        else if !n.wrong().is_empty() { words.mark("Nicknames that are longer than Coven's can be") }
+        else if n.pattern && finder.Finder.of(n.name, .Regex, n.exact).is_err() { words.mark("Nicknames with a pattern (regex) that doesn't work") }
+        else if b.nicknames.len() >= protocol.MAX_NICKNAMES { words.numbered("Nicknames over the {n} Coven has room for", protocol.MAX_NICKNAMES) }
         else { "" }
-    if !why.is_empty() { b.leave(.Nicknames, "nickname", why, old_name(n.name)); return }
+    if !why.is_empty() { b.leave(.Nicknames, why, old_name(n.name)); return }
     if !b.nicknames.contains(n) { b.nicknames.push(move n) }
 }
 
@@ -355,7 +352,7 @@ fn Brought.take_filter(mut b: Brought, x: std.json.Cursor) {
     let name = old_text(x, "name").trim().clone()
     if name.is_empty() { name = "Filter" }
     if name.char_count() > protocol.MAX_FILTER_NAME { name = name[0..name.floor_char_boundary(protocol.MAX_FILTER_NAME)].clone() }
-    if filter.Filter.of(text) is .Err(_) { b.unread.push(id); b.leave(.Filters, "filter", "with a mistake in them", old_name(name)); return }
+    if filter.Filter.of(text) is .Err(_) { b.unread.push(id); b.leave(.Filters, words.mark("Filters with a mistake in them"), old_name(name)); return }
     b.filters.push(OldFilter { id, name, text })
 }
 
@@ -366,15 +363,15 @@ fn Brought.take_button(mut b: Brought, x: std.json.Cursor) {
     if old.is_empty() { return }
     // Twitch took commands with a dot too.
     if old.starts_with(".") && !old.starts_with("..") { old = "/${old[1..old.len()]}" }
-    let button = match said_from(old, true) { .Ok(text) => protocol.ModButton { text }, .Err(why) => { b.leave(.Buttons, "button", why, old_name(old)); return } }
-    let why = if !button.wrong().is_empty() { "with something that Coven's can't have" } else if b.buttons.len() >= protocol.MAX_BUTTONS { NO_BUTTON } else { "" }
-    if !why.is_empty() { b.leave(.Buttons, "button", why, old_name(old)); return }
+    let button = match said_from(old, true) { .Ok(text) => protocol.ModButton { text }, .Err(why) => { let (head, what) = why.of_button(); b.leave(.Buttons, head, old_name(old), what); return } }
+    let why = if !button.wrong().is_empty() { words.mark("Buttons with something that Coven's can't have") } else if b.buttons.len() >= protocol.MAX_BUTTONS { no_button() } else { "" }
+    if !why.is_empty() { b.leave(.Buttons, why, old_name(old)); return }
     if b.buttons.contains(button) { return }
-    if !old_text(x, "icon").is_empty() { b.leave(.Buttons, "picture", "on buttons, which have a word or a sign in Coven", old_name(old)) }
+    if !old_text(x, "icon").is_empty() { b.leave(.Buttons, words.mark("Pictures on buttons, which have a word or a sign in Coven"), old_name(old)) }
     b.buttons.push(button)
 }
 
-const NO_BUTTON: str = "over the ${protocol.MAX_BUTTONS} Coven has room for"
+fn no_button() -> str { words.numbered("Buttons over the {n} Coven has room for", protocol.MAX_BUTTONS) }
 
 /// Leaves out the buttons with a command that is neither Coven's, nor one of the user's own here or there.
 fn Brought.check_buttons(mut b: Brought, own: Vec<protocol.OwnCommand>) {
@@ -384,7 +381,7 @@ fn Brought.check_buttons(mut b: Brought, own: Vec<protocol.OwnCommand>) {
         let known = !first.starts_with("/") || protocol.command_of(first).is_some()
         for c in own { if first == "/${c.name}" { known = true } }
         for c in b.commands { if first == "/${c.name}" { known = true } }
-        if known { good.push(x.clone()) } else { b.leave(.Buttons, "button", "with ${old_name(first)}, which Coven doesn't have", old_name(x.text)) }
+        if known { good.push(x.clone()) } else { let (why, what) = Unsaid.Unknown { what: old_name(first) }.of_button(); b.leave(.Buttons, why, old_name(x.text), what) }
     }
     b.buttons = good
 }
@@ -418,37 +415,82 @@ pub fn Brought.take_commands(mut b: Brought, file: [u8]) -> bool {
                 for o in b.commands { if o.name == own.name { twice = true } }
                 // Chatterino uses the first.
                 if twice { continue }
-                if b.commands.len() >= protocol.MAX_OWN { b.leave(.Commands, "command", NO_ROOM, old_name(name)) } else { b.commands.push(own) }
+                if b.commands.len() >= protocol.MAX_OWN { b.leave(.Commands, no_command_room(), old_name(name)) } else { b.commands.push(own) }
             }
-            .Err(why) => b.leave(.Commands, "command", why, old_name(name))
+            .Err(why) => { let (head, what) = why.of_command(); b.leave(.Commands, head, old_name(name), what) }
         }
     }
     true
 }
 
-const NO_ROOM: str = "over the ${protocol.MAX_OWN} Coven has room for"
-const NO_BRACES: str = "with braces that Coven reads another way"
+fn no_command_room() -> str { words.numbered("Commands over the {n} Coven has room for", protocol.MAX_OWN) }
+
+/// Why what a command or a button says can't come over.
+enum Unsaid {
+    /// Of a command: a name without its `/`, or something in it that Coven's can't have.
+    Bare
+    Wrong
+    Lines
+    Emoji
+    Braces
+    Another { what: str }
+    Unknown { what: str }
+    /// It has something else to say when a value is missing.
+    Unanswered
+    NoGame
+    NoTitle
+}
+
+/// The reason, and what goes in its `{what}`.
+fn Unsaid.of_command(u: Unsaid) -> (str, str) {
+    match u {
+        .Bare => (words.mark("Commands that don't start with /, as Coven's do"), "")
+        .Wrong => (words.mark("Commands with a name or text that Coven's can't have"), "")
+        .Lines => (words.mark("Commands with more than one line"), "")
+        .Emoji => (words.mark("Commands with an emoji written as a name between colons, which Coven sends as it stands"), "")
+        .Braces => (words.mark("Commands with braces that Coven reads another way"), "")
+        .Another { what } => (words.mark("Commands with {what}, which is written another way in Coven"), what.clone())
+        .Unknown { what } => (words.mark("Commands with {what}, which Coven doesn't have"), what.clone())
+        .Unanswered => (words.mark("Commands with something else to say when no message is answered, which Coven doesn't have"), "")
+        .NoGame => (words.mark("Commands with something else to say when the game isn't known, which Coven doesn't have"), "")
+        .NoTitle => (words.mark("Commands with something else to say when the title isn't known, which Coven doesn't have"), "")
+    }
+}
+
+fn Unsaid.of_button(u: Unsaid) -> (str, str) {
+    match u {
+        .Bare | .Wrong => (words.mark("Buttons with something that Coven's can't have"), "")
+        .Lines => (words.mark("Buttons with more than one line"), "")
+        .Emoji => (words.mark("Buttons with an emoji written as a name between colons, which Coven sends as it stands"), "")
+        .Braces => (words.mark("Buttons with braces that Coven reads another way"), "")
+        .Another { what } => (words.mark("Buttons with {what}, which is written another way in Coven"), what.clone())
+        .Unknown { what } => (words.mark("Buttons with {what}, which Coven doesn't have"), what.clone())
+        .Unanswered => (words.mark("Buttons with something else to say when no message is answered, which Coven doesn't have"), "")
+        .NoGame => (words.mark("Buttons with something else to say when the game isn't known, which Coven doesn't have"), "")
+        .NoTitle => (words.mark("Buttons with something else to say when the title isn't known, which Coven doesn't have"), "")
+    }
+}
 
 /// Chatterino's command as one of Coven's, or why that can't be.
-fn own_from(name: str, text: str) -> Result<protocol.OwnCommand, str> {
-    if !name.starts_with("/") { return .Err("that don't start with /, as Coven's do") }
+fn own_from(name: str, text: str) -> Result<protocol.OwnCommand, Unsaid> {
+    if !name.starts_with("/") { return .Err(.Bare) }
     let out = match said_from(text, false) { .Ok(t) => t, .Err(why) => return .Err(why) }
     let c = protocol.OwnCommand { name: name[1..name.len()].clone(), text: out }
-    if !c.wrong().is_empty() { return .Err("with a name or text that Coven's can't have") }
+    if !c.wrong().is_empty() { return .Err(.Wrong) }
     .Ok(c)
 }
 
 /// What a command or a button says, the way Coven writes it. A missing word is nothing in Chatterino, so
 /// `{1}` becomes `{1;}`, but not where a whisper goes. With `any` it may start with a command nobody knows.
-fn said_from(text: str, any: bool) -> Result<str, str> {
-    if has_control(text) { return .Err("with more than one line") }
-    if names_emoji(text) { return .Err("with an emoji written as a name between colons, which Coven sends as it stands") }
+fn said_from(text: str, any: bool) -> Result<str, Unsaid> {
+    if has_control(text) { return .Err(.Lines) }
+    if names_emoji(text) { return .Err(.Emoji) }
     let said = text.trim().clone()
     if said.starts_with("/") {
         let first = std.text.split(said, " ")[0].clone()
-        if first.contains("{") { return .Err(NO_BRACES) }
-        if first == "/poll" || first == "/prediction" { return .Err("with $first, which is written another way in Coven") }
-        if !any && protocol.command_of(first).is_none() { return .Err("with ${old_name(first)}, which Coven doesn't have") }
+        if first.contains("{") { return .Err(.Braces) }
+        if first == "/poll" || first == "/prediction" { return .Err(.Another { what: first }) }
+        if !any && protocol.command_of(first).is_none() { return .Err(.Unknown { what: old_name(first) }) }
     }
     let out = ""
     let at: u64 = 0
@@ -459,11 +501,11 @@ fn said_from(text: str, any: bool) -> Result<str, str> {
         let run: u64 = 1
         while open + run < text.len() && text.byte(open + run) == '{' { run += 1 }
         // Chatterino drops some of three braces, and one at the very start.
-        if run > 2 { return .Err(NO_BRACES) }
+        if run > 2 { return .Err(.Braces) }
         if run == 2 { out.push("{{"); at = open + 2; continue }
         let end = std.text.find_sub_in(text, open, text.len(), "}") ?? text.len()
         match place_from(text[open + 1..end], end < text.len()) {
-            .Ok(p) => if !p.is_empty() { out.push(p); at = end + 1 } else { if open == 0 { return .Err(NO_BRACES) }; out.push("{{"); at = open + 1 }
+            .Ok(p) => if !p.is_empty() { out.push(p); at = end + 1 } else { if open == 0 { return .Err(.Braces) }; out.push("{{"); at = open + 1 }
             .Err(why) => return .Err(why)
         }
     }
@@ -475,11 +517,11 @@ fn said_from(text: str, any: bool) -> Result<str, str> {
 
 /// What Coven writes for what is between two braces, "" when that means nothing in Chatterino, or why
 /// Coven has nothing like it.
-fn place_from(inside: str, closed: bool) -> Result<str, str> {
+fn place_from(inside: str, closed: bool) -> Result<str, Unsaid> {
     if !closed { return .Ok("") }
     let head = std.text.split(inside, ";")[0].clone()
     let other: Option<str> = if head.len() == inside.len() { .None } else { .Some(inside[head.len() + 1..inside.len()].clone()) }
-    if other is .Some(o) && (o.is_empty() || o.contains("{{")) { return .Err(NO_BRACES) }
+    if other is .Some(o) && (o.is_empty() || o.contains("{{")) { return .Err(.Braces) }
     let more = head.ends_with("+")
     let digits = if more { head[0..head.len() - 1].clone() } else { head.clone() }
     let number = !digits.is_empty()
@@ -487,18 +529,18 @@ fn place_from(inside: str, closed: bool) -> Result<str, str> {
     if number {
         let n = std.num.parse_u64(digits) ?? 100
         if n == 0 { return .Ok("") }
-        if n > 99 { return .Err(NO_BRACES) }
+        if n > 99 { return .Err(.Braces) }
         return .Ok(if other is .Some(o) { "{$n${if more { "+" } else { "" }};$o}" } else if more { "{$n+}" } else { "{$n;}" })
     }
     match head {
         "channel" | "channel.name" => .Ok("{channel}")
         "my.name" => .Ok("{me}")
-        "user" | "user.name" | "message" | "msg.text" => if other.is_some() { .Err("with something else to say when no message is answered, which Coven doesn't have") } else { .Ok(if head.starts_with("user") { "{user}" } else { "{message}" }) }
-        "stream.game" | "stream.title" => if other.is_some() { .Err("with something else to say when the ${head[7..head.len()]} isn't known, which Coven doesn't have") } else { .Ok("{$head}") }
+        "user" | "user.name" | "message" | "msg.text" => if other.is_some() { .Err(.Unanswered) } else { .Ok(if head.starts_with("user") { "{user}" } else { "{message}" }) }
+        "stream.game" | "stream.title" => if other.is_some() { .Err(if head == "stream.game" { .NoGame } else { .NoTitle }) } else { .Ok("{$head}") }
         "msg.id" | "msg-id" => .Ok("{msg.id}")
         "user.id" => .Ok("{user.id}")
         "input.text" => .Ok("{input}")
-        "channel.id" | "my.id" | "element.copytext" => .Err("with {$head}, which Coven doesn't have")
+        "channel.id" | "my.id" | "element.copytext" => .Err(.Unknown { what: "{$head}" })
         _ => .Ok("")
     }
 }

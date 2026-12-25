@@ -185,6 +185,10 @@ def main():
                     missing += 1
                     place = all_[english][1] if many else all_[english]
                     print(f"{place}: not in {language}: {english!r}")
+    # What Android shows is in files of its own kind.
+    android = [set(re.findall(r'<string name="(\w+)"', (ROOT / f"phone/res/{of}/words.xml").read_text("utf-8"))) for of in ("values", "values-nb")]
+    for name in sorted(android[0] ^ android[1]):
+        wrong.append(f"phone/res: only one of the words.xml has: {name!r}")
     for line in wrong:
         print(line)
     print(f"{len(texts) + len(counts)} texts, {missing} without a translation, {len(wrong)} wrong")

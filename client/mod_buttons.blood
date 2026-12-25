@@ -57,19 +57,6 @@ fn button_words(b: protocol.ModButton) -> str {
     }
 }
 
-/// The words on a button, in Coven's language where they are its own.
-fn App.face_words(a: App, b: protocol.ModButton) -> str {
-    if !b.label.is_empty() { return if protocol.first_modding().buttons.contains(b) { a.known(b.label) } else { b.label.clone() } }
-    match protocol.does_of(b.text) {
-        .Reply => a.t("Reply")
-        .Delete => a.t("Delete")
-        .Ban { .. } => a.t("Ban")
-        .Timeout { seconds, .. } => a.words.span(seconds)
-        .Unban => a.t("Unban")
-        .Other => button_words(b)
-    }
-}
-
 /// What a button does, in the menu, where there is room to say it.
 fn button_said(b: protocol.ModButton) -> str { if b.label.is_empty() { short(b.text.trim(), 30) } else { "${b.label}: ${short(b.text.trim(), 24)}" } }
 
@@ -278,7 +265,7 @@ fn draw_times(a: App, mut v: ui.View<Msg>, p: Person, wide: f32) {
 
 /// Follows new buttons and lengths and sends them. False when that can't be, and `failed` says why.
 fn Model.set_modding(mut m: Model, next: protocol.Modding) -> bool {
-    m.failed = if m.online { next.wrong() } else { "Buttons can't be changed while the server is out of reach." }
+    m.failed = if m.online { next.wrong() } else { words.mark("Buttons can't be changed while the server is out of reach.") }
     if !m.failed.is_empty() { return false }
     m.modding = next.clone()
     m.modding_new = true
@@ -310,7 +297,7 @@ fn App.on_mod(mut a: App, what: Modded) {
         .FirstTimes => { now.times = protocol.first_modding().times; let _ = a.m.set_modding(now) }
         .Length { text } => a.modshop.length = text.clone()
         .AddLength => {
-            let s = protocol.seconds_in(a.modshop.length.trim().replace(" ", "")) ?? { a.m.failed = "Write a length such as 30s, 5m, 2h or 1d."; return }
+            let s = protocol.seconds_in(a.modshop.length.trim().replace(" ", "")) ?? { a.m.failed = a.t("Write a length such as 30s, 5m, 2h or 1d."); return }
             if !now.times.contains(s) { now.times.push(s); now.times.sort() }
             if a.m.set_modding(now) { a.modshop.length = "" }
         }
@@ -326,8 +313,8 @@ const SIGNS: Vec<protocol.Sign> = [.Reply, .Bin, .Clock, .Ban, .Pin, .Eye, .Page
 /// The part of the settings about the buttons.
 fn draw_buttons_page(a: App, mut v: ui.View<Msg>) {
     let l = a.look
-    say(mut v, "title", "Buttons beside messages", 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "why", "They show on the message under the pointer, where you may moderate, and are the same on all your devices. Those that don't fit are in the message's menu.", 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "title", a.t("Buttons beside messages"), 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "why", a.t("They show on the message under the pointer, where you may moderate, and are the same on all your devices. Those that don't fit are in the message's menu."), 13.0, ui.FACE_REGULAR, l.muted)
     let editing = if a.modshop.form is .Some(f) { f.old.clone() } else { Option<protocol.ModButton>.None }
     let shown = false
     for n in 0..a.m.modding.buttons.len() {
@@ -336,15 +323,28 @@ fn draw_buttons_page(a: App, mut v: ui.View<Msg>) {
         v.row_at("one", n, ui.Box { gap: 6.0, align: .Center }) { mut v =>
             draw_face(a, mut v, b)
             say(mut v, "what", b.text, 13.0, ui.FACE_REGULAR, l.text)
-            if n > 0 { icon_chip(a, mut v, "up", "Move up", .ArrowUp, modding(.Up { n })) }
-            icon_chip(a, mut v, "edit", "Edit", .Edit, modding(.Edit { form: .Some(ButtonForm { button: b.clone(), old: .Some(b.clone()) }) }))
-            icon_chip(a, mut v, "remove", "Remove", .Trash, modding(.Remove { n }), true)
+            if n > 0 { icon_chip(a, mut v, "up", a.t("Move up"), .ArrowUp, modding(.Up { n })) }
+            icon_chip(a, mut v, "edit", a.t("Edit"), .Edit, modding(.Edit { form: .Some(ButtonForm { button: b.clone(), old: .Some(b.clone()) }) }))
+            icon_chip(a, mut v, "remove", a.t("Remove"), .Trash, modding(.Remove { n }), true)
         }
     }
     if a.modshop.form.is_some() && !shown { draw_button_form(a, mut v) }
-    v.row("add_row", ui.Box { gap: 8.0 }) { mut v =>
-        if a.modshop.form.is_none() { button(a, mut v, "add", "Add a button", false, modding(.Edit { form: .Some(ButtonForm { button: protocol.ModButton { text: "" } }) })) }
-        if a.m.modding.buttons != protocol.first_modding().buttons { button(a, mut v, "first", "Back to the first ones", false, modding(.First)) }
+    let last: Vec<RowButton> = []
+    if a.modshop.form.is_none() { last.push(row_button("add", a.t("Add a button"), modding(.Edit { form: .Some(ButtonForm { button: protocol.ModButton { text: "" } }) }))) }
+    if a.m.modding.buttons != protocol.first_modding().buttons { last.push(row_button("first", a.t("Back to the first ones"), modding(.First))) }
+    draw_button_rows(a, mut v, "add_row", last)
+}
+
+/// The words on a button, in Coven's language where they are its own.
+fn App.face_words(a: App, b: protocol.ModButton) -> str {
+    if !b.label.is_empty() { return if protocol.first_modding().buttons.contains(b) { a.known(b.label) } else { b.label.clone() } }
+    match protocol.does_of(b.text) {
+        .Reply => a.t("Reply")
+        .Delete => a.t("Delete")
+        .Ban { .. } => a.t("Ban")
+        .Timeout { seconds, .. } => a.words.span(seconds)
+        .Unban => a.t("Unban")
+        .Other => button_words(b)
     }
 }
 
@@ -353,7 +353,7 @@ fn draw_face(a: App, mut v: ui.View<Msg>, b: protocol.ModButton) {
     let l = a.look
     let color = if is_harsh(b.text) { l.warn } else { l.text }
     v.row("face", ui.Box { w: .Hug, h: .Fixed(21.0), align: .Center, pad: ui.Insets.xy(ACT_PAD, 0.0), style: v.style(ui.Style { bg: .Some(l.raised), radius: 4.0, border_w: 1.0, border: .Some(l.line) }) }) { mut v =>
-        if b.sign is .None { v.text("words", button_words(b), v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(color) })) } else { draw_sign(mut v, "sign", b.sign, color) }
+        if b.sign is .None { v.text("words", a.face_words(b), v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(color) })) } else { draw_sign(mut v, "sign", b.sign, color) }
     }
 }
 
@@ -371,11 +371,11 @@ fn draw_button_form(a: App, mut v: ui.View<Msg>) {
     let f = match a.modshop.form { .Some(f) => f, .None => return }
     let l = a.look
     v.col("button_form", ui.Box { gap: 10.0, style: v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) }) }) { mut v =>
-        mod_field(a, mut v, "does", "What it does, such as /timeout {user} 1h spam", f.button.text, .Save) { move text => modding(.Does { text }) }
-        say(mut v, "how", "A command, one of your own too, or something to say. {user} is who wrote the message, {message} what they wrote, {msg.id} and {user.id} the numbers of both. {channel} is the channel, {me} your name and {input} what is in the message box.", 12.0, ui.FACE_REGULAR, l.muted)
-        mod_field(a, mut v, "label", "A word on it, such as Spam", f.button.label, .Save) { move text => modding(.Label { text }) }
+        mod_field(a, mut v, "does", a.t("What it does, such as /timeout {user} 1h spam"), f.button.text, .Save) { move text => modding(.Does { text }) }
+        say(mut v, "how", a.t("A command, one of your own too, or something to say. {user} is who wrote the message, {message} what they wrote, {msg.id} and {user.id} the numbers of both. {channel} is the channel, {me} your name and {input} what is in the message box."), 12.0, ui.FACE_REGULAR, l.muted)
+        mod_field(a, mut v, "label", a.t("A word on it, such as Spam"), f.button.label, .Save) { move text => modding(.Label { text }) }
         v.row("signs", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            setting(a, mut v, "words", "Word", f.button.sign is .None, modding(.Sign { sign: .None }))
+            setting(a, mut v, "words", a.t("Word"), f.button.sign is .None, modding(.Sign { sign: .None }))
             for n in 0..SIGNS.len() {
                 let on = f.button.sign == SIGNS[n]
                 v.row_ix(n, ui.Box { w: .Fixed(27.0), h: .Fixed(23.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(if on { l.accent } else { l.raised }), hover_bg: .Some(if on { l.accent } else { l.line }), radius: 4.0 }) }) { mut v =>
@@ -386,8 +386,8 @@ fn draw_button_form(a: App, mut v: ui.View<Msg>) {
             v.space()
         }
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-            button(a, mut v, "save", if f.old.is_some() { "Save" } else { "Add" }, true, modding(.Save))
-            button(a, mut v, "cancel", "Cancel", false, modding(.Edit { form: .None }))
+            button(a, mut v, "save", if f.old.is_some() { a.t("Save") } else { a.t("Add") }, true, modding(.Save))
+            button(a, mut v, "cancel", a.t("Cancel"), false, modding(.Edit { form: .None }))
         }
     }
 }
@@ -395,12 +395,12 @@ fn draw_button_form(a: App, mut v: ui.View<Msg>) {
 /// The part of the settings about the lengths of a timeout.
 fn draw_times_page(a: App, mut v: ui.View<Msg>) {
     let l = a.look
-    say(mut v, "title", "Timeout lengths", 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "why", "On the user card, which opens when you press a name. Press one here to remove it.", 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "title", a.t("Timeout lengths"), 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "why", a.t("On the user card, which opens when you press a name. Press one here to remove it."), 13.0, ui.FACE_REGULAR, l.muted)
     draw_wrapped(a, mut v, "times", a.room(), [("${a.words.span(t)} ×", false, modding(.DropLength { seconds: t })) for t in a.m.modding.times])
-    v.row("more", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        mod_field(a, mut v, "length", "Another one, such as 30s, 5m, 2h or 1d", a.modshop.length, .AddLength) { move text => modding(.Length { text }) }
-        button(a, mut v, "add", "Add", false, modding(.AddLength))
-        if a.m.modding.times != protocol.first_modding().times { button(a, mut v, "first", "First ones", false, modding(.FirstTimes)) }
+    let ways: Vec<RowButton> = [row_button("add", a.t("Add"), modding(.AddLength))]
+    if a.m.modding.times != protocol.first_modding().times { ways.push(row_button("first", a.t("First ones"), modding(.FirstTimes))) }
+    field_with_buttons(a, mut v, "more", ways) { mut v =>
+        mod_field(a, mut v, "length", a.t("Another one, such as 30s, 5m, 2h or 1d"), a.modshop.length, .AddLength) { move text => modding(.Length { text }) }
     }
 }

@@ -107,10 +107,13 @@ fn decode(mut l: Link, mut out: Vec<str>) {
     }
 }
 
+/// How long a device may be silent. One that rests asks by itself whether we are there, and is never woken for that.
+fn Hub.patience(h: Hub, at: u64) -> i64 { if h.rests(at) { RESTING_SILENT_MS } else { SILENT_MS } }
+
 /// Moves what the hub wants to say to this device into its socket's buffer.
 fn deliver(mut h: Hub, mut l: Link) {
     let at = h.seat(l.id) ?? return
-    h.introduce(at)
+    if !h.rests(at) { h.introduce(at) }
     for e in h.seats[at].out {
         let text = std.json.encode(e)
         http.ws_encode_frame_into(mut l.tx, true, http.WS_OPCODE_TEXT, text, .None)
@@ -135,8 +138,8 @@ fn handle(mut h: Hub, l: Link, requests: Vec<str>, now: i64) needs { sql.Db, std
 fn keep_up(mut h: Hub, mut l: Link, now: i64) -> bool needs { std.sys.Net } {
     let at = h.seat(l.id) ?? return false
     deliver(mut h, mut l)
-    if now - l.heard > SILENT_MS || (h.seats[at].session.is_none() && now - l.since > GREET_MS) { return false }
-    if now - l.heard > PING_MS && !l.pinged {
+    if now - l.heard > h.patience(at) || (h.seats[at].session.is_none() && now - l.since > GREET_MS) { return false }
+    if now - l.heard > PING_MS && !l.pinged && !h.rests(at) {
         l.pinged = true
         http.ws_encode_frame_into(mut l.tx, true, http.WS_OPCODE_PING, "", .None)
     }
@@ -251,6 +254,8 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
             h.wardrobe.moved = false
             let _ = halls.send(h.whole_halls())
         }
+        // After everything that tells devices something, for those that rest hear only some of it.
+        let rested = h.tend_resting(now)?
         let i: u64 = 0
         while i < links.len() {
             if !keep_up(mut h, mut links[i], now) {
@@ -275,6 +280,6 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
             if n > 0 { std.sys.Stdio.eprintln("$n old messages erased") }
         }
         events.clear()
-        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(sleep))?
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(std.num.min<u64>(sleep, rested)))?
     }
 }

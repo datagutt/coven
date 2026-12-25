@@ -30,6 +30,8 @@ Settled on 23 and 24 December 2026.
 | The × on a split asks first only when a channel would be removed with it | Decided by the owner. |
 | Buttons have icons, but *Filter* and *Translate* are words where there is room | Decided by the owner. |
 | The Android app is a part of Coven. The [plan](android.md) | Decided by the owner after trying the prototype. |
+| A phone gets its notifications over a connection of its own to the user's server, not through Google | Asked for by the owner. Google would see when somebody gets a message, and every host would need an account there. It costs a lasting notification, so it is off until the user turns it on. [How it works](android.md#how-notifications-work). |
+| The phone asks the server whether it is still there, and never the other way round | Each question from the server would wake the phone. For the same reason `compose.yaml` tells Caddy not to ask, which takes Caddy 2.11. |
 | The domain is coven.im | Picked and bought by the owner. The Mac app's id is `im.coven.desktop` to match. |
 | The host's settings are in a file, `coven.toml` | Asked for by the owner: a file is nicer than environment variables, which still work and win. |
 | The name, the cat, the icon and the emotes are not under MIT, but under [a licence of their own](../brand/LICENSE) | Asked for by the owner: a published fork must rebrand. |

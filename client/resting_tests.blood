@@ -1,0 +1,175 @@
+namespace coven
+
+const NOON: i64 = 1700000000000
+
+/// A phone that heard something at noon and connects a minute later.
+fn dozing(rules: Vec<protocol.Rule> = []) -> Resting needs { std.sys.Clock } {
+    let r = Resting { last: Rested { ms: NOON, seq: 5 } }
+    assert r.hello("t", NOON + 60000) == .Hello { version: protocol.VERSION, token: "t", rests: .Some(60000) }
+    r.greet(rules)
+    r
+}
+
+fn Resting.greet(mut r: Resting, rules: Vec<protocol.Rule> = [], read: i64 = 0) needs { std.sys.Clock } {
+    let all: Vec<protocol.Channel> = [protocol.Channel { read, ..channel(1, "one", 5) }, protocol.Channel { platform: "youtube", ..channel(2, "two", 0) }, protocol.Channel { id: protocol.WHISPERS, platform: "twitch", name: "Whispers", live: true, read: 0, newest: 0 }]
+    r.hear(.Welcome { user: "me", host: true, channels: all, tabs: [], images: "" }, NOON)
+    r.hear(.Accounts { accounts: [protocol.Account { login: "me_too", name: "Me", ..account(1, false, []) }] }, NOON)
+    r.hear(.Rules { rules: rules.clone() }, NOON)
+    r.hear(.Threads { threads: [] }, NOON)
+}
+
+fn Resting.said(mut r: Resting, channel: i64, all: Vec<protocol.Message>) needs { std.sys.Clock } {
+    r.hear(.Messages { channel, rev: all[all.len() - 1].seq, fresh: false, messages: all.clone() }, NOON)
+}
+
+/// What the phone is told at `s` seconds past noon: `!` with a sound, and how many it stands for.
+fn Resting.shows(mut r: Resting, s: i64) -> str {
+    let out: Vec<str> = []
+    for n in r.news(NOON + s * 1000) {
+        out.push(match n {
+            .Show { channel, unread, title, text, loud, .. } => "$channel ${title}: $text ($unread)${if loud { "!" } else { "" }}"
+            .Drop { channel } => "drop $channel"
+            .Unsent { channel, why, .. } => "unsent $channel $why"
+        })
+    }
+    std.text.join(out, " | ")
+}
+
+test "a resting phone judges what it hears as the window does, and follows no chat" {
+    provide { std.sys.Clock.Live } {
+        let r = dozing([protocol.Rule { text: "ca(ke|t)$", how: .Regex }, protocol.Rule { text: "bot", chatter: true, never: true }])
+        assert r.a.m.out.is_empty() && r.shows(0) == ""
+        // The server is generous.
+        r.said(1, [said(6, "ada", "hello"), said(7, "ada", "hi me_too"), said(8, "bot", "hi me_too"), said(9, "ada", "a cat")])
+        assert r.shows(0) == "1 ada in one: a cat (2)!"
+        r.hear(.Ignores { ignores: protocol.Ignores { phrases: [protocol.Ignore { text: "ada", chatter: true }] } }, NOON)
+        r.said(1, [said(10, "ada", "me_too?")])
+        assert r.shows(20) == "" && r.a.m.out.is_empty() && r.a.tell.is_empty()
+        r.hear(.Nicknames { nicknames: [protocol.Nickname { name: "bo", shown: "Bobby" }] }, NOON)
+        r.said(1, [said(11, "bo", "me_too?")])
+        assert r.shows(20) == "1 Bobby in one: me_too? (3)!"
+        r.a.prefs.streamer = StreamerPrefs { when: .On, alerts: true }
+        r.said(1, [said(12, "bo", "me_too!")])
+        assert r.shows(40) == ""
+    }
+}
+
+test "a burst makes one sound, and is counted at once" {
+    provide { std.sys.Clock.Live } {
+        let r = dozing()
+        r.said(1, [said(6, "ada", "me_too 1")])
+        assert r.shows(0) == "1 ada in one: me_too 1 (1)!"
+        r.said(1, [said(7, "ada", "me_too 2")])
+        r.said(2, [said(8, "ada", "me_too on YouTube, where that is nobody")])
+        assert r.shows(1) == "1 ada in one: me_too 2 (2)"
+        r.said(1, [said(9, "ada", "me_too 3")])
+        assert r.shows(11) == "1 ada in one: me_too 3 (3)!"
+        r.a.prefs.muted = [1]
+        r.said(1, [said(10, "ada", "me_too 4")])
+        assert r.shows(30) == "1 ada in one: me_too 4 (4)"
+    }
+}
+
+test "reading elsewhere takes a notification away, also one from before the phone was cut off" {
+    provide { std.sys.Clock.Live } {
+        let r = dozing()
+        r.remember(2, 3, 4)
+        r.said(1, [said(6, "ada", "me_too")])
+        assert r.shows(0) == "1 ada in one: me_too (1)!"
+        r.hear(.Read { channel: 2, seq: 3 }, NOON)
+        assert r.shows(0) == "drop 2"
+        r.lost("test")
+        // Until it knows what was read it says nothing.
+        assert r.hello("t", NOON + 90000) == .Hello { version: protocol.VERSION, token: "t", rests: .Some(90000) }
+        assert r.shows(90) == ""
+        r.greet([], 6)
+        assert r.shows(90) == "drop 1"
+        // The server tells some of what it told before, as nobody knows when exactly the connection broke.
+        r.said(1, [said(6, "ada", "me_too"), said(7, "ada", "me_too again")])
+        assert r.shows(90) == "1 ada in one: me_too again (1)!"
+        r.forget(1)
+        r.said(1, [said(8, "ada", "me_too")])
+        assert r.shows(91) == "1 ada in one: me_too (1)"
+    }
+}
+
+test "a stream that starts is told of when the user chose that, but not one they know from the app" {
+    provide { std.sys.Clock.Live } {
+        let live = protocol.OnAir { channel: 1, live: .Some(true), title: "Hi", since_ms: NOON + 30000 }
+        let r = dozing()
+        r.a.prefs.air.chosen = [1]
+        // It began while the phone heard nothing.
+        r.hear(.OnAir { all: [live.clone(), off(2)] }, NOON + 60000)
+        assert r.shows(60) == "1 one is live: Hi (1)!"
+        // It is no message, so reading anything there is enough.
+        r.hear(.Read { channel: 1, seq: 1 }, NOON)
+        assert r.shows(60) == "drop 1"
+        r.lost("test")
+        r.looks(NOON + 90000)
+        let _ = r.hello("t", NOON + 90000)
+        r.greet()
+        r.hear(.OnAir { all: [live, off(2)] }, NOON)
+        assert r.shows(90) == ""
+        r.hear(.OnAir { all: [off(1)] }, NOON)
+        r.hear(.OnAir { all: [protocol.OnAir { channel: 1, live: .Some(true), since_ms: NOON + 95000 }] }, NOON)
+        assert r.shows(100) == "1 one is live: Twitch (1)!"
+    }
+}
+
+test "a held message is told of once, and a suspicious chatter's though newer ones are here" {
+    provide { std.sys.Clock.Live } {
+        let wants: Vec<protocol.Rule> = [protocol.Rule { on: true, notify: true, ..protocol.special_rule(.AutoMod) }, protocol.Rule { on: true, notify: true, ..protocol.special_rule(.Suspicious) }]
+        let held: Vec<protocol.Held> = [protocol.Held { channel: 1, id: "h", login: "ada", name: "Ada", text: "rude", why: "", user_id: "ada" }]
+        let r = dozing(wants)
+        r.hear(.Held { held: held.clone() }, NOON)
+        assert r.shows(0) == "1 AutoMod in one: Ada: rude (1)!"
+        r.lost("test")
+        let _ = r.hello("t", NOON + 60000)
+        r.greet(wants)
+        r.hear(.Held { held }, NOON)
+        assert r.shows(60) == ""
+        r.said(1, [said(9, "bo", "me_too")])
+        r.hear(.Suspects { suspects: [protocol.Suspect { channel: 1, user_id: "eve", login: "eve", name: "eve", how: .Watched, why: "" }], wrote: true }, NOON)
+        r.said(1, [said(8, "eve", "psst")])
+        assert r.shows(80) == "1 eve in one: psst (3)!"
+    }
+}
+
+test "an answer goes to the message, and by name or as a whisper where there is no such thing" {
+    provide { std.sys.Clock.Live } {
+        let r = dozing()
+        r.said(1, [said(6, "ada", "me_too")])
+        r.said(protocol.WHISPERS, [protocol.Message { to: .Some(protocol.Peer { login: "me_too", name: "Me", color: "" }), ..said(7, "bo", "psst") }])
+        let ways = [match n { .Show { can, answers, before, .. } => "$can $answers $before", _ => "" } for n in r.news(NOON)]
+        assert ways == ["true 6 ", "true 0 /w bo "]
+        assert r.answer(1, 6, 6, "yes", NOON) == .Ok([.Send { channel: 1, account: 1, text: "yes", reply: 6 }, .Read { channel: 1, seq: 6 }])
+        assert r.answer(1, 6, 6, "a".repeat(501), NOON) is .Err(why) && why.contains("500")
+        assert r.answer(2, 6, 0, "yes", NOON).is_err()
+        r.hear(.Failed { what: "Too fast." }, NOON + 1000)
+        r.hear(.Failed { what: "Something else." }, NOON + 60000)
+        assert r.shows(1) == "unsent 0 Too fast."
+    }
+}
+
+test "a silent connection is asked now and then, and more often where it was forgotten" {
+    let p = Pace {}
+    p.since = 1000
+    p.came(1000)
+    assert p.due() == 1000 + REST_EVERY_MS
+    p.asked = p.due()
+    assert p.due() == 1000 + REST_EVERY_MS + REST_ANSWER_MS
+    p.came(2000)
+    p.asked = 3000
+    p.broke(5000)
+    assert p.every == REST_EVERY_MS / 2 && p.again == 7000 && p.since == 0
+    for (at, again) in [(7000i64, 17000i64), (17000, 77000), (77000, 377000), (377000, 1277000), (1277000, 2177000)] { p.broke(at); assert p.again == again }
+    // One that breaks at once is no better than none.
+    p.since = 2177000
+    p.broke(2178000)
+    assert p.again == 2178000 + 900000
+    p.since = 4000000
+    p.broke(4100000)
+    assert p.again == 4102000
+    p.moved(4100500)
+    assert p.again == 4100500 && p.every == REST_EVERY_MS
+}
