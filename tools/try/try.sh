@@ -20,6 +20,9 @@
 #                                 has the server use a real one, and TRANSLATE=none none at all. TRANSLATE=both
 #                                 has the server use the pretend one and leaves the app macOS's
 #   try.sh DIR chatterino [N]     makes a Chatterino with settings for the app to find, with N channels
+#   try.sh DIR front [PLATFORM NAME]
+#                                 a pretend browser with our extension in it, which shows this channel;
+#                                 without one it closes. `try.sh DIR up` first
 #   try.sh DIR tokens             says which files under DIR have one of the made-up tokens in them
 #   try.sh DIR down               stops what `up` started
 #
@@ -115,7 +118,7 @@ up|alone)
   node "$here/join.mjs" "$port" "$(sed -n 's#.*/i/\([^ ]*\).*#\1#p' server.log | head -1)" ${CHANNELS:-modded other https://kick.com/kicker} || exit 1
   (umask 077; python3 -c "import json; json.dump({'host':'localhost','port':$port,'tls':False,'token':open('token').read()},open('home/account.json','w'))")
   fi
-  NO_MAC_TRANSLATION=$nomac HOME=$dir/home/me COVEN_HOME=$dir/home ./app > app.log 2>&1 & echo $! >> pids
+  NO_MAC_TRANSLATION=$nomac HOME=$dir/home/me COVEN_BROWSERS=$dir/home/me COVEN_HOME=$dir/home ./app > app.log 2>&1 & echo $! >> pids
   sleep 2; "$here/try.sh" "$dir" do 'size 1000 720' 1 ;;
 do)
   printf '%b' "$3" > "$dir/home/cmd.t"; mv "$dir/home/cmd.t" "$dir/home/cmd"
@@ -129,6 +132,12 @@ emotes) ports; curl -s "http://localhost:$emotes$3" ;;
 earlier) ports; curl -s "http://localhost:$earlier$3" ;;
 translator) ports; curl -s "http://localhost:$translator$3" ;;
 chatterino) node "$here/chatterino.mjs" "$dir/home/me" ${3:-} ;;
+front)
+  # The app itself is what a browser starts, with the same words after it.
+  echo "${3:-}" > "$dir/front.t"; mv "$dir/front.t" "$dir/front"
+  if [ -n "${3:-}" ] && ! { [ -f "$dir/browser.pid" ] && kill -0 "$(cat "$dir/browser.pid")" 2> /dev/null; }; then
+    COVEN_HOME=$dir/home node "$here/browser.mjs" "$dir/app" "$dir/front" > "$dir/browser.log" 2>&1 & echo $! > "$dir/browser.pid"; cat "$dir/browser.pid" >> "$dir/pids"
+  fi ;;
 tokens) grep -rlF made-up-token "$dir" --exclude-dir=src ;;
 down)
   # The one the app started outlives it.

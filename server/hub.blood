@@ -96,6 +96,7 @@ pub struct Hub {
     /// Suspicious chatters, the longest known first.
     suspects: Vec<protocol.Suspect> = []
     lingua: Lingua = Lingua {}
+    visits: Visits = Visits {}
 }
 
 /// Starts from the stored channels. Anything sent since the last `mark_alive` was missed.
@@ -229,8 +230,10 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
                 .None => h.seats[at].out.push(.Failed { what: "\"$name\" isn't a ${protocol.platform_name(platform)} channel name." })
             }
         }
+        .Watch { platform, name } => h.watch(at, user, platform, name, now_ms)?
         .Remove { channel } => {
             remove_channel(user, channel)?
+            if sql"SELECT count(*) FROM user_channels WHERE channel_id = $channel".scalar<i64>()? > 0 { mark_visited(channel)? }
             for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user { let _ = h.seats[i].opened.remove(channel) } }
             h.refresh_channels(now_ms)?
             h.tell_user(user, .Channels { channels: channels_of(user, h.live, h.off)? })
@@ -308,6 +311,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
 /// Gives a user a channel.
 fn Hub.join(mut h: Hub, user: i64, platform: str, name: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     add_channel(user, platform, name)?
+    end_as_own(user, platform, name)?
     h.refresh_channels(now_ms)?
     h.tell_user(user, .Channels { channels: channels_of(user, h.live, h.off)? })
     for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user { h.show_air(i, user)? } }
@@ -439,8 +443,9 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
             h.aired([protocol.OnAir { channel: id, live: .Some(false) }], now_ms, true)?
         }
         .Looked { look, name, why } => {
-            if !why.is_empty() { h.tell_seat(look.seat, .Failed { what: why }) }
-            else if h.names.lookup("youtube $name") is .Some(id) && has_channel(look.user, id)? { h.tell_seat(look.seat, .Failed { what: "You already have $name." }) }
+            if look.watch { if why.is_empty() { h.visit(look.user, "youtube", name, now_ms)? } }
+            else if !why.is_empty() { h.tell_seat(look.seat, .Failed { what: why }) }
+            else if h.names.lookup("youtube $name") is .Some(id) && owns_channel(look.user, id)? { h.tell_seat(look.seat, .Failed { what: "You already have $name." }) }
             else { h.join(look.user, "youtube", name, now_ms)? }
         }
         .Lost { platform, name, why: _, ago_ms } => {

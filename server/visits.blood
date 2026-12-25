@@ -1,0 +1,138 @@
+/// Channels that a user has only while they watch them in the browser. Such a visit is a row in
+/// `user_channels` like any other, so chat, writing and moderating work as always, and each user has one
+/// at most. Once nobody has the channel any more, what was said during the visit is erased.
+namespace coven_server
+
+/// `visit_from` is set while a channel's messages are here only because of visits: those after that
+/// `seq` are to be erased.
+const VISITS: str = """
+ALTER TABLE user_channels ADD COLUMN visit INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE channels ADD COLUMN visit_from INTEGER;
+"""
+
+/// A visit ends this long after the user's last device left, and its messages stay this long after it,
+/// for who goes back and forth between streams.
+const VISIT_REST_MS: i64 = 600000
+const VISIT_LOOK_MS: i64 = 60000
+
+pub struct Visits {
+    looked_ms: i64 = 0
+    /// Since when a user with a visit has no device here, and since when nobody has a visited channel.
+    away: Map<i64, i64> = Map.new()
+    left: Map<i64, i64> = Map.new()
+}
+
+@derive(sql.Row) struct Visited { user_id: i64, channel_id: i64 }
+@derive(sql.Row) struct VisitedFrom { id: i64, visit_from: i64 }
+
+fn visits_of(user: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } { sql.column<i64>(sql"SELECT channel_id FROM user_channels WHERE user_id = $user AND visit = 1")? }
+
+/// Whether a user has a channel for good.
+fn owns_channel(user: i64, channel: i64) -> bool needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM user_channels WHERE user_id = $user AND channel_id = $channel AND visit = 0".scalar<i64>()? > 0 }
+
+/// A channel that somebody adds for good keeps what was said during visits.
+fn end_as_own(user: i64, platform: str, name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE user_channels SET visit = 0 WHERE user_id = $user AND visit = 1 AND channel_id IN (SELECT id FROM channels WHERE platform = $platform AND name = $name)".exec()?
+    let _ = sql"UPDATE channels SET visit_from = NULL WHERE platform = $platform AND name = $name AND visit_from IS NOT NULL".exec()?
+}
+
+/// From now on a channel's messages are to be erased, if nobody has it for good.
+fn mark_visited(channel: i64) needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT count(*) FROM user_channels WHERE channel_id = $channel AND visit = 0".scalar<i64>()? > 0 { return }
+    let now = sql"SELECT rev FROM counter".scalar<i64>()?
+    let _ = sql"UPDATE channels SET visit_from = $now WHERE id = $channel AND visit_from IS NULL".exec()?
+}
+
+/// The channels whose messages aren't to stay, and from where on. Those don't go in the index for
+/// searching, from which nothing can be erased.
+fn passing() -> Map<i64, i64> needs { sql.Db } fails { sql.Error } {
+    let out: Map<i64, i64> = Map.new()
+    for c in sql"SELECT id, visit_from FROM channels WHERE visit_from IS NOT NULL".query_as<VisitedFrom>()? { out.insert(c.id, c.visit_from) }
+    out
+}
+
+/// Answers `Watch`: `name` is "" when the user watches nothing any more.
+fn Hub.watch(mut h: Hub, at: u64, user: i64, platform: str, name: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    if name.is_empty() {
+        let old = visits_of(user)?
+        if !old.is_empty() { h.end_visits(user, old, now_ms)?; h.tell_visits(user)? }
+        return
+    }
+    if !READS.contains(platform) { return }
+    match protocol.channel_name(platform, name) {
+        .Some(typed) if platform == "youtube" => { h.looks.push(Look { user, seat: h.seats[at].id, typed, watch: true }); h.rejoin = true }
+        .Some(login) => h.visit(user, platform, login, now_ms)?
+        .None => {}
+    }
+}
+
+/// Has a user watch a channel, which ends the visit before.
+fn Hub.visit(mut h: Hub, user: i64, platform: str, name: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let there = h.names.lookup("$platform $name")
+    let had = if there is .Some(id) { has_channel(user, id)? } else { false }
+    let old = [id for id in visits_of(user)? if there != .Some(id)]
+    if !had {
+        add_channel(user, platform, name)?
+        let id = sql"SELECT id FROM channels WHERE platform = $platform AND name = $name".scalar<i64>()?
+        let _ = sql"UPDATE user_channels SET visit = 1 WHERE user_id = $user AND channel_id = $id".exec()?
+        mark_visited(id)?
+        let _ = h.visits.left.remove(id)
+    }
+    if !had || !old.is_empty() { h.end_visits(user, old, now_ms)?; h.tell_visits(user)? }
+    if h.names.lookup("$platform $name") is .Some(id) { h.tell_user(user, .Watched { channel: id }) }
+}
+
+fn Hub.end_visits(mut h: Hub, user: i64, channels: Vec<i64>, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    for id in channels {
+        remove_channel(user, id)?
+        for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user { let _ = h.seats[i].opened.remove(id) } }
+    }
+    h.refresh_channels(now_ms)?
+}
+
+/// What `Hub.join` tells about a new channel.
+fn Hub.tell_visits(mut h: Hub, user: i64) needs { sql.Db } fails { sql.Error } {
+    h.tell_user(user, .Channels { channels: channels_of(user, h.live, h.off)? })
+    for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user { h.show_air(i, user)? } }
+    if h.key_users().contains(user) { h.tell_accounts(user)? }
+}
+
+/// Once a minute ends the visits of users who are away, and erases what ended visits left.
+pub fn Hub.tend_visits(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    if now_ms - h.visits.looked_ms < VISIT_LOOK_MS { return }
+    let here: Set<i64> = Set.new()
+    for s in h.seats { if s.session is .Some(x) { let _ = here.insert(x.user_id) } }
+    let away: Map<i64, i64> = Map.new()
+    for v in sql"SELECT user_id, channel_id FROM user_channels WHERE visit = 1".query_as<Visited>()? {
+        if here.contains(v.user_id) { continue }
+        let since = h.visits.away.lookup(v.user_id) ?? now_ms
+        if now_ms - since >= VISIT_REST_MS { h.end_visits(v.user_id, [v.channel_id], now_ms)? } else { away.insert(v.user_id, since) }
+    }
+    h.visits.away = move away
+    let left: Map<i64, i64> = Map.new()
+    let more = false
+    for id in sql.column<i64>(sql"SELECT id FROM channels WHERE visit_from IS NOT NULL AND id NOT IN (SELECT channel_id FROM user_channels)")? {
+        let since = h.visits.left.lookup(id) ?? now_ms
+        if now_ms - since >= VISIT_REST_MS && erase_visit(id)? { continue }
+        if now_ms - since >= VISIT_REST_MS { more = true }
+        left.insert(id, since)
+    }
+    h.visits.left = move left
+    // The rest at the next turn, with chat in between.
+    if !more { h.visits.looked_ms = now_ms }
+}
+
+/// Erases some of what visits left in a channel; true when that was all.
+fn erase_visit(channel: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let from = sql"SELECT visit_from FROM channels WHERE id = $channel".scalar<i64>()?
+    let some = sql.column<i64>(sql"SELECT seq FROM messages WHERE channel_id = $channel AND seq > $from ORDER BY seq LIMIT ${STEP.to_i64()}")?
+    sql.tx_write() { mut tx: sql.Tx => for seq in some { let _ = tx.exec(sql"DELETE FROM messages WHERE seq = $seq")?; let _ = tx.exec(sql"DELETE FROM answers WHERE seq = $seq")?; let _ = tx.exec(sql"DELETE FROM acts WHERE seq = $seq")? } }?
+    if some.len() == STEP { return false }
+    if sql"SELECT seq FROM messages WHERE channel_id = $channel LIMIT 1".scalar_opt<i64>()?.is_some() { let _ = sql"UPDATE channels SET visit_from = NULL WHERE id = $channel".exec()?; return true }
+    // Nothing else is known of it. An app may still have it by its number, so the highest is kept,
+    // without its name, or the next new channel would get that number.
+    let _ = sql"DELETE FROM follows WHERE channel_id = $channel".exec()?
+    let _ = sql"UPDATE channels SET visit_from = NULL, platform = '', name = ${"$channel"} WHERE id = $channel".exec()?
+    let _ = sql"DELETE FROM channels WHERE platform = '' AND id < (SELECT max(id) FROM channels)".exec()?
+    true
+}

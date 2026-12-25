@@ -1,0 +1,61 @@
+namespace coven
+
+fn told_bytes(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for i in 0..4u64 { out.push_byte(((text.len() >> (8 * i)) % 256).to_u8()) }
+    out.push_str(text)
+    out
+}
+
+test "messages come in any pieces" {
+    let all = told_bytes("{\"platform\":\"kick\",\"name\":\"a\"}")
+    let more = told_bytes("two")
+    for i in 0..more.len() { all.push_byte(more.view_of()[i]) }
+    let rx = std.bytes.Bytes.new()
+    let got: Vec<str> = []
+    for i in 0..all.len() { rx.push_byte(all.view_of()[i]); while next_told(mut rx) is .Some(t) { got.push(t) } }
+    assert got == ["{\"platform\":\"kick\",\"name\":\"a\"}", "two"] && rx.len() == 0
+    let long = std.bytes.Bytes.new()
+    for b in [255u8, 255, 255, 255] { long.push_byte(b) }
+    assert told_size(long) > MOST_TOLD && next_told(mut long).is_none()
+}
+
+test "only a channel there can be is taken from the browser" {
+    assert front_in("{\"platform\":\"twitch\",\"name\":\"Forsen\"}") == .Some(InFront { platform: "twitch", name: "forsen" })
+    assert front_in("{\"platform\":\"youtube\",\"name\":\"watch?v=4t4AQ15yj1M\"}") == .Some(InFront { platform: "youtube", name: "watch?v=4t4AQ15yj1M" })
+    for bad in ["", "[]", "{\"platform\":\"tiktok\",\"name\":\"x\"}", "{\"platform\":\"twitch\",\"name\":\"a b\"}", "{\"platform\":\"twitch\",\"name\":\"../x\"}", "{\"platform\":\"kick\",\"name\":\"\"}", "{\"platform\":\"youtube\",\"name\":\"watch?v=1\"}", "{\"name\":\"x\"}"] { assert front_in(bad).is_none() }
+}
+
+test "only our extension makes the app a browser's program" {
+    assert from_browser(["chrome-extension://$EXTENSION/"]) && from_browser(["chrome-extension://$EXTENSION/", "--parent-window=0"]) && from_browser(["/x/$HOST.json", FOX_EXTENSION])
+    let others: Vec<Vec<str>> = [[], ["at-login"], ["chrome-extension://glknmaideaikkmemifbfkhnomoknepka/"], [FOX_EXTENSION], ["/x.json", "other@example.com"]]
+    for other in others { assert !from_browser(other) }
+}
+
+test "browsers are found, connected and let go, each place once" {
+    provide { std.sys.MemFs, NativeBrowsers } {
+        let kin = kin_on_mac()
+        for k in kin { if k.name == "Chrome" || k.name == "Opera" || k.name == "Firefox" { std.sys.Fs.make_dir_all("/h/${k.home}")? } }
+        // As the app does it on macOS, whatever this runs on.
+        if std.os.target() is .MacOs {
+            let all = find_browsers("/c", "/h", "/a/coven")
+            assert [r.names.clone() for r in all] == [["Chrome", "Opera"], ["Firefox"]] && !all[0].on && !all[1].on
+            for r in all { assert connect_browser("/c", "/h", "/a/coven", r, true) }
+            let text = std.sys.Fs.read_text("/h/${all[0].hosts}/$HOST.json")?
+            assert text.contains("\"path\": \"/a/coven\"") && text.contains("[\"chrome-extension://$EXTENSION/\"]") && !text.contains("*")
+            assert std.sys.Fs.read_text("/h/${all[1].hosts}/$HOST.json")?.contains("\"allowed_extensions\": [\"$FOX_EXTENSION\"]")
+            assert [r.on for r in find_browsers("/c", "/h", "/a/coven")] == [true, true]
+            // Coven has moved, so the browser would start nothing.
+            assert [r.on for r in find_browsers("/c", "/h", "/b/coven")] == [false, false]
+            assert connect_browser("/c", "/h", "/a/coven", all[0], false) && !std.sys.Fs.exists("/h/${all[0].hosts}/$HOST.json")?
+            assert [r.on for r in find_browsers("/c", "/h", "/a/coven")] == [false, true]
+        }
+    }
+}
+
+test "every browser's place is our own user's, and the names are Coven's" {
+    for k in kin_on_mac() { assert k.hosts.starts_with(MAC_APPS) && k.hosts.ends_with("/NativeMessagingHosts") }
+    for k in kin_on_linux() { assert k.hosts.starts_with(".") && !k.hosts.contains("..") }
+    for k in kin_on_windows() { assert k.hosts.starts_with("Software\\") }
+    assert !HOST.contains("chatterino")
+}

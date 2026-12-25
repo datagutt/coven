@@ -1,6 +1,6 @@
 #!/bin/bash
 # mac.sh DIR: builds and packs Coven for Macs with Apple silicon into DIR: a disk image with the app,
-# and a .tar.gz of the server alone.
+# and a .tar.gz of the server alone. The browser extension goes there too, which is the same everywhere.
 #
 # With SIGN (see tools/bundle.sh) both are signed for others. With NOTARY_KEY too, a file with an App
 # Store Connect API key, and its NOTARY_KEY_ID and NOTARY_ISSUER, Apple checks them, and then macOS
@@ -31,4 +31,5 @@ if [ -n "${SIGN:-}" ]; then
 fi
 cp config/coven.example.toml "$work/$tree/"; licences "$work/$tree/licences"
 tar -C "$work" -czf "$out/coven-server-$version-mac-arm64.tar.gz" "$tree"
+tools/release/extension.sh "$out"
 ls -l "$out"
