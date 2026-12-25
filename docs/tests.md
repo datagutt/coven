@@ -1124,3 +1124,16 @@ What it means for the next steps:
 - **The search draws every setting twice** when the app isn't in English, once in each language. Nobody measured what that costs.
 
 Not covered: a real window; the computer's own language, which is made up in the scripted app; the app on Linux; Windows, where the new lines that ask for the language weren't even compiled here, so GitHub's check is the first to do that; the pages other than the first, which are in English.
+
+## Coven in Norwegian, all of Settings: passed in the scripted app
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x720, in Dark. This is the first half of step 2 of [languages.md](languages.md).
+
+- Seen in Norwegian and in the made-up language, wide and narrow: all sixteen pages, the forms for a highlight, an ignored word, a nickname, a filter with its help, a mod button, a command, a key and a plugin, the import from Chatterino before it, the links for a device and an invite, *This computer* with its server running and stopped, a search, and the six parts of the theme editor.
+- Rows of buttons that were cut off in a narrow window go to a second line now. So do the choices of the theme editor, and the words at its foot, which were cut off in English too.
+- In the made-up language two buttons are still cut off at 340 points: *Cut it out, or put something else* in the form for an ignored word, and *Word* in the one for a mod button. They fit in English and Norwegian. Some long hints in text fields end in "…", as they do in English.
+- Every text of Settings in English was compared with the one before the translation, page by page and form by form. Nothing that is shown had changed, but for one line that is given on purpose: the one beside the language, which says what is translated.
+- Tests draw the pages, forms, other states and the theme editor in the made-up language, and fail for any text that isn't in it. Another searches for every part by all its words in both languages.
+- Typing 60 letters in the search took a median of 4.1 to 4.7 ms from key to picture in Norwegian, and 5.2 to 5.4 ms in English, three times each. The slowest letter took 16.5 ms, in English. Drawing every setting twice is lost in that.
+
+Not covered: a real window; Windows and Linux, where the words in the file dialogs are in English; the app on a phone, which was only built; opening Coven to the network, whose texts are seen in the tests only.
