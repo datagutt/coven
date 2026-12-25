@@ -6,7 +6,8 @@
                              follow; a missing translation is only told, so that nobody has to know Norwegian.
   tools/words.py --release   fails for a missing translation too.
 
-Texts are what stands in the code inside .t("..."), .fill("...", ..), .count(n, "one", "many") and words.mark("...").
+Texts are what stands in the code inside .t("..."), .fill("...", ..), .count(n, "one", "many"), words.mark("...") and
+words.numbered("...", n).
 """
 import pathlib, re, sys
 
@@ -15,7 +16,9 @@ WORDS = ROOT / "libs/words"
 # These have the language itself, not texts.
 RULES = {"words.blood", "english.blood", "made_up.blood"}
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
-CALL = re.compile(r"(?:\ba\.(t|fill|count)|\bwords\.(mark))\($")
+CALL = re.compile(r"(?:\ba\.(t|fill|count)|\bwords\.(mark|numbered))\($")
+# A limit with a name, as in "There can be $MAX_RULES rules.", which `known` finds as "There can be {n} rules.".
+LIMITED = re.compile(r'"([^"$\\]*)\$(?:[A-Z][A-Z0-9_]*\b|\{(?:\w+\.)*[A-Z][A-Z0-9_]*\})([^"$\\]*)"')
 
 
 def tokens(code, at=0, inside=False):
@@ -103,6 +106,9 @@ def look(code, where, texts, counts, wrong, literals):
         if what != "code":
             before = ""
             literals.add(text)
+            limited = LIMITED.match(code, at)
+            if what == "filled" and limited:
+                literals.add("{n}".join(limited.groups()))
             continue
         before = (before + text)[-40:]
         call = CALL.search(before)
@@ -121,7 +127,7 @@ def look(code, where, texts, counts, wrong, literals):
                 wrong.append(f"{place}: one and many have different names.")
         else:
             texts.setdefault(wanted[0][0][1], place)
-            if kind == "mark" and re.search(r"\S#", wanted[0][0][1]):
+            if kind in ("mark", "numbered") and re.search(r"\S#", wanted[0][0][1]):
                 wrong.append(f"{place}: a marked text can't have a note, which would be shown.")
 
 

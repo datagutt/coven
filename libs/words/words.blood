@@ -14,6 +14,8 @@ pub enum Value {
     Count { n: u64 }
     /// A length of time.
     Length { seconds: u64 }
+    /// A length of time in the largest unit that has it whole: `90 min`, `2 h`, `1 w`.
+    Span { seconds: u64 }
     Day { date: std.time.Date, year: bool }
 }
 
@@ -21,8 +23,11 @@ pub enum Value {
 struct Ways {
     /// Between thousands.
     thousands: str
+    /// Before the part of a number that is less than one.
+    point: str
     /// Days, hours, minutes and seconds, shortened.
     units: [str; 4]
+    week: str
     months: [str; 12]
     /// After the number of a day.
     after_day: str
@@ -71,6 +76,9 @@ fn Language.form(l: Language, n: u64) -> u64 { match l { .English | .Norwegian =
 /// Says that a text is translated where it is shown, with `known`. It is for those that are written elsewhere.
 pub fn mark(text: str) -> str { text.clone() }
 
+/// The same for a text that has a number in it: `numbered("There can be {n} rules.", 100)`.
+pub fn numbered(text: str, n: u64) -> str { std.text.replace(text, "{n}", "$n") }
+
 /// A text without its note. A `#` that starts a word, as in `#coven`, starts no note.
 fn bare(text: str) -> str {
     for i in 1..std.num.max<u64>(text.len(), 1) { if text.byte(i) == '#' && text.byte(i - 1) != ' ' { return text[0..i].clone() } }
@@ -84,11 +92,23 @@ pub fn Words.t(w: Words, english: str) -> str {
     bare(english)
 }
 
-/// The same for a text that comes from elsewhere, such as the server. What isn't known stays exactly as it is.
+/// The same for a text that comes from elsewhere, such as the server. What isn't known stays exactly as it is. A
+/// text with a number in it is also looked for with `{n}` in the number's place.
 pub fn Words.known(w: Words, text: str) -> str {
-    let t = w.texts.lookup(text) ?? return text.clone()
-    if w.made_up { disguise(bare(text)) } else { t }
+    if w.texts.is_empty() { return text.clone() }
+    if w.texts.lookup(text) is .Some(t) { return if w.made_up { disguise(bare(text)) } else { t } }
+    let from: u64 = 0
+    while from < text.len() && !is_digit(text.byte(from)) { from += 1 }
+    let to = from
+    let n: u64 = 0
+    while to < text.len() && is_digit(text.byte(to)) && to - from < 18 { n = n * 10 + (text.byte(to) - '0').to_u64(); to += 1 }
+    if from == to { return text.clone() }
+    let shape = "${text[0..from]}{n}${text[to..text.len()]}"
+    let t = w.texts.lookup(shape) ?? return text.clone()
+    w.place(if w.made_up { disguise(bare(shape)) } else { t }, [], .Some(n))
 }
+
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
 
 /// A translation with values in its places.
 pub fn Words.fill(w: Words, english: str, with: Vec<(str, Value)>) -> str { w.place(w.t(english), with) }
@@ -123,7 +143,7 @@ fn Words.place(w: Words, text: str, with: Vec<(str, Value)>, n: Option<u64> = .N
 }
 
 pub fn Words.say(w: Words, v: Value) -> str {
-    match v { .Text { text } => text.clone(), .Count { n } => w.number(n), .Length { seconds } => w.length(seconds), .Day { date, year } => w.day(date, year) }
+    match v { .Text { text } => text.clone(), .Count { n } => w.number(n), .Length { seconds } => w.length(seconds), .Span { seconds } => w.span(seconds), .Day { date, year } => w.day(date, year) }
 }
 
 /// 12345 as `12,345`, or as `12 345` with a space that no line ends at.
@@ -135,6 +155,9 @@ pub fn Words.number(w: Words, n: u64) -> str {
     out
 }
 
+/// A number that is written with a full stop, such as `1.5`, as the language does: `1,5`.
+pub fn Words.decimal(w: Words, written: str) -> str { std.text.replace(written, ".", w.language.ways().point) }
+
 /// A length of time by its largest unit and the one below that: `1 h 15 min`, `2 d`, `45 s`.
 pub fn Words.length(w: Words, seconds: u64) -> str {
     let units = w.language.ways().units
@@ -145,6 +168,15 @@ pub fn Words.length(w: Words, seconds: u64) -> str {
     if i == 3 { return first }
     let rest = seconds % sizes[i] / sizes[i + 1]
     if rest == 0 { first } else { "$first $rest ${units[i + 1]}" }
+}
+
+/// A length of time in one unit: `90 min`, `1 w`.
+pub fn Words.span(w: Words, seconds: u64) -> str {
+    let ways = w.language.ways()
+    let sizes: [u64; 5] = [604800, 86400, 3600, 60, 1]
+    let i: u64 = 0
+    while seconds % sizes[i] != 0 { i += 1 }
+    "${w.number(seconds / sizes[i])} ${if i == 0 { ways.week } else { ways.units[i - 1] }}"
 }
 
 /// A day: `24 Dec` or `24 Dec 2026`.
