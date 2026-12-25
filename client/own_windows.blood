@@ -39,7 +39,7 @@ struct View {
     card_dy: f32 = 0.0, card_turning: bool = false, strip_y: f32 = 0.0, strip_most: u64 = 0, strip_tab: i64 = 0
     done_until: u64 = 0, done_said: str = "", told: Told = Told {}, carding: Carding = Carding {}, lines: Vec<Line> = []
     menu: Option<Menu> = .None, hover: Hover = Hover {}, moving: Option<Moving> = .None, naming: Option<Naming> = .None, ask_close: Option<i64> = .None, slide: Slide = Slide {}
-    stopped: Vec<i64> = [], strips: Vec<Strip> = [], on_strip: i64 = 0, pinned: Vec<PinBars> = []
+    stopped: Vec<i64> = [], strips: Vec<Strip> = [], on_strip: i64 = 0, pinned: Vec<PinBars> = [], charities: Vec<CharityBars> = []
     full: bool = false, title: f32 = 0.0, frame_act: Option<FrameAct> = .None, switcher: Option<Switcher> = .None, on_top: bool = false
     tip: Option<Tip> = .None, says: Map<i64, (str, f32)> = Map.new()
     due_ms: u64 = NEVER, ticked_ms: u64 = 0
@@ -117,6 +117,7 @@ fn View.trade(mut v: View, mut a: App) {
     std.mem.swap(mut a.strips, mut v.strips)
     std.mem.swap(mut a.on_strip, mut v.on_strip)
     std.mem.swap(mut a.board.splits, mut v.pinned)
+    std.mem.swap(mut a.charity_board.splits, mut v.charities)
     std.mem.swap(mut a.full, mut v.full)
     std.mem.swap(mut a.title, mut v.title)
     std.mem.swap(mut a.frame_act, mut v.frame_act)
@@ -138,8 +139,9 @@ fn View.trade(mut v: View, mut a: App) {
 /// Makes the window `id` the one at hand, whose view is in `v`, where the one that was goes.
 fn App.hand_over(mut a: App, id: i64, mut v: View) {
     let holds: Vec<i64> = []
-    for p in a.panes { if !p.rows.follow || p.rows.held { holds.append_move(p.all()) } }
-    let left = Abroad { window: a.m.elsewhere.at, shows: if a.screen is .Chat { a.m.shown() } else { [] }, holds: move holds, seen: a.here.seen, open: a.here.open, news: std.mem.replace(mut a.m.elsewhere.news, Map.new()) }
+    let feeds_held: Vec<i64> = []
+    for p in a.panes { if !p.rows.follow || p.rows.held { if protocol.is_activity(p.frame.channel) { feeds_held.append_move(p.sources.clone()) } else { holds.append_move(p.all()) } } }
+    let left = Abroad { window: a.m.elsewhere.at, shows: if a.screen is .Chat { a.m.shown() } else { [] }, holds: move holds, feeds: if a.screen is .Chat { a.m.feeding() } else { [] }, feeds_held: move feeds_held, seen: a.here.seen, open: a.here.open, news: std.mem.replace(mut a.m.elsewhere.news, Map.new()) }
     let others: Vec<Abroad> = []
     for o in move std.mem.replace(mut a.m.elsewhere.others, []) { if o.window == id { a.m.elsewhere.news = move o.news } else { others.push(move o) } }
     others.push(move left)
@@ -340,7 +342,7 @@ fn Others.hear(mut o: Others, mut a: App, move n: FromNet) -> bool {
                 a.m.overhear(event)
                 o.all[i].view.open.trade(mut a.m)
             }
-            if !changed && event is .Messages { channel, .. } && !a.m.shown_in(o.all[i].id, channel) { continue }
+            if !changed && event is .Messages { channel, .. } && !a.m.shown_in(o.all[i].id, channel) && !a.m.fed_in(o.all[i].id, channel) { continue }
         } else if n is .Lost { .. } {
             o.all[i].view.open.trade(mut a.m)
             a.m.lost_open()
@@ -367,6 +369,8 @@ fn Others.hearer(o: Others, a: App, e: protocol.Event) -> i64 {
 }
 
 fn Model.shown_in(m: Model, window: i64, id: i64) -> bool { m.elsewhere.others.any({ o => o.window == window && o.shows.contains(id) }) }
+
+fn Model.fed_in(m: Model, window: i64, id: i64) -> bool { m.elsewhere.others.any({ o => o.window == window && o.feeds.contains(id) }) }
 
 /// Keeps what is open in another window up to date, once the model has heard `e`.
 fn Model.overhear(mut m: Model, e: protocol.Event) {
@@ -401,7 +405,8 @@ fn Others.go(mut o: Others, mut a: App) needs { NativeWindow, ui.WindowHost } {
 
 fn App.go_there(mut a: App, tab: i64, channel: i64) {
     if tab_at(a.m.tabs, tab).is_none() { return }
-    if a.m.shows(channel) { a.m.choose(channel) } else { a.m.go(tab, channel) }
+    // The feeds of every tab are numbered from the same one on.
+    if a.m.shows(channel) && !protocol.is_activity(channel) { a.m.choose(channel) } else { a.m.go(tab, channel) }
     if a.speaks() { a.to_box = a.m.current }
 }
 

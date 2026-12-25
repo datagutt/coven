@@ -109,15 +109,15 @@ fn Model.take_activity_item(mut m: Model, channel: i64, x: protocol.Message) {
     }
 }
 
-/// Whether any activity split on screen reads from `channel`.
-fn Model.shows_activity_for(m: Model, channel: i64) -> bool {
-    let t = tab_at(m.tabs, m.tab) ?? return false
-    for s in leaves(m.tabs[t].columns) {
-        if !protocol.is_activity(s.channel) { continue }
-        if s.also.is_empty() || s.also.contains(channel) { return true }
-    }
-    false
+/// The channels that the activity splits on this window's screen read.
+fn Model.feeding(m: Model) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for s in leaves(m.tab_now().columns) { if protocol.is_activity(s.channel) { for c in m.activity_sources_of(s.channel) { if !out.contains(c) { out.push(c) } } } }
+    out
 }
+
+/// Whether an activity split on the screen of any window reads from `channel`.
+fn Model.shows_activity_for(m: Model, channel: i64) -> bool { m.feeding().contains(channel) || m.elsewhere.others.any({ o => o.feeds.contains(channel) }) }
 
 /// The activity split `id` in the tab on screen, if present.
 pub fn Model.activity_split_now(m: Model, id: i64) -> Option<protocol.Split> {
@@ -136,13 +136,7 @@ pub fn Model.activity_sources_of(m: Model, id: i64) -> Vec<i64> {
 /// Fetches missing or newly indexed activity for every channel shown in an activity split on screen.
 fn Model.tend_activity(mut m: Model, now_ns: u64 = 0) {
     if !m.online { return }
-    let t = tab_at(m.tabs, m.tab) ?? return
-    let needed: Vec<i64> = []
-    for s in leaves(m.tabs[t].columns) {
-        if !protocol.is_activity(s.channel) { continue }
-        for c in m.activity_sources_of(s.channel) { if !needed.contains(c) { needed.push(c) } }
-    }
-    for c in needed {
+    for c in m.feeding() {
         let i = m.at(c) ?? continue
         let log = m.rooms[i].activity
         if log.asked { continue }
@@ -421,14 +415,14 @@ fn activity_row(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32,
     .Some(move row)
 }
 
-/// Whether every activity pane on screen that reads `channel` is following the newest event and not held.
+/// Whether every activity pane that reads `channel`, in any window, is following the newest event and not held.
 fn App.activity_panes_follow(a: App, channel: i64) -> bool {
     for p in a.panes {
         if !protocol.is_activity(p.frame.channel) { continue }
         if !p.activity_all && !p.sources.contains(channel) { continue }
         if !p.rows.follow || p.rows.held { return false }
     }
-    true
+    !a.m.elsewhere.others.any({ o => o.feeds_held.contains(channel) })
 }
 
 /// Updates activity pane `n` without consuming shared state, so several activity panes in one tab can
