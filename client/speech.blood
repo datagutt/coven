@@ -17,6 +17,9 @@ fn App.count(a: App, n: u64, one: str, many: str, with: Vec<(str, words.Value)> 
 /// For a text that isn't written there: from the server, or marked with `words.mark`. An unknown one stays as it is.
 fn App.known(a: App, text: str) -> str { a.words.known(text) }
 
+/// A channel's name in the settings. Whispers are among the channels too, and have no name of their own.
+fn App.room_name(a: App, c: protocol.Channel) -> str { if c.id == protocol.WHISPERS { a.t("Whispers") } else { c.name.clone() } }
+
 /// The language that the computer's own words are in, as the system calls it, or "".
 fn computer_speaks() -> str needs { NativeTranslate } {
     let out = std.buf.filled<u8>(64, 0)
@@ -29,15 +32,23 @@ fn App.speak(mut a: App) {
     let to: words.Language = match a.prefs.speech { .Computer => words.Language.of(a.computer_speech), .English => .English, .Norwegian => .Norwegian }
     if to == a.words.language { return }
     a.say_with(words.Words.of(to))
-    // What isn't made anew for every picture, and the other windows.
-    a.ink.rev += 1
 }
 
-/// Gives these words to whatever writes some.
+/// Gives these words to whatever writes some, and has everything written again that isn't for every picture.
 fn App.say_with(mut a: App, move with: words.Words) {
     a.ink.words = with.clone()
     a.m.words = with.clone()
     a.words = move with
+    // For the rows of chats, and the other windows. Then what else is put in words only when it changes.
+    a.ink.rev += 1
+    a.uncovered()
+    a.picker.words = a.words.clone()
+    a.picker.rev = std.u64.MAX
+    a.m.more.new = true
+    // What the bars above a chat say is laid out with them.
+    for i in 0..a.board.splits.len() { a.board.splits[i].size = 0.0 }
+    for i in 0..a.charity_board.splits.len() { a.charity_board.splits[i].size = 0.0 }
+    if a.m.panel.take() is .Some(p) { a.m.panel = .Some(Panel { days: [], ..p }) }
 }
 
 fn App.choose_speech(mut a: App, to: Speech) { a.prefs.speech = to; a.save_prefs = true; a.speak() }

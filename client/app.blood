@@ -48,6 +48,9 @@ pub struct App {
     /// Coven's own words, in the language of `prefs.speech` (speech.blood), and what the computer calls its own.
     words: words.Words = words.english()
     computer_speech: str = ""
+    word_room: WordRoom = WordRoom {}
+    /// The look and language the desktop was given its words in.
+    desktop_rev: Option<u64> = .None
     ink: Ink = Ink { size: 13.5 }
     gallery: Gallery = Gallery {}
     /// The colours of painted names, by who has them.
@@ -350,13 +353,13 @@ pub enum Msg {
 
 pub fn refusal(why: protocol.Refusal) -> str {
     match why {
-        .BadToken => "This device was signed out. Paste a new link to come back."
-        .BadCode => "This link was already used or has expired. Ask for a new one."
-        .NameNeeded => "Choose a name, up to 32 characters, for your new account."
-        .NameTaken => "Someone already has that name. Choose another."
-        .OldClient => "This app is too old for the server. Update Coven."
-        .OldServer => "The server is older than this app. Ask its host to update it."
-        .TooManyTries => "Too many wrong codes were tried. Wait a minute and try again."
+        .BadToken => words.mark("This device was signed out. Paste a new link to come back.")
+        .BadCode => words.mark("This link was already used or has expired. Ask for a new one.")
+        .NameNeeded => words.mark("Choose a name, up to 32 characters, for your new account.")
+        .NameTaken => words.mark("Someone already has that name. Choose another.")
+        .OldClient => words.mark("This app is too old for the server. Update Coven.")
+        .OldServer => words.mark("The server is older than this app. Ask its host to update it.")
+        .TooManyTries => words.mark("Too many wrong codes were tried. Wait a minute and try again.")
     }
 }
 
@@ -371,7 +374,7 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
             a.ask_close = .None
             a.offline = why.clone()
             a.busy = false
-            if !again { a.problem = "Could not reach the server: $why." }
+            if !again { a.problem = a.fill("Could not reach the server: {why}.", [("why", .Text(a.known(why)))]) }
             if a.is_local() { a.keep_local(false) }
         }
         .Heard { event } => {
@@ -446,7 +449,7 @@ fn App.sign_in(mut a: App) {
             a.problem = ""
             a.tell.push(.Claim { link, user: a.name.trim().clone(), device: a.device.clone() })
         }
-        .None => a.problem = "That isn't a Coven link. It looks like https://chat.example.com/i/… and comes from the server's host or from another of your devices."
+        .None => a.problem = words.mark("That isn't a Coven link. It looks like https://chat.example.com/i/… and comes from the server's host or from another of your devices.")
     }
 }
 
@@ -625,12 +628,12 @@ fn App.title(a: App, t: protocol.Tab) -> str {
     let has_chat = ids.any({ id => id > 0 })
     for s in all_leaves {
         if protocol.is_activity(s.channel) {
-            let label = if has_chat { "Activity" } else { a.activity_split_title(s) }
+            let label = if has_chat { a.t("Activity") } else { a.activity_split_title(s) }
             if !names.contains(label) { names.push(label) }
             continue
         }
         for id in channels_of(plain_leaf(s)) {
-            if is_special(id) { let n = special_name(id); if !names.contains(n) { names.push(n) }; continue }
+            if is_special(id) { let n = a.known(special_name(id)); if !names.contains(n) { names.push(n) }; continue }
             let i = a.m.at(id) ?? continue
             let c = a.m.rooms[i].info
             let shared = false
@@ -666,6 +669,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     if !(a.screen is .Chat) { a.m.take_in(); return resized }
     a.tend_between()
     let strip = a.strip.clone()
+    a.measure_words(sh)
     a.lay_tabs(sh, w, h)
     let (here, grips) = a.frames_now(a.wide, a.tall)
     a.grips = grips

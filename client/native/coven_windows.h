@@ -15,5 +15,7 @@ HWND coven_window(void);
 void coven_window_forward(void);
 // The window's thread: what Windows says about our notification.
 void coven_alerts_heard(LPARAM what);
+// Writes one of our words in the user's language, as UTF-8.
+const char *coven_said(const char *english, char out[128]);
 // Takes our notification and its icon away.
 void coven_alerts_end(void);

@@ -42,6 +42,8 @@ fn App.asks_login(a: App) -> bool { a.is_main() && a.m.online && (a.m.accounts.i
 /// The window's own buttons lie over the tabs at the left, too.
 fn App.side_head(a: App) -> f32 { if a.prefs.tabs == .Left && a.lights() > 0.0 { STRIP } else { 0.0 } }
 
+fn App.login_words(a: App) -> str { if a.must_log_in() { words.mark("Log in again") } else { words.mark("Log in") } }
+
 fn App.side_foot(a: App) -> f32 { STRIP + (if a.asks_login() { TAB_ROW } else { 0.0 }) }
 
 /// Finds a place for the tabs in a window `w` by `h` points large, and for the chats in what is left.
@@ -49,10 +51,10 @@ fn App.lay_tabs(mut a: App, sh: ui.Window, w: f32, h: f32) needs { ui.WindowHost
     let at = a.tabs_at()
     let upright = a.upright()
     let envelope = if a.is_main() { (if a.whispers() { ENVELOPE } else { 0.0 }) + a.sign_room() } else { 0.0 }
-    let least = SIDE_LEAST * a.widen + envelope
+    let least = SIDE_LEAST * a.widen + envelope + (if a.asks_login() { a.more_for([a.login_words()]) } else { 0.0 })
     let most = if upright { std.f32.max(least, std.f32.min(SIDE_MOST, std.f32.round(w * SIDE_PART))) } else { w - BAR }
     let drag = if on_mac() && a.prefs.tabs == .Top && !a.full && w >= 420.0 { MAC_DRAG_ROOM } else { 0.0 }
-    let first_line = w - (if a.prefs.tabs == .Top { a.lights() } else { 0.0 }) - drag - (if a.is_main() { STRIP_ENDS } else { PLUS_ROOM }) * a.widen - envelope - (if a.is_main() && a.must_log_in() { 40.0 * a.widen } else { 0.0 })
+    let first_line = w - (if a.prefs.tabs == .Top { a.lights() } else { 0.0 }) - drag - (if a.is_main() { STRIP_ENDS } else { PLUS_ROOM }) * a.widen - envelope - (if a.is_main() && a.must_log_in() { 40.0 * a.widen } else { 0.0 }) - (if a.asks_login() { a.more_for([a.login_words()]) } else { 0.0 })
     a.strip = [[]]
     a.strip_w = [[]]
     a.cut = []
@@ -80,7 +82,7 @@ fn App.lay_tabs(mut a: App, sh: ui.Window, w: f32, h: f32) needs { ui.WindowHost
     if corner > 0.0 && tab_at(a.m.tabs, a.m.tab).is_some() {
         a.lid = a.frames_now(a.wide, 1.0).0[0].w < corner + TITLE_LEAST * a.widen
     }
-    a.bars = (if a.lid { STRIP } else { 0.0 }) + (if a.adding.is_some() { a.add_h() } else { 0.0 }) + (if a.m.online { 0.0 } else { a.say_h() }) + (if a.m.failed.is_empty() { 0.0 } else { a.say_h() })
+    a.bars = (if a.lid { STRIP } else { 0.0 }) + (if a.adding.is_some() { a.add_h() } else { 0.0 }) + (if a.m.online { 0.0 } else { a.say_h(a.banner_words().0) }) + (if a.m.failed.is_empty() { 0.0 } else { a.say_h(a.known(a.m.failed)) })
     a.top = a.title + (if at == .Some(.Top) { lines } else { 0.0 }) + a.bars
     a.tall = std.num.max<f32>(h - a.top - (if at == .Some(.Bottom) { lines } else { 0.0 }), 1.0)
 }
@@ -88,7 +90,7 @@ fn App.lay_tabs(mut a: App, sh: ui.Window, w: f32, h: f32) needs { ui.WindowHost
 // ---- The corner under the window's buttons
 
 /// How high a bar with words is. Beside tabs in a narrow window they take three lines.
-fn App.say_h(a: App) -> f32 { if a.screen is .Chat && a.wide < 260.0 * a.widen { BANNER + 15.0 } else { BANNER } }
+fn App.say_h(a: App, text: str) -> f32 { a.bar_h(text, if a.screen is .Chat && a.wide < 260.0 * a.widen { BANNER + 15.0 } else { BANNER }, 30.0) }
 
 /// How much room the window's own buttons take from the chats, where no tabs keep it free.
 fn App.over_chats(a: App) -> f32 { if a.lights() == 0.0 || a.tabs_at() == .Some(.Top) || a.tabs_at() == .Some(.Left) { 0.0 } else { a.lights() - PAD_X } }
@@ -161,7 +163,7 @@ fn draw_corner(a: App, mut v: ui.View<Msg>, what: str) {
 fn draw_tabs_button(a: App, mut v: ui.View<Msg>, dot: Option<ui.Color>) {
     let l = a.look
     let icon: ActionIcon = match a.prefs.tabs { .Top => .TabsTop, .Left => .TabsLeft, .Right => .TabsRight, .Bottom => .TabsBottom }
-    icon_button(mut v, "tabs", "open", if dot.is_some() { "Tabs, unread" } else { "Tabs" }, icon, .Fixed(TABS_BUTTON), .Fill, 0.0, ui.Color.clear(), l.line, if dot.is_some() { l.text } else { l.muted }, l.text, .TabsSwitch, 15.0, dot)
+    icon_button(mut v, "tabs", "open", if dot.is_some() { a.t("Tabs, unread") } else { a.t("Tabs") }, icon, .Fixed(TABS_BUTTON), .Fill, 0.0, ui.Color.clear(), l.line, if dot.is_some() { l.text } else { l.muted }, l.text, .TabsSwitch, 15.0, dot)
 }
 
 /// A bar for the corner, where the first split is too narrow to have it in its title.
@@ -204,14 +206,14 @@ fn draw_tab(a: App, mut v: ui.View<Msg>, id: i64, wide: bool) {
 
 fn draw_login_button(a: App, mut v: ui.View<Msg>) {
     if !a.is_main() { return }
-    if a.m.accounts.is_empty() && a.m.online { small(a, mut v, "login", "Log in", false, 12.0, paging(.Open { page: ACCOUNTS })) }
-    if a.m.online && a.must_log_in() { small(a, mut v, "again", "Log in again", true, 12.0, paging(.Open { page: ACCOUNTS })) }
+    if a.m.accounts.is_empty() && a.m.online { small(a, mut v, "login", a.t("Log in"), false, 12.0, paging(.Open { page: ACCOUNTS })) }
+    if a.m.online && a.must_log_in() { small(a, mut v, "again", a.t("Log in again"), true, 12.0, paging(.Open { page: ACCOUNTS })) }
 }
 
 fn draw_add_button(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let on = a.adding.is_some()
-    icon_button(mut v, "plus", "open", if on { "Close add channel" } else { "Add channel" }, .Plus, .Fixed(30.0), .Fill, 0.0, if on { l.raised } else { ui.Color.clear() }, l.line, if on { l.text } else { l.muted }, l.text, if on { .StopAdding } else { .StartAdding { place: .Tab } }, 15.0)
+    icon_button(mut v, "plus", "open", if on { a.t("Close add channel") } else { a.t("Add channel") }, .Plus, .Fixed(30.0), .Fill, 0.0, if on { l.raised } else { ui.Color.clear() }, l.line, if on { l.text } else { l.muted }, l.text, if on { .StopAdding } else { .StartAdding { place: .Tab } }, 15.0)
 }
 
 /// How wide the gear and what is beside it are. A window of its own has neither.
@@ -225,7 +227,7 @@ fn draw_gear(a: App, mut v: ui.View<Msg>) {
     v.stack("gear", ui.Box { w: .Fixed(GEAR), h: .Fill }) { mut v =>
         let id = v.scope_id().child("settings")
         let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), focus_for: id, bg: .Some(ui.Color.clear()), hover_bg: .Some(l.line), color: .Some(ui.Color.clear()) })
-        v.button_box("settings", "Settings", .Fill, .Fill, st, .Settings)
+        v.button_box("settings", a.t("Settings"), .Fill, .Fill, st, .Settings)
         let ink = if v.is_hovered(id) { l.text } else { l.muted }
         v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.canvas_static("sign", ui.Size { w: 16.0, h: 16.0 }) { mut c =>

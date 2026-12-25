@@ -41,12 +41,12 @@ fn App.all_stops(a: App) -> Vec<Way> {
             let ids = channels_of(s)
             for n in 0..called.len() {
                 let id = ids[n]
-                let name = if is_special(called[n]) { special_name(called[n]).clone() } else if a.m.at(id) is .Some(i) { a.m.rooms[i].info.name.clone() } else { "" }
+                let name = if is_special(called[n]) { a.known(special_name(called[n])) } else if a.m.at(id) is .Some(i) { a.room_name(a.m.rooms[i].info) } else { "" }
                 if !name.is_empty() { items.push((id, name)) }
             }
         }
-        if whole { out.push(Way { label: title.clone(), about: if t.name.is_empty() { "${items.len()} splits" } else { short(std.text.join([name.clone() for (_, name) in items], ", "), 60) }, tab: t.id }) }
-        for (id, name) in items { out.push(Way { label: name.clone(), about: if whole { "in ${short(title, 40)}" } else { "" }, platform: a.m.platform(id), tab: t.id, channel: id }) }
+        if whole { out.push(Way { label: title.clone(), about: if t.name.is_empty() { a.count(items.len(), "1 split", "{n} splits") } else { short(std.text.join([name.clone() for (_, name) in items], ", "), 60) }, tab: t.id }) }
+        for (id, name) in items { out.push(Way { label: name.clone(), about: if whole { a.fill("in {tab}", [("tab", .Text(short(title, 40)))]) } else { "" }, platform: a.m.platform(id), tab: t.id, channel: id }) }
     }
     out
 }
@@ -61,12 +61,12 @@ fn App.stops(a: App, typed: str) -> Vec<Way> {
     let out: Vec<Way> = []
     for best in 0..3u64 { for s in all { if fits(std.text.lower(s.label), low) == .Some(best) && out.len() < MOST_STOPS { out.push(s.clone()) } } }
     let new: Vec<Way> = []
-    for s in a.m.streams.all { if fits(s.login, bare).is_some() || fits(std.text.lower(s.name), bare).is_some() { new.push(Way { label: s.login.clone(), about: "live, not in Coven yet", platform: s.platform.clone() }) } }
+    for s in a.m.streams.all { if fits(s.login, bare).is_some() || fits(std.text.lower(s.name), bare).is_some() { new.push(Way { label: s.login.clone(), about: a.t("live, not in Coven yet"), platform: s.platform.clone() }) } }
     // A bare name can be on any of them, and a link only on one.
     let link = typed.contains("/") || typed.trim().starts_with("@")
     for platform in ["twitch", "kick", "youtube"] {
         if link && protocol.platform_of(typed) != platform { continue }
-        if protocol.channel_name(platform, if platform == "youtube" && !link { "@$bare" } else { typed.trim().clone() }) is .Some(name) { new.push(Way { label: name, about: "add from ${protocol.platform_name(platform)}", platform: platform.clone() }) }
+        if protocol.channel_name(platform, if platform == "youtube" && !link { "@$bare" } else { typed.trim().clone() }) is .Some(name) { new.push(Way { label: name, about: a.fill("add from {site}", [("site", .Text(protocol.platform_name(platform)))]), platform: platform.clone() }) }
     }
     for s in new {
         let here = out.any({ o => o.tab == 0 && o.platform == s.platform && o.label == s.label })
@@ -142,14 +142,14 @@ fn draw_switcher(a: App, mut v: ui.View<Msg>) {
                 pad: ui.Insets.xy(9.0, 7.0), radius: 4.0, font: ui.Font.sized(14.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("find")
                 bg: .Some(l.bg), color: .Some(if s.typed.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
             })
-            v.field("find", "Go to a tab, split or channel", s.typed, ui.FieldSpec { style: look }) { move text => switching(.Type { text }) }
+            v.field("find", a.t("Go to a tab, split or channel"), s.typed, ui.FieldSpec { style: look }) { move text => switching(.Type { text }) }
             v.on_key(.Enter, .{}, switching(.Go { n: .None }))
             v.on_key(.Up, .{}, switching(.Step { by: -1 }))
             v.on_key(.Down, .{}, switching(.Step { by: 1 }))
             // What lies over the window keeps its own keys away.
             v.on_key(.Escape, .{}, .Latest { channel: 0 })
             for b in a.keyring.all { if b.does == "switch" { v.on_key(b.chord.key, b.chord.mods, switching(.Open)) } }
-            if s.stops.is_empty() { v.row("none", ui.Box { h: .Fixed(STOP), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => say(mut v, "why", "Nothing has this name.", 13.0, ui.FACE_REGULAR, readable(l.muted, [l.raised])) } }
+            if s.stops.is_empty() { v.row("none", ui.Box { h: .Fixed(STOP), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => say(mut v, "why", a.t("Nothing has this name."), 13.0, ui.FACE_REGULAR, readable(l.muted, [l.raised])) } }
             v.col("stops", ui.Box { h: .Hug }) { mut v => for n in from..to { draw_way(a, mut v, s.stops[n], n, n == s.at) } }
             v.on_input() { move e => if e.kind is .Wheel { dy, .. } { .Send(switching(.Wheel { dy })) } else { .Pass } }
         }
