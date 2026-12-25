@@ -27,10 +27,12 @@ Everything Coven keeps for you moves along: channels, messages, themes and login
 1. In Coven, open Settings, **This computer**, and press **Stop**. Don't start it there again afterwards, or Twitch ends your login.
 2. Copy `coven.db`, and `coven.db-wal` if it is there, from `~/Library/Application Support/Coven/server` (on Linux `~/.local/share/coven/server`, on Windows `%LOCALAPPDATA%\Coven\server`) to where the new server keeps its database. Take both, because the newest is in the second one. They have your logins in them, so don't send them to anybody. With Docker, put them in the folder of `compose.yaml` on the new server and run this there, before you start it for the first time:
 
-    docker compose create coven
-    docker compose cp coven.db coven:/data/
-    docker compose cp coven.db-wal coven:/data/
-    docker compose run --rm --no-deps --user root --entrypoint chown coven -R coven /data
+   ```sh
+   docker compose create coven
+   docker compose cp coven.db coven:/data/
+   docker compose cp coven.db-wal coven:/data/
+   docker compose run --rm --no-deps --user root --entrypoint chown coven -R coven /data
+   ```
 
 3. Put `id = "g701dutqpfzcz6zgwutqsdlvzxs36h"` under `[twitch]` in the new server's `coven.toml`, without a secret. That is Coven's own Twitch app, which your login was made with. With another app you only have to log in again.
 4. Start the new server, and run `coven-server invite NAME` there (with Docker `docker compose exec coven coven-server invite NAME`) with the name that Settings, *Devices and invites* shows. It prints a link.
