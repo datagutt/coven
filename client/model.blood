@@ -161,6 +161,7 @@ pub struct Model {
     /// A channel being added, to show once it is there.
     adding: str = ""
     adding_to: Place = .Tab
+    watch: Watch = Watch {}
 }
 
 pub fn Model.at(m: Model, id: i64) -> Option<u64> {
@@ -200,7 +201,7 @@ pub fn Model.unseen(m: Model, e: protocol.Event) -> bool {
 }
 
 /// Queues a request; offline it is dropped, because nothing may be sent late.
-pub fn Model.ask(mut m: Model, move r: protocol.Request) { if m.online { m.out.push(move r) } }
+pub fn Model.ask(mut m: Model, move r: protocol.Request) { if m.online { m.out.push(plain_request(move r)) } }
 
 /// The tab on screen, or one with nothing in it.
 fn Model.tab_now(m: Model) -> protocol.Tab { if tab_at(m.tabs, m.tab) is .Some(t) { m.tabs[t].clone() } else { protocol.Tab { id: 0, columns: [] } } }
@@ -240,7 +241,7 @@ pub fn Model.turn(mut m: Model, by: i64) {
 
 /// Shows a channel the user has at `place`.
 pub fn Model.open(mut m: Model, id: i64, place: Place) {
-    let old = m.mates(m.current)
+    let old = m.plain(m.tab, m.mates(m.current))
     let changed = match place {
         .Tab => { let own = false; for t in m.tabs { if channels_in(t) == [id] { own = true; let tab = t.id; m.go(tab, id); break } }; if own { false } else { let tab = new_tab(mut m.tabs, id); m.go(tab, id); true } }
         _ => put_at(mut m.tabs, m.tab, m.current, id, place)
@@ -250,6 +251,7 @@ pub fn Model.open(mut m: Model, id: i64, place: Place) {
         m.choose(id)
     }
     if changed { m.ask(.Arrange { tabs: m.tabs.clone() }); if place is .Instead { m.let_go(old) } }
+    m.follow()
 }
 
 /// Closes the split that shows a channel.
@@ -276,10 +278,12 @@ fn Model.settle(mut m: Model) {
 /// Takes tabs from the server.
 fn Model.arrange(mut m: Model, tabs: Vec<protocol.Tab>) {
     let before = m.shown()
-    m.tabs = tabs.clone()
-    m.tabs = fit(tabs, m.settled_channels())
+    let _ = m.plain(0, [])
+    m.tabs = plain_tabs(tabs)
+    m.tabs = fit(m.tabs, m.settled_channels())
     for id in m.shown() { if !before.contains(id) && m.at(id) is .Some(i) { m.rooms[i].change = Change { reset: true } } }
     m.settle()
+    m.follow()
 }
 
 /// Adds the channel a user typed or pasted a link to, or shows it when it is already here.
@@ -295,7 +299,7 @@ pub fn Model.add(mut m: Model, typed: str, place: Place) {
 }
 
 fn Model.join(mut m: Model, platform: str, name: str, place: Place) {
-    for r in m.rooms { if r.info.name == name && r.info.platform == platform { let id = r.info.id; m.open(id, place); return } }
+    for r in m.rooms { if r.info.name == name && r.info.platform == platform && !r.info.visit { let id = r.info.id; m.open(id, place); return } }
     if !m.online { m.failed = "Channels can't be added while the server is out of reach."; return }
     m.adding = name.clone()
     m.adding_to = place
@@ -381,6 +385,7 @@ fn Model.said(mut m: Model, channel: i64, x: protocol.Message) {
 
 pub fn Model.lost(mut m: Model) {
     m.online = false
+    m.watch.asked = ""
     m.logging_in = false
     m.coming = .None
     m.out = []
@@ -396,6 +401,7 @@ pub fn Model.lost(mut m: Model) {
 fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_start: bool) {
     let old = std.mem.replace(mut m.rooms, [])
     let added: i64 = 0
+    let _ = m.plain(0, [])
     m.feed.due = true
     for info in channels {
         let room = Room { info: info.clone(), shown: info.newest, follows: m.followed_in(info.id) }
@@ -414,7 +420,8 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
             room.info.newest = std.num.max<i64>(info.newest, old[i].info.newest)
         } }
         let known = false
-        for r in old { if r.info.id == info.id { known = true } }
+        // One that was only visited comes anew when the user adds it.
+        for r in old { if r.info.id == info.id && r.info.visit == info.visit { known = true } }
         m.rooms.push(move room)
         if fresh_start || !known { m.rooms[m.rooms.len() - 1].behind = true; m.ask(.Open { channel: info.id, after: m.rooms[m.rooms.len() - 1].rev }) }
         // The same name may be here already from another platform, and the server finds out what a
@@ -497,6 +504,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         }
         .Arranged { tabs } => m.arrange(tabs)
         .Channels { channels } => { m.set_channels(move channels, false); m.lists.keep([r.info.id for r in m.rooms]) }
+        .Watched { channel } => m.watch_now(channel)
         .Messages { channel, rev, fresh, messages } => {
             let i = m.at(channel) ?? return
             m.messages(i, rev, fresh, move messages)

@@ -64,7 +64,7 @@ fn store_prefs(dir: str, p: Prefs) needs { std.sys.Fs } fails { std.sys.IoError 
 }
 
 fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<FromNet>, wanted: std.sync.Channel<Want>, got: std.sync.Channel<Got>, orders: std.sync.Channel<Order>, wake: std.os.Fd) -> u8
-    needs { NativeMouse, NativeWindow, NativeLook, NativeAlerts, NativeTranslate, NativeSpell, NativeDesktop, NativePrograms, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    needs { NativeMouse, NativeWindow, NativeLook, NativeAlerts, NativeTranslate, NativeSpell, NativeDesktop, NativePrograms, NativeBrowsers, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Process } {
     NativeAlerts.start()
     NativeTranslate.start()
     // `tabbed` leaves Cmd+W to us, for closing a split; Shift+Cmd+W closes the window.
@@ -153,6 +153,7 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
         if a.paste_in != 0 { a.pasted(sh.clipboard_read() ?? ""); changed = true }
         if a.tend_import(std.sys.Clock.now()) { changed = true }
         if a.fetch_plugin(sh) { changed = true }
+        if a.tend_browser(dir, std.sys.Clock.now()) { changed = true }
         let vp = w.vp()
         if a.act_frame(sh) { let _ = try store_drafts(dir, a); return 0 }
         if a.ask_desktop(vp.w, vp.h) { changed = true }
@@ -190,8 +191,9 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
 }
 
 pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, wire.NativeWire, ui.WindowHost, NativeMouse, NativeWindow, NativeLook, NativeAlerts, NativeTranslate, NativeSpell, NativeDesktop, NativePrograms, NativeEmoji } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, wire.NativeWire, ui.WindowHost, NativeMouse, NativeWindow, NativeLook, NativeAlerts, NativeTranslate, NativeSpell, NativeDesktop, NativePrograms, NativeEmoji, NativeBrowsers } {
         let dir = if std.os.target() is .Windows { windows_dir(std.sys.Env.var("COVEN_HOME"), std.sys.Env.var("LOCALAPPDATA")) } else { std.sys.Env.var("COVEN_HOME") ?? data_dir(std.sys.Env.var("HOME") ?? ".", std.sys.Env.var("XDG_DATA_HOME"), std.os.target() is .Linux) }
+        if from_browser(std.os.args()) { return serve_browser(dir) }
         if std.os.target() is .Windows && std.os.args().len() == 1 { return tend_server(dir, std.os.args()[0]) }
         let (near, far) = wire.wake_pair()?
         if std.os.target() is .Linux { NativeDesktop.wake_by(far.borrow().raw_fd()) }

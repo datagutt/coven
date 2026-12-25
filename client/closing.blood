@@ -25,6 +25,7 @@ fn Closing.between(c: Closing, id: i64) -> bool {
 /// Takes channels out of a tab, and those no other tab shows off the user's list.
 fn Model.leave(mut m: Model, tab: i64, ids: Vec<i64>) {
     let i = tab_at(m.tabs, tab) ?? return
+    let ids = m.plain(tab, ids)
     let before = m.tabs[i].clone()
     for id in ids { take(mut m.tabs, tab, id) }
     let after: Option<protocol.Tab> = if tab_at(m.tabs, tab) is .Some(k) { .Some(m.tabs[k].clone()) } else { .None }
@@ -38,6 +39,7 @@ fn Model.leave(mut m: Model, tab: i64, ids: Vec<i64>) {
     if after.is_none() && m.tab == tab && !m.tabs.is_empty() { let next = m.tabs[std.num.min<u64>(i, m.tabs.len() - 1)].id; m.go(next, 0) } else { m.settle() }
     m.ask(.Arrange { tabs: m.tabs.clone() })
     m.let_go(ids)
+    m.follow()
 }
 
 /// Takes those channels that no tab shows off the user's list.
@@ -55,7 +57,7 @@ pub fn Model.close_tab(mut m: Model, tab: i64) {
 
 /// The channels to fit the tabs to: all but those that wait outside them.
 fn Model.settled_channels(m: Model) -> Vec<i64> {
-    [r.info.id for r in m.rooms if !m.closing.between(r.info.id) || m.has_split(r.info.id)]
+    [r.info.id for r in m.rooms if !r.info.visit && (!m.closing.between(r.info.id) || m.has_split(r.info.id))]
 }
 
 /// Brings back what was closed last. Its channels may have to be added again first.
@@ -65,7 +67,9 @@ pub fn Model.reopen(mut m: Model) {
     let s = last ?? { m.done = "Nothing was closed since Coven started."; return }
     for (id, x) in s.channels { if m.at(id).is_none() || m.closing.leaving.contains(id) { m.ask(.Add { platform: x.platform.clone(), name: x.name.clone() }) } }
     m.closing.back = .Some(move s)
+    let _ = m.plain(0, [])
     if m.bring_back() { m.ask(.Arrange { tabs: m.tabs.clone() }) }
+    m.follow()
 }
 
 /// Puts what comes back in its place; false while some of its channels aren't there.

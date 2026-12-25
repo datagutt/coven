@@ -1,0 +1,172 @@
+/// Browsers on this computer, whose extension (the folder `extension`) says which channel is in front.
+///
+/// A browser starts this program again and writes to it: that is its "native messaging", which no page can
+/// use and which opens no port. Such a program shows nothing, only keeps the last thing it was told in a
+/// file, where the app looks once a second, and ends with the browser.
+namespace coven
+
+/// Our extension, as Chrome and its relatives know it, and as Firefox does. The first follows from the
+/// `key` in its manifest (extension/README.md).
+const EXTENSION: str = "hgponjegpidaiaimogmndfbobfmlfmec"
+const FOX_EXTENSION: str = "extension@coven.im"
+const HOST: str = "im.coven.browser"
+/// What the extension writes is far shorter.
+const MOST_TOLD: u64 = 1000
+const TOLD: str = "browser.json"
+/// Every program that a browser started holds a part of this lock as long as it runs.
+const TOLD_LOCK: str = "browser.lock"
+
+/// The channel in front.
+@derive(std.Json, std.Eq, std.Show) pub struct InFront { platform: str, name: str }
+
+/// Whether a browser started us, by what it says then: Chrome who is calling, Firefox its manifest and who.
+fn from_browser(args: Vec<str>) -> bool { args.contains("chrome-extension://$EXTENSION/") || (args.len() > 1 && args[1] == FOX_EXTENSION) }
+
+/// What the extension wrote, if that is a channel there can be.
+fn front_in(text: str) -> Option<InFront> {
+    let kept: Option<InFront> = try std.json.decode<InFront>(text)
+    let s = kept ?? return .None
+    .Some(InFront { platform: s.platform.clone(), name: protocol.channel_name(s.platform, s.name) ?? return .None })
+}
+
+/// How long the first message in `rx` is, which its first 4 bytes say, or 0 while they aren't there.
+fn told_size(rx: std.bytes.Bytes) -> u64 {
+    let size: u64 = 0
+    if rx.len() >= 4 { for i in 0..4u64 { size += rx.view_of()[i].to_u64() << (8 * i) } }
+    size
+}
+
+/// Takes the first message off `rx`, once all of it is there.
+fn next_told(mut rx: std.bytes.Bytes) -> Option<str> {
+    let end = 4 + told_size(rx)
+    if rx.len() < end { return .None }
+    let text = std.text.from_utf8_slice(rx.view_of()[4..end]) ?? ""
+    rx.consume(end)
+    .Some(text)
+}
+
+/// Listens to the extension until the browser goes, or says what it never would.
+fn serve_browser(dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } { if (try listen_to(dir)) is .Ok(fine) && fine { 0 } else { 1 } }
+
+fn listen_to(dir: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let fd = std.sys.Fs.open("$dir/$TOLD_LOCK", .ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .Shared)?
+    store_private(dir, TOLD, .None)?
+    let rx = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut rx)? > 0 {
+        while next_told(mut rx) is .Some(text) { if front_in(text) is .Some(s) { store_private(dir, TOLD, .Some(std.json.encode(s)))? } }
+        if told_size(rx) > MOST_TOLD { return false }
+    }
+    true
+}
+
+/// Whether some browser's extension is there now.
+fn is_told(dir: str) -> bool needs { std.sys.Fs } {
+    let r = try {
+        if !std.sys.Fs.exists("$dir/$TOLD_LOCK")? { return false }
+        let fd = std.sys.Fs.open("$dir/$TOLD_LOCK", .ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_err()
+    }
+    r is .Ok(yes) && yes
+}
+
+// ---- Connecting browsers
+
+/// native/browsers_windows.c: where Windows has browsers look for such programs. `key` is the browser's.
+extern service NativeBrowsers {
+    /// Names the file that says what to start, or with an empty `path` nothing. 0 when that failed.
+    @target(os = "windows")
+    fn point(key: [u8], path: [u8]) -> u32 = "coven_browser_point"
+    /// Whether it names that file.
+    @target(os = "windows")
+    fn points(key: [u8], path: [u8]) -> u32 = "coven_browser_points"
+}
+
+/// Where a browser keeps what it has, which says that it is here, and where it looks for programs to start:
+/// a folder, or on Windows a key. Several look in the same place.
+struct Kin { name: str, home: str, hosts: str, fox: bool = false }
+
+const MAC_APPS: str = "Library/Application Support"
+
+fn kin_on_mac() -> Vec<Kin> {
+    let out: Vec<Kin> = []
+    for (name, home) in [("Chrome", "Google/Chrome"), ("Chrome Canary", "Google/Chrome Canary"), ("Edge", "Microsoft Edge"), ("Brave", "BraveSoftware/Brave-Browser"), ("Brave Nightly", "BraveSoftware/Brave-Browser-Nightly"), ("Vivaldi", "Vivaldi"), ("Arc", "Arc/User Data"), ("Chromium", "Chromium")] {
+        out.push(Kin { name: name.clone(), home: "$MAC_APPS/$home", hosts: "$MAC_APPS/$home/NativeMessagingHosts" })
+    }
+    out.push(Kin { name: "Opera", home: "$MAC_APPS/com.operasoftware.Opera", hosts: "$MAC_APPS/Google/Chrome/NativeMessagingHosts" })
+    out.push(Kin { name: "Firefox", home: "$MAC_APPS/Firefox", hosts: "$MAC_APPS/Mozilla/NativeMessagingHosts", fox: true })
+    out
+}
+
+fn kin_on_linux() -> Vec<Kin> {
+    let out: Vec<Kin> = []
+    for (name, home) in [("Chrome", "google-chrome"), ("Edge", "microsoft-edge"), ("Brave", "BraveSoftware/Brave-Browser"), ("Vivaldi", "vivaldi"), ("Chromium", "chromium")] {
+        out.push(Kin { name: name.clone(), home: ".config/$home", hosts: ".config/$home/NativeMessagingHosts" })
+    }
+    out.push(Kin { name: "Opera", home: ".config/opera", hosts: ".config/google-chrome/NativeMessagingHosts" })
+    for home in [".mozilla/firefox", ".config/mozilla/firefox"] { out.push(Kin { name: "Firefox", home: home.clone(), hosts: ".mozilla/native-messaging-hosts", fox: true }) }
+    out
+}
+
+const CHROME_KEY: str = "Software\\Google\\Chrome"
+
+/// All but Edge and Firefox look where Chrome does.
+fn kin_on_windows() -> Vec<Kin> {
+    [
+        Kin { name: "Chrome", home: "AppData/Local/Google/Chrome/User Data", hosts: CHROME_KEY }
+        Kin { name: "Edge", home: "AppData/Local/Microsoft/Edge/User Data", hosts: "Software\\Microsoft\\Edge" }
+        Kin { name: "Brave", home: "AppData/Local/BraveSoftware/Brave-Browser/User Data", hosts: CHROME_KEY }
+        Kin { name: "Vivaldi", home: "AppData/Local/Vivaldi/User Data", hosts: CHROME_KEY }
+        Kin { name: "Chromium", home: "AppData/Local/Chromium/User Data", hosts: CHROME_KEY }
+        Kin { name: "Opera", home: "AppData/Roaming/Opera Software", hosts: CHROME_KEY }
+        Kin { name: "Firefox", home: "AppData/Roaming/Mozilla/Firefox", hosts: "Software\\Mozilla", fox: true }
+    ]
+}
+
+/// Browsers here that look for programs in the same place.
+@derive(std.Eq, std.Show) pub struct Host { names: Vec<str>, hosts: str, fox: bool, on: bool }
+
+/// `COVEN_BROWSERS` stands in for the home folder, so that tests keep out of the user's browsers.
+fn browsers_home() -> str needs { std.sys.Env } { slashed(std.sys.Env.var("COVEN_BROWSERS") ?? std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) ?? ".") }
+
+/// The file that says what to start and who may talk to it.
+fn host_file(program: str, fox: bool) -> str {
+    let who = if fox { "\"allowed_extensions\": [\"$FOX_EXTENSION\"]" } else { "\"allowed_origins\": [\"chrome-extension://$EXTENSION/\"]" }
+    "{\"name\": \"$HOST\", \"description\": \"Coven\", \"path\": ${std.json.encode(program)}, \"type\": \"stdio\", $who}\n"
+}
+
+/// Where that file is. On Windows it is Coven's own, and the browser's key names it.
+fn host_path(dir: str, home: str, r: Host) -> str { if std.os.target() is .Windows { "$dir/browser-${if r.fox { "firefox" } else { "chrome" }}.json" } else { "$home/${r.hosts}/$HOST.json" } }
+
+fn back_slashed(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }
+
+/// The browsers that are here, and whether each may start `program`.
+fn find_browsers(dir: str, home: str, program: str) -> Vec<Host> needs { std.sys.Fs, NativeBrowsers } {
+    let out: Vec<Host> = []
+    for k in match std.os.target() { .Windows => kin_on_windows(), .Linux => kin_on_linux(), _ => kin_on_mac() } {
+        if !((try std.sys.Fs.exists("$home/${k.home}")) is .Ok(yes) && yes) { continue }
+        if out.find_index({ r => r.hosts == k.hosts }) is .Some(i) { if !out[i].names.contains(k.name) { out[i].names.push(k.name.clone()) }; continue }
+        let r = Host { names: [k.name.clone()], hosts: k.hosts.clone(), fox: k.fox, on: false }
+        let path = host_path(dir, home, r)
+        let there: Option<str> = try std.sys.Fs.read_text(path)
+        r.on = there == .Some(host_file(back_slashed(program), k.fox)) && (!(std.os.target() is .Windows) || NativeBrowsers.points(std.bytes.of_str(r.hosts), std.bytes.of_str(back_slashed(path))) != 0)
+        out.push(move r)
+    }
+    out
+}
+
+/// Lets a browser start `program`, or no longer. False when that failed.
+fn connect_browser(dir: str, home: str, program: str, r: Host, on: bool) -> bool needs { std.sys.Fs, NativeBrowsers } {
+    let path = host_path(dir, home, r)
+    let done = try {
+        if on {
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(host_file(back_slashed(program), r.fox)))?
+        } else if !(std.os.target() is .Windows) && std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    }
+    // On Windows the file says nothing without the key.
+    done.is_ok() && (!(std.os.target() is .Windows) || NativeBrowsers.point(std.bytes.of_str(r.hosts), std.bytes.of_str(if on { back_slashed(path) } else { "" })) != 0)
+}
