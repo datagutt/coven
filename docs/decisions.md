@@ -29,6 +29,7 @@ Settled on 23 and 24 December 2026.
 | Coven's own words in more languages, Norwegian and English first. The [plan](languages.md) | Asked for by the owner. |
 | The × on a split asks first only when a channel would be removed with it | Decided by the owner. |
 | Buttons have icons, but *Filter* and *Translate* are words where there is room | Decided by the owner. |
+| The Android app is a part of Coven. The [plan](android.md) | Decided by the owner after trying the prototype. |
 | The domain is coven.im | Picked and bought by the owner. The Mac app's id is `im.coven.desktop` to match. |
 | The host's settings are in a file, `coven.toml` | Asked for by the owner: a file is nicer than environment variables, which still work and win. |
 | The name, the cat, the icon and the emotes are not under MIT, but under [a licence of their own](../brand/LICENSE) | Asked for by the owner: a published fork must rebrand. |
