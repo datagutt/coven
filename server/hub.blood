@@ -90,6 +90,11 @@ pub struct Hub {
     /// All older answers are listed by thread.
     threaded: bool = false
     threaded_ms: i64 = 0
+    /// All older activity events are listed in `activity`.
+    activity_indexed: bool = false
+    activity_ms: i64 = 0
+    /// Active Twitch Charity campaigns by channel.
+    charity: Charities = Charities {}
     /// Questions about what is under pointers, for `abouts.blood`.
     curious: Vec<Curious> = []
     pins: Pins = Pins {}
@@ -99,7 +104,7 @@ pub struct Hub {
 
 /// Starts from the stored channels. Anything sent since the last `mark_alive` was missed.
 pub fn Hub.new() -> Hub needs { sql.Db } fails { sql.Error } {
-    let h = Hub {}
+    let h = Hub { activity_indexed: sql"SELECT low FROM activity_indexed".scalar<i64>()? == 0 }
     let alive = sql"SELECT alive_ms FROM counter".scalar<i64>()?
     h.refresh_channels(alive)?
     if alive > 0 { for c in wanted()? { h.lost.insert(c.id, alive) } }
@@ -132,6 +137,7 @@ fn Hub.refresh_channels(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Er
     h.off = move off
     h.wardrobe.moved = true
     h.trim_air()
+    h.trim_charity()
     h.rejoin = true
     let listed: Vec<Listed> = []
     for r in h.listed { if h.names.lookup("${r.platform} ${r.login}") == .Some(r.channel) { listed.push(r.clone()) } else { h.offers.drop(r.channel); forget_offers(r.channel)? } }
@@ -181,6 +187,7 @@ fn Hub.welcome(mut h: Hub, at: u64, token: str, now_ms: i64) needs { sql.Db } fa
             let held = h.held_for(s.user_id)?
             if !held.is_empty() { h.seats[at].out.push(.Held { held }) }
             h.show_air(at, s.user_id)?
+            h.show_charities(at, s.user_id)?
             let suspects = h.suspects_for(s.user_id)?
             if !suspects.is_empty() { h.seats[at].out.push(.Suspects { suspects }) }
             h.seats[at].session = .Some(move s)
@@ -278,6 +285,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .Inspect { channel, account, part, after } => h.inspect(at, user, channel, account, part, after, now_ms)?
         .Search { id, text, channels, before } => h.search(at, user, id, text, channels, before)?
         .Mentions { id, before } => h.look_out(at, user, id, before)?
+        .Activity { id, channel, before } => h.ask_activity(at, user, id, channel, before)?
         .Streams => h.streams(at, user, now_ms)
         .Around { channel, seq } => if has_channel(user, channel)? { h.seats[at].out.push(h.for_user(user, around(channel, seq)?)?) }
         .Newer { channel, after } => if has_channel(user, channel)? {
@@ -305,7 +313,7 @@ fn Hub.join(mut h: Hub, user: i64, platform: str, name: str, now_ms: i64) needs 
     add_channel(user, platform, name)?
     h.refresh_channels(now_ms)?
     h.tell_user(user, .Channels { channels: channels_of(user, h.live, h.off)? })
-    for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user { h.show_air(i, user)? } }
+    for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user { h.show_air(i, user)?; h.show_charities(i, user)? } }
     if h.key_users().contains(user) { h.tell_accounts(user)? }
 }
 
@@ -402,7 +410,9 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
             if h.names.lookup("twitch ${l.channel()}") is .Some(id) {
                 h.heed(id, l, now_ms)
                 h.note_removal(id, l)
-                if twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.name(id, h.pin("twitch", h.dress(id, l, move what)), now_ms)? }) }
+                if twitch_happening(l, now_ms) is .Some(what) {
+                    if !dup_charity_irc(id, what, now_ms)? { batch.push(Incoming { channel: id, what: h.name(id, h.pin("twitch", h.dress(id, l, move what)), now_ms)? }) }
+                }
             }
         }
         .Heard { platform, heard } => for (name, what) in move heard { if h.names.lookup("$platform $name") is .Some(id) { batch.push(Incoming { channel: id, what: if platform == "kick" { h.pin(platform, h.dress_kick(id, move what)) } else { h.pin(platform, move what) } }) } }

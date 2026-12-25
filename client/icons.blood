@@ -55,17 +55,34 @@ fn App.title_pieces(a: App, t: protocol.Tab) -> Vec<(str, str)> {
     if !a.prefs.icons || !t.name.is_empty() { return [("", a.title(t))] }
     let out: Vec<(str, str)> = []
     let ids = channels_in(t)
+    let has_chat = ids.any({ id => id > 0 })
+    let added_act = false
     for n in 0..ids.len() {
-        if is_special(ids[n]) { out.push(("", "${special_name(ids[n])}${if n + 1 < ids.len() { " +" } else { "" }}")); continue }
+        if protocol.is_activity(ids[n]) {
+            if has_chat {
+                if !added_act { added_act = true; out.push(("", "Activity")) }
+            } else if split_in(t, ids[n]) is .Some(s) {
+                if s.also.len() == 1 && a.m.at(s.also[0]) is .Some(r) && a.has_icon(a.m.rooms[r].info.platform) {
+                    out.push((a.m.rooms[r].info.platform.clone(), "${a.m.rooms[r].info.name} · Activity"))
+                } else { out.push(("", a.activity_split_title(s))) }
+            }
+            continue
+        }
+        if is_special(ids[n]) { out.push(("", special_name(ids[n]))); continue }
         let i = a.m.at(ids[n]) ?? continue
         let c = a.m.rooms[i].info
         let icon = a.has_icon(c.platform)
         let name = if icon { c.name.clone() } else { titled(c) }
         // One name after the icons of a streamer's channels side by side.
         if icon && n + 1 < ids.len() && a.m.at(ids[n + 1]) is .Some(next) && a.m.rooms[next].info.name == c.name && a.has_icon(a.m.rooms[next].info.platform) { out.push((c.platform.clone(), "")); continue }
-        out.push((if icon { c.platform.clone() } else { "" }, if n + 1 < ids.len() { "$name +" } else { name }))
+        out.push((if icon { c.platform.clone() } else { "" }, name))
     }
-    out
+    let joined: Vec<(str, str)> = []
+    for n in 0..out.len() {
+        let more = n + 1 < out.len() && !out[n].1.is_empty()
+        joined.push((out[n].0.clone(), if more { "${out[n].1} +" } else { out[n].1.clone() }))
+    }
+    joined
 }
 
 fn App.title_width(a: App, sh: ui.Window, t: protocol.Tab) -> f32 needs { ui.WindowHost } {

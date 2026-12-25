@@ -77,7 +77,7 @@ A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merge
 
 ## Filters
 
-A filter says which messages a split shows, such as only those from mods. Make one in Settings, under *Filters for splits*, by clicking what you want or by writing it; the app says what is wrong and how many messages would pass. Then right-click a split's title, or click *Filter* there, to put it on. With several, a message must pass them all. The language is Chatterino's, so filters made for it work here. *Help* beside the form lists what they can ask for, with examples.
+A filter says which messages a split shows, such as only those from mods. Make one in Settings, under *Filters for splits*, by clicking what you want or by writing it; the app says what is wrong and how many messages would pass. Then right-click a split's title, or click *Filter* there, to put it on. With several, a message must pass them all. The language is Chatterino's, so filters made for it work here, along with `flags.charity_message`, `charity.amount`, `charity.currency`, `charity.name`, `flags.follow`, `flags.raid` and `flags.activity`. *Help* beside the form lists what they can ask for, with examples.
 
 ## Tabs and splits
 
@@ -88,6 +88,7 @@ While you add a channel, *Or show* has splits that aren't one channel's chat:
 - *Mentions* has the messages from all your channels that mention you or that a highlight shows there, also from while the app was closed.
 - *Live* says which of your channels are live on Twitch, Kick and YouTube, and which others you follow on Twitch. Only those you follow need a login on Twitch, and a login from before Coven had this must be made again.
 - *AutoMod* has what Twitch holds back in all channels where you are a moderator, also from restricted people.
+- *Activity* shows subs, memberships, bits, Kicks, Super Chats, Twitch charity donations, channel point rewards, raids, watch streaks and Twitch follows across one channel, several merged channels, or all of them. You can open one beside a chat from its title's menu, switch a split between chat and activity, have more than one for the same channel in a tab, and hide kinds or put a split filter on it. Follows on Twitch come only where you are a moderator and are shown to nobody else.
 - *Whispers* has the whispers of your Twitch accounts.
 
 ## What is on
@@ -114,7 +115,9 @@ Coven says in the chat who was timed out or banned and for how long, and whose m
 
 When you come back to a chat, a line shows where you stopped reading. The scrollbar has marks for that, and for highlights, mentions and subs. Settings, *Between the messages* under *Chat*, turns each of these off.
 
-If you logged in to Twitch before Coven could do this, log in once more to see who did what and why, and the names of rewards.
+If you logged in to Twitch before Coven could do this, log in once more to see who did what and why, the names of rewards, and charity campaigns and donations.
+
+When a channel runs a Twitch charity campaign and its owner is logged in on your server, a bar above the chat and activity splits shows what has been raised and the goal. *More* opens the description and link, and the cross closes it for you alone. Donations appear in chat and in activity feeds. Non-text channel point redemptions also appear when the channel's owner is logged in here.
 
 ## Hide, replace and rename
 

@@ -233,12 +233,14 @@ fn store_earlier(g: Gap, heard: Sorted) -> (Vec<protocol.Event>, i64) needs { sq
         let known = acts_near(tx, channel, 2 * ROOM)?
         for (id, tags, said) in heard.said {
             if Act.of_tags(tags) is .Some(a) && known.any({ k => k.1.has(a) }) { continue }
+            let facts = facts_of(tags)
+            if tags.contains("msg-id=charity") && facts is .Some(f) && protocol.is_charity_what(f.what) && has_other_charity_tx(tx, channel, said.user_id, f.charity_amount, false, said.sent_ms)? { continue }
             let m = with_root(tx, channel, tags, said)?
             let gone = heard.gone.contains(id)
             if !(m.kind is .Notice | .System) { for who in ["", m.user_id.clone()] { if m.sent_ms <= (heard.wiped.lookup(who) ?? 0) { gone = true } } }
             m.deleted = m.deleted || gone
             m.seq = seq
-            if seq < g.first + ROOM && insert_message(tx, seq, rev, channel, id, tags, m)? { seq += 1; m.facts = facts_of(tags); news.push(move m); continue }
+            if seq < g.first + ROOM && insert_message(tx, seq, rev, channel, id, tags, m, facts.clone())? { seq += 1; m.facts = move facts; news.push(move m); continue }
             let old = tx.query_opt<Stored>(sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE channel_id = $channel AND platform_id = $id")? ?? continue
             if old.seq < g.first { whole = true }
             if m.deleted && !old.deleted { mark_deleted(tx, old.seq, rev)?; news.push(marked(old)) }

@@ -29,15 +29,22 @@ fn Model.leave(mut m: Model, tab: i64, ids: Vec<i64>) {
     for id in ids { take(mut m.tabs, tab, id) }
     let after: Option<protocol.Tab> = if tab_at(m.tabs, tab) is .Some(k) { .Some(m.tabs[k].clone()) } else { .None }
     let split = protocol.Split { channel: 0 }
-    for s in leaves(before.columns) { if split_of(s, [x for x in channels_of(s) if ids.contains(x)]) is .Some(x) { split = x } }
+    let used: Vec<i64> = []
+    for s in leaves(before.columns) {
+        if split_of(s, [x for x in channels_of(s) if ids.contains(x)]) is .Some(x) {
+            split = x.clone()
+            for id in sources_of(x) { if !used.contains(id) { used.push(id) } }
+        }
+    }
+    for id in ids { if id > 0 && !used.contains(id) { used.push(id) } }
     let channels: Vec<(i64, Address)> = []
-    for id in ids { if id > 0 && m.at(id) is .Some(r) { channels.push((id, Address { platform: m.rooms[r].info.platform.clone(), name: m.rooms[r].info.name.clone() })) } }
+    for id in used { if id > 0 && m.at(id) is .Some(r) { channels.push((id, Address { platform: m.rooms[r].info.platform.clone(), name: m.rooms[r].info.name.clone() })) } }
     // A whole lot of tabs can be closed at once.
     if m.closing.shut.len() == CLOSED_KEPT { let _ = try m.closing.shut.remove(0) }
     m.closing.shut.push(Shut { before, after: after.clone(), at: i, split, channels })
     if after.is_none() && m.tab == tab && !m.tabs.is_empty() { let next = m.tabs[std.num.min<u64>(i, m.tabs.len() - 1)].id; m.go(next, 0) } else { m.settle() }
     m.ask(.Arrange { tabs: m.tabs.clone() })
-    m.let_go(ids)
+    m.let_go(used)
 }
 
 /// Takes those channels that no tab shows off the user's list.
@@ -78,6 +85,12 @@ fn Model.bring_back(mut m: Model) -> bool {
         (.Some(i), .Some(after)) => {
             // As it was, unless the tab changed since.
             if channels_in(m.tabs[i]) == channels_in(after) { m.tabs[i].columns = s.before.columns.clone() }
+            else if protocol.is_activity(s.split.channel) {
+                let fresh = protocol.Split { channel: next_activity_id(m.tabs[i]), ..s.split.clone() }
+                insert_along(mut m.tabs[i].columns, fresh.clone(), .Right)
+                m.go(id, fresh.channel)
+                return true
+            }
             else {
                 let here = channels_in(m.tabs[i])
                 if split_of(s.split, [x for x in channels_of(s.split) if !here.contains(x)]) is .Some(x) { insert_along(mut m.tabs[i].columns, x, .Right) }
