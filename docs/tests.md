@@ -1045,3 +1045,13 @@ What it costs in the test build, with waits as long as in the real one (`set slo
 On X11, drawn in software with messages coming in, two windows took 22% of a core, with one minimised 18%, and with both 0.5%.
 
 Not covered: a real window on a Mac, and so its places on several screens, full screen, Spaces, dragging between windows there, see-through and staying on top; the app on Windows, beyond compiling; dragging on Wayland; several screens with different scales; how long the graphics card works.
+
+## Dragging tabs on a Mac: passed in pictures, and in a real window by who made it
+
+Run on 25 December 2026, after pull request #1 by pjeweb, who tried it in a real window on a Mac with Apple silicon, tabs at the top and at the left. That was before there were windows of their own. With those it was only tried in `tools/try`:
+
+- An empty spot of the bar asked to move its own window, in the main one and in a second. A double click asked to zoom it. Dragging a tab moved the tab and not the window.
+- Right after the window was moved, a tab that changed places was drawn in the old one until something else changed. It is drawn at once now, with a test.
+- `tools/try/native.m` passed: macOS doesn't move either of two windows by itself, and they stay when nobody holds the mouse button.
+
+Not covered: moving a second window by its bar in a real window, tiling, and several screens.

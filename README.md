@@ -82,7 +82,7 @@ A filter says which messages a split shows, such as only those from mods. Make o
 
 ## Tabs and splits
 
-Drag a split by its name to a side of another one, to an edge of the window or to another tab, or beside the tabs to give it one of its own. Dropped in the middle of a split, the two change places. Drag a tab to move it. Right-click either for a menu, and double-click a tab to give it a name of your own. A tab can also be set to light up for highlights only. Tabs are the same on all your devices.
+Drag a split by its name to a side of another one, to an edge of the window or to another tab, or beside the tabs to give it one of its own. Dropped in the middle of a split, the two change places. Drag a tab to move it. Right-click either for a menu, and double-click a tab to give it a name of your own. A tab can also be set to light up for highlights only. Tabs are the same on all your devices. On a Mac, move the window by an empty spot of the bar at the top or by the dots at its right, or hold ⌘ and drag a tab.
 
 Drag a split or a tab out of the window, or choose *Move to a window of its own* in its menu, and it gets a window. That one has tabs and splits like the first, and you can drag from one to the other. Close it, and its tabs go back to the main window; close the main window, and all come back the next time, where they were. Which tabs have a window of their own is only for this device: your other ones show them all in one. Settings are always in the main window. Wayland on Linux doesn't tell an app where its windows are, so there they come back with their size but not their place, and dragging to another window doesn't work.
 
