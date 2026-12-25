@@ -106,12 +106,18 @@ pub struct Hub {
     visits: Visits = Visits {}
 }
 
-/// Starts from the stored channels. Anything sent since the last `mark_alive` was missed.
+@derive(sql.Row) struct LostChat { id: i64, lost_ms: i64 }
+
+/// Starts from the stored channels. Anything sent since the last `mark_alive` was missed, and in a chat that was
+/// already lost by then, anything since that.
 pub fn Hub.new() -> Hub needs { sql.Db } fails { sql.Error } {
     let h = Hub { activity_indexed: sql"SELECT low FROM activity_indexed".scalar<i64>()? == 0 }
     let alive = sql"SELECT alive_ms FROM counter".scalar<i64>()?
     h.refresh_channels(alive)?
-    if alive > 0 { for c in wanted()? { h.lost.insert(c.id, alive) } }
+    if alive > 0 {
+        let _ = sql"UPDATE channels SET lost_ms = $alive WHERE lost_ms = 0 AND id IN (SELECT channel_id FROM user_channels)".exec()?
+        for c in sql"SELECT id, lost_ms FROM channels WHERE lost_ms > 0".query_as<LostChat>()? { h.lost.insert(c.id, c.lost_ms) }
+    }
     // Yesterday's lists serve until today's arrive.
     for o in stored_offers()? { h.offers.put(o) }
     h.keys = stored_keys()?
@@ -127,13 +133,26 @@ pub fn Hub.new() -> Hub needs { sql.Db } fails { sql.Error } {
 /// Notes that the server was running at `now_ms`.
 pub fn mark_alive(now_ms: i64) needs { sql.Db } fails { sql.Error } { let _ = sql"UPDATE counter SET alive_ms = $now_ms".exec()? }
 
+/// Notes that a channel's chat isn't received since `since_ms`.
+fn Hub.lose(mut h: Hub, id: i64, since_ms: i64) needs { sql.Db } fails { sql.Error } {
+    h.lost.insert(id, since_ms)
+    let _ = sql"UPDATE channels SET lost_ms = $since_ms WHERE id = $id".exec()?
+}
+
+/// Since when a channel's chat wasn't received, if it was lost. It isn't any more.
+fn Hub.find_again(mut h: Hub, id: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let since = h.lost.remove(id)
+    if since.is_some() { let _ = sql"UPDATE channels SET lost_ms = 0 WHERE id = $id".exec()? }
+    since
+}
+
 /// Follows a change in who has which channels; one nobody has any more stops being received.
 fn Hub.refresh_channels(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     h.names = Map.new()
     for c in wanted()? { h.names.insert("${c.platform} ${c.name}", c.id) }
     let kept: Set<i64> = Set.new()
     for id in h.live.items_view() {
-        if (sql"SELECT count(*) FROM user_channels WHERE channel_id = $id".scalar<i64>()?) > 0 { let _ = kept.insert(id) } else { h.lost.insert(id, now_ms) }
+        if (sql"SELECT count(*) FROM user_channels WHERE channel_id = $id".scalar<i64>()?) > 0 { let _ = kept.insert(id) } else { h.lose(id, now_ms)? }
     }
     h.live = move kept
     let off: Set<i64> = Set.new()
@@ -434,14 +453,14 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
             if h.live.insert(id) {
                 h.tell_channel(id, .Live { channel: id, live: true })
                 // Someone may have brought back a channel nobody was reading.
-                let since = h.lost.remove(id) ?? sql"SELECT sent_ms FROM messages WHERE channel_id = $id ORDER BY seq DESC LIMIT 1".scalar_opt<i64>()? ?? 0
+                let since = h.find_again(id)? ?? sql"SELECT sent_ms FROM messages WHERE channel_id = $id ORDER BY seq DESC LIMIT 1".scalar_opt<i64>()? ?? 0
                 if platform == "twitch" && h.earlier.on { h.open_gap(id, r.login, since, now_ms)? }
                 else if since > 0 && !complete { batch.push(Incoming { channel: id, what: gap_message(platform, now_ms - since, now_ms) }) }
             }
         }
         .Off { platform, name } => if h.names.lookup("$platform $name") is .Some(id) {
             let _ = h.tubes.remove(id)
-            let _ = h.lost.remove(id)
+            let _ = h.find_again(id)?
             let _ = h.live.remove(id)
             let _ = h.off.insert(id)
             h.tell_channel(id, .Offline { channel: id })
@@ -460,7 +479,7 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
                 let id = h.names.lookup(key) ?? continue
                 if h.live.contains(id) { gone.push(id) }
             }
-            for id in gone { let _ = h.live.remove(id); h.lost.insert(id, now_ms - ago_ms) }
+            for id in gone { let _ = h.live.remove(id); h.lose(id, now_ms - ago_ms)? }
             for id in gone { h.tell_channel(id, .Live { channel: id, live: false }) }
         }
     }

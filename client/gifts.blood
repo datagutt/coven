@@ -1,0 +1,369 @@
+/// Folds floods of gifted subs: a gift bomb is one notice with the names of those who got one, and so are gifts
+/// from one person right after each other. How many names show is the user's choice, and a line under the
+/// notice shows or hides the rest. Which rows fold is decided in `fold_rows`, together with Coven's own lines.
+namespace coven
+
+/// How long after the header or previous gift another gift may still join the same bomb.
+const GIFT_WINDOW_MS: i64 = 30000
+/// Clock skew allowed between a bomb header and its child notices.
+const GIFT_JITTER_MS: i64 = 5000
+const YT_GIFT: str = " received a gift membership by "
+
+/// The gifts folded into a row: every `seq` in the group (leader first), how many names are hidden while it is
+/// closed (0 when all show), whether no name shows then, whether it is open, and what copying it gives.
+pub struct GiftRow {
+    seqs: Vec<i64> = []
+    more: u64 = 0
+    bare: bool = false
+    open: bool = false
+    text: str = ""
+}
+
+@derive(Copy, std.Eq, std.Show)
+enum GiftRole { None, Mystery, SubGift }
+
+/// What part `x` plays in gift grouping, or `.None` when it isn't a plain sub-gift notice.
+fn gift_kind(x: protocol.Message) -> GiftRole {
+    if !(x.kind is .Notice) || !x.text.is_empty() { return .None }
+    match x.facts {
+        .Some(f) if f.what == "submysterygift" => .Mystery
+        .Some(f) if f.what == "subgift" => .SubGift
+        _ => .None
+    }
+}
+
+/// Whether `x` is a sub-gift notice (deleted ones included, so edits still trigger regrouping).
+fn is_gift(x: protocol.Message) -> bool { !(gift_kind(x) is .None) }
+
+/// Trims whitespace, a leading `@` and trailing punctuation from a parsed name.
+fn clean_name(raw: view str) -> str {
+    let s = raw.trim().clone()
+    if s.starts_with("@") { s = s[1..s.len()].clone() }
+    while !s.is_empty() {
+        let last = s.byte(s.len() - 1)
+        if last == '!' || last == '.' || last == ',' || last == ':' { s = s[0..s.len() - 1].clone() } else { break }
+    }
+    s
+}
+
+/// First word of `raw`, stopping at whitespace or punctuation.
+fn take_token(raw: view str) -> str {
+    let s = raw.trim()
+    let end: u64 = 0
+    while end < s.len() {
+        let b = s.byte(end)
+        if b == '!' || b == '.' || b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == ',' { break }
+        end += 1
+    }
+    s[0..end].clone()
+}
+
+/// Unsigned number at the start of `raw`, or 0.
+fn leading_u64(raw: view str) -> u64 {
+    let n: u64 = 0
+    for b in raw.trim().clone().chars() {
+        // Thousands may be apart.
+        if b == ',' { continue }
+        if b < '0' || b > '9' || n > 1000000 { break }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    n
+}
+
+/// How many subs a mass-gift header announces, or 0 when unknown.
+fn gift_count(notice: str) -> u64 {
+    for needle in [" is gifting ", " gifted ", " Gifted ", " gave "] {
+        if (try notice.find(needle)) is .Ok(at) {
+            let n = leading_u64(notice[at + needle.len()..notice.len()])
+            if n > 0 { return n }
+        }
+    }
+    0
+}
+
+/// Shared-chat source key so gifts from different channels in a shared chat never merge.
+fn gift_shared(x: protocol.Message) -> str {
+    if x.facts is .Some(f) && f.shared { if f.source.is_empty() { "shared" } else { "shared:${std.text.lower(f.source)}" } } else { "" }
+}
+
+/// `(key, name)` for who gave a gift, or `("", "")` when unknown.
+fn gift_gifter(x: protocol.Message, role: GiftRole, platform: str) -> (str, str) {
+    // YouTube redemptions put the recipient in `name`/`login` and the gifter (often `@handle`) after " by ".
+    if role is .SubGift && (try x.notice.find(YT_GIFT)) is .Ok(at) {
+        let who = clean_name(x.notice[at + YT_GIFT.len()..x.notice.len()])
+        return if who.is_empty() { ("", "") } else { ("yt:${std.text.lower(who)}", who) }
+    }
+    if role is .Mystery && (platform == "youtube" || x.notice.contains(": Gifted ")) {
+        let who = clean_name(if !x.name.is_empty() { x.name } else { x.login })
+        return if who.is_empty() { ("", "") } else { ("yt:${std.text.lower(who)}", who) }
+    }
+    let name = if x.notice.starts_with("An anonymous user ") {
+        "An anonymous user"
+    } else if !x.name.is_empty() {
+        x.name.clone()
+    } else if !x.login.is_empty() {
+        x.login.clone()
+    } else {
+        for sep in [" is gifting ", " gifted ", " gave "] {
+            if (try x.notice.find(sep)) is .Ok(at) {
+                let who = x.notice[0..at].trim().clone()
+                if !who.is_empty() { break who }
+            }
+        } else { "" }
+    }
+    let key = if !x.user_id.is_empty() {
+        "id:${x.user_id}"
+    } else if !x.login.is_empty() {
+        "login:${std.text.lower(x.login)}"
+    } else if !name.is_empty() {
+        "who:${std.text.lower(name)}"
+    } else {
+        ""
+    }
+    (key, name)
+}
+
+/// Who received a `subgift` notice, or "" when the wording isn't recognised.
+fn gift_recipient(x: protocol.Message) -> str {
+    if (try x.notice.find(YT_GIFT)) is .Ok(at) {
+        let who = x.notice[0..at].trim().clone()
+        if !who.is_empty() { return who }
+    }
+    for needle in [" sub to ", " Sub to ", " of Tier 1 to ", " of Tier 2 to ", " of Tier 3 to "] {
+        if (try x.notice.find(needle)) is .Ok(at) {
+            let rest = x.notice[at + needle.len()..x.notice.len()].trim()
+            if rest.starts_with("this chat") { return "" }
+            let who = take_token(rest)
+            if !who.is_empty() { return who }
+        }
+    }
+    ""
+}
+
+/// Tier label in a `subgift` notice (such as `Tier 1`), or "".
+fn gift_tier(notice: str) -> str {
+    for label in ["Tier 1", "Tier 2", "Tier 3"] { if notice.contains(label) { return label.clone() } }
+    ""
+}
+
+/// Whether a gift was given by itself. Twitch then says how many there were before, and never does in a bomb.
+fn gift_direct(notice: str) -> bool {
+    for tail in ["They have given ", "They've gifted ", "This is their first Gift Sub"] { if notice.contains(tail) { return true } }
+    false
+}
+
+/// What a gift's notice says besides who got it, or "" when it says more than gifts in one row can tell, such as
+/// for how many months it is.
+fn gift_frame(x: protocol.Message, to: str) -> str {
+    if (try x.notice.find(YT_GIFT)) is .Ok(at) { return x.notice[at..x.notice.len()].clone() }
+    if !x.notice.contains(" gifted a ") && !x.notice.contains(" gave a ") { return "" }
+    for needle in [" sub to ", " Sub to "] {
+        if (try x.notice.find(needle)) is .Ok(at) && x.notice[at + needle.len()..x.notice.len()].trim().starts_with(to) { return x.notice[0..at].clone() }
+    }
+    ""
+}
+
+/// Gifts that become one row. `slot` is where it stands among the rows.
+struct GiftGroup {
+    bomb: bool
+    channel: i64
+    shared: str
+    gifter: str
+    tier: str
+    /// What every gift in a run says besides who got it, see `gift_frame`.
+    frame: str
+    expected: u64
+    seen: u64 = 0
+    sent_ms: i64
+    last_ms: i64
+    verdict: Verdict
+    user_id: str
+    seqs: Vec<i64>
+    names: Vec<str> = []
+    at: (u64, u64)
+    slot: u64 = 0
+    /// The row that its first message had.
+    was: Option<Row> = .None
+}
+
+/// What becomes of one gift.
+enum GiftFate {
+    /// It isn't shown here.
+    Hidden
+    /// A row of its own. It may count as one of a bomb's gifts all the same.
+    Alone { bomb: Option<u64> }
+    /// Goes into a group that is there already.
+    Joins { group: u64, name: str }
+    /// The first of a group, though others may never come.
+    Leads { group: GiftGroup }
+}
+
+/// The groups so far, in one walk over the messages.
+struct Gifts {
+    all: Vec<GiftGroup> = []
+    /// Bombs that miss some of their gifts.
+    open: Vec<u64> = []
+    /// Gifts without a header, as long as nothing comes between them.
+    run: Option<u64> = .None
+}
+
+/// The message as the user sees it and its verdict, or none when this split hides it.
+fn gift_seen(k: Ink, m: Model, at: (u64, u64), p: Fold) -> Option<(protocol.Message, Verdict)> {
+    if p.blended && m.is_copy(at.0, at.1, p.channels) { return .None }
+    let x = p.message(m, at)
+    if p.feed is .Some(f) && (x.alone() && k.coy || f.off.contains(x.activity() ?? return .None)) { return .None }
+    let seen = match m.see(at.0, x) { .Hidden => return .None, .Same => x.to_owned(), .Changed { message } => message }
+    if k.skips(seen) || (seen.deleted && k.shape.gone is .Hidden) { return .None }
+    let v = m.weigh(at.0, seen)
+    if v.hidden || !m.passes(k.filters, at.0, seen, v.marked) { return .None }
+    .Some((move seen, v))
+}
+
+/// Decides about the gift at `at`. A gift that is in doubt keeps a row of its own, so that no name is lost.
+fn Gifts.judge(g: Gifts, k: Ink, m: Model, at: (u64, u64), p: Fold) -> GiftFate {
+    let (x, v) = gift_seen(k, m, at, p) ?? return .Hidden
+    let channel = m.rooms[at.0].info.id
+    let platform = m.rooms[at.0].info.platform
+    let role = gift_kind(x)
+    let (gifter, _) = gift_gifter(x, role, platform)
+    if x.deleted || gifter.is_empty() { return .Alone { bomb: .None } }
+    let shared = gift_shared(x)
+    let tier = gift_tier(x.notice)
+    let lead = GiftGroup {
+        bomb: role is .Mystery, channel, shared: shared.clone(), gifter: gifter.clone(), tier: tier.clone(), frame: "", expected: gift_count(x.notice)
+        sent_ms: x.sent_ms, last_ms: x.sent_ms, verdict: v, user_id: x.user_id.clone(), seqs: [x.seq], at
+    }
+    if role is .Mystery {
+        // Kick says it in one notice and never who got them.
+        if platform == "kick" || x.notice.ends_with(" to this chat.") { return .Alone { bomb: .None } }
+        return .Leads { group: move lead }
+    }
+    let name = gift_recipient(x)
+    if name.is_empty() { return .Alone { bomb: .None } }
+    let bomb: Option<u64> = if gift_direct(x.notice) { .None } else {
+        for n in g.open {
+            let b = g.all[n]
+            if b.channel != channel || b.shared != shared || b.gifter != gifter { continue }
+            if !b.tier.is_empty() && !tier.is_empty() && b.tier != tier { continue }
+            if b.in_time(x) { break .Some(n) }
+        } else { .None }
+    }
+    // A gift to the user stands out, whatever the rest of the bomb does. On YouTube the notice is the
+    // recipient's, so what the user noted about them stands there.
+    let theirs = x.notice.contains(YT_GIFT) && !m.note_after(at.0, x).is_empty()
+    if m.sieve.own(platform, std.text.lower(name)) || theirs || !m.notes_on(channel, x.seq).is_empty() { return .Alone { bomb } }
+    if bomb is .Some(n) {
+        let b = g.all[n].verdict
+        let own = (v.mention && !b.mention) || (v.marked && (!b.marked || v.tint != b.tint))
+        return if own { .Alone { bomb } } else { .Joins { group: n, name } }
+    }
+    let frame = gift_frame(x, name)
+    if frame.is_empty() { return .Alone { bomb } }
+    if g.run is .Some(n) {
+        let r = g.all[n]
+        let b = r.verdict
+        if r.channel == channel && r.shared == shared && r.gifter == gifter && r.frame == frame && r.in_time(x) && b.marked == v.marked && b.mention == v.mention && b.tint == v.tint { return .Joins { group: n, name } }
+    }
+    lead.frame = frame
+    lead.names.push(name)
+    .Leads { group: move lead }
+}
+
+fn GiftGroup.in_time(g: GiftGroup, x: protocol.Message) -> bool { x.sent_ms >= g.sent_ms - GIFT_JITTER_MS && x.sent_ms <= g.last_ms + GIFT_WINDOW_MS }
+
+/// Notes that one more of a bomb's gifts came. One that has them all takes no others.
+fn Gifts.count(mut g: Gifts, bomb: u64, sent_ms: i64) {
+    g.all[bomb].last_ms = std.num.max<i64>(g.all[bomb].last_ms, sent_ms)
+    if !g.all[bomb].bomb { return }
+    g.all[bomb].seen += 1
+    if g.all[bomb].expected > 0 && g.all[bomb].seen >= g.all[bomb].expected { g.open.retain() { n => n != bomb } }
+}
+
+/// How many names a closed row shows.
+fn Named.most(g: Named) -> u64 { match g { .Each | .Bare => 0, .Five => 5, .Ten => 10, .All => std.u64.MAX } }
+
+/// What a group's row says, with `shown` of its names.
+fn gift_told(tongue: words.Words, m: Model, x: protocol.Message, g: GiftGroup, shown: u64) -> str {
+    let names: Vec<str> = [m.called("", g.names[i]) for i in 0..std.num.min<u64>(shown, g.names.len())]
+    let list: words.Value = .Text { text: std.text.join(names, ", ") }
+    if g.bomb {
+        if names.is_empty() { return x.notice.clone() }
+        let to = tongue.fill("To {names}", [("names", list)])
+        return "${x.notice}\n$to"
+    }
+    let (_, name) = gift_gifter(x, .SubGift, "")
+    let member = x.notice.contains(YT_GIFT)
+    let who: words.Value = .Text { text: if name == "An anonymous user" { tongue.t("An anonymous user") } else if member { m.called("", name) } else { m.called(x.login, name) } }
+    let n = g.names.len()
+    if member {
+        return if names.is_empty() { tongue.count(n, "{who} gifted 1 membership.", "{who} gifted {n} memberships.", [("who", who)]) }
+            else { tongue.count(n, "{who} gifted 1 membership to {names}.", "{who} gifted {n} memberships to {names}.", [("who", who), ("names", list)]) }
+    }
+    if g.tier.is_empty() {
+        return if names.is_empty() { tongue.count(n, "{who} gifted 1 sub.", "{who} gifted {n} subs.", [("who", who)]) }
+            else { tongue.count(n, "{who} gifted 1 sub to {names}.", "{who} gifted {n} subs to {names}.", [("who", who), ("names", list)]) }
+    }
+    let tier: words.Value = .Text { text: g.tier[5..g.tier.len()].clone() }
+    if names.is_empty() { tongue.count(n, "{who} gifted 1 Tier {tier} sub.", "{who} gifted {n} Tier {tier} subs.", [("who", who), ("tier", tier)]) }
+    else { tongue.count(n, "{who} gifted 1 Tier {tier} sub to {names}.", "{who} gifted {n} Tier {tier} subs to {names}.", [("who", who), ("tier", tier), ("names", list)]) }
+}
+
+/// The one row for a group.
+fn gift_row(mut k: Ink, sh: ui.Window, m: Model, g: GiftGroup, p: Fold) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+    let most = k.display.gifts.most()
+    let all = g.names.len()
+    let more = all - std.num.min<u64>(most, all)
+    let open = more > 0 && g.seqs.any({ s => k.expanded.contains(s) })
+    let x = p.message(m, g.at)
+    let text = gift_told(k.words, m, x, g, all).replace("\n", " ")
+    let told = gift_told(k.words, m, x, g, if open { all } else { most })
+    let row = build_item(mut k, sh, m, g.at, p, told) ?? return .None
+    if more > 0 { row.h += fold_height(k.shape) }
+    // The first gift of such a row is about one of many people.
+    if !g.bomb && x.notice.contains(YT_GIFT) { row.user_id = "" }
+    row.gift = .Some(GiftRow { seqs: g.seqs.clone(), more, bare: most == 0, open, text })
+    .Some(move row)
+}
+
+/// Whether the row is that of a group with these messages, as it would be made now.
+fn Row.has_gifts(r: Row, g: GiftGroup, k: Ink) -> bool {
+    match r.gift {
+        .None => g.seqs.len() == 1
+        .Some(had) => had.seqs == g.seqs && r.marked == g.verdict.marked && r.mention == g.verdict.mention && r.tint == g.verdict.tint && had.open == (had.more > 0 && g.seqs.any({ s => k.expanded.contains(s) }))
+    }
+}
+
+/// The last message a row stands for.
+fn Row.last_seq(r: Row) -> i64 { if r.gift is .Some(g) { std.num.max<i64>(r.seq, g.seqs[g.seqs.len() - 1]) } else { r.seq } }
+
+/// Whether the name of the gift `seq` is among those that a closed row doesn't show.
+fn GiftRow.hides(g: GiftRow, seq: i64) -> bool {
+    if g.open { return false }
+    for i in g.seqs.len() - g.more..g.seqs.len() { if g.seqs[i] == seq { return true } }
+    false
+}
+
+/// Whether gifts fold, and one of these messages is one.
+fn Ink.folds_gift(k: Ink, x: protocol.Message) -> bool { !(k.display.gifts is .Each) && is_gift(x) }
+
+/// The same for the messages `from..to` of a room.
+fn Ink.folds_gifts(k: Ink, m: Model, i: u64, from: u64, to: u64) -> bool { for n in from..to { if k.folds_gift(m.rooms[i].messages[n]) { return true } }; false }
+
+/// The row in some split that message `seq` leads, when gifts are folded there.
+fn App.gifts_of(a: App, channel: i64, seq: i64) -> Option<GiftRow> {
+    for p in a.panes {
+        if protocol.is_activity(p.frame.channel) { if !p.sources.contains(channel) { continue } } else if !p.all().contains(channel) { continue }
+        if p.rows.row_with(seq) is .Some(n) && p.rows.rows[n].seq == seq && p.rows.rows[n].gift is .Some(g) { return .Some(g.clone()) }
+    }
+    .None
+}
+
+/// The line under a notice about many gifts, which shows or hides the names that don't fit.
+fn draw_gift_fold(a: App, mut v: ui.View<Msg>, l: Look, s: Shape, pane: i64, g: GiftRow) {
+    v.row("gift_fold", ui.Box { h: .Fixed(fold_height(s)), align: .Center }) { mut v =>
+        let st = v.style(ui.Style { font: chat_font(s, time_size(s.size), ui.FACE_SEMIBOLD), color: .Some(l.muted), hover_color: .Some(l.text) })
+        let say = if g.bare { if g.open { a.t("Hide names") } else { a.count(g.more, "Show 1 name", "Show {n} names") } } else if g.open { a.t("Show fewer names") } else { a.count(g.more, "Show 1 more name", "Show {n} more names") }
+        v.text("more", say, st)
+        v.on_click(displaying(.ToggleGift { channel: pane, seqs: g.seqs.clone() }))
+    }
+}

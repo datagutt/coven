@@ -38,19 +38,28 @@ fn Model.stop_in(m: Model, id: i64, s: Stop) -> Option<i64> {
 /// Finds the row that the line goes above, in split `n`.
 fn App.place_stop(mut a: App, n: u64) -> bool {
     let first: i64 = 0
+    let upto: i64 = 0
     if a.shows_between(.Stops) {
         for id in a.panes[n].all() {
             let s = a.stops.at.lookup(id) ?? continue
             let seq = a.m.stop_in(id, s) ?? { first = 0; break }
-            if seq > 0 && (first == 0 || seq < first) { first = seq }
+            if seq > 0 { first = if first == 0 { seq } else { std.num.min(first, seq) }; upto = std.num.max(upto, s.upto) }
         }
     }
     let at = if first == 0 { 0 } else { a.panes[n].rows.find(first) }
-    let stop = if at == 0 || at >= a.panes[n].rows.rows.len() { 0 } else { a.panes[n].rows.rows[at].seq }
+    // A gift may be in a row further up. The next one that was news then has the line, if there is any.
+    while at < a.panes[n].rows.rows.len() && a.panes[n].rows.rows[at].seq != first && a.is_own_line(n, a.panes[n].rows.rows[at].seq) { at += 1 }
+    let stop = if at == 0 || at >= a.panes[n].rows.rows.len() || a.panes[n].rows.rows[at].seq > upto { 0 } else { a.panes[n].rows.rows[at].seq }
     if stop == a.panes[n].rows.stop { return false }
     a.panes[n].rows.stop = stop
     a.panes[n].rows.stale = true
     true
+}
+
+/// Whether message `seq` in split `n` is one of Coven's own lines.
+fn App.is_own_line(a: App, n: u64, seq: i64) -> bool {
+    for id in a.panes[n].all() { if a.m.message(id, seq) is .Some(x) { return x.kind is .System } }
+    false
 }
 
 fn draw_stop(mut v: ui.View<Msg>, l: Look) { v.rect("stop", ui.Box { h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(l.accent) }) }) }

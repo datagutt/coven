@@ -1173,7 +1173,7 @@ What it costs, in a release build, in a chat of 2,899 lines and in 5 merged chan
 
 The server takes 0.35 ms to store a gap line that folds an earlier one, and 0.05 ms for a message.
 
-**A chat that is lost while the server restarts can have too short a time.** After a restart the server counts from when it last ran, and not from when it lost the chat. This was read in the code and not tried.
+**A chat that was lost before the server restarted keeps its time.** The server stores when it lost each chat, so the line counts from then and not from when the server last ran. A test loses one of two chats, starts the server twice and gets both back: one line says 2 hours and the other 1.
 
 Not covered: a real Twitch and the real recent-messages.robotty.de; a finger on a real phone, where the app was only built; how much memory the server needs with 20 busy channels.
 
@@ -1203,3 +1203,33 @@ Run on 25 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x720, 
 - Typing 60 letters in the search took a median of 4.1 to 4.7 ms from key to picture in Norwegian, and 5.2 to 5.4 ms in English, three times each. The slowest letter took 16.5 ms, in English. Drawing every setting twice is lost in that.
 
 Not covered: a real window; Windows and Linux, where the words in the file dialogs are in English; the app on a phone, which was only built; opening Coven to the network, whose texts are seen in the tests only.
+
+## Folded gifts, and a choice for them and for Coven's own lines: passed in the scripted app
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`, after pull request #9 by pjeweb, at 1000x720 and narrow, in Dark, in English and Norwegian. The Twitch and 7TV were the made-up ones.
+
+- Somebody gave 12 subs. Each choice under *When somebody gifts many subs* changed the open chat at once: 13 lines, one with no names, one with 5 or 10 names and a line for the rest, and one with all 12.
+- Two people gave subs in two merged channels at the same time. Each had a row with their own names, and an activity feed beside it showed the same. *Hide subs and memberships* took them out of the feed.
+- With *Fold Coven's own grey lines* off, five lines about emotes and the stream stood with their time and full text, and four of them in a merged chat with the marks of their channels.
+- Both choices were found by searching for "gift bomb" and "grey". Nothing is cut off at 340 points in the made-up language.
+- **A line of Coven's own after a bomb gave all its gifts a second row.** Only the pictures showed it. It is fixed, and the tests with gifts in random order have such lines more often now.
+- The line for news stood above a line of Coven's own when the first unread message was a gift in a row further up. It goes to the next message that was unread, or away.
+
+What it costs, in a release build with 2,400 messages, with 20 gifts from one person in each 300. The middle value is of many runs, before the pull request and with it:
+
+| | One channel | 5 merged |
+|---|---|---|
+| Everything laid out | 9.5 ms, 9.3 ms | 10.1 ms, 9.9 ms |
+| A message comes | 0.01 ms, 0.01 ms | 0.02 ms, 0.02 ms |
+| One gift of 100 comes | 0.01 ms, 0.33 ms | 0.01 ms, 0.56 ms |
+| 100 gifts come at once | 0.2 ms, 0.6 ms | 0.2 ms, 0.9 ms |
+| 100 older messages | 0.5 ms, 0.5 ms | 0.7 ms, 1.5 ms |
+
+What is known to be so:
+
+- **Two bombs at the same time from the same person, of the same tier, can't be told apart.** The names go to the first until it has all of its own. The same goes for two anonymous ones. Every name is there once.
+- Gifts that come before the notice about their bomb have a row of their own.
+- A nickname shows in the list when it was given to the name in Twitch's notice. For a name in other letters, such as Japanese ones, the notice doesn't have the login, so the name stays.
+- The app on a phone has no page for these two choices, as it has none for the others under *Reading*. It shows 5 names and folds.
+
+Not covered: a real Twitch, YouTube or Kick, a real window, and a finger on a real phone. For the phone the app was only built, and a test checks the height of the line.
