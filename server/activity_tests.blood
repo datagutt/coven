@@ -261,6 +261,49 @@ test "refused EventSub subscriptions back off longer than transient errors" {
     }
 }
 
+fn subscribes_to(h: Hub, of: str) -> bool { h.errands.any({ e => e.task is .Subscribe { kind, .. } && kind == of }) }
+
+test "what is needed to moderate is asked again soon, and all of it when the login changes" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = broadcaster_hub([MOD_LOG, READ_FOLLOWERS, "chat:read"])?
+        for of in [MOD_EVENT, FOLLOW_EVENT] {
+            let k = h.errands.find_index({ e => e.task is .Subscribe { kind, .. } && kind == of }) ?? 999
+            let e = h.errands[k].clone()
+            h.ran(Ran { errand: move e, answer: .Refused { why: "403" } }, 12000)?
+        }
+        h.errands = []
+        h.tend(12000 + RESUBSCRIBE_MS + 1000)?
+        assert subscribes_to(h, MOD_EVENT) && !subscribes_to(h, FOLLOW_EVENT)
+        // The same answer about the login changes nothing, and another one has all of it asked again.
+        for third in ["chat:read", WHISPER] {
+            h.errands = []
+            h.ran(Ran { errand: Errand { task: .Check, account: 1, user: 1, seat: 0, born: 80000 }, answer: .Checked { mods: .None, scopes: [MOD_LOG, READ_FOLLOWERS, third.clone()] } }, 80000)?
+            h.tend(81000)?
+            assert subscribes_to(h, FOLLOW_EVENT) == (third == WHISPER)
+        }
+    }
+}
+
+test "follows leave Twitch's room for what is needed to moderate" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = broadcaster_hub([AUTOMOD, MOD_LOG, READ_FOLLOWERS])?
+        for i in 1000..1080i64 {
+            add_channel(1, "twitch", "room$i")?
+            let id = sql"SELECT id FROM channels WHERE name = ${"room$i"}".scalar<i64>()?
+            h.listed.push(Listed { channel: id, id: "$i", login: "room$i", platform: "twitch" })
+            let _ = h.keys[0].mods.insert("$i")
+        }
+        h.errands = []
+        h.keys[0].subscribed = Subscribed { session: "s2" }
+        h.resubscribe = true
+        h.subscribe(13000)?
+        let follows = [e.born for e in h.errands if e.task is .Subscribe { kind, .. } && kind == FOLLOW_EVENT].len()
+        assert h.errands.len() == MOST_SUBSCRIPTIONS - SPARE_SUBSCRIPTIONS && follows == h.errands.len() - 81 * 3
+    }
+}
+
 test "broadcaster-only EventSub subscriptions omit moderator_user_id and Helix fetches campaigns" {
     provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
         let sub_charity = Task.Subscribe { kind: CHARITY_DONATE, version: "1", room: "22", session: "s1" }

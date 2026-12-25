@@ -2,7 +2,8 @@
 /// back. Each account has a connection of its own, because Twitch lets one carry the subscriptions
 /// of a single user. Subscribing is an errand, so no token ever comes here.
 ///
-/// Twitch allows a user 3 connections to one app, with 300 subscriptions each.
+/// Twitch allows a user 3 connections to one app, with 300 subscriptions each. None of ours count
+/// towards its other limit, the cost, because the account itself allows them.
 namespace coven_server
 
 const EVENTS_PATH: str = "/ws?keepalive_timeout_seconds=30"
@@ -167,9 +168,16 @@ fn overhear(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, move o: Overheard
 /// What an account is subscribed to, each written as `kind room`.
 pub struct Subscribed { session: str = "", to: Set<str> = Set.new(), failed: Set<str> = Set.new(), retry: i64 = 0, refused: Map<str, i64> = Map.new() }
 
-/// How long after a failure we ask again, and after Twitch refused it (such as for a non-affiliate).
+/// How long after a failure we ask again, and after Twitch refused what not every channel has.
 const RESUBSCRIBE_MS: i64 = 60000
 const REFUSED_SUB_MS: i64 = 3600000
+const MOST_SUBSCRIPTIONS: u64 = 300
+/// Of those, what follows leave free for channels that are added later.
+const SPARE_SUBSCRIPTIONS: u64 = 30
+
+/// Whether Twitch refuses this for whole kinds of channels, such as those without channel points. The
+/// rest is refused only by mistake or for a moment, and moderators can't be without it for long.
+fn may_lack(kind: str) -> bool { kind == FOLLOW_EVENT || kind == REDEMPTION_EVENT || CHARITY_EVENTS.contains(kind) }
 
 /// What an account is told about a room it moderates, and Twitch's version of it.
 fn Key.events(k: Key) -> Vec<(str, str)> {
@@ -177,7 +185,6 @@ fn Key.events(k: Key) -> Vec<(str, str)> {
     if k.allows(AUTOMOD) { for kind in AUTOMOD_EVENTS { out.push((kind.clone(), "2")) } }
     if k.allows(MOD_LOG) { out.push((MOD_EVENT, "2")) }
     if k.allows(READ_SUSPECTS) { for kind in SUSPECT_EVENTS { out.push((kind.clone(), "1")) } }
-    if k.allows(READ_FOLLOWERS) { out.push((FOLLOW_EVENT, "2")) }
     out
 }
 
@@ -219,18 +226,23 @@ fn Hub.subscribe(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     for i in 0..h.keys.len() {
         let user = h.keys[i].user
         let needed: Vec<(str, str, str)> = []
+        // Follows go last, so that what is needed to moderate has room in every channel first.
+        let last: Vec<(str, str, str)> = []
+        if h.keys[i].platform == "twitch" && !h.keys[i].refresh.is_empty() && h.keys[i].allows(WHISPER) { needed.push((WHISPER_EVENT, "1", "")) }
         for r in h.listed {
             if r.platform != "twitch" || h.keys[i].platform != "twitch" || !h.keys[i].can_moderate(r.id) || !has_channel(user, r.channel)? { continue }
             for (kind, version) in h.keys[i].events() { needed.push((kind.clone(), version.clone(), r.id.clone())) }
             if h.keys[i].id == r.id { for (kind, version) in h.keys[i].owner_events() { needed.push((kind.clone(), version.clone(), r.id.clone())) } }
+            if h.keys[i].allows(READ_FOLLOWERS) { last.push((FOLLOW_EVENT, "2", r.id.clone())) }
         }
-        if h.keys[i].platform == "twitch" && !h.keys[i].refresh.is_empty() && h.keys[i].allows(WHISPER) { needed.push((WHISPER_EVENT, "1", "")) }
+        for x in last { needed.push(x.clone()) }
         // The connection goes, and its subscriptions with it.
         if needed.is_empty() { h.keys[i].subscribed = Subscribed {}; continue }
         ears.push(h.keys[i].account)
         let session = h.keys[i].subscribed.session.clone()
         if session.is_empty() { continue }
         for (kind, version, room) in needed {
+            if h.keys[i].subscribed.to.len() >= (if kind == FOLLOW_EVENT { MOST_SUBSCRIPTIONS - SPARE_SUBSCRIPTIONS } else { MOST_SUBSCRIPTIONS }) { break }
             if !h.keys[i].subscribed.to.insert("$kind $room") { continue }
             h.run(i, Errand { task: .Subscribe { kind: kind.clone(), version: version.clone(), room: room.clone(), session: session.clone() }, user, seat: 0, born: now_ms })
         }
@@ -238,13 +250,17 @@ fn Hub.subscribe(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     if ears != h.ears { h.ears = move ears; h.relisten = true }
 }
 
-/// Notes that a subscription is missing, to try again in a while. A refusal waits much longer so
-/// non-affiliate channels aren't asked every minute.
+/// Notes that a subscription is missing, to try again in a while.
 fn Hub.unsubscribed(mut h: Hub, k: u64, kind: str, room: str, now_ms: i64, refused: bool = false) {
     let key = "$kind $room"
-    if refused { h.keys[k].subscribed.refused.insert(key, now_ms + REFUSED_SUB_MS); return }
+    if refused && may_lack(kind) { h.keys[k].subscribed.refused.insert(key, now_ms + REFUSED_SUB_MS); return }
     let _ = h.keys[k].subscribed.failed.insert(key)
     if h.keys[k].subscribed.retry == 0 { h.keys[k].subscribed.retry = now_ms + RESUBSCRIBE_MS }
+}
+
+/// Forgets what Twitch refused, when a login may do something else than before.
+fn Subscribed.ask_again(mut s: Subscribed) {
+    for kind in std.mem.replace(mut s.refused, Map.new()).keys_view() { let _ = s.to.remove(kind) }
 }
 
 /// Takes what the listener heard.
