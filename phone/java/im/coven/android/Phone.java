@@ -1,17 +1,24 @@
 package im.coven.android;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.WindowInsetsController;
+import android.widget.Toast;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import org.bloodlang.ui.BloodView;
@@ -58,6 +65,28 @@ final class Phone {
                 v.setSystemUiVisibility(dark ? now | light : now & ~light);
             }
         });
+    }
+
+    static void open(byte[] url) {
+        BloodView v = view;
+        if (v != null) main.post(() -> {
+            try { v.getContext().startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(new String(url, StandardCharsets.UTF_8)))); }
+            catch (ActivityNotFoundException no) { Toast.makeText(v.getContext(), "This phone has no app that opens it.", Toast.LENGTH_SHORT).show(); }
+        });
+    }
+
+    static void copy(byte[] text) {
+        BloodView v = view;
+        if (v != null) main.post(() -> {
+            v.getContext().getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Coven", new String(text, StandardCharsets.UTF_8)));
+            // From Android 13 on the system says so itself.
+            if (Build.VERSION.SDK_INT < 33) Toast.makeText(v.getContext(), "Copied", Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    static void buzz() {
+        BloodView v = view;
+        if (v != null) main.post(() -> v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
     }
 
     /** The first chat is on screen. Android logs how long that took. */

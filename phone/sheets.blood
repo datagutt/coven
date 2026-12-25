@@ -1,0 +1,141 @@
+/// What comes up from below: what a message offers after a long press, and the card of who wrote it. Both
+/// have the desktop's own lines, in a size for fingers.
+namespace coven
+
+const SHEET_LINE: f32 = 50.0
+
+fn Phone.sheet(p: Phone) -> bool { p.a.menu.is_some() || p.a.m.person.is_some() }
+
+fn Phone.shut(mut p: Phone) {
+    p.sure = ""
+    p.a.menu = .None
+    p.a.m.person = .None
+}
+
+/// Whether the phone can do what a line of the desktop's menu does.
+fn fits_phone(msg: Msg) -> bool {
+    match msg {
+        .Follow { .. } | .Browse { .. } | .Copy { .. } | .CopyLine { .. } | .ReplyTo { .. } | .Mention { .. } | .Look { .. } | .Act { .. } => true
+        _ => false
+    }
+}
+
+/// The lines of the sheet on screen.
+fn Phone.sheet_lines(p: Phone) -> Vec<MenuLine> {
+    let a = p.a
+    if a.menu is .Some(o) {
+        let all: Vec<MenuLine> = []
+        for c in a.choices(o) { if c.msg is .Some(m) { if fits_phone(m) { all.push(c.clone()) } } }
+        return all
+    }
+    let who = a.m.person ?? return []
+    if a.told.login.is_empty() { return [] }
+    let out: Vec<MenuLine> = []
+    let platform = a.m.platform(who.channel)
+    if a.speaks(who.channel) { out.push(choice("Mention", phone_msg("call"))) }
+    out.push(choice("Copy name", .Copy { text: a.told.login.clone() }))
+    out.push(choice("Open on ${protocol.platform_name(platform)}", .Browse { url: protocol.page_of(platform, a.told.login) }))
+    if a.m.moderator(a.liked(who.channel), who.channel).is_none() { return out }
+    let most = longest_timeout(platform)
+    for t in a.m.modding.times { if t <= most { out.push(choice("Time out ${span(t)}", .Act { channel: who.channel, act: .Timeout { user_id: who.user_id.clone(), seconds: t } }, true)) } }
+    out.push(choice("Ban", .Act { channel: who.channel, act: .Ban { user_id: who.user_id.clone() } }, true))
+    out.push(choice(unban_label(platform), .Act { channel: who.channel, act: .Unban { user_id: who.user_id.clone() } }))
+    out
+}
+
+/// What pressing line `n` does. One that takes somebody's words away needs a second press: a finger slips.
+fn Phone.press_line(mut p: Phone, n: u64) -> Option<Msg> {
+    let all = p.sheet_lines()
+    if n >= all.len() { return .None }
+    if all[n].strong && p.sure != all[n].label { p.sure = all[n].label.clone(); return .None }
+    let msg = all[n].msg.clone()
+    // The card stays, as it shows what became of it.
+    if p.a.menu.is_some() || !all[n].strong { p.shut() } else { p.sure = "" }
+    msg
+}
+
+fn draw_sheet(p: Phone, mut v: ui.View<Msg>) {
+    let a = p.a
+    let l = a.look
+    v.stack("sheet_cover", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.5)) }) }) { mut v =>
+        v.on_click(phone_msg("shut"))
+        v.key(.Escape, .{}, phone_msg("shut"))
+    }
+    let most = (a.window_h - p.edges.top - p.edges.bottom) * 0.8
+    v.col("sheet_place", ui.Box { h: .Fill, justify: .End }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(l.side), radius: 14.0, overlay: true, clip_children: true })
+        let wide = a.window_w - p.edges.left - p.edges.right
+        v.col("sheet", ui.Box { h: .Hug, pad: ui.Insets { left: p.edges.left, top: 10.0, right: p.edges.right, bottom: p.edges.bottom + 8.0, specified: true }, style: st }) { mut v =>
+            if a.menu is .Some(o) { draw_message_sheet(p, mut v, o, most) } else if a.m.person is .Some(who) { draw_card_sheet(p, mut v, who, most, wide) }
+        }
+    }
+}
+
+fn draw_message_sheet(p: Phone, mut v: ui.View<Msg>, o: Menu, most: f32) {
+    let l = p.a.look
+    let all = p.sheet_lines()
+    if p.a.about(o) is .Some(x) {
+        let words = if x.text.is_empty() { x.notice.clone() } else if p.a.m.at(o.channel) is .Some(i) { p.a.m.reworded(i, x).text.clone() } else { x.text.clone() }
+        v.col("about", ui.Box { h: .Fixed(44.0), gap: 2.0, pad: ui.Insets.xy(18.0, 2.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if !x.login.is_empty() { say(mut v, "who", p.a.m.called(x.login, x.name), 14.0, ui.FACE_SEMIBOLD, l.text) }
+            say(mut v, "words", short(words, 46), 13.0, ui.FACE_REGULAR, l.muted)
+        }
+    }
+    else { v.row("gone", ui.Box { h: .Fixed(SHEET_LINE), align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v => say(mut v, "why", "This message is no longer here.", 15.0, ui.FACE_REGULAR, l.muted) } }
+    let tall = all.len().to_f32() * SHEET_LINE
+    v.scroll("lines", ui.Box { h: .Fixed(std.f32.min(tall, most - 60.0)) }) { mut v =>
+        for n in 0..all.len() {
+            let sure = all[n].strong && p.sure == all[n].label
+            v.row_ix(n, ui.Box { h: .Fixed(SHEET_LINE), align: .Center, pad: ui.Insets.xy(18.0, 0.0), style: v.style(ui.Style { bg: if sure { .Some(l.raised) } else { .None } }) }) { mut v => say(mut v, "label", if sure { "Press again: ${all[n].label}" } else { all[n].label.clone() }, 16.0, if sure { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if all[n].strong { l.warn } else { l.text }) }
+            v.on_click(phone_msg("do $n"))
+        }
+    }
+}
+
+fn draw_card_sheet(p: Phone, mut v: ui.View<Msg>, who: Person, most: f32, wide: f32) {
+    let a = p.a
+    let l = a.look
+    let all = p.sheet_lines()
+    v.scroll("card", ui.Box { h: .Fixed(std.f32.min(520.0, most)), gap: 10.0, pad: ui.Insets.xy(18.0, 6.0) }) { mut v =>
+        v.row("top", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            let id = if who.face.is_empty() { ui.ImageId.none() } else { a.gallery.image(who.face) }
+            if id.is_none() { v.rect("face", ui.Box { w: .Fixed(56.0), h: .Fixed(56.0), style: v.style(ui.Style { bg: .Some(l.raised), radius: 8.0 }) }) } else { v.image("face", ui.Size { w: 56.0, h: 56.0 }, id) }
+            v.col("who", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                say(mut v, "name", if a.told.name.is_empty() { "…" } else { a.told.name.clone() }, 19.0, ui.FACE_BOLD, a.told.color)
+                for i in 0..a.told.known.len() { say(mut v, "known$i", a.told.known[i], 13.0, ui.FACE_REGULAR, l.muted) }
+            }
+        }
+        draw_card_badges(a, mut v)
+        // The library doesn't wrap rows.
+        let n: u64 = 0
+        while n < all.len() {
+            let first = n
+            let used: f32 = 0.0
+            while n < all.len() {
+                let more = all[n].label.char_count().to_f32() * 8.6 + 40.0
+                if n > first && used + more > wide - 36.0 { break }
+                used += more
+                n += 1
+            }
+            v.row_at("ways", first, ui.Box { h: .Fixed(TOUCH - 4.0), gap: 8.0 }) { mut v =>
+                for k in first..n {
+                    // It stays under the finger, so it doesn't get longer.
+                    let sure = all[k].strong && p.sure == all[k].label
+                    tap_button(mut v, "way$k", if sure { "Sure?" } else { all[k].label.clone() }, 15.0, if sure { l.on_accent } else if all[k].strong { l.warn } else { l.text }, .Some(if sure { l.accent } else { l.raised }), phone_msg("do $k"))
+                }
+                v.space()
+            }
+        }
+        if !p.why().is_empty() { say(mut v, "why", p.why(), 14.0, ui.FACE_MEDIUM, l.warn) }
+        for i in 0..a.told.facts.len() { say(mut v, "fact$i", a.told.facts[i], 13.0, ui.FACE_REGULAR, l.muted) }
+        if !a.carding.note.is_empty() && !a.hidden(.Private) { say(mut v, "note", "Your note: ${a.carding.note}", 13.0, ui.FACE_REGULAR, l.text) }
+        // The newest first, where the eye lands.
+        for n in 0..a.told.lines.len() {
+            let (time, text, gone) = a.told.lines[a.told.lines.len() - 1 - n]
+            v.row_at("said", n, ui.Box { h: .Hug, gap: 10.0, style: v.style(ui.Style { opacity: if gone { 0.45 } else { 1.0 } }) }) { mut v =>
+                v.text("time", time, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) }))
+                say(mut v, "text", text, 14.0, ui.FACE_REGULAR, l.text)
+            }
+        }
+    }
+}

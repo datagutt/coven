@@ -2,7 +2,7 @@
 
 It answers one question: is Blood good enough on Android for a real Coven app? It isn't released and may be thrown away. What it showed is in [docs/tests.md](../docs/tests.md).
 
-It signs in with a link, lists the channels, and shows one live chat at a time that you can write in. Swipe sideways or use the list to change channel. Nothing else is there.
+It signs in with a link, lists the channels, and shows one live chat at a time that you can write in. Swipe sideways or use the list to change channel. Press a message for a while to answer it, copy it, or, for moderators, delete it or time out and ban who wrote it; the last two ask for a second press. Tap a name for the user card, and a link to open it. Nothing else is there.
 
 ## Build
 
@@ -26,6 +26,8 @@ It takes a little over a minute. An emulator draws with the computer's own graph
 
 - `package.blood` isn't a member of the workspace, and `blood check` at the root doesn't look at it. The build copies the workspace to a folder of its own, puts these files beside those of `client/`, and builds them as one package. That way the phone uses the desktop app's code without any change there.
 - `phone.blood` and `screens.blood` are the app, `android.blood` is what Android calls.
+- `finger.blood` decides what a moving finger means and needs only `std`. Its tests aren't among the workspace's: put it and `finger_tests.blood` in a folder with a `package.blood` of their own and run `blood test` there.
+- A long press is passed on as the desktop's right-click, so `sheets.blood` shows the desktop's own menu, less what the phone can't do.
 - `java/` is the Activity, and TLS with Android's own list of whom to trust. `native/wire_android.c` takes the place of the desktop's connection.
 - The token is in the app's private folder and backups are off. A real app should encrypt it with a key from Android's Keystore.
 

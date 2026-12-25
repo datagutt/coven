@@ -12,7 +12,7 @@
 static JavaVM *vm;
 static pthread_key_t attached;
 static jclass phone, tls;
-static jmethodID m_news, m_later, m_dark, m_emoji, m_bars, m_shown;
+static jmethodID m_news, m_later, m_dark, m_emoji, m_bars, m_shown, m_open, m_copy, m_buzz;
 
 int32_t blood_android_register_view(uint64_t java_vm);
 
@@ -47,7 +47,10 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *java_vm, void *reserved) {
     m_emoji = (*env)->GetStaticMethodID(env, phone, "emoji", "([BI)[B");
     m_bars = (*env)->GetStaticMethodID(env, phone, "bars", "(Z)V");
     m_shown = (*env)->GetStaticMethodID(env, phone, "shown", "()V");
-    if (!m_shown || !m_bars || !m_news || !m_later || !m_dark || !m_emoji) return JNI_ERR;
+    m_open = (*env)->GetStaticMethodID(env, phone, "open", "([B)V");
+    m_copy = (*env)->GetStaticMethodID(env, phone, "copy", "([B)V");
+    m_buzz = (*env)->GetStaticMethodID(env, phone, "buzz", "()V");
+    if (!m_open || !m_copy || !m_buzz || !m_shown || !m_bars || !m_news || !m_later || !m_dark || !m_emoji) return JNI_ERR;
     return blood_android_register_view((uint64_t)(uintptr_t)java_vm);
 }
 
@@ -130,6 +133,25 @@ uint64_t coven_look_fonts(uint8_t *out, uint64_t cap) { (void)out; (void)cap; re
 void coven_phone_bars(uint32_t dark) {
     JNIEnv *env = coven_env();
     (*env)->CallStaticVoidMethod(env, phone, m_bars, (jboolean)(dark != 0));
+    forget_exception(env);
+}
+
+static void give(jmethodID to, const uint8_t *text, uint64_t len) {
+    JNIEnv *env = coven_env();
+    jbyteArray said = (*env)->NewByteArray(env, (jsize)len);
+    if (!said) { forget_exception(env); return; }
+    (*env)->SetByteArrayRegion(env, said, 0, (jsize)len, (const jbyte *)text);
+    (*env)->CallStaticVoidMethod(env, phone, to, said);
+    forget_exception(env);
+    (*env)->DeleteLocalRef(env, said);
+}
+
+void coven_phone_open(const uint8_t *url, uint64_t len) { give(m_open, url, len); }
+void coven_phone_copy(const uint8_t *text, uint64_t len) { give(m_copy, text, len); }
+
+void coven_phone_buzz(void) {
+    JNIEnv *env = coven_env();
+    (*env)->CallStaticVoidMethod(env, phone, m_buzz);
     forget_exception(env);
 }
 

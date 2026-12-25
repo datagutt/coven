@@ -1,6 +1,11 @@
 /// What Android calls: opening, events, frames and the text field; and the thread behind the window.
 namespace coven
 
+/// How long a finger rests for a long press; Android's own is 400 to 500.
+const HOLD_MS: u64 = 400
+/// Control among an event's `mods`.
+const CONTROL: u32 = 8
+
 /// What the window and the thread behind it leave for each other. Blood's channels can't be reached from
 /// two threads that Java started, so that thread has them, as `main` has them on a computer.
 pub struct Mail {
@@ -20,6 +25,8 @@ linear struct Droid {
     seen_ns: u64 = 0
     /// A chat was on screen.
     shown: bool = false
+    /// Where a finger rests on the chat, and since when.
+    rests: Option<(i32, i32, u64)> = .None
 }
 
 /// Carries mail to and from the connection and the fetchers until the app closes.
@@ -167,6 +174,12 @@ fn Droid.event(mut d: Droid, handle: u64, e: ui.engine.HostEvent, text: [u8]) ->
     if !d.there { d.there = true; d.sh = ui.Window.adopt(handle, .Dark, ui.SurfaceMode.Standard { tabbed: false }) }
     let more: u32 = 0
     let editing: u32 = 0
+    if e.kind == ui.engine.EV_DOWN {
+        let y = e.b.to_f32() / 16.0
+        let top = d.p.edges.top + TOUCH
+        if d.p.a.screen is .Chat && !d.p.list && !d.p.sheet() && y > top && y < top + d.p.room() { d.rests = .Some((e.a, e.b, std.sys.Clock.now())); NativePhone.later(HOLD_MS) }
+    }
+    else if e.kind == ui.engine.EV_UP || e.kind == ui.engine.EV_SCROLL || e.kind == ui.engine.EV_BLUR || e.kind == ui.engine.EV_RESIZE { d.rests = .None }
     match e.kind {
         ui.android.EV_EXTERNAL => {
             if e.a == AWAKE && d.p.a.account is .Some(x) && !d.p.a.busy { d.p.a.tell.push(.SignIn { account: x.clone() }); d.send() }
@@ -186,7 +199,7 @@ fn Droid.event(mut d: Droid, handle: u64, e: ui.engine.HostEvent, text: [u8]) ->
         }
         ui.android.EV_EDIT | ui.android.EV_EDITOR_HEIGHT => if d.edited(e, text) { d.s.inner.window.invalidate() }
         ui.android.EV_SUBMIT => { if d.s.inner.window.focused() == phone_field("words") { d.p.send() } else { d.p.sign_in() }; d.send(); d.s.inner.window.invalidate() }
-        ui.engine.EV_SCROLL if d.p.a.screen is .Chat && !d.p.list => {
+        ui.engine.EV_SCROLL if d.p.a.screen is .Chat && !d.p.list && !d.p.sheet() => {
             let phase = std.num.max<u32>((e.mods >> 16) & 7, (e.mods >> 19) & 7)
             let gliding = (e.mods >> 19) & 7 != 0
             ui.android.cancel(mut d.s.inner.window)
@@ -195,15 +208,41 @@ fn Droid.event(mut d: Droid, handle: u64, e: ui.engine.HostEvent, text: [u8]) ->
             else if d.p.scrolled(if gliding && phase == ui.android.BACK_START { ui.android.BACK_PROGRESS } else { phase }, e.a.to_f32() / 16.0, e.b.to_f32() / 16.0, speed) { d.s.inner.window.invalidate() }
             if d.p.pull.how is .Across { more = ui.android.REQ_STOP_FLING }
         }
-        ui.engine.EV_TICK => { ui.android.route(mut d.s.inner.window, mut d.p, e); editing = d.frame(handle) }
+        ui.engine.EV_TICK => {
+            if d.rests is .Some(at) && std.sys.Clock.now() - at.2 >= HOLD_MS * 1000000 { d.hold(e, at.0, at.1) }
+            ui.android.route(mut d.s.inner.window, mut d.p, e)
+            editing = d.frame(handle)
+        }
         _ => {
             if e.kind == ui.engine.EV_RESIZE { d.p.a.window_w = e.a.to_f32() / 16.0; d.p.a.window_h = e.b.to_f32() / 16.0 }
             ui.android.route(mut d.s.inner.window, mut d.p, e)
             d.send()
         }
     }
-    if d.p.list && d.p.a.screen is .Chat { more = more | ui.android.REQ_BACK }
+    if (d.p.list || d.p.sheet()) && d.p.a.screen is .Chat { more = more | ui.android.REQ_BACK }
     d.s.requests(editing, false) | more
+}
+
+/// A finger rested long enough: the message under it gets what a right-click is on a computer, and the press
+/// that began does nothing when the finger lets go.
+fn Droid.hold(mut d: Droid, e: ui.engine.HostEvent, a: i32, b: i32) needs { ui.WindowHost, NativePhone } {
+    d.rests = .None
+    ui.android.cancel(mut d.s.inner.window)
+    d.p.held = true
+    ui.android.route(mut d.s.inner.window, mut d.p, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: CONTROL, a, b, t_ns: e.t_ns })
+    ui.android.route(mut d.s.inner.window, mut d.p, ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: e.t_ns })
+    d.p.held = false
+    if d.p.a.menu.is_some() { NativePhone.buzz(); d.s.inner.window.invalidate() }
+}
+
+/// Does what the desktop's `main` does for the app: opens pages and copies.
+fn Droid.serve(mut d: Droid) needs { std.sys.Clock, NativePhone } {
+    d.p.a.tend_copy()
+    if may_follow(d.p.a.follow) { NativePhone.open(std.bytes.of_str(d.p.a.follow)) } else if may_open(d.p.a.browse) { NativePhone.open(std.bytes.of_str(d.p.a.browse)) }
+    if !d.p.a.copy.is_empty() { NativePhone.copy(std.bytes.of_str(d.p.a.copy)) }
+    d.p.a.follow = ""
+    d.p.a.browse = ""
+    d.p.a.copy = ""
 }
 
 /// Takes what the keyboard wrote; false when it was for nothing here.
@@ -253,6 +292,7 @@ fn Droid.frame(mut d: Droid, handle: u64) -> u32 needs { std.sys.Fs, std.sys.Clo
         d.p.name.rgb = ink
     }
     if d.p.arrange(d.sh) { changed = true }
+    d.serve()
     let look = now - d.seen_ns > SEEN_EVERY_NS
     if look { d.seen_ns = now }
     d.p.a.attend(look && !d.p.list)
@@ -270,9 +310,13 @@ fn Droid.frame(mut d: Droid, handle: u64) -> u32 needs { std.sys.Fs, std.sys.Clo
     let editing = d.s.overlay(d.s.inner.window.focused())
     d.s.show(handle)
     if !d.shown && !d.p.a.panes.is_empty() && !d.p.a.panes[0].rows.rows.is_empty() { d.shown = true; NativePhone.shown() }
-    if d.p.a.gallery.due_ms != NEVER {
+    let due = d.p.a.gallery.due_ms
+    if d.rests is .Some(at) { due = std.num.min<u64>(due, at.2 / 1000000 + HOLD_MS) }
+    // Goes away by itself.
+    if !d.p.a.m.done.is_empty() { due = std.num.min<u64>(due, now / 1000000 + 500) }
+    if due != NEVER {
         let ms = now / 1000000
-        NativePhone.later(std.num.max<u64>(d.p.a.gallery.due_ms - std.num.min<u64>(ms, d.p.a.gallery.due_ms), TICK_MS))
+        NativePhone.later(std.num.max<u64>(due - std.num.min<u64>(ms, due), TICK_MS))
     }
     if editing { 1 } else { 0 }
 }

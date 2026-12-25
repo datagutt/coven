@@ -17,6 +17,11 @@ extern service NativePhone {
     fn later(ms: u64) = "coven_phone_later"
     /// Whether what the system draws in its bars must be dark.
     fn bars(dark: u32) = "coven_phone_bars"
+    /// Opens a page in the browser, and copies a text.
+    fn open(url: [u8]) = "coven_phone_open"
+    fn copy(text: [u8]) = "coven_phone_copy"
+    /// Lets the user feel that a long press did something.
+    fn buzz() = "coven_phone_buzz"
     /// Says that there is a chat on screen, for measuring how long starting takes.
     fn shown() = "coven_phone_shown"
 }
@@ -33,9 +38,6 @@ const LETTERS: f32 = 15.0
 /// copies all of them, so moving emotes cost more the more there are.
 const SPARE: u64 = 24
 
-/// How a finger moves: not yet known, along the chat, or across it to another one.
-@derive(std.Eq, Copy) pub enum Sweep { Still, Along, Across }
-
 pub struct Phone {
     a: App = App {}
     /// Where the token is kept.
@@ -50,13 +52,15 @@ pub struct Phone {
     /// What the system's bars, the camera and the keyboard cover.
     edges: ui.android.Insets = ui.android.Insets.zero()
     pull: Finger = Finger {}
+    /// A long press is being passed on as the desktop's right-click.
+    held: bool = false
+    /// What was pressed once and needs a second press, by its words.
+    sure: str = ""
     /// Where the user was when Android last stopped the app.
     back_to: Option<(i64, i64)> = .None
     /// The system's icons are dark now.
     dark_icons: Option<bool> = .None
 }
-
-pub struct Finger { how: Sweep = .Still, x: f32 = 0.0 }
 
 fn phone_msg(does: str) -> Msg { .Key { does: "phone.$does" } }
 
@@ -90,12 +94,11 @@ fn Phone.settle(mut p: Phone) {
     p.a.goes(places[0].0, places[0].1)
 }
 
-/// The place a finger is pulling towards, if it went far enough.
-fn Phone.towards(p: Phone) -> Option<u64> {
-    if !(p.pull.how is .Across) || std.f32.abs(p.pull.x) < std.f32.min(90.0, p.a.window_w / 4.0) { return .None }
+/// The place `way` places from the one on screen, if there is one.
+fn Phone.beside(p: Phone, way: i32) -> Option<u64> {
     let places = p.a.places()
     let now = p.a.place_now(places) ?? return .None
-    if p.pull.x < 0.0 { if now + 1 < places.len() { .Some(now + 1) } else { .None } } else if now > 0 { .Some(now - 1) } else { .None }
+    if way > 0 && now + 1 < places.len() { .Some(now + 1) } else if way < 0 && now > 0 { .Some(now - 1) } else { .None }
 }
 
 fn Phone.visit(mut p: Phone, n: u64) {
@@ -106,7 +109,7 @@ fn Phone.visit(mut p: Phone, n: u64) {
 
 /// How much of the window is left for the messages.
 fn Phone.room(p: Phone) -> f32 {
-    let foot = if p.a.speaks(p.a.aim(p.a.m.current)) { p.words.height + 8.0 + p.why_h() } else { TOUCH }
+    let foot = if p.a.speaks(p.a.aim(p.a.m.current)) { p.words.height + 8.0 + p.why_h() + p.quote_h() } else { TOUCH }
     p.a.window_h - p.edges.top - p.edges.bottom - TOUCH - (if p.a.m.online { 0.0 } else { BANNER }) - foot
 }
 
@@ -117,6 +120,9 @@ fn Phone.why(p: Phone) -> str {
 }
 
 fn Phone.why_h(p: Phone) -> f32 { if p.why().is_empty() { 0.0 } else { BANNER } }
+
+/// How much the message that is being answered takes.
+fn Phone.quote_h(p: Phone) -> f32 { if p.a.quotes.contains(p.a.aim(p.a.m.current)) { TOUCH - 8.0 } else { 0.0 } }
 
 /// The phone's `App.arrange`: fills the one chat on screen. False when nothing changed.
 fn Phone.arrange(mut p: Phone, sh: ui.Window) -> bool needs { ui.WindowHost, std.sys.Clock } {
@@ -130,6 +136,8 @@ fn Phone.arrange(mut p: Phone, sh: ui.Window) -> bool needs { ui.WindowHost, std
     p.a.tend_between()
     p.settle()
     if p.a.wait() { changed = true }
+    if p.a.tell_person() { changed = true }
+    p.a.follow_card()
     p.a.follow_plates()
     if p.follow_box() { changed = true }
     let id = p.a.m.home(p.a.m.current)
@@ -163,6 +171,13 @@ fn Phone.follow_box(mut p: Phone) -> bool {
     true
 }
 
+/// Puts words such as a name at the end of what is being written.
+fn Phone.add_words(mut p: Phone, words: str) {
+    let to = p.a.aim(p.a.m.current)
+    let text = p.a.typed.lookup(to) ?? ""
+    p.a.typed.insert(to, "$text${if text.is_empty() || text.ends_with(" ") { "" } else { " " }}$words ")
+}
+
 fn Phone.send(mut p: Phone) {
     let to = p.a.aim(p.a.m.current)
     if p.a.speaks(to) { p.a.say(to) }
@@ -176,20 +191,13 @@ fn Phone.sign_in(mut p: Phone) {
 
 /// What a finger does to the chat; true when the chat took it.
 fn Phone.scrolled(mut p: Phone, phase: u32, dx: f32, dy: f32, speed: f32) -> bool {
-    if phase == ui.android.BACK_START { p.pull = Finger { how: if std.f32.abs(dx) > 1.3 * std.f32.abs(dy) { .Across } else { .Along } } }
-    match p.pull.how {
-        .Still => return false
-        .Along => if !p.a.panes.is_empty() { p.a.panes[0].rows.scroll(-dy) }
-        .Across => {
-            p.pull.x += dx
-            if phase == ui.android.BACK_COMMIT {
-                // A quick flick needn't go far.
-                if std.f32.abs(speed) > 1200.0 && speed * p.pull.x < 0.0 { p.pull.x = if p.pull.x < 0.0 { -1000.0 } else { 1000.0 } }
-                if p.towards() is .Some(n) { p.visit(n) }
-            }
-        }
-    }
-    if phase >= ui.android.BACK_COMMIT { p.pull = if p.pull.how is .Along { Finger { how: .Along } } else { Finger {} } }
+    if phase == ui.android.BACK_START { p.pull = Finger {} }
+    let ends = phase >= ui.android.BACK_COMMIT
+    let far = p.pull.moved(dx, dy, ends)
+    if far != 0.0 && !p.a.panes.is_empty() { p.a.panes[0].rows.scroll(-far) }
+    if phase == ui.android.BACK_COMMIT && p.beside(p.pull.leads(speed)) is .Some(n) { p.visit(n) }
+    // What glides on after the finger let go is still along the chat.
+    if ends { p.pull = if p.pull.how is .Along { Finger { how: .Along } } else { Finger {} } }
     true
 }
 
@@ -204,10 +212,28 @@ impl ui.App<Msg> for Phone {
             .ChooseNth { n } => p.visit(n)
             .Latest { channel } => p.a.newest(if channel == 0 { p.a.m.current } else { channel })
             .Dismiss => { p.a.m.failed = ""; let n = p.a.hand(p.a.aim(p.a.m.current)); p.a.writings[n].why = "" }
+            .Look { channel, user_id } => { p.shut(); p.a.m.look(channel, user_id); cmds.focus(ui.Id.none()) }
+            .OpenMenu { menu } => { p.shut(); p.a.menu = .Some(menu.clone()); cmds.focus(ui.Id.none()) }
+            // On a computer a right-click on a name mentions it at once.
+            .Mention { channel, seq } if p.held => { p.shut(); p.a.menu = .Some(Menu { channel, seq, x: 0.0, y: 0.0 }); cmds.focus(ui.Id.none()) }
+            .Mention { channel, seq } => if p.a.m.message(channel, seq) is .Some(x) { p.a.aim_at(channel); p.add_words(calling(x)); cmds.focus(phone_field("words")) }
+            .ReplyTo { channel, seq } => { p.a.aim_at(channel); p.a.quote(channel, seq); cmds.focus(phone_field("words")) }
+            .StopReply { channel } => p.a.unquote(channel)
+            .Follow { url } => p.a.follow = url.clone()
+            .Browse { url } => p.a.browse = url.clone()
+            .Copy { text } => p.a.copy = text.clone()
+            .CopyLine { channel, seq } => p.a.copy_line = .Some((channel, seq))
+            .Act { channel, act } => p.a.moderate(channel, act)
             .Key { does } => match does {
                 "phone.list" => { p.list = !p.list; cmds.focus(ui.Id.none()) }
-                "phone.send" => p.send()
-                _ => {}
+                // The keyboard stays for the next one.
+                "phone.send" => { p.send(); cmds.focus(phone_field("words")) }
+                "phone.shut" => p.shut()
+                "phone.call" => { let name = p.a.told.login.clone(); p.shut(); p.add_words("@$name"); cmds.focus(phone_field("words")) }
+                _ => if does.starts_with("phone.do ") {
+                    let n = std.num.parse_u64(does[9..does.len()]) ?? return
+                    if p.press_line(n) is .Some(msg) { p.on(msg, mut cmds) }
+                }
             }
             _ => {}
         }

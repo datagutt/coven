@@ -1,0 +1,44 @@
+/// How a finger moves over the chat: along it, or across it to another channel.
+namespace coven
+
+/// How a finger moves: not yet known, along the chat, or across it to another one.
+@derive(std.Eq, Copy) pub enum Sweep { Still, Along, Across }
+
+/// `x` and `y` are how far it went since it began to move.
+pub struct Finger { how: Sweep = .Still, x: f32 = 0.0, y: f32 = 0.0 }
+
+/// How far a finger goes before a slanted move counts as one or the other, and one that is clearly along the chat.
+const UNSURE: f32 = 12.0
+const SURE: f32 = 4.0
+/// How far across it must go, and how far when it is quick, in points and points a second.
+const FAR: f32 = 64.0
+const FLICK: f32 = 24.0
+const QUICK: f32 = 500.0
+
+/// Follows the finger. Returns how far the chat scrolls. A thumb moves in a curve, so its first bit says
+/// little: a move that began along the chat is still across it when most of it was.
+fn Finger.moved(mut f: Finger, dx: f32, dy: f32, last: bool) -> f32 {
+    f.x += dx
+    f.y += dy
+    let (x, y) = (std.f32.abs(f.x), std.f32.abs(f.y))
+    match f.how {
+        .Across => 0.0
+        .Along => { if x > 40.0 && x > 2.0 * y { f.how = .Across; return 0.0 }; dy }
+        .Still => {
+            if y >= SURE && y > 1.5 * x { f.how = .Along; return f.y }
+            if std.f32.max(x, y) < UNSURE && !last { return 0.0 }
+            if x >= y { f.how = .Across; 0.0 } else { f.how = .Along; f.y }
+        }
+    }
+}
+
+/// Which way a finger that lets go now leads: -1 to the channel before, 1 to the next, 0 stays. `speed` is
+/// Android's, in points a second, and above 0 for a finger that goes to the left.
+fn Finger.leads(f: Finger, speed: f32 = 0.0) -> i32 {
+    if !(f.how is .Across) { return 0 }
+    let quick = std.f32.abs(speed) > QUICK && speed * f.x < 0.0
+    // One that turned back stays.
+    if std.f32.abs(speed) > QUICK && !quick { return 0 }
+    if std.f32.abs(f.x) < (if quick { FLICK } else { FAR }) { return 0 }
+    if f.x < 0.0 { 1 } else { -1 }
+}

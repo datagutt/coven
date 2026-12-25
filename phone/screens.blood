@@ -4,8 +4,8 @@ namespace coven
 /// Where the fields are in the window's tree.
 fn phone_field(name: str) -> ui.Id {
     match name {
-        "words" => ui.Id.root().child("phone").child("chat").child("box").child("words")
-        _ => ui.Id.root().child("phone").child("form").child(name)
+        "words" => ui.Id.root().child("all").child("phone").child("chat").child("box").child("words")
+        _ => ui.Id.root().child("all").child("phone").child("form").child(name)
     }
 }
 
@@ -29,10 +29,15 @@ fn draw_phone(p: Phone, mut v: ui.View<Msg>) {
     let a = p.a
     let l = a.look
     let e = p.edges
-    v.col("phone", ui.Box { h: .Fill, pad: ui.Insets { left: e.left, top: e.top, right: e.right, bottom: e.bottom, specified: true }, style: v.style(ui.Style { bg: .Some(l.side) }) }) { mut v =>
-        if a.screen is .SignIn { draw_form(p, mut v) } else if p.list { draw_phone_list(p, mut v) } else { draw_chat(p, mut v) }
+    let chat = a.screen is .Chat
+    // What comes up from below lies over the rest.
+    v.stack("all", ui.Box { h: .Fill }) { mut v =>
+        v.col("phone", ui.Box { h: .Fill, pad: ui.Insets { left: e.left, top: e.top, right: e.right, bottom: e.bottom, specified: true }, style: v.style(ui.Style { bg: .Some(l.side) }) }) { mut v =>
+            if !chat { draw_form(p, mut v) } else if p.list { draw_phone_list(p, mut v) } else { draw_chat(p, mut v) }
+        }
+        if chat && p.sheet() { draw_sheet(p, mut v) }
     }
-    if p.list && a.screen is .Chat { v.key(.Escape, .{}, phone_msg("list")) }
+    if chat && p.list && !p.sheet() { v.key(.Escape, .{}, phone_msg("list")) }
 }
 
 fn draw_form(p: Phone, mut v: ui.View<Msg>) {
@@ -99,11 +104,7 @@ fn draw_chat(p: Phone, mut v: ui.View<Msg>) {
     let places = a.places()
     v.row("head", ui.Box { h: .Fixed(TOUCH), align: .Center, style: v.style(ui.Style { bg: .Some(l.side) }) }) { mut v =>
         tap_button(mut v, "list", "≡", 22.0, l.text, .None, phone_msg("list"))
-        // While a finger pulls, where it would lead.
-        match p.towards() {
-            .Some(n) => say(mut v, "name", if p.pull.x < 0.0 { "${a.called_place(places[n].0, places[n].1)} ›" } else { "‹ ${a.called_place(places[n].0, places[n].1)}" }, 17.0, ui.FACE_SEMIBOLD, l.accent)
-            .None => say(mut v, "name", a.called_place(a.m.tab, a.m.home(a.m.current)), 17.0, ui.FACE_SEMIBOLD, l.text)
-        }
+        say(mut v, "name", a.called_place(a.m.tab, a.m.home(a.m.current)), 17.0, ui.FACE_SEMIBOLD, l.text)
         if a.m.at(a.m.current) is .Some(i) && !a.m.rooms[i].info.live && a.m.online { draw_state(a, mut v, a.m.rooms[i].info.offline) }
         v.spacer("end", .Fixed(14.0), .Fixed(1.0))
     }
@@ -118,6 +119,12 @@ fn draw_chat(p: Phone, mut v: ui.View<Msg>) {
             return
         }
         draw_messages(a, mut v, a.panes[0])
+        if p.pull.how is .Across { draw_pull(p, mut v, places) }
+        if !a.m.done.is_empty() {
+            v.row("done_place", ui.Box { h: .Hug, justify: .Center, pad: ui.Insets.all(10.0) }) { mut v =>
+                v.row("done", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(14.0, 8.0), style: v.style(ui.Style { bg: .Some(l.raised), radius: 6.0, border_w: 1.0, border: .Some(l.line) }) }) { mut v => v.text("what", short(a.m.done, 60), v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(l.text) })) }
+            }
+        }
         if !a.panes[0].rows.follow {
             let n = a.panes[0].rows.below
             v.col("float", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(10.0) }) { mut v =>
@@ -127,6 +134,21 @@ fn draw_chat(p: Phone, mut v: ui.View<Msg>) {
     }
     if a.panes.is_empty() { return }
     v.col("chat", ui.Box { h: .Hug, style: v.style(ui.Style { bg: .Some(l.side) }) }) { mut v => draw_foot(p, mut v) }
+}
+
+/// Comes in from the side while a finger pulls, and says where that leads. It lights up once letting go goes there.
+fn draw_pull(p: Phone, mut v: ui.View<Msg>, places: Vec<(i64, i64)>) {
+    let l = p.a.look
+    let next = p.pull.x < 0.0
+    let to = p.beside(if next { 1 } else { -1 })
+    let ready = to.is_some() && p.pull.leads() != 0
+    let name = if to is .Some(n) { short(p.a.called_place(places[n].0, places[n].1), 24) } else if next { "The last channel" } else { "The first channel" }
+    v.row("pull", ui.Box { h: .Fill, align: .Center, justify: if next { .End } else { .Start } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if ready { l.accent } else { l.raised }), radius: 8.0, clip_children: true })
+        v.row("to", ui.Box { w: .Fixed(std.f32.min(std.f32.abs(p.pull.x) * 1.6, p.a.window_w * 0.6)), h: .Fixed(TOUCH + 8.0), align: .Center, justify: .Center, style: st }) { mut v =>
+            v.text("name", if to.is_none() { name } else if next { "$name ›" } else { "‹ $name" }, v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(if ready { l.on_accent } else { l.muted }) }))
+        }
+    }
 }
 
 fn draw_foot(p: Phone, mut v: ui.View<Msg>) {
@@ -140,6 +162,13 @@ fn draw_foot(p: Phone, mut v: ui.View<Msg>) {
     if !why.is_empty() {
         v.row("why", ui.Box { h: .Fixed(BANNER), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => say(mut v, "why", why, 13.0, ui.FACE_MEDIUM, l.warn) }
         v.on_click(.Dismiss)
+    }
+    let to = a.aim(a.m.current)
+    if a.quotes.lookup(to) is .Some(q) {
+        v.row("quote", ui.Box { h: .Fixed(TOUCH - 8.0), align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 4.0, bottom: 0.0, specified: true }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            say(mut v, "to", short("Replying to ${q.shown}", 48), 14.0, ui.FACE_REGULAR, l.muted)
+            tap_button(mut v, "stop", "×", 20.0, l.text, .None, .StopReply { channel: to })
+        }
     }
     v.row("box", ui.Box { h: .Fixed(p.words.height + 8.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, top: 4.0, right: 4.0, bottom: 4.0, specified: true } }) { mut v =>
         phone_entry(l, mut v, p.words, "words", "Message")
