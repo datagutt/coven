@@ -25,7 +25,7 @@ fn broadcaster_hub(scopes: Vec<str>) -> Hub needs { sql.Db, std.sys.Random } fai
     h
 }
 
-test "broadcaster subscribes to charity and redemptions, and charity progress reaches every viewer" {
+test "broadcaster subscribes to charity and redemptions, and only they see the campaign" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         let h = broadcaster_hub([CHARITY_SCOPE, REWARDS])?
@@ -50,75 +50,86 @@ test "broadcaster subscribes to charity and redemptions, and charity progress re
         let ce = h.errands[k].clone()
         h.errands = [h.errands[i].clone() for i in 0..h.errands.len() if i != k]
         h.ran(Ran { errand: move ce, answer: .Charity { charity: .Some(camp) } }, 12500)?
-        // Both broadcaster and regular viewer Zork receive the active charity campaign.
+        // Twitch tells it to the owner's login alone, so Zork hears nothing.
         let t0 = heard(mut h, 0)
         let t1 = heard(mut h, 1)
-        assert t0.len() == 1 && t0[0].contains("\"Charity\"") && t0[0].contains("Alveus Sanctuary") && t1 == t0
+        assert t0.len() == 1 && t0[0].contains("\"Charity\"") && t0[0].contains("Alveus Sanctuary") && t1.is_empty()
 
-        // Progress updates broadcast to everyone.
         h.overheard(charity_body(CHARITY_PROGRESS, "\"id\":\"camp1\",\"broadcaster_user_id\":\"22484632\",\"charity_name\":\"Alveus Sanctuary\",\"charity_description\":\"Wildlife education\",\"charity_website\":\"https://alveussanctuary.org\",\"current_amount\":{\"value\":35000,\"decimal_places\":2,\"currency\":\"USD\"},\"target_amount\":{\"value\":100000,\"decimal_places\":2,\"currency\":\"USD\"}"), 13000)?
         let p0 = heard(mut h, 0)
         let p1 = heard(mut h, 1)
-        assert p0.len() == 1 && p0[0].contains("\"current\":35000") && p1 == p0
+        assert p0.len() == 1 && p0[0].contains("\"current\":35000") && p1.is_empty()
 
-        // Late-joining viewer immediately gets the active campaign upon adding the channel.
+        // Nor does somebody who adds the channel later. The owner's next device is told at once.
         joined(mut h, "late", 14000)?
         h.ask(2, .Add { platform: "twitch", name: "forsen" }, 14000)?
-        assert heard(mut h, 2).any({ s => s.contains("\"Charity\"") && s.contains("\"current\":35000") })
+        assert !heard(mut h, 2).any({ s => s.contains("Charity") })
+        h.show_charities(0, 1)?
+        h.show_charities(1, 2)?
+        assert heard(mut h, 0)[0].contains("\"current\":35000") && heard(mut h, 1).is_empty()
 
         // Campaign stop clears the banner and records an ending notice without charity_amount.
         h.overheard(charity_body(CHARITY_STOP, "\"id\":\"camp1\",\"broadcaster_user_id\":\"22484632\",\"charity_name\":\"Alveus Sanctuary\",\"current_amount\":{\"value\":100000,\"decimal_places\":2,\"currency\":\"USD\"},\"target_amount\":{\"value\":100000,\"decimal_places\":2,\"currency\":\"USD\"}"), 15000)?
         let s0 = heard(mut h, 0)
         assert s0.any({ s => s == "{\"Charity\":{\"channel\":1,\"charity\":null}}" })
         assert s0.any({ s => s.contains("ended at $1,000.00 of $1,000.00.") && s.contains("\"charity_amount\":0") })
-        assert h.charity.now.is_empty()
+        assert h.charity.now.is_empty() && heard(mut h, 1).is_empty() && page(1, 99)?.0.len() == 2
 
-        // Logging the broadcaster out clears an active campaign banner so viewers don't see frozen progress.
+        // Without the permission the bar goes, and it comes back with it.
         h.overheard(charity_body(CHARITY_START, "\"id\":\"camp2\",\"broadcaster_user_id\":\"22484632\",\"broadcaster_user_name\":\"Forsen\",\"charity_name\":\"Alveus Sanctuary\",\"current_amount\":{\"value\":5000,\"decimal_places\":2,\"currency\":\"USD\"},\"target_amount\":{\"value\":100000,\"decimal_places\":2,\"currency\":\"USD\"}"), 16000)?
         assert h.charity.now.lookup(1).is_some()
-        for at in 0..2u64 { let _ = heard(mut h, at) }
+        let _ = heard(mut h, 0)
+        h.show_charity(1, false)?
+        assert heard(mut h, 0).is_empty()
+        h.keys[0].scopes = .Some(set_of([REWARDS]))
+        h.show_charity(1, false)?
+        assert heard(mut h, 0) == ["{\"Charity\":{\"channel\":1,\"charity\":null}}"]
+        h.keys[0].scopes = .Some(set_of([CHARITY_SCOPE]))
+        h.show_charity(1, false)?
+        assert heard(mut h, 0).len() == 1
         h.ask(0, .Logout { account: 1 }, 17000)?
         h.tend(18000)?
         assert h.charity.now.is_empty()
-        assert heard(mut h, 1).contains("{\"Charity\":{\"channel\":1,\"charity\":null}}")
+        assert heard(mut h, 0).contains("{\"Charity\":{\"channel\":1,\"charity\":null}}") && heard(mut h, 1).is_empty()
     }
 }
 
-test "charity donations deduplicate EventSub vs IRC without blocking repeat donations" {
+fn donation(id: str, user_id: str, login: str, name: str, cents: i64) -> Overheard {
+    charity_body(CHARITY_DONATE, "\"id\":\"$id\",\"campaign_id\":\"camp1\",\"broadcaster_user_id\":\"22484632\",\"user_id\":\"$user_id\",\"user_login\":\"$login\",\"user_name\":\"$name\",\"charity_name\":\"Alveus Sanctuary\",\"amount\":{\"value\":$cents,\"decimal_places\":2,\"currency\":\"USD\"}")
+}
+
+test "a donation in chat is everybody's, and one only the owner is told of stays theirs" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         let h = broadcaster_hub([CHARITY_SCOPE])?
-        h.errands = []
         for at in 0..2u64 { let _ = heard(mut h, at) }
 
-        let d1 = charity_body(CHARITY_DONATE, "\"id\":\"don-1\",\"campaign_id\":\"camp1\",\"broadcaster_user_id\":\"22484632\",\"user_id\":\"9\",\"user_login\":\"spam\",\"user_name\":\"Spam\",\"charity_name\":\"Alveus Sanctuary\",\"amount\":{\"value\":2500,\"decimal_places\":2,\"currency\":\"USD\"}")
-        // Same EventSub id twice -> recorded once.
-        h.overheard(d1, 20000)?
-        h.overheard(d1, 20001)?
-        let out = heard(mut h, 0)
-        assert out.len() == 1 && out[0].contains("Spam donated $25.00 to Alveus Sanctuary.") && out[0].contains("\"charity_amount\":2500")
-
-        // Matching IRC USERNOTICE charitydonation shortly after -> deduplicated.
-        h.hear(lines(["@id=irc-1;user-id=9;display-name=Spam;msg-id=charitydonation;msg-param-donation-amount=2500;msg-param-exponent=2;msg-param-donation-currency=USD;msg-param-charity-name=Alveus\\sSanctuary;system-msg=Spam\\sdonated\\s$25.00\\sto\\sAlveus\\sSanctuary.;tmi-sent-ts=1775044802000 :tmi.twitch.tv USERNOTICE #forsen"]), 21000)?
+        // Twitch tells the owner first, and then everybody in chat: it is there once, for all.
+        h.overheard(donation("don-1", "9", "spam", "Spam", 2500), 20000)?
         assert heard(mut h, 0).is_empty()
+        h.hear(lines(["@id=irc-1;user-id=9;display-name=Spam;msg-id=charitydonation;msg-param-donation-amount=2500;msg-param-exponent=2;msg-param-donation-currency=USD;msg-param-charity-name=Alveus\\sSanctuary;system-msg=Spam\\sdonated\\s$25.00;tmi-sent-ts=1775044802000 :tmi.twitch.tv USERNOTICE #forsen"]), 21000)?
+        let chat = heard(mut h, 0)
+        assert chat.len() == 1 && chat[0].contains("\"Messages\"") && heard(mut h, 1) == chat
+        h.tend(20000 + CHARITY_DEDUP_MS)?
+        assert heard(mut h, 0).is_empty() && h.charity.waiting.is_empty()
 
-        // Second donation with a DIFFERENT EventSub id from the same donor & same amount -> NOT deduplicated!
-        let d2 = charity_body(CHARITY_DONATE, "\"id\":\"don-2\",\"campaign_id\":\"camp1\",\"broadcaster_user_id\":\"22484632\",\"user_id\":\"9\",\"user_login\":\"spam\",\"user_name\":\"Spam\",\"charity_name\":\"Alveus Sanctuary\",\"amount\":{\"value\":2500,\"decimal_places\":2,\"currency\":\"USD\"}")
-        h.overheard(d2, 22000)?
-        assert heard(mut h, 0).len() == 1
-
-        // Reverse order: IRC arrives first, then matching EventSub donation -> EventSub duplicate skipped.
-        h.hear(lines(["@id=irc-2;user-id=55;display-name=Ada;msg-id=charitydonation;msg-param-donation-amount=5000;msg-param-exponent=2;msg-param-donation-currency=USD;msg-param-charity-name=Alveus\\sSanctuary;system-msg=Ada\\sdonated\\s$50.00\\sto\\sAlveus\\sSanctuary.;tmi-sent-ts=1775044800000 :tmi.twitch.tv USERNOTICE #forsen"]), 25000)?
-        assert heard(mut h, 0).len() == 1
-        let d3 = charity_body(CHARITY_DONATE, "\"id\":\"don-3\",\"campaign_id\":\"camp1\",\"broadcaster_user_id\":\"22484632\",\"user_id\":\"55\",\"user_login\":\"ada\",\"user_name\":\"Ada\",\"charity_name\":\"Alveus Sanctuary\",\"amount\":{\"value\":5000,\"decimal_places\":2,\"currency\":\"USD\"}")
-        h.overheard(d3, 25500)?
+        // One that never comes in chat is kept for the owner, once.
+        h.overheard(donation("don-2", "55", "ada", "Ada", 5000), 40000)?
+        h.overheard(donation("don-2", "55", "ada", "Ada", 5000), 40001)?
+        h.tend(41000)?
         assert heard(mut h, 0).is_empty()
+        h.tend(40001 + CHARITY_DEDUP_MS)?
+        let mine = heard(mut h, 0)
+        assert mine.len() == 1 && mine[0].contains("\"ActivityItem\"") && mine[0].contains("Ada donated $50.00 to Alveus Sanctuary.") && mine[0].contains("\"charity_amount\":5000")
+        assert heard(mut h, 1).is_empty() && page(1, 99)?.0.len() == 3
+        for at in 0..2u64 { h.ask(at, .Activity { id: 1, channel: 1, before: 0 }, 60000)? }
+        assert heard(mut h, 0)[0].contains("Ada donated") && !heard(mut h, 1)[0].contains("Ada donated")
 
-        // Gap-filling via recent-messages (`store_earlier`) also skips IRC charity copies already stored by EventSub.
-        let irc_dup = protocol.Message { seq: 0, kind: .Notice, user_id: "9", login: "spam", name: "Spam", notice: "Spam donated $25.00 to Alveus Sanctuary.", sent_ms: 1775044802000 }
-        let tags = "msg-id=charitydonation;msg-param-donation-amount=2500;msg-param-exponent=2;msg-param-donation-currency=USD;msg-param-charity-name=Alveus\\sSanctuary"
-        let (gap_ev, _) = store_earlier(Gap { id: 1, channel: 1, name: "forsen", born: 26000, after: 0, first: 500, note: 0, words: "" }, Sorted { said: [("irc-gap-1", tags, irc_dup)] })?
-        assert gap_ev.is_empty()
+        // Chat has it after all, from before the connection was lost: the owner's copy goes.
+        let late = protocol.Message { seq: 0, kind: .Notice, user_id: "55", login: "ada", name: "Ada", notice: "Ada donated $50.00.", sent_ms: 1775044802000 }
+        let tags = "msg-id=charitydonation;msg-param-donation-amount=5000;msg-param-exponent=2;msg-param-donation-currency=USD;msg-param-charity-name=Alveus\\sSanctuary"
+        let (told, _) = store_earlier(Gap { id: 1, channel: 1, name: "forsen", born: 70000, after: 0, first: 500, note: 0, words: "" }, Sorted { said: [("irc-2", tags, late)] })?
+        assert told.len() == 1 && sql.column<i64>(sql"SELECT private FROM activity ORDER BY seq")? == [0, 0]
     }
 }
 
@@ -173,21 +184,28 @@ test "Twitch follows stay private to moderators, deduplicate, and work for cards
     }
 }
 
-test "non-text channel point redemptions are recorded, while text redemptions wait for IRC" {
+test "redemptions without a text are told to the channel's owner alone" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         let h = broadcaster_hub([REWARDS])?
-        h.errands = []
+        // Zork moderates the channel, which isn't enough to read its redemptions.
+        h.keys.push(Key { account: 2, user: 2, id: "7", login: "zork", name: "Zork", refresh: "r", token: "t", mods: set_of(["22484632"]), scopes: .Some(set_of([REWARDS, CHARITY_SCOPE, READ_FOLLOWERS])) })
         for at in 0..2u64 { let _ = heard(mut h, at) }
-
-        h.overheard(redemption_body("red-1", "9", "spam", "Spam", "Hydrate", 1500, ""), 20000)?
-        h.overheard(redemption_body("red-1", "9", "spam", "Spam", "Hydrate", 1500, ""), 20001)?
+        h.overheard(redemption_body("red-1", "91", "hal", "Hal", "Hydrate", 1500, ""), 20000)?
+        h.overheard(redemption_body("red-1", "91", "hal", "Hal", "Hydrate", 1500, ""), 20001)?
         h.overheard(redemption_body("red-2", "9", "spam", "Spam", "Ask a question", 500, "hello!"), 20002)?
         let out = heard(mut h, 0)
-        assert out.len() == 1 && out[0].contains("Spam redeemed Hydrate (1,500 points).")
-        h.ask(1, .Activity { id: 1, channel: 1, before: 0 }, 21000)?
-        let act = heard(mut h, 1)[0]
-        assert act.contains("Spam redeemed Hydrate (1,500 points).") && !act.contains("Ask a question")
+        assert out.len() == 1 && out[0].contains("\"ActivityItem\"") && out[0].contains("Hal redeemed Hydrate (1,500 points).") && out[0].contains("\"title\":\"Hydrate\"")
+        assert heard(mut h, 1).is_empty() && page(1, 99)?.0.len() == 2
+        h.overheard(follow_body(1, "44", "ada", "Ada", "2026-04-01T12:10:00Z"), 20003)?
+        for at in 0..2u64 { let _ = heard(mut h, at); h.ask(at, .Activity { id: 1, channel: 1, before: 0 }, 21000)? }
+        let owner = heard(mut h, 0)[0]
+        let mod = heard(mut h, 1)[0]
+        assert owner.contains("Hydrate") && !owner.contains("Ask a question") && !owner.contains("Ada followed.")
+        assert !mod.contains("Hydrate") && mod.contains("Ada followed.")
+        // Who redeemed something isn't somebody whose card can be opened for having followed.
+        h.ask(1, .Card { channel: 1, user_id: "91" }, 21500)?
+        assert heard(mut h, 1).is_empty()
     }
 }
 
