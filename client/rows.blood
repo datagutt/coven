@@ -158,6 +158,8 @@ pub struct Ink {
     opened: Set<i64> = Set.new()
     expanded: Set<i64> = Set.new()
     plates: Plates = Plates {}
+    /// Coven's own words, for what it writes among the messages.
+    words: words.Words = words.english()
 }
 
 pub fn Ink.set_size(mut k: Ink, size: f32) {
@@ -317,8 +319,6 @@ fn Draft.said(mut d: Draft, mut k: Ink, sh: ui.Window, m: protocol.Message, styl
 
 fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
-const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
 /// A message's time in the user's zone: `21:07`, or `3 Dec 21:07` when it isn't from today.
 fn Ink.clock(mut k: Ink, ms: i64) -> str needs { std.sys.Clock } {
     let t = std.time.Timestamp { ns: ms * 1000000 }
@@ -331,17 +331,14 @@ fn Ink.clock(mut k: Ink, ms: i64) -> str needs { std.sys.Clock } {
     let quarter = now.ns / 900000000000
     if quarter != k.today_at || k.zone != k.today_zone { k.today_at = quarter; k.today_zone = k.zone; k.today = std.time.at_offset(now, k.zone).date }
     let today = k.today
-    let hour = at.time.hour.to_u64()
-    let rest = "${two(at.time.minute.to_u64())}${if k.shape.seconds { ":${two(at.time.second.to_u64())}" } else { "" }}"
-    let clock = if k.shape.clock is .Half { "${if hour % 12 == 0 { 12 } else { hour % 12 }}:$rest ${if hour < 12 { "AM" } else { "PM" }}" } else { "${two(hour)}:$rest" }
-    if at.date.day == today.day && at.date.month == today.month && at.date.year == today.year { clock } else { "${at.date.day.to_u64()} ${MONTHS[at.date.month.to_u64() - 1]} $clock" }
+    let clock = k.words.clock(at.time.hour.to_u64(), at.time.minute.to_u64(), if k.shape.seconds { .Some(at.time.second.to_u64()) } else { .None }, k.shape.clock is .Half)
+    if at.date.day == today.day && at.date.month == today.month && at.date.year == today.year { clock } else { "${k.words.day(at.date, false)} $clock" }
 }
 
 /// A date, such as `3 Dec 2019`.
 pub fn Ink.day(mut k: Ink, ms: i64) -> str needs { std.sys.Clock } {
     let t = std.time.Timestamp { ns: ms * 1000000 }
-    let d = std.time.at_offset(t, std.sys.Clock.zone_offset(t) ?? 0).date
-    "${d.day.to_u64()} ${MONTHS[d.month.to_u64() - 1]} ${d.year}"
+    k.words.day(std.time.at_offset(t, std.sys.Clock.zone_offset(t) ?? 0).date, true)
 }
 
 const DEFAULT_COLORS: [u32; 8] = [0xff7f50, 0x5f9ea0, 0x1e90ff, 0xdaa520, 0xff69b4, 0x9acd32, 0x00ff7f, 0xb57bff]
@@ -379,7 +376,7 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
     else {
         if !m.notice.is_empty() { d.text(mut k, sh, "${m.notice}${if m.text.is_empty() { "" } else { "\n" }}", QUIET) }
         if m.reply is .Some(p) {
-            let line = if p.name.is_empty() && p.text.is_empty() { "Replying to a hidden message" } else { "Replying to ${p.name}: ${p.text}" }
+            let line = if p.name.is_empty() && p.text.is_empty() { k.words.t("Replying to a hidden message") } else { k.words.fill("Replying to {name}: {text}", [("name", .Text(p.name.clone())), ("text", .Text(p.text.clone()))]) }
             k.learn(sh, line, QUIET)
             // A point to spare, because the layout rounds its own way.
             let room = width - 2.0 * s.margin - indent - k.width(sh, clock, TIME) - k.width(sh, if from.is_empty() { "" } else { "$from  " }, QUIET) - k.width(sh, "…", QUIET) - 1.0
