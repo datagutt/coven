@@ -16,7 +16,9 @@ import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
@@ -165,19 +167,30 @@ public final class Rest extends Service {
     }
 
     static void drop(long channel) {
-        // One that was answered stays when it is taken away, on newer Androids, until it was shown anew.
-        renew(channel);
-        board.cancel(Long.toString(channel), MESSAGE);
+        long seq = renew(channel);
+        if (seq == 0) { board.cancel(Long.toString(channel), MESSAGE); return; }
+        // One that was answered stays when it is taken away, on newer Androids, until it was shown anew, and that
+        // takes a moment. By then there may be a newer message, which must stay.
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            StatusBarNotification s = shown(channel);
+            if (s != null && s.getNotification().extras.getLong("coven.seq") == seq) board.cancel(s.getTag(), MESSAGE);
+        }, 500);
     }
 
-    /** Shows the one of a channel again if it was answered, which also empties its field. */
-    private static void renew(long channel) {
-        for (StatusBarNotification s : board.getActiveNotifications()) if (s.getId() == MESSAGE && Long.toString(channel).equals(s.getTag())) {
-            Notification n = s.getNotification();
-            if ((n.flags & ANSWERED) == 0 && !n.extras.containsKey(Notification.EXTRA_REMOTE_INPUT_HISTORY)) return;
-            n.flags = n.flags & ~ANSWERED | Notification.FLAG_ONLY_ALERT_ONCE;
-            board.notify(s.getTag(), MESSAGE, n);
-        }
+    private static StatusBarNotification shown(long channel) {
+        for (StatusBarNotification s : board.getActiveNotifications()) if (s.getId() == MESSAGE && Long.toString(channel).equals(s.getTag())) return s;
+        return null;
+    }
+
+    /** Shows the one of a channel again if it was answered, which also empties its field, and returns its message. Else 0. */
+    private static long renew(long channel) {
+        StatusBarNotification s = shown(channel);
+        if (s == null) return 0;
+        Notification n = s.getNotification();
+        if ((n.flags & ANSWERED) == 0 && !n.extras.containsKey(Notification.EXTRA_REMOTE_INPUT_HISTORY)) return 0;
+        n.flags = n.flags & ~ANSWERED | Notification.FLAG_ONLY_ALERT_ONCE;
+        board.notify(s.getTag(), MESSAGE, n);
+        return n.extras.getLong("coven.seq");
     }
 
     static void show(long channel, long seq, long unread, long answers, boolean loud, boolean can, byte[] title, byte[] text, byte[] before) {
