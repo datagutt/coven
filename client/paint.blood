@@ -89,6 +89,12 @@ fn App.brush(a: App, channel: i64, user_id: str) -> Option<Vec<ui.Color>> {
     if !a.prefs.paints || user_id.is_empty() || a.brushes.is_empty() { .None } else { a.brushes.lookup(a.brush_key(channel, a.wearer(channel, user_id))) }
 }
 
+/// Borrows the colours of someone's letters without cloning, given `platform`.
+fn App.brush_for(a: App, channel: i64, platform: str, user_id: str) -> Option<view Vec<ui.Color>> {
+    if !a.prefs.paints || user_id.is_empty() || a.brushes.is_empty() { .None }
+    else { a.brushes.get_view(a.brush_key(channel, "$platform $user_id")) }
+}
+
 /// Works out the letters' colours for one person in a channel; false when they have no paint.
 fn App.mix(mut a: App, channel: i64, who: str, name: str, own: ui.Color) -> bool {
     let id = a.m.wardrobe.people.lookup(who) ?? return false
@@ -113,12 +119,16 @@ fn App.paint_names(mut a: App) -> bool {
     if !a.prefs.paints || a.m.wardrobe.people.is_empty() { return changed }
     if a.brushes.len() > MAX_NAMES { a.brushes = Map.new() }
     for i in 0..a.panes.len() {
+        let pane_ch = a.panes[i].frame.channel
+        let pane_plat = a.m.platform(pane_ch)
         let at = a.panes[i].rows.list.shown()
         for n in at.first..at.end {
-            if a.panes[i].rows.rows[n].user_id.is_empty() { continue }
+            let uid = a.panes[i].rows.rows[n].user_id
+            if uid.is_empty() { continue }
             let from = a.panes[i].rows.rows[n].from
-            let channel = if from == 0 { a.panes[i].frame.channel } else { from }
-            let who = a.wearer(channel, a.panes[i].rows.rows[n].user_id)
+            let channel = if from == 0 { pane_ch } else { from }
+            let who = if from == 0 { "$pane_plat $uid" } else { a.wearer(channel, uid) }
+            if !a.m.wardrobe.people.contains(who) { continue }
             if a.brushes.contains(a.brush_key(channel, who)) { continue }
             let name = a.panes[i].rows.rows[n].name()
             let own = a.panes[i].rows.rows[n].color
@@ -138,12 +148,12 @@ fn App.paint_names(mut a: App) -> bool {
 fn Ink.wide(k: Ink, s: Shape, text: str) -> f32 {
     let kind = k.kind
     for i in 0..k.kinds.len() { if k.kinds[i].0 == s.size && k.kinds[i].1 == s.chat { kind = i.to_u32(); break } }
-    Advances { map: k.advances, size: s.size, line: s.line, kind }.measure_text(text, styles(s.size)[NAME.to_u64()]).to_f32() / 64.0
+    Advances { map: k.advances, ascii: k.ascii, size: s.size, line: s.line, kind }.measure_text(text, styles(s.size)[NAME.to_u64()]).to_f32() / 64.0
 }
 
 /// A name letter by letter, and what follows it in `rest`. In a chat laid out like `s` the letters
 /// are as wide as the layout has them; elsewhere, without `wide`, as they are.
-fn draw_painted(a: App, mut v: ui.View<Msg>, key: str, text: str, colors: Vec<ui.Color>, rest: ui.Color, font: ui.Font, h: f32, wide: Option<f32>, s: Shape) {
+fn draw_painted(a: App, mut v: ui.View<Msg>, key: str, text: str, colors: [ui.Color], rest: ui.Color, font: ui.Font, h: f32, wide: Option<f32>, s: Shape) {
     let name = bare(text)
     let at = letters(name)
     v.row(key, ui.Box { w: if wide is .Some(w) { .Fixed(w) } else { .Fill }, h: .Fixed(h) }) { mut v =>
@@ -153,9 +163,9 @@ fn draw_painted(a: App, mut v: ui.View<Msg>, key: str, text: str, colors: Vec<ui
             let last = from + 1 == at.len()
             let to = from + 1
             // Letters of one colour are one piece, which is cheaper.
-            while !last && to + 1 < at.len() && (to >= colors.len() || alike(colors[to], colors[to - 1])) { to += 1 }
+            while !last && to + 1 < at.len() && (to >= colors.len || alike(colors[to], colors[to - 1])) { to += 1 }
             let part = if last { text[name.len()..text.len()].clone() } else { name[at[from]..at[to]].clone() }
-            let st = v.style(ui.Style { font, color: .Some(if last { rest } else { colors[std.num.min<u64>(from, colors.len() - 1)] }), skip_text_measure: wide.is_some() })
+            let st = v.style(ui.Style { font, color: .Some(if last { rest } else { colors[std.num.min<u64>(from, colors.len - 1)] }), skip_text_measure: wide.is_some() })
             if !part.is_empty() { v.text_box("$from", part, if wide.is_some() { .Fixed(a.ink.wide(s, part)) } else { .Hug }, .Fixed(h), st) }
             from = to
         }

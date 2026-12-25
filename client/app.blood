@@ -340,21 +340,11 @@ pub fn refusal(why: protocol.Refusal) -> str {
 }
 
 /// Handles what the connection reports; false means nothing on screen changes.
-pub fn App.hear(mut a: App, n: FromNet) -> bool {
-    // `arrange` finds out what changed in the chats on screen; here only a tab may light up.
-    if n is .Heard { event } && event is .Paints { .. } { a.m.hear(event.clone()); return false }
-    if n is .Heard { event } && event is .OnAir { all } { return a.hear_airs(all) }
-    if n is .Heard { event } && a.m.unseen(event) { a.m.hear(event.clone()); return false }
-    if n is .Heard { event } && a.m.lit_by(event) is .Some(was) {
-        let waited = a.m.mentions_wait()
-        a.m.hear(event.clone())
-        a.alerts.append_move(std.mem.replace(mut a.m.alerts, []))
-        return a.m.lit_by(event) != .Some(was) || a.m.mentions_wait() != waited
-    }
-    match n {
+pub fn App.hear(mut a: App, move n: FromNet) -> bool {
+    match move n {
         .Joining => {}
         .Local { state, problem, address } => a.hear_local(state, problem, address)
-        .SignedIn { account } => { a.account = .Some(account.clone()); a.save = true }
+        .SignedIn { account } => { a.account = .Some(move account); a.save = true }
         .Lost { why, again } => {
             a.m.lost()
             a.offline = why.clone()
@@ -362,17 +352,34 @@ pub fn App.hear(mut a: App, n: FromNet) -> bool {
             if !again { a.problem = "Could not reach the server: $why." }
             if a.is_local() { a.keep_local(false) }
         }
-        .Heard { event } => match event {
-            .Refused { why } => {
+        .Heard { event } => {
+            // `arrange` finds out what changed in the chats on screen; here only a tab may light up.
+            if event is .Paints { .. } { a.m.hear(move event); return false }
+            if event is .OnAir { all } { return a.hear_airs(all) }
+            if a.m.unseen(event) { a.m.hear(move event); return false }
+            if lit_channel(event) is .Some(ch) {
+                let was = a.m.lit_of(ch)
+                let waited = a.m.mentions_wait()
+                a.m.hear(move event)
+                a.alerts.append_move(std.mem.replace(mut a.m.alerts, []))
+                return a.m.lit_of(ch) != was || a.m.mentions_wait() != waited
+            }
+            if event is .Refused { why } {
                 a.m.lost()
                 a.busy = false
                 a.problem = refusal(why)
                 a.screen = .SignIn
                 if why is .BadToken && a.is_local() { a.leave_local() }
                 if why is .BadToken { a.account = .None; a.save = true; a.m = Model {}; a.typed = Map.new(); a.quotes = Map.new(); a.writings = []; a.panes = []; a.ink.tongue.forget() }
+                return true
             }
-            .Welcome { .. } => {
-                a.m.hear(event.clone())
+            let is_welcome = event is .Welcome { .. }
+            let is_accounts = event is .Accounts { .. }
+            let is_google = event is .Google { .. }
+            let google_own = event is .Google { own: true, .. }
+            let is_plugins = event is .Plugins { .. }
+            a.m.hear(move event)
+            if is_welcome {
                 a.gallery.move_to(a.m.images)
                 a.busy = false
                 a.problem = ""
@@ -380,15 +387,10 @@ pub fn App.hear(mut a: App, n: FromNet) -> bool {
                 a.link = ""
                 a.name = ""
                 if a.screen is .SignIn { a.screen = .Chat }
-            }
-            // They follow every sign-in, and a new login may see more.
-            .Accounts { .. } => { a.m.hear(event.clone()); a.inspect() }
-            .Google { own, .. } => { a.m.hear(event.clone()); if own { a.google = .None } }
-            .Plugins { .. } => {
-                a.m.hear(event.clone())
-                if a.m.new_plugin != 0 { a.open_plugin(a.m.new_plugin) }
-            }
-            _ => { a.m.hear(event.clone()); a.take_back(); a.take_hints() }
+            } else if is_accounts { a.inspect() }
+            else if is_google { if google_own { a.google = .None } }
+            else if is_plugins { if a.m.new_plugin != 0 { a.open_plugin(a.m.new_plugin) } }
+            else { a.take_back(); a.take_hints() }
         }
     }
     true
@@ -640,16 +642,18 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         if a.update_strip(sh, f) { changed = true }
         if a.lay_box(sh, f) { changed = true }
         let h = f.h - HEAD - a.foot(f.channel) - a.pins_h(f.channel)
-        if if all.len() > 1 || inline { a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, h, inline) } else { a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, h) } { changed = true }
-        if a.settle_past(n, !known) { changed = true }
-        if a.place_stop(n) { changed = true }
-        a.tend_spots(n, changed)
+        let pane_changed = !known
+        if if all.len() > 1 || inline { a.panes[n].rows.blend(mut a.ink, sh, mut a.m, all, f.w, h, inline) } else { a.panes[n].rows.sync(mut a.ink, sh, mut a.m, f.channel, f.w, h) } { pane_changed = true }
+        if a.settle_past(n, !known) { pane_changed = true }
+        if a.place_stop(n) { pane_changed = true }
+        if pane_changed { changed = true }
+        a.tend_spots(n, pane_changed)
     }
     if a.say_air(sh) { changed = true }
     if a.tend_buttons(sh) { changed = true }
     if a.tend_panel() { changed = true }
     if a.tend_picker(sh) { changed = true }
-    if a.tend_hover(sh) { changed = true }
+    if a.tend_hover(sh, changed || a.busy_with()) { changed = true }
     if a.paint_names() { changed = true }
     changed
 }

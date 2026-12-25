@@ -355,7 +355,8 @@ fn Hub.dress(h: Hub, channel: i64, l: Line, move what: Happening) -> Happening {
     match move what {
         .Said { platform_id, tags, message } => {
             let m = move message
-            m.emotes = h.offers.emotes(channel, m.text, l.tag("emotes"), h.personal("twitch ${m.user_id}"))
+            let mine: Vec<Known> = if h.changes.owners.is_empty() { [] } else { h.personal("twitch ${m.user_id}") }
+            m.emotes = h.offers.emotes(channel, m.text, l.tag("emotes"), mine)
             m.badges = h.offers.badges(channel, l.tag("badges"))
             .Said { platform_id, tags, message: move m }
         }
@@ -368,7 +369,8 @@ fn Hub.dress_kick(h: Hub, channel: i64, move what: Happening) -> Happening {
     match move what {
         .Said { platform_id, tags, message } => {
             let m = move message
-            h.offers.add_words([.SevenTv], channel, m.text, mut m.emotes, h.personal("kick ${m.user_id}"))
+            let mine: Vec<Known> = if h.changes.owners.is_empty() { [] } else { h.personal("kick ${m.user_id}") }
+            h.offers.add_words([.SevenTv], channel, m.text, mut m.emotes, mine)
             .Said { platform_id, tags, message: move m }
         }
         w => w
@@ -397,8 +399,11 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
     let batch: Vec<Incoming> = []
     match move n {
         .Lines { lines } => for l in lines {
-            if h.names.lookup("twitch ${l.channel()}") is .Some(id) { h.heed(id, l, now_ms); h.note_removal(id, l) }
-            if h.names.lookup("twitch ${l.channel()}") is .Some(id) && twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.name(id, h.pin("twitch", h.dress(id, l, move what)), now_ms)? }) }
+            if h.names.lookup("twitch ${l.channel()}") is .Some(id) {
+                h.heed(id, l, now_ms)
+                h.note_removal(id, l)
+                if twitch_happening(l, now_ms) is .Some(what) { batch.push(Incoming { channel: id, what: h.name(id, h.pin("twitch", h.dress(id, l, move what)), now_ms)? }) }
+            }
         }
         .Heard { platform, heard } => for (name, what) in move heard { if h.names.lookup("$platform $name") is .Some(id) { batch.push(Incoming { channel: id, what: if platform == "kick" { h.pin(platform, h.dress_kick(id, move what)) } else { h.pin(platform, move what) } }) } }
         .Pinned { platform, name, pin } => if h.names.lookup("$platform $name") is .Some(id) { h.pin_came(id, pin)? }

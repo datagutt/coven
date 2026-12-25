@@ -21,9 +21,15 @@ fn Model.deem(m: Model, i: u64, x: protocol.Message) -> Verdict {
 fn Model.weigh(m: Model, i: u64, x: protocol.Message) -> Verdict {
     if m.quiet(x) { return Verdict { hidden: true } }
     let v = m.sieve.judge(m.rooms[i].info, x, m.rooms[i].talks(x), !(m.watch_on(m.rooms[i].info.id, x.user_id) is .Off))
-    for r in m.remarks_on(m.rooms[i].info.id, x.seq) {
-        if r.hide { return Verdict { hidden: true } }
-        if r.highlight && !v.hidden { v.marked = true; v.mention = true }
+    if !m.remarks.is_empty() {
+        if m.remarks.get_view(m.rooms[i].info.id) is .Some(all) {
+            let n = std.slice.partition_point(all.view_of()) { r => r.seq < x.seq }
+            while n < all.len() && all[n].seq == x.seq {
+                if all[n].hide { return Verdict { hidden: true } }
+                if all[n].highlight && !v.hidden { v.marked = true; v.mention = true }
+                n += 1
+            }
+        }
     }
     v
 }
@@ -31,7 +37,7 @@ fn Model.weigh(m: Model, i: u64, x: protocol.Message) -> Verdict {
 /// What plugins did with one message.
 fn Model.remarks_on(m: Model, channel: i64, seq: i64) -> Vec<protocol.Remark> {
     let out: Vec<protocol.Remark> = []
-    if m.remarks.lookup(channel) is .Some(all) {
+    if m.remarks.get_view(channel) is .Some(all) {
         let n = std.slice.partition_point(all.view_of()) { r => r.seq < seq }
         while n < all.len() && all[n].seq == seq { out.push(all[n].clone()); n += 1 }
     }
@@ -41,7 +47,13 @@ fn Model.remarks_on(m: Model, channel: i64, seq: i64) -> Vec<protocol.Remark> {
 /// The lines plugins add under a message.
 fn Model.notes_on(m: Model, channel: i64, seq: i64) -> Vec<protocol.Bit> {
     let out: Vec<protocol.Bit> = []
-    for r in m.remarks_on(channel, seq) { if !r.note.is_empty() { out.push(protocol.Bit { text: "\n${r.by}: " }); for b in r.note { out.push(b.clone()) } } }
+    if m.remarks.get_view(channel) is .Some(all) {
+        let n = std.slice.partition_point(all.view_of()) { r => r.seq < seq }
+        while n < all.len() && all[n].seq == seq {
+            if !all[n].note.is_empty() { out.push(protocol.Bit { text: "\n${all[n].by}: " }); for b in all[n].note { out.push(b.clone()) } }
+            n += 1
+        }
+    }
     out
 }
 
