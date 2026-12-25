@@ -1124,3 +1124,28 @@ What it means for the next steps:
 - **The search draws every setting twice** when the app isn't in English, once in each language. Nobody measured what that costs.
 
 Not covered: a real window; the computer's own language, which is made up in the scripted app; the app on Linux; Windows, where the new lines that ask for the language weren't even compiled here, so GitHub's check is the first to do that; the pages other than the first, which are in English.
+
+## Folded system lines: passed in the scripted app
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`, after pull request #8 by pjeweb, at 1000x720 and 340x400, in Dark and Light, in English and Norwegian. The Twitch, 7TV and recent-messages.robotty.de were the made-up ones.
+
+- The server was stopped and started again several times. A silent chat had one line for all its gaps, and a chat where people wrote had one for each. Opened, the line says how often and for how long.
+- A timeout and a ban stayed lines of their own beside the folded ones.
+- In three merged channels each line had the marks of its channels. Three that were gone together were one line.
+- With recent-messages.robotty.de there, the lines said *Gap filled* and the messages were in their places. In a chat where nothing was sent the line went away. With it down they said *Gap*, and that messages are missing.
+- In a split 110 points wide a long label is cut off with "…".
+
+What it costs, in a release build, in a chat of 2,899 lines and in 5 merged channels with 3,984:
+
+| | One channel | Merged |
+|---|---|---|
+| Everything laid out | 17 ms | 24 ms |
+| A gap line comes | 0.1 ms | 0.7 ms |
+| A gap line goes | 0.5 ms | 0.6 ms |
+| A page of older messages | not measured | 4.8 ms |
+
+The server takes 0.35 ms to store a gap line that folds an earlier one, and 0.05 ms for a message.
+
+**A chat that is lost while the server restarts can have too short a time.** After a restart the server counts from when it last ran, and not from when it lost the chat. This was read in the code and not tried.
+
+Not covered: a real Twitch and the real recent-messages.robotty.de; a finger on a real phone, where the app was only built; how much memory the server needs with 20 busy channels.
