@@ -18,7 +18,7 @@ extern service NativeDesktop {
     /// 1 when nobody draws a title bar unless we do. `w` by `h` is how large the window is.
     @target(os = "linux")
     fn bare(w: f32, h: f32) -> u32 = "coven_window_bare"
-    @target(os = "linux")
+    @target(os = "linux", os = "macos")
     fn act(what: u32) = "coven_window_act"
     /// 0 when the desktop doesn't say whether it is light or dark.
     @target(os = "linux")
@@ -89,7 +89,7 @@ fn App.ask_desktop(mut a: App, w: f32, h: f32) -> bool needs { NativeDesktop } {
 fn App.act_frame(mut a: App, sh: ui.Window) -> bool needs { NativeDesktop, ui.WindowHost } {
     let what = a.frame_act ?? return false
     a.frame_act = .None
-    if std.os.target() is .Linux {
+    if std.os.target() is .Linux | .MacOs {
         match what {
             .Close => return true
             .Minimise => NativeDesktop.act(1)
@@ -104,6 +104,27 @@ fn App.act_frame(mut a: App, sh: ui.Window) -> bool needs { NativeDesktop, ui.Wi
     false
 }
 
+/// What dragging or double-clicking empty top chrome sends to move or zoom a Mac window.
+fn window_drag_msg(e: ui.DragEvent) -> Option<Msg> {
+    if e.kind is .Move && std.f32.abs(e.dx) + std.f32.abs(e.dy) > 3.0 { .Some(Msg.Frame { act: .Move }) } else { .None }
+}
+
+fn window_bar_input(e: ui.InputEvent, wheel_tabs: bool) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { button, clicks } if button is .Left && clicks == 2 => .Send(Msg.Frame { act: .Resize })
+        .Wheel { dy, .. } if wheel_tabs => .Send(Msg.WheelTabs { dy })
+        _ => .Pass
+    }
+}
+
+/// Lets empty chrome at the top of a Mac window move or zoom it, since macOS's own title bar
+/// drag is turned off so that tabs and split titles can be dragged instead.
+fn mac_title_drag(mut v: ui.View<Msg>, wheel_tabs: bool = false) {
+    if !on_mac() { return }
+    v.on_drag() { e => window_drag_msg(e) }
+    v.on_input() { move e => window_bar_input(e, wheel_tabs) }
+}
+
 fn draw_title_bar(a: App, mut v: ui.View<Msg>) {
     if a.title == 0.0 { return }
     let l = a.look
@@ -111,16 +132,9 @@ fn draw_title_bar(a: App, mut v: ui.View<Msg>) {
         v.row("hold", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(PAD_X, 0.0) }) { mut v => say(mut v, "name", "Coven", 12.0, ui.FACE_SEMIBOLD, l.muted) }
         v.on_drag() { e => if e.kind is .Move && std.f32.abs(e.dx) + std.f32.abs(e.dy) > 3.0 { .Some(Msg.Frame { act: .Move }) } else { .None } }
         v.on_input() { move e => if e.kind is .Down { clicks, .. } && clicks == 2 { .Send(Msg.Frame { act: .Resize }) } else { .Pass } }
-        let ink = v.style(ui.Style { bg: .Some(l.muted) })
-        let ring = v.style(ui.Style { border_w: 1.0, border: .Some(l.muted) })
-        let st = v.style(ui.Style { hover_bg: .Some(l.raised) })
-        for (key, act) in [("minimise", FrameAct.Minimise), ("resize", FrameAct.Resize)] {
-            v.row(key, ui.Box { w: .Fixed(TITLE + 8.0), h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
-                v.on_click(.Frame { act })
-                if act is .Minimise { v.rect("sign", ui.Box { w: .Fixed(9.0), h: .Fixed(1.0), style: ink }) } else { v.rect("sign", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: ring }) }
-            }
+        for (key, label, icon, act) in [("minimise", "Minimise", ActionIcon.Minimise, FrameAct.Minimise), ("resize", "Maximise", .Maximise, .Resize), ("close", "Close", .Close, .Close)] {
+            icon_button(mut v, key, "btn", label, icon, .Fixed(TITLE + 8.0), .Fill, 0.0, ui.Color.clear(), l.raised, l.muted, l.text, .Frame { act })
         }
-        small(a, mut v, "close", "×", false, 17.0, .Frame { act: .Close })
     }
 }
 

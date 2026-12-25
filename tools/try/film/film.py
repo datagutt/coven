@@ -10,10 +10,10 @@ def change(p,pairs):
     open(p,'w').write(s)
 change('client/main.blood',[
     ('const WIDTH: f32 = 1000.0','const WIDTH: f32 = 1440.0'),('const HEIGHT: f32 = 720.0','const HEIGHT: f32 = 810.0'),
-    ('} else { 50 })','} else { 1 })'),
+    ('yes { 1000 } else { 50 })','yes { 1000 } else { 1 })'),
     ('while news.try_recv() is .Ok(n) { if','while news.try_recv() is .Ok(n) { if n is .Heard { event } && event is .Messages { messages, .. } { told += messages.len() }; if'),
     ('    let quiet = std.bytes.Bytes.new()\n    loop {','    let quiet = std.bytes.Bytes.new()\n    let told: u64 = 0\n    loop {'),
-    ('obey(dir, mut a, mut w)','obey(dir, mut a, mut w, told)'),('fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>)','fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>, told: u64)'),
+    ('obey(dir, mut a, mut w)','obey(dir, mut a, mut w, told)'),('fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>)','fn obey(dir: str, mut a: App, mut w: ui.Scene<Msg>, told: u64 = 0)'),
     ('    let lines = all ?? return ""\n','''    let lines = all ?? return ""
     // `await N`: the rest waits until the app has heard so many messages. Time stands still meanwhile.
     if lines.starts_with("await ") {

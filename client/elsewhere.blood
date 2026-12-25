@@ -1,0 +1,283 @@
+/// Tabs in windows of their own, as far as the model goes. `Model.tabs`, and all else there about what is on
+/// screen, is that of the window at hand, so what works on tabs works in every window. Here are the tabs
+/// of the others, and what they haven't seen yet of the changes to a channel.
+namespace coven
+
+/// The number of the main window. Every tab that no other window has is its.
+const MAIN: i64 = 0
+
+/// Another window than the one at hand.
+pub struct Abroad {
+    window: i64
+    /// The channels on its screen, and those of them where it stays while others follow the newest message.
+    shows: Vec<i64> = []
+    holds: Vec<i64> = []
+    /// The user can see it now.
+    seen: bool = false
+    /// It can be seen by whoever looks, or nobody says that it can't.
+    open: bool = false
+    news: Map<i64, Change> = Map.new()
+}
+
+pub struct Elsewhere {
+    /// The window at hand.
+    at: i64 = MAIN
+    /// Which window a tab is in, unless it is the main one.
+    owners: Map<i64, i64> = Map.new()
+    tabs: Vec<protocol.Tab> = []
+    /// The ids of all tabs, in the order the user's other devices have them.
+    order: Vec<i64> = []
+    others: Vec<Abroad> = []
+    /// What the window at hand hasn't seen, and the channels that only now come on its screen.
+    news: Map<i64, Change> = Map.new()
+    fresh: Vec<i64> = []
+    /// Where the user wants to go: a window, a tab in it or 0, and a channel or 0.
+    going: Option<(i64, i64, i64)> = .None
+    /// The window that adds a channel or gets one back.
+    asker: i64 = MAIN
+    /// The windows there are, and those of them to open.
+    windows: Vec<i64> = []
+    births: Vec<Birth> = []
+    /// Something was let go outside the window it came from.
+    dropped: Option<(i64, Moving)> = .None
+    /// The main window has something new to draw.
+    redraw: bool = false
+}
+
+// ---- Tabs
+
+/// The tabs of all windows, in their order.
+fn Model.whole(m: Model) -> Vec<protocol.Tab> {
+    if m.elsewhere.tabs.is_empty() { return m.tabs.clone() }
+    let out: Vec<protocol.Tab> = []
+    let n: u64 = 0
+    for id in m.elsewhere.order {
+        if tab_at(m.elsewhere.tabs, id) is .Some(i) { out.push(m.elsewhere.tabs[i].clone()) }
+        // The window's own may have changed places among themselves.
+        else if tab_at(m.tabs, id).is_some() && n < m.tabs.len() { out.push(m.tabs[n].clone()); n += 1 }
+    }
+    for i in n..m.tabs.len() { out.push(m.tabs[i].clone()) }
+    for t in m.elsewhere.tabs { if !m.elsewhere.order.contains(t.id) { out.push(t.clone()) } }
+    out
+}
+
+/// A number that no tab has in any window.
+fn Model.free_id(m: Model) -> i64 { std.num.max<i64>(next_id(m.tabs), next_id(m.elsewhere.tabs)) }
+
+/// Notes that the tabs here are the window's, and returns those of all of them.
+fn Model.settle_order(mut m: Model) -> Vec<protocol.Tab> {
+    for t in m.tabs { m.elsewhere.give(t.id, m.elsewhere.at) }
+    let all = m.whole()
+    m.elsewhere.order = [t.id for t in all]
+    all
+}
+
+fn Elsewhere.give(mut e: Elsewhere, tab: i64, window: i64) { if window == MAIN { let _ = e.owners.remove(tab) } else { e.owners.insert(tab, window) } }
+
+fn Elsewhere.owner(e: Elsewhere, tab: i64) -> i64 { e.owners.lookup(tab) ?? MAIN }
+
+/// Gives the window at hand its tabs out of all of them, and keeps the others.
+fn Model.divide(mut m: Model, move all: Vec<protocol.Tab>) {
+    m.elsewhere.order = [t.id for t in all]
+    if m.elsewhere.at == MAIN && m.elsewhere.owners.is_empty() { m.elsewhere.tabs = []; m.tabs = move all; return }
+    m.tabs = []
+    m.elsewhere.tabs = []
+    for t in move all { if m.elsewhere.owner(t.id) == m.elsewhere.at { m.tabs.push(move t) } else { m.elsewhere.tabs.push(move t) } }
+}
+
+/// Makes another window the one at hand. What else is on its screen the caller changes.
+fn Model.turn_to(mut m: Model, window: i64) {
+    for t in m.tabs { m.elsewhere.give(t.id, m.elsewhere.at) }
+    m.elsewhere.at = window
+    if m.elsewhere.owners.is_empty() && window == MAIN && m.elsewhere.tabs.is_empty() { return }
+    let all = std.mem.replace(mut m.elsewhere.tabs, [])
+    all.append_move(std.mem.replace(mut m.tabs, []))
+    // Those of a window are among each other in their order.
+    for t in move all { if m.elsewhere.owner(t.id) == window { m.tabs.push(move t) } else { m.elsewhere.tabs.push(move t) } }
+}
+
+/// Fits the tabs of all windows to the channels, with `tabs` for the window at hand. A tab that this makes
+/// is in the window that asked for it.
+fn Model.refit(mut m: Model, tabs: Vec<protocol.Tab>) {
+    m.tabs = tabs.clone()
+    // Those of other windows may be among them, when they come from the server.
+    m.elsewhere.tabs = [t.clone() for t in m.elsewhere.tabs if tab_at(tabs, t.id).is_none()]
+    let all = m.whole()
+    let next = fit(all, m.settled_channels())
+    let made = false
+    for t in next { if tab_at(all, t.id).is_none() { m.elsewhere.give(t.id, m.elsewhere.at); made = true } }
+    m.elsewhere.forget_but(next)
+    m.divide(move next)
+    // Else it has another number the next time, and would be in the main window.
+    if made && m.elsewhere.at != MAIN { m.ask(.Arrange { tabs: [] }) }
+}
+
+/// Forgets whose the tabs were that are gone, as their numbers will be used again.
+fn Elsewhere.forget_but(mut e: Elsewhere, tabs: Vec<protocol.Tab>) {
+    if e.owners.is_empty() { return }
+    let kept: Map<i64, i64> = Map.new()
+    for t in tabs { if e.owners.lookup(t.id) is .Some(w) { kept.insert(t.id, w) } }
+    e.owners = move kept
+}
+
+/// Moves a tab to a window, before the `n`th there or at the end.
+fn Model.send_tab(mut m: Model, tab: i64, window: i64, n: u64 = 1000000) {
+    let at = m.elsewhere.at
+    if m.elsewhere.owner(tab) == window { return }
+    let all = m.settle_order()
+    let i = tab_at(all, tab) ?? return
+    let own = [t.id for t in all if m.elsewhere.owner(t.id) == window]
+    if n < own.len() {
+        let t = all[i].clone()
+        let _ = try all.remove(i)
+        let _ = try all.insert(tab_at(all, own[n]) ?? all.len(), t)
+    }
+    m.elsewhere.give(tab, window)
+    m.divide(move all)
+    if at == window { m.go(tab, 0) } else { m.settle() }
+    m.ask(.Arrange { tabs: [] })
+}
+
+/// Moves a split to the window at hand from a tab in another one. When it is all that tab has, the tab moves.
+fn Model.bring_split(mut m: Model, from: i64, channel: i64, goal: Goal) {
+    let i = tab_at(m.elsewhere.tabs, from) ?? return
+    let owner = m.elsewhere.owner(from)
+    let t = m.elsewhere.tabs[i].clone()
+    if (goal is .Apart | .Before { .. }) && (channel == 0 || leaves(t.columns).len() == 1) { m.send_tab(from, m.elsewhere.at, if goal is .Before { n } { n } else { 1000000 }); return }
+    // It is lent to this window for as long as that takes.
+    let all = m.settle_order()
+    m.elsewhere.give(from, m.elsewhere.at)
+    m.divide(move all)
+    m.move_shown(from, channel, goal)
+    // What is left of it stays where it was.
+    if tab_at(m.tabs, from).is_some() {
+        m.elsewhere.give(from, owner)
+        let left = m.whole()
+        m.divide(move left)
+    }
+    m.settle()
+}
+
+/// Moves a tab, or the split in it that goes by `channel`, out of the window at hand to another.
+fn Model.send_split(mut m: Model, tab: i64, channel: i64, window: i64) {
+    let i = tab_at(m.tabs, tab) ?? return
+    if channel == 0 || leaves(m.tabs[i].columns).len() == 1 { m.send_tab(tab, window); return }
+    let channel = m.plain(tab, [channel])[0]
+    let what = split_in(m.tabs[i], channel) ?? { m.follow(); return }
+    for id in channels_of(what) { take(mut m.tabs, tab, id) }
+    let id = m.free_id()
+    m.tabs.push(protocol.Tab { id, columns: [protocol.Column { splits: [protocol.Split { share: 100, ..what.clone() }] }] })
+    m.send_tab(id, window)
+    m.follow()
+}
+
+/// Gives the main window, which is at hand, the tabs of one that closes. They are where they were in the order.
+fn Model.merge_back(mut m: Model, window: i64) {
+    let all = m.settle_order()
+    for t in all { if m.elsewhere.owner(t.id) == window { m.elsewhere.give(t.id, MAIN) } }
+    m.divide(move all)
+    m.settle()
+}
+
+/// Whether the window at hand has anything beside this tab, or this split of it, to stay for.
+fn Model.stays(m: Model, tab: i64, channel: i64) -> bool {
+    if m.tabs.len() > 1 { return true }
+    let i = tab_at(m.tabs, tab) ?? return false
+    channel != 0 && leaves(m.tabs[i].columns).len() > 1
+}
+
+/// A tab of any window.
+fn Model.any_tab(m: Model, id: i64) -> Option<protocol.Tab> {
+    if tab_at(m.tabs, id) is .Some(i) { return .Some(m.tabs[i].clone()) }
+    if tab_at(m.elsewhere.tabs, id) is .Some(i) { .Some(m.elsewhere.tabs[i].clone()) } else { .None }
+}
+
+fn Model.go_elsewhere(mut m: Model, tab: i64, channel: i64) { m.elsewhere.going = .Some((m.elsewhere.owner(tab), tab, channel)) }
+
+/// The first tab in another window that has a channel.
+fn Model.elsewhere_at(m: Model, channel: i64) -> Option<i64> {
+    for t in m.elsewhere.tabs { if channels_in(t).contains(channel) { return .Some(t.id) } }
+    .None
+}
+
+// ---- What is on screen
+
+/// Whether some window shows a channel. While Settings are open the main one does so too, as before.
+fn Model.on_screen(m: Model, id: i64) -> bool { m.shows(id) || m.abroad(id) }
+
+fn Model.abroad(m: Model, id: i64) -> bool { m.elsewhere.others.any({ o => o.shows.contains(id) }) }
+
+/// Whether the user sees a channel in another window than the one at hand.
+fn Model.seen_abroad(m: Model, id: i64) -> bool { m.elsewhere.others.any({ o => o.seen && o.shows.contains(id) }) }
+
+/// The same, but when they aren't in Coven it is enough that they would.
+fn Model.open_abroad(m: Model, id: i64) -> bool { m.elsewhere.others.any({ o => o.open && o.shows.contains(id) }) }
+
+/// Whether another window stays among older messages of a channel, which may not go then.
+fn Model.held_abroad(m: Model, id: i64) -> bool { m.elsewhere.others.any({ o => o.holds.contains(id) }) }
+
+fn Model.all_shown(m: Model) -> Vec<i64> {
+    let out = m.shown()
+    for o in m.elsewhere.others { for id in o.shows { if !out.contains(id) { out.push(id) } } }
+    out
+}
+
+/// A channel comes on screen here. Others that show it already have rows, which stay.
+fn Model.renew(mut m: Model, i: u64) { if m.abroad(m.rooms[i].info.id) { m.elsewhere.fresh.push(m.rooms[i].info.id) } else { m.rooms[i].change = Change { reset: true } } }
+
+// ---- Changes, for every window that shows them
+
+/// What came of a channel in `c` and then in `d`.
+fn Change.and(move c: Change, d: Change) -> Change {
+    if c.reset || d.reset { return Change { reset: true } }
+    c.sifted = c.sifted || d.sifted
+    c.older += d.older
+    c.added += d.added
+    for seq in d.edited { if !c.edited.contains(seq) { c.edited.push(seq) } }
+    c
+}
+
+fn add_news(mut news: Map<i64, Change>, id: i64, c: Change) { news.insert(id, if news.remove(id) is .Some(old) { (move old).and(c) } else { c.clone() }) }
+
+/// Tells every window of the changes since the last time, and leaves for the one at hand all it hasn't
+/// seen, in the rooms where its rows look. With one window that is where they are.
+fn Model.hand_out(mut m: Model) {
+    if m.elsewhere.others.is_empty() && m.elsewhere.news.is_empty() && m.elsewhere.fresh.is_empty() { return }
+    for i in 0..m.rooms.len() {
+        let id = m.rooms[i].info.id
+        let c = std.mem.replace(mut m.rooms[i].change, Change {})
+        m.rooms[i].change = m.hand_one(id, move c)
+        // Nothing may be counted that isn't there any more.
+        if m.rooms[i].change.older + m.rooms[i].change.added > m.rooms[i].messages.len() { m.rooms[i].change = Change { sifted: true } }
+    }
+    let c = std.mem.replace(mut m.feed.change, Change {})
+    m.feed.change = m.hand_one(protocol.MENTIONS, move c)
+    if m.feed.change.added > m.feed.hits.len() { m.feed.change = Change { sifted: true } }
+    m.elsewhere.fresh = []
+    m.elsewhere.news = Map.new()
+}
+
+fn Model.hand_one(mut m: Model, id: i64, move c: Change) -> Change {
+    if !c.is_empty() { for n in 0..m.elsewhere.others.len() { if m.elsewhere.others[n].shows.contains(id) { add_news(mut m.elsewhere.others[n].news, id, c) } } }
+    if m.elsewhere.fresh.contains(id) { return Change { reset: true } }
+    if !m.shows(id) { return Change {} }
+    if m.elsewhere.news.remove(id) is .Some(old) { (move old).and(c) } else { c }
+}
+
+/// Keeps what the window at hand left lying, as it does while a message is dragged. The others know of it.
+fn Model.take_in(mut m: Model) {
+    if m.elsewhere.others.is_empty() { return }
+    for i in 0..m.rooms.len() { if !m.rooms[i].change.is_empty() { let id = m.rooms[i].info.id; let c = std.mem.replace(mut m.rooms[i].change, Change {}); m.elsewhere.news.insert(id, move c) } }
+    if !m.feed.change.is_empty() { let c = std.mem.replace(mut m.feed.change, Change {}); m.elsewhere.news.insert(protocol.MENTIONS, move c) }
+}
+
+/// Drops the rows of messages that went while another window followed the chat.
+fn Rows.shed(mut r: Rows, first: i64) -> bool {
+    if r.rows.is_empty() || r.rows[0].seq >= first { return false }
+    let kept: Vec<Row> = []
+    for row in move std.mem.replace(mut r.rows, []) { if row.seq >= first { kept.push(move row) } }
+    r.rows = move kept
+    r.relist(0, 0)
+    let _ = r.list.scroll_to(BOTTOM)
+    true
+}

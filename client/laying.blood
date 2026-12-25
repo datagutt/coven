@@ -20,6 +20,8 @@ pub enum Laying {
     CloseOthers { tab: i64 }
     /// Moves a split to a tab of its own.
     Apart { channel: i64 }
+    /// Moves a tab, or with `channel` a split of it, to a window of its own.
+    Window { tab: i64, channel: i64 }
     /// Opens again what was closed last.
     Reopen
     /// Shows only one split, 0 for the current, or all again.
@@ -64,7 +66,8 @@ fn App.lay(mut a: App, what: Laying, mut cmds: ui.Cmds<Msg>) {
         }
         .CloseTab { tab } => a.m.close_tab(tab)
         .CloseOthers { tab } => { a.m.choose_tab(tab); for id in [t.id for t in a.m.tabs if t.id != tab] { a.m.close_tab(id) } }
-        .Apart { channel } => a.m.move_split(a.m.tab, channel, .Apart)
+        .Apart { channel } => a.m.move_shown(a.m.tab, channel, .Apart)
+        .Window { tab, channel } => a.set_apart(tab, channel)
         .Reopen => { a.screen = .Chat; a.m.reopen() }
         .Zoom { channel } => { a.m.zoom_to(if channel == 0 { a.m.current } else { channel }); if a.speaks() { a.to_box = a.m.current } }
         .Walk { to } => a.walk(to)
@@ -81,7 +84,7 @@ fn Model.change_tab(mut m: Model, id: i64, change: |move protocol.Tab| -> protoc
 /// Puts a tab with the same splits beside a tab, and goes there.
 fn Model.copy_tab(mut m: Model, id: i64) {
     let i = tab_at(m.tabs, id) ?? return
-    let own = next_id(m.tabs)
+    let own = m.free_id()
     let _ = try m.tabs.insert(i + 1, protocol.Tab { id: own, ..m.tabs[i].clone() })
     m.go(own, 0)
     m.ask(.Arrange { tabs: m.tabs.clone() })
@@ -89,9 +92,12 @@ fn Model.copy_tab(mut m: Model, id: i64) {
 
 // ---- Menus
 
-fn on_tab(tab: i64, e: ui.InputEvent) -> ui.Reply<Msg> {
+fn on_tab(tab: i64, e: ui.InputEvent) -> ui.Reply<Msg> { on_tab_on(tab, e, on_mac()) }
+
+fn on_tab_on(tab: i64, e: ui.InputEvent, mac: bool) -> ui.Reply<Msg> {
     match e.kind {
         .Down { .. } if e.mods.ctrl => .Send(Msg.OpenMenu { menu: Menu { channel: 0, seq: 0, tab, x: e.rect.x + e.x, y: e.rect.y + e.y } })
+        .Down { button, .. } if button is .Left && mac && (e.mods.cmd || e.mods.opt) => .Send(Msg.Frame { act: .Move })
         .Down { button, .. } if button is .Middle => .Send(laying(.CloseTab { tab }))
         .Down { clicks, .. } if clicks == 2 => .Send(laying(.Rename { tab }))
         // A wheel event goes to the innermost handler only.
@@ -100,9 +106,12 @@ fn on_tab(tab: i64, e: ui.InputEvent) -> ui.Reply<Msg> {
     }
 }
 
-fn on_title(channel: i64, e: ui.InputEvent) -> ui.Reply<Msg> {
+fn on_title(channel: i64, e: ui.InputEvent) -> ui.Reply<Msg> { on_title_on(channel, e, on_mac()) }
+
+fn on_title_on(channel: i64, e: ui.InputEvent, mac: bool) -> ui.Reply<Msg> {
     match e.kind {
         .Down { .. } if e.mods.ctrl => .Send(Msg.OpenMenu { menu: Menu { channel, seq: 0, x: e.rect.x + e.x, y: e.rect.y + e.y } })
+        .Down { button, .. } if button is .Left && mac && (e.mods.cmd || e.mods.opt) => .Send(Msg.Frame { act: .Move })
         .Down { clicks, .. } if clicks == 2 => .Send(Msg.StartAdding { place: .Instead })
         .Wheel { dx, dy, .. } => wheel(channel, dx, dy)
         _ => .Pass
@@ -115,6 +124,7 @@ fn App.tab_choices(a: App, tab: i64) -> Vec<MenuLine> {
     let quiet = a.m.tabs[i].quiet
     out.push(choice("Rename…", laying(.Rename { tab })))
     out.push(choice("Duplicate", laying(.Copy { tab })))
+    if a.m.stays(tab, 0) { out.push(choice("Move to a window of its own", laying(.Window { tab, channel: 0 }))) }
     out.push(choice(if quiet { "Light up for new messages" } else { "Light up for highlights only" }, laying(.Quiet { tab, on: !quiet })))
     if a.m.tabs.len() > 1 { out.push(choice("Sort all tabs by name", laying(.Sort))) }
     out.push(choice(if a.prefs.air.only_live { "Show all tabs" } else { "Show only live tabs" }, airing(.OnlyLive)))
@@ -133,8 +143,10 @@ fn App.title_choices(a: App, channel: i64, mut out: Vec<MenuLine>) {
         out.push(choice(if a.m.zoomed() { "Show all splits" } else { "Show only this split" }, laying(.Zoom { channel: home })))
         out.push(choice("Move to a tab of its own", laying(.Apart { channel: home })))
     }
+    if a.m.stays(a.m.tab, home) { out.push(choice("Move to a window of its own", laying(.Window { tab: a.m.tab, channel: home }))) }
     if a.m.at(channel) is .Some(i) { out.push(choice("Open on ${protocol.platform_name(a.m.rooms[i].info.platform)}", .Browse { url: channel_page(a.m.rooms[i].info.platform, a.m.rooms[i].info.name) })) }
-    if channel > 0 && a.prefs.alerts && !a.prefs.air.all { out.push(choice(if a.prefs.air.chosen.contains(channel) { "Don't tell me when it goes live" } else { "Tell me when it goes live" }, airing(.Tell { channel }))) }
+    if a.m.at(channel) is .Some(i) && a.m.rooms[i].info.visit { out.push(choice("Keep this channel", laying(.Join { platform: a.m.rooms[i].info.platform.clone(), name: a.m.rooms[i].info.name.clone() }))) }
+    if channel > 0 && a.prefs.alerts && !a.prefs.air.all && !a.m.visits(channel) { out.push(choice(if a.prefs.air.chosen.contains(channel) { "Don't tell me when it goes live" } else { "Tell me when it goes live" }, airing(.Tell { channel }))) }
     out.push(choice("Close split", .Close { channel }))
 }
 

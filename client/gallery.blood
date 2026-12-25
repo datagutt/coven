@@ -15,12 +15,18 @@ pub struct Want { account: Account, images: str, key: str }
 /// Fetchers to window. `gone` means asking again is no use.
 pub struct Got { images: str, key: str, picture: Option<pictures.Picture>, gone: bool }
 
-struct Shot { key: str, picture: pictures.Picture, id: ui.ImageId = ui.ImageId.none(), frame: u64 = 0, used: u64 = 0 }
+/// A picture in a window: its number there, and when it was on screen last.
+@derive(Copy) struct Hung { id: ui.ImageId = ui.ImageId.none(), frame: u64 = 0, used: u64 = 0 }
+
+/// `hung` has the main window first, and then those in windows of their own by their number.
+struct Shot { key: str, picture: pictures.Picture, hung: Vec<Hung>, used: u64 = 0 }
 
 pub struct Gallery {
     /// The address pictures are at; changes when the server restarts.
     images: str = ""
     shots: Vec<Shot> = []
+    /// The window at hand, which `due_ms` and `ticked_ms` are for.
+    slot: u64 = 0
     /// Where each picture is in `shots`.
     at: Map<str, u64> = Map.new()
     asked: Set<str> = Set.new()
@@ -28,9 +34,8 @@ pub struct Gallery {
     failed: Map<str, u64> = Map.new()
     want: Vec<str> = []
     bytes: u64 = 0
-    uploaded: u64 = 0
-    /// Indices into `shots` that currently hold an uploaded `ui.ImageId` (at most `MAX_UPLOADED`).
-    uploaded_ix: Vec<u64> = []
+    /// For each window which of `shots` hang in it, `MAX_UPLOADED` at most.
+    uploaded_ix: Vec<Vec<u64>> = [[]]
     /// Counts calls of `show`, to know what was on screen last.
     round: u64 = 0
     /// When the next moving emote changes.
@@ -55,14 +60,27 @@ pub fn Gallery.take(mut g: Gallery, move got: Got, now_ms: u64) {
             if g.at.contains(key) { return }
             g.bytes += p.bytes()
             g.at.insert(key.clone(), g.shots.len())
-            g.shots.push(Shot { key, picture: move p, used: g.round })
+            g.shots.push(Shot { key, picture: move p, hung: [Hung {}], used: g.round })
         }
         .None => g.failed.insert(key, if gone { NEVER } else { now_ms + RETRY_MS })
     }
 }
 
 /// The image to draw, or none when it isn't here.
-pub fn Gallery.image(g: Gallery, key: str) -> ui.ImageId { if g.at.lookup(key) is .Some(i) { g.shots[i].id } else { ui.ImageId.none() } }
+pub fn Gallery.image(g: Gallery, key: str) -> ui.ImageId { if g.at.lookup(key) is .Some(i) { g.shots[i].in_window(g.slot).id } else { ui.ImageId.none() } }
+
+fn Shot.in_window(s: Shot, slot: u64) -> Hung { if slot < s.hung.len() { s.hung[slot] } else { Hung {} } }
+
+fn Gallery.hang(mut g: Gallery, i: u64, h: Hung) {
+    while g.shots[i].hung.len() <= g.slot { g.shots[i].hung.push(Hung {}) }
+    g.shots[i].hung[g.slot] = h
+}
+
+/// Forgets what a window had that is closed.
+fn Gallery.forget_window(mut g: Gallery, slot: u64) {
+    if slot < g.uploaded_ix.len() { g.uploaded_ix[slot] = [] }
+    for i in 0..g.shots.len() { if slot < g.shots[i].hung.len() { g.shots[i].hung[slot] = Hung {} } }
+}
 
 /// Whether to draw the word instead.
 pub fn Gallery.missing(g: Gallery, key: str) -> bool { g.failed.contains(key) }
@@ -85,20 +103,23 @@ pub fn Gallery.show(mut g: Gallery, mut sh: ui.Window, keys: Vec<str>, now_ms: u
         }
         if g.shots[i].used == g.round { continue }
         g.shots[i].used = g.round
-        if g.shots[i].id.is_none() { waiting.push(i); continue }
+        let h = g.shots[i].in_window(g.slot)
+        h.used = g.round
+        g.hang(i, h)
+        if h.id.is_none() { waiting.push(i); continue }
         if still { continue }
         let (frame, next) = g.shots[i].picture.at(now_ms)
         if next == 0 { continue }
-        if tick && frame != g.shots[i].frame { g.upload(mut sh, i, frame); repaint = true }
-        due = std.num.min<u64>(due, if frame == g.shots[i].frame { next } else { now_ms })
+        if tick && frame != h.frame { g.upload(mut sh, i, frame); repaint = true }
+        due = std.num.min<u64>(due, if frame == g.shots[i].in_window(g.slot).frame { next } else { now_ms })
     }
+    while g.uploaded_ix.len() <= g.slot { g.uploaded_ix.push([]) }
     for i in waiting {
-        if g.uploaded >= MAX_UPLOADED && !g.hide_one(mut sh) { break }
+        if g.uploaded_ix[g.slot].len() >= MAX_UPLOADED && !g.hide_one(mut sh) { break }
         let (frame, next) = if still { (0u64, 0u64) } else { g.shots[i].picture.at(now_ms) }
         g.upload(mut sh, i, frame)
-        if g.shots[i].id.is_none() { continue }
-        g.uploaded += 1
-        g.uploaded_ix.push(i)
+        if g.shots[i].in_window(g.slot).id.is_none() { continue }
+        g.uploaded_ix[g.slot].push(i)
         rebuild = true
         if next > 0 { due = std.num.min<u64>(due, next) }
     }
@@ -107,31 +128,32 @@ pub fn Gallery.show(mut g: Gallery, mut sh: ui.Window, keys: Vec<str>, now_ms: u
 }
 
 fn Gallery.upload(mut g: Gallery, mut sh: ui.Window, i: u64, frame: u64) needs { ui.WindowHost } {
-    let id = sh.replace_image(g.shots[i].id, g.shots[i].picture.frames[frame], g.shots[i].picture.w, g.shots[i].picture.h)
-    g.shots[i].id = id
-    g.shots[i].frame = frame
+    let h = g.shots[i].in_window(g.slot)
+    let id = sh.replace_image(h.id, g.shots[i].picture.frames[frame], g.shots[i].picture.w, g.shots[i].picture.h)
+    g.hang(i, Hung { id, frame, ..h })
 }
 
 /// Takes the image that was off screen longest from the window; false when all are on it.
 fn Gallery.hide_one(mut g: Gallery, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
     let oldest_pos: Option<u64> = .None
     let used = g.round
-    for pos in 0..g.uploaded_ix.len() {
-        let i = g.uploaded_ix[pos]
-        if !g.shots[i].id.is_none() && g.shots[i].used < used { used = g.shots[i].used; oldest_pos = .Some(pos) }
+    let slot = g.slot
+    for pos in 0..g.uploaded_ix[slot].len() {
+        let h = g.shots[g.uploaded_ix[slot][pos]].in_window(slot)
+        if h.used < used { used = h.used; oldest_pos = .Some(pos) }
     }
     let pos = oldest_pos ?? return false
-    let i = g.uploaded_ix[pos]
-    let _ = try g.uploaded_ix.swap_remove(pos)
-    sh.release_image(g.shots[i].id)
-    g.shots[i].id = ui.ImageId.none()
-    g.uploaded -= 1
+    let i = g.uploaded_ix[slot][pos]
+    let _ = try g.uploaded_ix[slot].swap_remove(pos)
+    sh.release_image(g.shots[i].in_window(slot).id)
+    g.hang(i, Hung {})
     true
 }
 
 /// Drops the pictures that were off screen longest until a quarter of the room is free.
 fn Gallery.forget(mut g: Gallery, mut sh: ui.Window) needs { ui.WindowHost } {
-    let ages: Vec<(u64, u64)> = [(s.used, s.picture.bytes()) for s in g.shots if s.used < g.round]
+    // Only its own window can give an image back, so those that hang in others wait for these.
+    let ages: Vec<(u64, u64)> = [(s.used, s.picture.bytes()) for s in g.shots if s.used < g.round && !s.hangs_elsewhere(g.slot)]
     ages.sort()
     let sizes = g.bytes
     let limit: u64 = 0
@@ -142,14 +164,15 @@ fn Gallery.forget(mut g: Gallery, mut sh: ui.Window) needs { ui.WindowHost } {
     }
     let kept: Vec<Shot> = Vec.with_capacity<Shot>(g.shots.len())
     let at: Map<str, u64> = Map.new()
-    let uploaded_ix: Vec<u64> = Vec.with_capacity<u64>(g.uploaded)
+    let uploaded_ix: Vec<Vec<u64>> = [[] for _ in g.uploaded_ix]
     for s in move std.mem.replace(mut g.shots, []) {
-        if s.used <= limit {
-            if !s.id.is_none() { sh.release_image(s.id); g.uploaded -= 1 }
+        if s.used <= limit && !s.hangs_elsewhere(g.slot) {
+            let id = s.in_window(g.slot).id
+            if !id.is_none() { sh.release_image(id) }
             continue
         }
         let idx = kept.len()
-        if !s.id.is_none() { uploaded_ix.push(idx) }
+        for w in 0..uploaded_ix.len() { if !s.in_window(w).id.is_none() { uploaded_ix[w].push(idx) } }
         at.insert(s.key.clone(), idx)
         kept.push(move s)
     }
@@ -158,6 +181,8 @@ fn Gallery.forget(mut g: Gallery, mut sh: ui.Window) needs { ui.WindowHost } {
     g.uploaded_ix = move uploaded_ix
     g.bytes = sizes
 }
+
+fn Shot.hangs_elsewhere(s: Shot, slot: u64) -> bool { for i in 0..s.hung.len() { if i != slot && !s.hung[i].id.is_none() { return true } }; false }
 
 fn get(mut site: fetch.Site, w: Want) -> Got needs { NativeEmoji, wire.NativeWire, std.sys.Clock } {
     if emoji_picture(w.key) is .Some(p) { return Got { images: w.images.clone(), key: w.key.clone(), gone: p.is_none(), picture: move p } }

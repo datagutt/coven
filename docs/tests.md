@@ -1050,3 +1050,52 @@ The same package on a Pixel 11 Pro XL with Android 17, plugged in, its screen at
 | Memory at the end (PSS) | 278 MB | 335 MB |
 
 Of the 335 MB, 176 are graphics memory, which the emulator didn't count. The battery was 26.6 °C before and 26.9 °C after. Not covered there: writing, coming back from the background, mobile data, an hour of use, and what it takes from the battery.
+
+## The split that follows the browser: passed, in a real Chrome and against made-up platforms
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`. No window was opened, and nobody's browser was touched.
+
+- Chrome for Testing 128, without a window and with a new profile, had the extension from `extension/`, and every address led to a pretend site (`tools/chrome_test.mjs`). Chrome started Coven's program, and what that kept followed the tab in front on all three sites: new tabs, going back to another one, and pages that change their own address. A page that is no channel, another site and a YouTube video that is over changed nothing. After 35 quiet seconds it was still the same program, and it ended with Chrome.
+- A pretend browser told the program too much, half a message, two at once, wrong names and what isn't JSON (`tools/host_test.mjs`). Only a checked channel was kept, in a file that only the user can read. It was also started as Firefox does it, and by two browsers at once.
+- On YouTube's real site, a page's own description of its video said live or over, also after going from one video to another without loading the page.
+- In the app, *Watching* went from a channel on Twitch to ones on Kick and YouTube, a few seconds after each change. A message written there reached the pretend Twitch. A channel with a split in the same tab wasn't shown twice, and the split said so.
+- The database had one visited channel at a time. *Keep this channel* gave it a tab, with what had been said. Closing the split ended the visit. A little over ten minutes after a visit, its 5 messages and the channel's name were gone.
+- *Connect* in Settings wrote the file for a browser in a made-up home folder. The page said when the extension was connected.
+- Chatterino's *watching* split was imported as this one, and still followed after the app started again.
+- Looked at in Dark, and the split and the settings page in Light, at 1000x720 and 340x400. Three things were mended: the word *watching* pushed out the channel's name in a narrow title, the names of five special splits didn't fit in a row, and the menu offered to tell when a visited channel goes live.
+- Beside the version before it, with three channels and no such split, the app used 68.7 and 85.4 million instructions a second, and 67.8 and 84.6 before. The server used 4.1 and 4.0, and 4.0 before.
+
+Not covered: Firefox itself; Edge, Brave, Vivaldi, Opera and Arc; a Chrome that isn't for testing; the extension on the real Twitch, Kick and YouTube; Windows, where the program is found through the registry, and Linux; the Windows installer; the stores.
+
+## Windows of their own: passed in pictures on a Mac, and with real windows on Linux
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`, at 1000x720, 420x500, 329x720 and 340x400, mostly in Dark and in part in Light. No window was opened on the Mac: `tools/try/window.m` stands in for what the system says about them. The unchanged app ran in a Debian 13 container on arm64, with Xvfb and openbox, and with sway and labwc without a screen. The Twitch and Kick were the made-up ones.
+
+- A tab and a split got a window with ⌘N and by dragging. Dragged from one window to another, a split landed where the coloured area was. The last tab closed took its window along, and closing the window gave its tabs back at their places, with a line that says so.
+- In the second window worked: the message box and suggestions, menus, the user card, finding, the emote picker, the switcher, also to a tab in the other window, adding a channel, the cards that hovering shows, dragging the line between two splits, and the text size, which changed in both. Settings opened in the main one.
+- After quitting and starting again, the windows had their tabs, sizes and places, and the main one was in front. With their screen gone the system chose the place. While the server was away both windows said so and nothing could be moved, and both went on when it was back. Signing out closed the second window.
+- Notifications came for chats in a window that was covered, minimised or behind another app, and not for one beside the window in front.
+- Chatterino's `popup` window came over as a window of its size, once.
+- On X11 a made-up pointer dragged splits between real windows and out onto the desktop, and places were the same to the pixel after a restart. Hovering a badge in the second window showed its card, which went when the pointer left. On sway keys went to the window in front, and both came back with their sizes. Where Wayland's desktop draws no title bar, which was made up by a changed line in the app, maximising, restoring and closing the second window left the first alone.
+- `tools/try/native.m` passed: two windows on the Mac are told apart, and one isn't put on a screen that is gone. The three files for Windows compiled with mingw without a warning. The tests passed on the Mac and in the container.
+
+What it costs in the test build, with waits as long as in the real one (`set slow`), over 4 seconds each, in million instructions a second. A name with moving colours was in the chats.
+
+| | One window | Two, both seen | The second covered | The second minimised |
+|---|---|---|---|---|
+| Nothing happens, nothing moves | 17 | 24 | 18 | 15 |
+| Names move | 28 | 62 | 19 | 16 |
+
+On X11, drawn in software with messages coming in, two windows took 22% of a core, with one minimised 18%, and with both 0.5%.
+
+Not covered: a real window on a Mac, and so its places on several screens, full screen, Spaces, dragging between windows there, see-through and staying on top; the app on Windows, beyond compiling; dragging on Wayland; several screens with different scales; how long the graphics card works.
+
+## Dragging tabs on a Mac: passed in pictures, and in a real window by who made it
+
+Run on 25 December 2026, after pull request #1 by pjeweb, who tried it in a real window on a Mac with Apple silicon, tabs at the top and at the left. That was before there were windows of their own. With those it was only tried in `tools/try`:
+
+- An empty spot of the bar asked to move its own window, in the main one and in a second. A double click asked to zoom it. Dragging a tab moved the tab and not the window.
+- Right after the window was moved, a tab that changed places was drawn in the old one until something else changed. It is drawn at once now, with a test.
+- `tools/try/native.m` passed: macOS doesn't move either of two windows by itself, and they stay when nobody holds the mouse button.
+
+Not covered: moving a second window by its bar in a real window, tiling, and several screens.

@@ -6,6 +6,9 @@
 #include "../../client/native/alerts_mac.m"
 #include <objc/runtime.h>
 
+// The UI library is not in this program.
+void *blood_mac_nswindow(uint64_t host) { (void)host; return NULL; }
+
 static int failed = 0;
 #define CHECK(x) do { bool ok = (x); printf("%s  %s\n", ok ? "ok    " : "FAILED", #x); failed += !ok; } while (0)
 
@@ -69,7 +72,7 @@ int main(void) { @autoreleasepool {
     [NSApplication sharedApplication];
     class_replaceMethod(NSApplication.class, @selector(activateIgnoringOtherApps:), (IMP)activate, "v@:c");
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
-    coven_window_start();
+    coven_window_start(0, 0);
     CHECK(coven_window_visible() == 1);  // Nothing to look at counts as seen.
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
     NSWindow *plain = [[NSWindow alloc] initWithContentRect:NSMakeRect(-9000, -9000, 100, 100) styleMask:style backing:NSBackingStoreBuffered defer:YES];
@@ -77,8 +80,9 @@ int main(void) { @autoreleasepool {
 
     Pane *w = [[Pane alloc] initWithContentRect:NSMakeRect(-9000, -9000, 100, 100) styleMask:style backing:NSBackingStoreBuffered defer:YES];
     w.shown = NSWindowOcclusionStateVisible;
-    coven_window_follow(w);
+    coven_window_follow(0, w);
     settle();
+    CHECK(!w.movable);
     CHECK(coven_window_visible() == 1 && coven_window_full() == 0);
     NSNotificationCenter *posts = NSNotificationCenter.defaultCenter;
     w.shown = 0; [posts postNotificationName:NSWindowDidChangeOcclusionStateNotification object:w];
@@ -91,6 +95,35 @@ int main(void) { @autoreleasepool {
     CHECK(coven_window_full() == 1);
     [posts postNotificationName:NSWindowWillExitFullScreenNotification object:w];
     CHECK(coven_window_full() == 0);
+    settle();
+
+    // A second window has everything for itself. Neither is ever on the screen.
+    Pane *two = [[Pane alloc] initWithContentRect:NSMakeRect(-9000, -9000, 300, 200) styleMask:style backing:NSBackingStoreBuffered defer:YES];
+    two.shown = NSWindowOcclusionStateVisible;
+    coven_window_follow(1, two); coven_window_at(1);
+    CHECK(!two.movable);
+    coven_window_act(0);  // Nobody holds the mouse button, so it stays.
+    CHECK(!two.movable);
+    two.shown = 0; [posts postNotificationName:NSWindowDidChangeOcclusionStateNotification object:two];
+    [posts postNotificationName:NSWindowDidEnterFullScreenNotification object:two];
+    CHECK(coven_window_visible() == 0 && coven_window_full() == 1);
+    coven_window_at(0);
+    CHECK(coven_window_visible() == 1 && coven_window_full() == 0);
+    coven_window_at(1);
+    int32_t place[2] = { 0, 0 };
+    NSRect screen = NSScreen.mainScreen.visibleFrame;
+    int64_t x = (int64_t)screen.origin.x + 40, y = (int64_t)screen.origin.y + 50;
+    CHECK(coven_window_put(x, y) == 1 && coven_window_place(place, 2) == 1 && place[0] == x && place[1] == y);
+    CHECK(coven_window_put(90000, 90000) == 0 && coven_window_place(place, 2) == 1 && place[0] == x);  // That screen is gone.
+    coven_window_to_pointer();
+    CHECK(NSPointInRect(NSEvent.mouseLocation, two.frame) && !two.isVisible);
+    CHECK(coven_window_under(place, 2) == -1);  // What isn't on the screen isn't under the pointer.
+    coven_window_raise();
+    CHECK(two.fronted == 1 && w.fronted == 0 && activated == 1);
+    activated = 0;
+    coven_window_stop(1);
+    CHECK(coven_window_visible() == 1 && coven_window_place(place, 2) == 0);
+    coven_window_at(0);
     settle();
 
     Centre *c = [Centre new]; c.added = [NSMutableArray array]; c.removed = [NSMutableArray array];

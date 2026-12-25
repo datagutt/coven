@@ -18,6 +18,8 @@ pub struct InARow {
     next: u64
     /// The newest message in the chat when it began.
     from: i64
+    /// The window it began in, which says how it goes.
+    window: i64
 }
 
 /// What `/spam 5 text` or `/pyramid 3 text` says, one message each, or why it can't.
@@ -50,7 +52,7 @@ fn App.begin_row(mut a: App, channel: i64, name: str, text: str) -> str {
     let texts = match in_a_row(name, text, protocol.max_text(platform)) { .Ok(t) => t, .Err(why) => return why }
     // The chat's moderators asked for the opposite.
     if a.m.modes.lookup(channel) is .Some(m) && !a.exempt(channel) && (m.slow > 0 || m.unique) { return if m.slow > 0 { "This chat is in slow mode, so /$name doesn't work here." } else { "This chat allows no repeated messages, so /$name doesn't work here." } }
-    a.row = .Some(InARow { channel, account: a.m.accounts[who].id, texts, next: a.now, from: a.m.rooms[i].info.newest })
+    a.row = .Some(InARow { channel, account: a.m.accounts[who].id, texts, next: a.now, from: a.m.rooms[i].info.newest, window: a.m.elsewhere.at })
     let _ = a.tend_row()
     ""
 }
@@ -82,6 +84,7 @@ fn App.row_stops(a: App, r: InARow) -> str {
 /// Sends the next of the row when it is time.
 fn App.tend_row(mut a: App) -> bool {
     let r = a.row ?? return false
+    if r.window != a.m.elsewhere.at && (r.window == MAIN || a.m.elsewhere.windows.contains(r.window)) { return false }
     let why = a.row_stops(r)
     if !why.is_empty() { return a.end_row(why) }
     if a.now < r.next { return false }

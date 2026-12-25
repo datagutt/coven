@@ -17,10 +17,13 @@ const ALONG: f32 = 20.0
     Along { edge: Edge }
     /// Changes places with another split in the tab.
     Swap { channel: i64 }
+    /// It gets a window of its own.
+    Window
 }
 
-/// A tab or, with a `channel`, the split in it that goes by that. `off` means it was dragged, not only pressed.
-@derive(Copy) pub struct Moving { tab: i64, channel: i64 = 0, x: f32 = 0.0, y: f32 = 0.0, off: bool = false, goal: Goal = .Nowhere }
+/// A tab or, with a `channel`, the split in it that goes by that. `off` means it was dragged, not only pressed,
+/// and `guest` that it comes from another window.
+@derive(Copy) pub struct Moving { tab: i64, channel: i64 = 0, x: f32 = 0.0, y: f32 = 0.0, off: bool = false, goal: Goal = .Nowhere, guest: bool = false }
 
 /// A tab's place in the window; it is the `n`th.
 @derive(Copy) struct Spot { tab: i64, n: u64, x: f32, y: f32, w: f32, h: f32 }
@@ -39,7 +42,7 @@ fn Model.move_split(mut m: Model, from: i64, channel: i64, goal: Goal) {
     let next = m.tabs.clone()
     let to = m.tab
     match goal {
-        .Nowhere | .Before { .. } => return
+        .Nowhere | .Before { .. } | .Window => return
         .Swap { channel: other } => {
             let with = split_in(m.tabs[f], other) ?? return
             let all: Vec<Option<protocol.Split>> = [.Some(if s.channel == what.channel { protocol.Split { share: s.share, ..with.clone() } } else if s.channel == with.channel { protocol.Split { share: s.share, ..what.clone() } } else { s.clone() }) for s in leaves(m.tabs[f].columns)]
@@ -48,7 +51,7 @@ fn Model.move_split(mut m: Model, from: i64, channel: i64, goal: Goal) {
         .Apart => {
             for id in ids { take(mut next, from, id) }
             if tab_at(next, from).is_none() { return }
-            to = next_id(next)
+            to = m.free_id()
             next.push(protocol.Tab { id: to, columns: [protocol.Column { splits: [protocol.Split { share: 100, ..what.clone() }] }] })
         }
         .Beside { .. } | .Along { .. } => {
@@ -108,14 +111,17 @@ fn App.over_strip(a: App, x: f32, y: f32) -> bool {
 }
 
 fn App.goal(a: App, m: Moving) -> Goal {
-    let f = tab_at(a.m.tabs, m.tab) ?? return .Nowhere
+    if a.is_out(m) { return if a.m.stays(m.tab, m.channel) && (m.x < -OUT || m.y < -OUT || m.x >= a.window_w + OUT || m.y >= a.window_h + OUT) { .Window } else { .Nowhere } }
+    let own = a.m.any_tab(m.tab) ?? return .Nowhere
+    // What comes from another window has no place among the tabs yet.
+    let f = tab_at(a.m.tabs, m.tab) ?? a.m.tabs.len() + 1
     if a.over_strip(m.x, m.y) {
         let spots = a.spots()
         if m.channel != 0 {
             for s in spots { if s.has(m.x, m.y) { return .Nowhere } }
-            return if leaves(a.m.tabs[f].columns).len() > 1 { .Apart } else { .Nowhere }
+            return if m.guest || leaves(own.columns).len() > 1 { .Apart } else { .Nowhere }
         }
-        if spots.is_empty() { return .Nowhere }
+        if spots.is_empty() { return if m.guest { .Before { n: 0 } } else { .Nowhere } }
         let n = spots[spots.len() - 1].n + 1
         for s in spots {
             let passed = if a.upright() { m.y > s.y + s.h / 2.0 } else { m.y >= s.y + s.h || (m.y >= s.y && m.x > s.x + s.w / 2.0) }
@@ -125,7 +131,7 @@ fn App.goal(a: App, m: Moving) -> Goal {
     }
     let (x, y) = (m.x - a.left, m.y - a.top)
     if m.channel == 0 || x < 0.0 || y < 0.0 || x >= a.wide || y >= a.tall { return .Nowhere }
-    let ids = channels_of(split_in(a.m.tabs[f], m.channel) ?? return .Nowhere)
+    let ids = channels_of(split_in(own, m.channel) ?? return .Nowhere)
     let others: u64 = 0
     for p in a.panes { if !shares_any(p.all(), ids) { others += 1 } }
     let (far, side) = nearest(x, y, a.wide, a.tall)
@@ -166,8 +172,14 @@ fn App.carry(mut a: App, tab: i64, channel: i64, e: ui.DragEvent) {
     }
     if e.kind is .End {
         a.let_down()
+        if a.is_out(m) {
+            // Which window is there the others find out (own_windows.blood).
+            if a.m.tab != m.tab && tab_at(a.m.tabs, m.tab).is_some() { a.m.go(m.tab, m.channel) }
+            a.m.elsewhere.dropped = .Some((a.m.elsewhere.at, m))
+            return
+        }
         if m.goal is .Before { n } { a.m.move_tab(m.tab, n) } else if !(m.goal is .Nowhere) {
-            a.m.move_split(m.tab, m.channel, m.goal)
+            a.m.move_shown(m.tab, m.channel, m.goal)
         }
         if a.speaks() { a.to_box = a.m.current }
     }
@@ -232,14 +244,14 @@ fn draw_moving(a: App, mut v: ui.View<Msg>) {
         let st = v.style(ui.Style { overlay: true, bg: .Some(if m.goal is .Before { .. } { l.text } else { l.accent.with_alpha(0.3) }) })
         v.row("goal", placed(f)) { mut v => v.rect("area", ui.Box { w: .Fixed(f.w), h: .Fixed(f.h), style: st }) }
     }
-    let t = tab_at(a.m.tabs, m.tab) ?? return
-    let own = split_in(a.m.tabs[t], m.channel)
-    let what = if own is .Some(s) { a.title(protocol.Tab { id: 0, columns: [protocol.Column { splits: [s.clone()] }] }) } else { a.title(a.m.tabs[t]) }
+    let t = a.m.any_tab(m.tab) ?? return
+    let own = split_in(t, m.channel)
+    let what = if own is .Some(s) { a.title(protocol.Tab { id: 0, columns: [protocol.Column { splits: [s.clone()] }] }) } else { a.title(t) }
     let x = std.f32.max(4.0, std.f32.min(m.x + 14.0, a.window_w - 200.0))
     let y = std.f32.max(4.0, std.f32.min(m.y + 12.0, a.window_h - 30.0))
     let st = v.style(ui.Style { overlay: true, bg: .Some(l.raised), border_w: 1.0, border: .Some(if m.goal is .Nowhere { l.line } else { l.accent }), radius: 4.0, pad: ui.Insets.xy(8.0, 4.0) })
     v.row("carried", placed(Frame { channel: 0, x, y, w: 0.0, h: 0.0 })) { mut v => v.row("card", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v =>
-        v.text("what", "${short(what, 24)}${if m.goal is .Apart { " in a new tab" } else { "" }}", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if m.goal is .Nowhere { l.muted } else { l.text }) }))
+        v.text("what", "${short(what, 24)}${if m.goal is .Apart { " in a new tab" } else if m.goal is .Window { " in a new window" } else { "" }}", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if m.goal is .Nowhere { l.muted } else { l.text }) }))
     } }
 }
 

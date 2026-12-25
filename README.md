@@ -56,6 +56,7 @@ On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Spelling an
 | ⇧⌘T | Open the last tab or split you closed again, where it was |
 | ⌘L | Show another channel in this split |
 | ⇧⌘Enter | Show only this split, and all of them again |
+| ⌘N, ⇧⌘N | Move the split or the tab to a window of its own |
 | ⌥⌘←, ⌥⌘→, ⌥⌘↑, ⌥⌘↓ | Go to the split on that side; elsewhere without Ctrl |
 | ⌘1 to ⌘9 | Go to a tab |
 | ⌃Tab, ⌃⇧Tab | Go to the next tab, or the one before |
@@ -77,11 +78,13 @@ A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merge
 
 ## Filters
 
-A filter says which messages a split shows, such as only those from mods. Make one in Settings, under *Filters for splits*, by clicking what you want or by writing it; the app says what is wrong and how many messages would pass. Then right-click a split's title, or click *Filter* there, to put it on. With several, a message must pass them all. The language is Chatterino's, so filters made for it work here. *Help* beside the form lists what they can ask for, with examples.
+A filter says which messages a split shows, such as only those from mods. Make one in Settings, under *Filters for splits*, by clicking what you want or by writing it; the app says what is wrong and how many messages would pass. Then right-click a split's title, or click *Filter* there, or the funnel in a narrow split, to put it on. With several, a message must pass them all. The language is Chatterino's, so filters made for it work here. *Help* beside the form lists what they can ask for, with examples.
 
 ## Tabs and splits
 
-Drag a split by its name to a side of another one, to an edge of the window or to another tab, or beside the tabs to give it one of its own. Dropped in the middle of a split, the two change places. Drag a tab to move it. Right-click either for a menu, and double-click a tab to give it a name of your own. A tab can also be set to light up for highlights only. Tabs are the same on all your devices.
+Drag a split by its name to a side of another one, to an edge of the window or to another tab, or beside the tabs to give it one of its own. Dropped in the middle of a split, the two change places. Drag a tab to move it. Right-click either for a menu, and double-click a tab to give it a name of your own. A tab can also be set to light up for highlights only. Tabs are the same on all your devices. On a Mac, move the window by an empty spot of the bar at the top or by the dots at its right, or hold ⌘ and drag a tab.
+
+Drag a split or a tab out of the window, or choose *Move to a window of its own* in its menu, and it gets a window. That one has tabs and splits like the first, and you can drag from one to the other. Close it, and its tabs go back to the main window; close the main window, and all come back the next time, where they were. Which tabs have a window of their own is only for this device: your other ones show them all in one. Settings are always in the main window. Wayland on Linux doesn't tell an app where its windows are, so there they come back with their size but not their place, and dragging to another window doesn't work.
 
 While you add a channel, *Or show* has splits that aren't one channel's chat:
 
@@ -89,6 +92,19 @@ While you add a channel, *Or show* has splits that aren't one channel's chat:
 - *Live* says which of your channels are live on Twitch, Kick and YouTube, and which others you follow on Twitch. Only those you follow need a login on Twitch, and a login from before Coven had this must be made again.
 - *AutoMod* has what Twitch holds back in all channels where you are a moderator, also from restricted people.
 - *Whispers* has the whispers of your Twitch accounts.
+- *Watching* has the chat of the channel you have open in your browser.
+
+## What you watch in the browser
+
+The split *Watching* follows your browser: open a Twitch, Kick or YouTube channel there, and its chat is in Coven, where you can write as in any other. On any other page it stays with the last one. This needs an extension, for Chrome, Edge, Brave, Vivaldi, Opera, Arc, Chromium or Firefox:
+
+1. In Coven's settings, under *Browser*, press **Connect** beside your browser.
+2. Download `coven-extension-….zip` from the [latest release](https://github.com/datagutt/coven/releases/latest) and unpack it where it can stay.
+3. In Chrome and those like it, open `chrome://extensions`, turn on *Developer mode*, press *Load unpacked* and choose the folder. In Firefox, version 140 or later, open `about:debugging#/runtime/this-firefox`, press *Load Temporary Add-on* and choose `manifest.json` in the folder. Firefox forgets it when it closes, until Mozilla has signed it.
+
+A channel you don't have is only visited. It gets no tab, and ten minutes after you left it the server erases what was said there and forgets its name. *Keep this channel* in the menu of the split's title makes it yours. Only one channel is visited at a time, on all your devices together. On Linux, a browser from Flatpak can't start other programs, so it can't talk to Coven.
+
+**What the extension sees:** the addresses of your tabs on twitch.tv, kick.com and youtube.com, and on a YouTube video whether it is live. It has no access to other sites or your history, and it doesn't run in private windows. **Where it goes:** the name of the channel in front, or the id of the live video, goes to the Coven app on the same computer, through a program your browser starts and not over the network. The app keeps only the last one, and only while the split is in one of your tabs does it ask your server for that chat.
 
 ## What is on
 
@@ -100,9 +116,9 @@ Coven can tell you when a channel goes live: right-click a split's title, or cho
 
 ## Coming from Chatterino
 
-In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names and splits, those with mentions, whispers, live channels and AutoMod too, highlights, ignored phrases, nicknames, filters, notes about people, which badges are shown, your own commands, moderation buttons and timeout lengths, and on this computer also which channels to tell you of when they go live, what stands in the titles of splits, and streamer mode. Press *Import* and they are added on all your devices, beside what you have. The keys you changed there and how chat looks come too, the keys for this device only. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them, and lines about moderators and marks on the scrollbar that you had turned off there are off here; *Chat* in Settings changes that.
+In Settings, *Import from Chatterino* finds Chatterino's settings on this computer and shows what Coven can take over: tabs with their names, splits and windows, those with mentions, whispers, live channels, AutoMod and what you watch in the browser too, highlights, ignored phrases, nicknames, filters, notes about people, which badges are shown, your own commands, moderation buttons and timeout lengths, and on this computer also which channels to tell you of when they go live, what stands in the titles of splits, and streamer mode. Press *Import* and they are added on all your devices, beside what you have. The keys you changed there and how chat looks come too, the keys for this device only. Doing it again adds nothing twice. If you had no channels in Coven yet, the tabs also go to the side of the window where Chatterino had them, and lines about moderators and marks on the scrollbar that you had turned off there are off here; *Chat* in Settings changes that.
 
-What Coven can't do the same way stays behind, and the page says what and why. That goes for the split that follows what you watch in the browser, and the colours you gave people. Logins don't move, so log in to Twitch in Coven if you haven't. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
+What Coven can't do the same way stays behind, and the page says what and why. That goes for the colours you gave people. Logins don't move, so log in to Twitch in Coven if you haven't. If Chatterino is somewhere unusual, such as a portable one on Windows, choose one of the files in its `Settings` folder.
 
 ## Highlights
 
@@ -250,7 +266,7 @@ Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, 
 
 Where you may moderate, the message under the pointer has buttons: Reply, Delete, 10 min and Ban to begin with. Under Settings, *Moderation*, you choose your own. Each has a word or a sign and does a command, such as `/timeout {user} 1h spam`, or says something. The lengths of a timeout on the user card are chosen there too. Both are on all your devices.
 
-A pinned message stands above the chat. *More* opens it, and the cross closes it for you alone; right-click the split's title to have it back. On Twitch, moderators pin and unpin from a message's menu, or with `/pin [30s to 30m, or end] [TEXT]` and `/unpin`. Twitch tells only moderators what is pinned, so Coven asks about once a minute, and only where somebody who logged in on your server is a moderator.
+A pinned message stands above the chat. The chevron opens it, and the cross closes it for you alone; right-click the split's title to have it back. On Twitch, moderators pin and unpin from a message's menu, or with `/pin [30s to 30m, or end] [TEXT]` and `/unpin`. Twitch tells only moderators what is pinned, so Coven asks about once a minute, and only where somebody who logged in on your server is a moderator.
 
 On Twitch, moderators can watch or restrict somebody, from the message's menu, the user card or with `/monitor NAME` and `/restrict NAME`. Messages from watched people are marked. What restricted people write shows only to moderators, below the chat and in *AutoMod*. Twitch lets no app send it on to the chat, so *Put away* only hides it. Under *Highlights* you choose the colour and sound for them.
 

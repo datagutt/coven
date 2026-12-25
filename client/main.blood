@@ -64,21 +64,24 @@ fn store_prefs(dir: str, p: Prefs) needs { std.sys.Fs } fails { std.sys.IoError 
 }
 
 fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<FromNet>, wanted: std.sync.Channel<Want>, got: std.sync.Channel<Got>, orders: std.sync.Channel<Order>, wake: std.os.Fd) -> u8
-    needs { NativeMouse, NativeWindow, NativeLook, NativeAlerts, NativeTranslate, NativeSpell, NativeDesktop, NativePrograms, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    needs { NativeMouse, NativeWindow, NativeLook, NativeAlerts, NativeTranslate, NativeSpell, NativeDesktop, NativePrograms, NativeBrowsers, ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Process } {
     NativeAlerts.start()
     NativeTranslate.start()
     // `tabbed` leaves Cmd+W to us, for closing a split; Shift+Cmd+W closes the window.
-    let sh = ui.Window.open(WIDTH, HEIGHT, "Coven", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { tabbed: true })
+    let prefs = load_prefs(dir)
+    let berth = prefs.window
+    let sh = ui.Window.open(if berth.w > 0.0 { berth.w } else { WIDTH }, if berth.h > 0.0 { berth.h } else { HEIGHT }, "Coven", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { tabbed: true, start_hidden: berth.known })
     if !sh.is_open() { std.sys.Stdio.eprintln("could not open a window"); return 2 }
     defer sh.close()
     let _ = sh.set_min_size(320.0, 240.0)
     if std.os.target() is .Linux { let _ = sh.set_ui_scale(NativeDesktop.scale().to_u64()) }
     NativeMouse.right_clicks()
-    NativeWindow.start()
+    NativeWindow.start(MAIN, sh.host_handle())
+    if berth.known { let _ = NativeWindow.put(berth.x, berth.y); sh.set_visible(true) }
     if std.os.target() is .Windows { NativeDesktop.wake_by(wire.wake_by(wake)) }
     let watch = sh.watch_fd(wake.borrow().raw_fd())
     defer { if watch is .Some(w) { let own = w; own.close() } }
-    let a = App { device: std.sys.Env.hostname() ?? computer(), account: load_account(dir), prefs: load_prefs(dir) }
+    let a = App { device: std.sys.Env.hostname() ?? computer(), account: load_account(dir), prefs: move prefs }
     if a.account.is_some() { a.typed = load_drafts(dir) }
     let _ = a.tend_keys()
     let drafted = a.drafts()
@@ -87,7 +90,10 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
     if a.device.ends_with(".local") { a.device = a.device[0..a.device.len() - 6].clone() }
     a.local = Local { offered: has_server(), choice: load_choice("$dir/server") ?? protocol.LocalChoice {} }
     if a.account is .Some(s) { a.screen = .Chat; if s.local { a.keep_local(false) } else { a.tell.push(.SignIn { account: s.clone() }) } }
-    let w = ui.Scene.open<Msg>(4096, WIDTH, HEIGHT)
+    let w = ui.Scene.open<Msg>(4096, if berth.w > 0.0 { berth.w } else { WIDTH }, if berth.h > 0.0 { berth.h } else { HEIGHT })
+    let others = Others {}
+    others.bring_back(mut a)
+    defer others.close_all()
     let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let ev = std.buf.filled<ui.engine.HostEvent>(32, none)
     let text = ui.OutlineText {}
@@ -105,19 +111,22 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut(mut ev, 0, 32)
             let due = if !shown { 1000 } else { a.gallery.due_ms - std.num.min<u64>(std.sys.Clock.now() / 1000000, a.gallery.due_ms) }
-            sh.poll_inputs_with(if shown && !covered && w.wants_frame() { 0 } else if !a.m.sifting.is_empty() { 1 } else if a.slide.counting() || a.picker.moving || a.hover.waiting() { TICK_MS } else { std.num.min<u64>(std.num.max<u64>(due, TICK_MS), if covered && shown && w.wants_frame() { COVERED_NS / 1000000 } else { 1000 }) }, mut into, mut w, mut a, text, draw, on)
+            let wait = if shown && !covered && w.wants_frame() { 0 } else if !a.m.sifting.is_empty() { 1 } else if a.slide.counting() || a.picker.moving || a.hover.waiting() { TICK_MS } else { std.num.min<u64>(std.num.max<u64>(due, TICK_MS), if covered && shown && w.wants_frame() { COVERED_NS / 1000000 } else { 1000 }) }
+            sh.poll_inputs_with(others.poll(mut a, sh, wait), mut into, mut w, mut a, text, draw, on)
         }
-        if !open { let _ = try store_drafts(dir, a); return 0 }
+        if !open { others.remember(mut a, w, true); if a.save_prefs { let _ = try store_prefs(dir, a.prefs) }; let _ = try store_drafts(dir, a); return 0 }
         for i in 0..32u64 { if ev[i].kind == ui.engine.EV_FOCUS { looking = true } else if ev[i].kind == ui.engine.EV_BLUR { looking = false } }
         // Empty the pipe before the channel, so nothing arrives unnoticed in between.
         while (try std.sys.Net.recv_upto(wake, mut quiet, 4096)) is .Ok(n) && n > 0 { quiet.clear() }
         if watch is .Some(f) { let _ = f.rearm() }
+        NativeWindow.at(MAIN)
         covered = drawn && NativeWindow.visible() == 0
         shown = !drawn || NativeWindow.open() != 0
-        let looks = looking && !covered
+        let looks = others.sees(looking, looking, covered, shown)
+        a.here = Here { seen: looks, open: shown && !covered }
         let changed = false
         if (NativeWindow.full() != 0) != a.full { a.full = !a.full; changed = true }
-        while news.try_recv() is .Ok(n) { if a.hear(move n) { changed = true } }
+        while news.try_recv() is .Ok(n) { if others.hear(mut a, move n) { changed = true } }
         while got.try_recv() is .Ok(g) { a.gallery.take(move g, std.sys.Clock.now() / 1000000) }
         if a.save_prefs {
             a.save_prefs = false
@@ -137,7 +146,7 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
             }
         }
         if a.tend_streamer(std.sys.Clock.now()) { changed = true }
-        if show_alerts(mut a, looks) { changed = true }
+        if show_alerts(mut a, looks || others.seen()) { changed = true }
         a.note_stops(looks)
         if !a.browse.is_empty() {
             if !may_open(a.browse) || NativeDesktop.open(std.bytes.of_str(a.browse)) == 0 { a.m.failed = "Could not open the browser." }
@@ -153,8 +162,11 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
         if a.paste_in != 0 { a.pasted(sh.clipboard_read() ?? ""); changed = true }
         if a.tend_import(std.sys.Clock.now()) { changed = true }
         if a.fetch_plugin(sh) { changed = true }
+        if a.tend_browser(dir, std.sys.Clock.now()) { changed = true }
+        if others.turn(mut a, sh, looking) { changed = true }
+        others.remember(mut a, w)
         let vp = w.vp()
-        if a.act_frame(sh) { let _ = try store_drafts(dir, a); return 0 }
+        if a.act_frame(sh) { others.remember(mut a, w, true); if a.save_prefs { let _ = try store_prefs(dir, a.prefs) }; let _ = try store_drafts(dir, a); return 0 }
         if a.ask_desktop(vp.w, vp.h) { changed = true }
         if a.tend(mut w) { changed = true }
         if a.tend_top(mut sh) { changed = true }
@@ -168,7 +180,7 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
         if look_now { seen = now }
         a.attend(look_now)
         let moved = false
-        if shown { a.gallery.show(mut sh, a.pictures(), now / 1000000, mut changed, mut moved, a.prefs.display.still(looking)) }
+        if shown { a.gallery.show(mut sh, a.pictures(), now / 1000000, mut changed, mut moved, a.prefs.display.still(others.front(looking))) }
         if a.account is .Some(s) { for key in std.mem.replace(mut a.gallery.want, []) { let _ = wanted.send(Want { account: s.clone(), images: a.gallery.images.clone(), key: key.clone() }) } }
         for r in std.mem.replace(mut a.m.out, []) { a.tell.push(.Say { request: r.clone() }) }
         for o in std.mem.replace(mut a.local.orders, []) { let _ = orders.send(o.clone()) }
@@ -190,8 +202,9 @@ fn run_window(dir: str, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<F
 }
 
 pub fn main() -> u8 fails { std.os.Errno, std.sys.IoError } {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, wire.NativeWire, ui.WindowHost, NativeMouse, NativeWindow, NativeLook, NativeAlerts, NativeTranslate, NativeSpell, NativeDesktop, NativePrograms, NativeEmoji } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, wire.NativeWire, ui.WindowHost, NativeMouse, NativeWindow, NativeLook, NativeAlerts, NativeTranslate, NativeSpell, NativeDesktop, NativePrograms, NativeEmoji, NativeBrowsers } {
         let dir = if std.os.target() is .Windows { windows_dir(std.sys.Env.var("COVEN_HOME"), std.sys.Env.var("LOCALAPPDATA")) } else { std.sys.Env.var("COVEN_HOME") ?? data_dir(std.sys.Env.var("HOME") ?? ".", std.sys.Env.var("XDG_DATA_HOME"), std.os.target() is .Linux) }
+        if from_browser(std.os.args()) { return serve_browser(dir) }
         if std.os.target() is .Windows && std.os.args().len() == 1 { return tend_server(dir, std.os.args()[0]) }
         let (near, far) = wire.wake_pair()?
         if std.os.target() is .Linux { NativeDesktop.wake_by(far.borrow().raw_fd()) }

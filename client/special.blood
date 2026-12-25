@@ -5,12 +5,12 @@
 /// A new one needs its number in `SPECIALS` and a line in each function here that has a `match`.
 namespace coven
 
-const SPECIALS: Vec<i64> = [protocol.MENTIONS, protocol.STREAMS, protocol.AUTOMOD]
+const SPECIALS: Vec<i64> = [protocol.MENTIONS, protocol.STREAMS, protocol.AUTOMOD, protocol.WATCHING]
 
 pub fn is_special(id: i64) -> bool { id < 0 && id != protocol.WHISPERS }
 
 fn special_name(id: i64) -> str {
-    match id { protocol.MENTIONS => "Mentions", protocol.STREAMS => "Live", protocol.AUTOMOD => "AutoMod", _ => "" }
+    match id { protocol.MENTIONS => "Mentions", protocol.STREAMS => "Live", protocol.AUTOMOD => "AutoMod", protocol.WATCHING => "Watching", _ => "" }
 }
 
 /// Whether a split may stay in a tab: it shows a channel the user has, or is one of these.
@@ -22,7 +22,7 @@ fn split_key(id: i64) -> u64 { if id < 0 { (1000000000000 - id).to_u64() } else 
 /// Whether some tab has this split.
 fn Model.has_split(m: Model, id: i64) -> bool {
     for t in m.tabs { if channels_in(t).contains(id) { return true } }
-    false
+    m.elsewhere_at(id).is_some()
 }
 
 /// How such a split lights its tab.
@@ -65,8 +65,9 @@ fn draw_special(a: App, mut v: ui.View<Msg>, i: u64) {
     let f = a.panes[i].frame
     let id = f.channel
     let here = id == a.m.current && a.panes.len() > 1
+    let drag = a.head_drag(i)
     v.col_at("split", split_key(id), ui.Box { h: .Fixed(f.h) }) { mut v =>
-        let head = v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true } })
+        let head = v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets { left: PAD_X, top: 0.0, right: if drag > 0.0 { 0.0 } else { 2.0 }, bottom: 0.0, specified: true } })
         v.row("head", ui.Box { h: .Fixed(HEAD), gap: 8.0, align: .Center, style: head }) { mut v =>
             v.on_click(.Choose { id })
             if i == 0 { draw_corner(a, mut v, "head") }
@@ -74,10 +75,11 @@ fn draw_special(a: App, mut v: ui.View<Msg>, i: u64) {
             head_does(a, mut v, id)
             if id == protocol.MENTIONS { draw_filtered(a, mut v, i) }
             draw_zoomed(a, mut v, id)
-            small(a, mut v, "close", "×", false, 15.0, .Close { channel: id })
+            draw_close_button(a, mut v, id)
+            draw_head_drag(a, mut v, drag)
         }
         if a.finds_in(id) { draw_find(a, mut v); return }
-        match id { protocol.MENTIONS => draw_mentions(a, mut v, i), protocol.STREAMS => draw_streams(a, mut v, i), protocol.AUTOMOD => draw_automod(a, mut v, i), _ => {} }
+        match id { protocol.MENTIONS => draw_mentions(a, mut v, i), protocol.STREAMS => draw_streams(a, mut v, i), protocol.AUTOMOD => draw_automod(a, mut v, i), protocol.WATCHING => draw_watching(a, mut v, i), _ => {} }
     }
     let over = a.over == id
     v.on_input() { move e => around(id, over, e) }
@@ -93,8 +95,9 @@ fn draw_nothing(a: App, mut v: ui.View<Msg>, i: u64, words: str) {
 
 /// Offers these splits while a channel is being added.
 fn draw_specials(a: App, mut v: ui.View<Msg>) {
-    v.row("specials", ui.Box { gap: 2.0, align: .Center }) { mut v =>
-        if a.wide >= 420.0 * a.widen { v.text("or", "Or show", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.muted) })) }
+    let wide = a.wide >= 420.0 * a.widen
+    v.row("specials", ui.Box { gap: if wide { 2.0 } else { 0.0 }, align: .Center }) { mut v =>
+        if wide { v.text("or", "Or show", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.muted) })) }
         for id in SPECIALS { small(a, mut v, special_name(id), special_name(id), false, 12.0, .Lay { what: .Show { id } }) }
         if a.whispers() { small(a, mut v, "Whispers", "Whispers", false, 12.0, .Lay { what: .Show { id: protocol.WHISPERS } }) }
     }

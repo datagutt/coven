@@ -119,6 +119,7 @@ pub struct App {
     google: Option<GoogleForm> = .None
     plugging: Option<PlugForm> = .None
     import: Import = Import {}
+    browser: Browser = Browser {}
     tabbing: Option<Tabbing> = .None
     picker: Picker = Picker {}
     suggest: Suggesting = Suggesting {}
@@ -151,9 +152,10 @@ pub struct App {
     lines: Vec<Line> = []
     menu: Option<Menu> = .None
     hover: Hover = Hover {}
-    /// A tab or split being dragged, and a tab being named.
+    /// A tab or split being dragged, a tab being named, and a split of which is asked whether to close it.
     moving: Option<Moving> = .None
     naming: Option<Naming> = .None
+    ask_close: Option<i64> = .None
     slide: Slide = Slide {}
     stops: Stops = Stops {}
     /// What AutoMod holds back, by split, and the channel whose strip the pointer is on.
@@ -192,12 +194,14 @@ pub struct App {
     copy_line: Option<(i64, i64)> = .None
     /// Whether the window is above others now, see `Display`.
     on_top: bool = false
+    /// Whether the user sees the window at hand (own_windows.blood).
+    here: Here = Here {}
 }
 
 /// What this device remembers about how it looks.
 /// `channels` is only read, see `moved_in`.
 @derive(std.Json, std.Eq)
-pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, badges_off: Vec<str> = [], room_badges: bool = true, badges_move: bool = true, emote_lines: bool = true, notes: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, closed_pins: Vec<str> = [], language: str = "", translate: Vec<i64> = [], without: Vec<Between> = [], previews: Previews = .Off, look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {}, air: AirPrefs = AirPrefs {}, streamer: StreamerPrefs = StreamerPrefs {}, keys: Vec<OwnKey> = [], display: Display = Display {} }
+pub struct Prefs { size: f32 = 13.5, channels: bool = false, tabs: Side = .Top, hide_tabs: bool = false, account: i64 = 0, kick_account: i64 = 0, tube_account: i64 = 0, slide: bool = true, repeat: bool = true, box_emotes: bool = false, spelling: bool = false, paints: bool = true, badges_off: Vec<str> = [], room_badges: bool = true, badges_move: bool = true, emote_lines: bool = true, notes: bool = true, alerts: bool = true, alert_sound: bool = true, whisper_alerts: bool = true, inline_whispers: bool = false, sound: str = "", sounds: Vec<SoundFile> = [], near: Near = .Unseen, muted: Vec<i64> = [], icons: bool = false, comma: bool = true, closed_pins: Vec<str> = [], language: str = "", translate: Vec<i64> = [], without: Vec<Between> = [], previews: Previews = .Off, look: Option<protocol.Picked> = .None, themes: protocol.Themes = protocol.Themes {}, air: AirPrefs = AirPrefs {}, streamer: StreamerPrefs = StreamerPrefs {}, keys: Vec<OwnKey> = [], display: Display = Display {}, window: Berth = Berth {}, windows: Vec<OwnWindow> = [] }
 
 /// `also` has the other channels of a merged split, and `inline` says that whispers are among the messages.
 pub struct Pane { frame: Frame, also: Vec<i64> = [], inline: bool = false, rows: Rows = Rows {} }
@@ -222,6 +226,8 @@ pub enum Msg {
     Size { path: Vec<u64>, n: u64, at: f32 }
     Sized
     Close { channel: i64 }
+    /// Closes a split, but asks first when a channel would go from the user's list.
+    AskClose { channel: i64 }
     StartAdding { place: Place }
     StopAdding
     /// Puts away the last failure.
@@ -304,6 +310,7 @@ pub enum Msg {
     Google { what: Googling }
     Plugin { what: Plugging }
     Import { what: Importing }
+    Connect { browser: Host }
     Panel { msg: PanelMsg }
     More { msg: MoreMsg }
     Find { what: Finding }
@@ -349,6 +356,7 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
         .SignedIn { account } => { a.account = .Some(move account); a.save = true }
         .Lost { why, again } => {
             a.m.lost()
+            a.ask_close = .None
             a.offline = why.clone()
             a.busy = false
             if !again { a.problem = "Could not reach the server: $why." }
@@ -370,6 +378,7 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
             }
             if event is .Refused { why } {
                 a.m.lost()
+                a.ask_close = .None
                 a.busy = false
                 a.problem = refusal(why)
                 a.screen = .SignIn
@@ -432,10 +441,11 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     // In a message box Escape does what it does elsewhere.
     if msg is .Box { channel, stroke: .Key { key: .Escape, .. }, .. } { if a.suggesting(channel, .Escape) { return move cmds }; msg = .Latest { channel: 0 } }
     if msg is .Key { does } && a.key_means(does) is .Some(m) { msg = m }
-    // Whatever the user does next closes the menu.
+    // Whatever the user does next closes the menu and the question whether to close a split.
     let had_menu = a.menu.is_some()
+    let was_ask = a.ask_close
     let still = msg is .Point { .. } | .Over { .. } | .Leave { .. } | .OnStrip { .. } | .Air { what: .Tip { .. } }
-    if !still { a.menu = .None; a.air.tip = .None; a.hover.quiet = true }
+    if !still { a.menu = .None; a.ask_close = .None; a.air.tip = .None; a.hover.quiet = true }
     // It also ends a drag, but the wheel does nothing then, so the chat stays still.
     let had_slide = !(a.slide.stage is .Idle)
     if had_slide && msg is .Wheel { .. } { return move cmds }
@@ -451,7 +461,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Latest { channel } => {
             // Escape first puts away what is open. Whatever that was, the next words are for the chat.
             if channel == 0 && a.speaks() { a.to_box = a.m.current }
-            if channel == 0 && (had_menu || had_slide) { return move cmds }
+            if channel == 0 && (had_menu || had_slide || was_ask.is_some()) { return move cmds }
             if channel == 0 && a.end_row() { return move cmds }
             if channel == 0 && a.moving.is_some() { a.let_down(); return move cmds }
             if channel == 0 && a.switcher.is_some() { a.switcher = .None; return move cmds }
@@ -472,7 +482,12 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Turn { by } => { a.turn_tab(by); a.screen = .Chat }
         .Size { path, n, at } => a.m.size(path, n, at)
         .Sized => a.m.sized()
-        .Close { channel } => a.m.close(if channel == 0 { a.m.current } else { channel })
+        .Close { channel } => { a.m.close(if channel == 0 { a.m.current } else { channel }); if was_ask.is_some() && a.speaks() { a.to_box = a.m.current } }
+        .AskClose { channel } => {
+            let id = a.m.home(if channel == 0 { a.m.current } else { channel })
+            if !a.m.online || was_ask == .Some(id) || !a.m.shows(id) { return move cmds }
+            if a.m.leaving_with(id).is_empty() { a.m.close(id) } else { a.ask_close = .Some(id); cmds.focus(close_cancel_id()) }
+        }
         .StartAdding { place } => {
             a.adding = .Some(if a.m.tabs.is_empty() { .Tab } else { place })
             a.screen = .Chat
@@ -556,6 +571,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Google { what } => a.googling(what)
         .Plugin { what } => a.plugin(what)
         .Import { what } => a.on_import(what)
+        .Connect { browser } => a.browser.wish = .Some(browser)
         .Panel { msg: m } => a.on_panel(m, mut cmds)
         .More { msg: m } => a.on_more(m)
         .Find { what } => a.finding(what, mut cmds)
@@ -583,7 +599,7 @@ fn App.title(a: App, t: protocol.Tab) -> str {
     if !t.name.is_empty() { return t.name.clone() }
     // A streamer's channels on several platforms often have one name.
     let names: Vec<str> = []
-    let ids = channels_in(t)
+    let ids = plain_channels(t)
     for id in ids {
         if is_special(id) { names.push(special_name(id)); continue }
         let i = a.m.at(id) ?? continue
@@ -599,7 +615,7 @@ fn App.title(a: App, t: protocol.Tab) -> str {
 fn App.lit(a: App, t: protocol.Tab) -> Lit {
     let most: Lit = .Quiet
     for id in channels_in(t) {
-        if a.pane(id).is_some() { continue }
+        if a.pane(id).is_some() || a.m.open_abroad(id) { continue }
         match if a.m.at(id) is .Some(i) { a.m.rooms[i].lit() } else { a.m.special_lit(id) } { .Highlighted => return .Highlighted, .Unread => if !t.quiet { most = .Unread }, .Quiet => {} }
     }
     most
@@ -616,12 +632,14 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
     let resized = a.m.tend_veil() || tried || a.window_w != w
     a.window_w = w
     a.window_h = h
-    if !(a.screen is .Chat) { return resized }
+    a.m.hand_out()
+    if !(a.screen is .Chat) { a.m.take_in(); return resized }
     a.tend_between()
+    let strip = a.strip.clone()
     a.lay_tabs(sh, w, h)
     let (here, grips) = a.frames_now(a.wide, a.tall)
     a.grips = grips
-    let changed = a.wait() || tried
+    let changed = a.wait() || tried || a.strip != strip
     a.dress_whispers(a.now)
     a.follow_plates()
     if a.tell_person() { changed = true }
@@ -656,6 +674,8 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         if pane_changed { changed = true }
         a.tend_spots(n, pane_changed)
     }
+    a.m.take_in()
+    if a.ask_close is .Some(id) && a.pane(id).is_none() { a.ask_close = .None; changed = true }
     if a.say_air(sh) { changed = true }
     if a.tend_buttons(sh) { changed = true }
     if a.tend_panel() { changed = true }

@@ -1,0 +1,117 @@
+# Coven in more languages
+
+A plan, made on 25 December 2026. Nothing here is built.
+
+The owner wants the app in Norwegian and English first. This is about Coven's own words: buttons, settings, errors, the server's pages. Translating what people write in chat is there already and stays a setting of its own, since someone can use Coven in English and still want French chat in Norwegian.
+
+## What there is to translate
+
+Counted roughly by a script, which also takes some texts nobody sees:
+
+| | Texts | Words | With names or numbers in them |
+|---|---|---|---|
+| The app | 1,440 | 11,800 | 220 |
+| The server | 510 | 4,500 | 170 |
+| What both share, mostly descriptions of commands and the errors of filters | 200 | 1,400 | 20 |
+
+About 25 places choose between "1 day" and "2 days", some sentences are put together from pieces, and months, times and numbers are written the English way. The server sends whole English sentences to the app. The Android prototype has hardly any words of its own, so this is best done before it grows.
+
+Blood has no library for this. It also can't put a file of ours into the program as a constant yet ([blood#4040](https://github.com/anomalyco/blood/issues/4040)), so translations are Blood source for now.
+
+## How it works
+
+**The English stays where it is.** A text is written in the code as today, inside a call that looks for its translation:
+
+```blood
+button(a, mut v, "leave", a.t("Close split"), false, .Leave)
+a.fill("Messages from {name} are hidden.", [("name", .Text(who))])
+a.count(n, "1 message", "{n} messages")
+```
+
+So the code still reads as English, a text without a translation shows in English instead of breaking, and nearly all of the 825 tests that compare texts stay as they are. The other way, a name for each text (`split.close`), would mean making up 2,000 names and looking each one up to know what a screen says.
+
+**One file for each language**, in a small package `libs/words` that the app, the server and the phone share:
+
+```blood
+("Close split", "Lukk ruten"),
+("Messages from {name} are hidden.", "Meldinger fra {name} er skjult."),
+```
+
+- Sentences are whole. Those put together from pieces become one text for each case, because word order differs between languages.
+- Where English has one word for two things, the text gets a note that isn't shown: `"Open#the filter is open"`.
+- A language brings its own rule for numbers. Norwegian has the same two forms as English. Polish has three, and gets room for them.
+- Names and numbers in a text are typed: a name, a count, a length of time, a day. The language decides how "1 h 15 min", "1,234" and "24 Dec" are written. In Norwegian that is "1 t 15 min", "1 234" and "24. des.".
+
+Tried with 1,500 made-up texts: it builds in a second, loads in under a millisecond, and finding 300 texts takes about 0.01 ms, or 0.03 ms when all have a name to fill in. That is nothing beside drawing a frame.
+
+**The server sends the text and its values apart**, `"{name}" isn't a {platform} channel name.` and the two values, and the app translates it. The server needn't know the language of each device, and two people on one server can each have their own. Its log stays English. This changes the protocol, so app and server must be updated together that time.
+
+**The server's pages**, such as the landing page and the ones for logging in, follow the language the browser asks for.
+
+**Which language:** a setting in the app, *As this computer*, *English* or *Norsk*, kept for each device. Every kind of Norwegian (`nb`, `nn`, `no`) gives Bokmål. It changes at once, without a restart. The search in Settings finds the English words too, as guides and other people use them.
+
+## What stays English
+
+- What is typed: commands (`/ban`), filters (`message.content`), the keys in `coven.toml`, what plugins call.
+- What others wrote: chat, Twitch's own notices and errors, themes and plugins by name.
+- The server's log, the docs and the release notes.
+
+## The steps
+
+Each can be released by itself, since what isn't translated yet is in English.
+
+### 1. The package and one screen
+
+`libs/words`, the language setting, days, times and numbers, and all of Settings' first page in Norwegian. With it come the two things that keep it whole:
+
+- **`tools/words.py`**, run with the other checks: lists texts without a translation, translations no longer used, and those whose `{name}`s differ from the English. A missing translation is reported but doesn't fail the check, so that nobody has to know Norwegian to send a change. Before a release the list must be empty.
+- **A made-up language** for the scripted app, `[Ċļöšé šþļîţ ~~~]`, a third longer than English. In its pictures, a plain English text is one we forgot, and a cut-off one has too little room.
+
+*Good enough when:* the owner has seen that page in Norwegian and likes how it sounds.
+
+### 2. The rest of the app
+
+Every screen, menu, notification and message, in parts small enough to read: message box and splits, moderation, settings, highlights and filters, streaming, plugins, import. Buttons that choose between a word and an icon by room use the width of the translated word. The three words in the native file dialogs come along.
+
+*Good enough when:* the pictures in the made-up language show no English and nothing cut off, also in narrow splits.
+
+### 3. The server
+
+The texts it sends, the descriptions of commands, errors in filters, and its pages.
+
+*Good enough when:* a wrong name, a refused ban and a full login are all in Norwegian in one app and in English in another on the same server.
+
+### 4. Norwegian, read through
+
+By the owner, on a page with the English beside the Norwegian and a picture of where it is. Then a note in the README on how to add a language: one file and one line.
+
+## Words to agree on first
+
+They are everywhere, so they come before the rest. Proposals, none decided:
+
+| English | Norwegian | |
+|---|---|---|
+| split | rute | |
+| tab | fane | |
+| highlight | utheving | |
+| badge | merke | |
+| whisper | hvisking | |
+| ban, unban | utestenge, slippe inn igjen | or "banne", which also means to swear |
+| timeout | timeout | what people say; "pause" is close but unclear |
+| mod, raid, emote, streamer | the same | |
+| sub | sub | "abonnent" in longer texts |
+
+The tone is as in English: short, "du", no "vennligst".
+
+## Not in this plan
+
+- Languages written from right to left. Blood's window library still has faults with them on Windows and Linux ([blood#2076](https://github.com/anomalyco/blood/issues/2076), [blood#2487](https://github.com/anomalyco/blood/issues/2487)), and every screen would have to be mirrored.
+- Nynorsk, until someone wants to write it.
+- The website, coven.im.
+- Translations by machine that nobody has read. The first Norwegian is a draft until step 4 is done, and the app says so beside the setting.
+
+## Undecided
+
+- Whether the app follows the computer's language by itself, or starts in English for everyone. The plan has it follow.
+- Norwegian words or the English ones people use in chat, as in the table.
+- Whether the website should be in Norwegian too.
