@@ -10,7 +10,7 @@
 // What our window is sent besides Windows' own messages. The UI library uses WM_APP + 1.
 enum { WM_COVEN_NEWS = WM_APP + 71, WM_COVEN_ALERT };
 
-// The app's window, or NULL before `coven_window_start`.
+// The app's main window, or NULL before `coven_window_start`.
 HWND coven_window(void);
 void coven_window_forward(void);
 // The window's thread: what Windows says about our notification.

@@ -45,6 +45,8 @@ pub struct ImportRun {
     /// The tabs from before, and those that are there because of this.
     before: Vec<i64>
     made: Vec<i64> = []
+    /// Which of those are to have another window, and Chatterino's number for that.
+    apart: Vec<(i64, u64)> = []
     tab: u64 = 0
     /// The channel the server is to add, and those it was asked for so far.
     asked: Option<Address> = .None
@@ -184,7 +186,7 @@ fn App.on_import(mut a: App, what: Importing) {
             let want = a.import.brought.without(a.import.off)
             if want.is_empty() { a.m.failed = "Turn on something to import first."; return }
             a.take_sounds(mut want)
-            let run = ImportRun { want, before: [t.id for t in a.m.tabs] }
+            let run = ImportRun { want, before: [t.id for t in a.m.whole()] }
             a.take_choices(mut run)
             a.import.run = .Some(run)
         }
@@ -311,9 +313,11 @@ fn ImportRun.place(mut r: ImportRun, mut m: Model) {
     // Without what isn't here some may be nested for nothing.
     let next = with_leaves(loose, [.Some(s.clone()) for s in leaves(loose.columns)]) ?? return
     let ids = channels_in(next)
+    // One like it may be in a window of its own.
+    for t in m.elsewhere.tabs { let there = channels_in(t); if ids.all({ x => there.contains(x) }) { return } }
     // A new channel gets a tab of its own at once, which goes when it is in another.
     let left: Vec<protocol.Tab> = []
-    let id: i64 = 1
+    let id = m.free_id()
     let from = false
     for t in m.tabs {
         let there = channels_in(t)
@@ -324,6 +328,7 @@ fn ImportRun.place(mut r: ImportRun, mut m: Model) {
             let here = t.id
             if !old && !r.made.contains(here) {
                 r.made.push(here)
+                if want.window > 0 { r.apart.push((here, want.window)) }
                 let tabs = [if x.id == here { protocol.Tab { name: next.name.clone(), quiet: next.quiet, ..x.clone() } } else { x.clone() } for x in m.tabs]
                 m.arrange(tabs)
                 r.moved = true
@@ -331,7 +336,6 @@ fn ImportRun.place(mut r: ImportRun, mut m: Model) {
             r.strain_tab(mut m, here, next.columns)
             return
         }
-        id = std.num.max<i64>(id, t.id + 1)
         if !old && !r.made.contains(t.id) && there.len() == 1 && ids.contains(there[0]) && r.brought(m, there[0]) { if t.id == m.tab { from = true } } else { left.push(t.clone()) }
     }
     left.push(protocol.Tab { id, ..next })
@@ -342,6 +346,7 @@ fn ImportRun.place(mut r: ImportRun, mut m: Model) {
     m.arrange(left)
     if from { m.go(id, 0) }
     r.made.push(id)
+    if want.window > 0 { r.apart.push((id, want.window)) }
     r.moved = true
 }
 
@@ -465,15 +470,35 @@ fn ImportRun.send_buttons(mut r: ImportRun, mut m: Model) {
     if next != m.modding { let _ = m.set_modding(next) }
 }
 
+/// Gives Chatterino's other windows their tabs, as far as those are new. How many there are, and whether
+/// there was room for all.
+fn App.take_old_windows(mut a: App, r: ImportRun) -> (u64, bool) {
+    let n: u64 = 0
+    for i in 0..r.want.windows.len() {
+        let tabs = [id for (id, w) in r.apart if w == i + 1 && tab_at(a.m.tabs, id).is_some()]
+        if tabs.is_empty() { continue }
+        let id = a.m.elsewhere.free_window() ?? return (n, false)
+        let (w, h) = r.want.windows[i]
+        a.m.elsewhere.windows.push(id)
+        for t in tabs { a.m.send_tab(t, id) }
+        a.m.elsewhere.births.push(Birth { id, w: if w > 0.0 { w } else { a.window_w }, h: if h > 0.0 { h } else { a.window_h }, drop: false })
+        n += 1
+    }
+    (n, true)
+}
+
 /// Says what came of it.
 fn App.finish_import(mut a: App, move r: ImportRun) {
     let came: Vec<str> = []
     let stayed: Vec<str> = []
     let tabs: u64 = 0
-    for id in r.made { if tab_at(a.m.tabs, id).is_some() { tabs += 1 } }
+    for id in r.made { if a.m.any_tab(id).is_some() { tabs += 1 } }
     let channels: u64 = 0
     for x in r.added { if a.m.named(x).is_some() { channels += 1 } }
     if tabs > 0 { came.push(many(tabs, "tab")) }
+    let (windows, room) = a.take_old_windows(r)
+    if windows > 0 { came.push(many(windows, "window")) }
+    if !room { stayed.push("Coven can't have so many windows. The tabs of the others are in this one.") }
     if channels > 0 { came.push(many(channels, "channel")) }
     // When the server didn't take them, it sent the old ones.
     let marks = [x.clone() for x in r.rules if a.m.rules.contains(x)].len()

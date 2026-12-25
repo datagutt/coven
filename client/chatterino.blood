@@ -26,13 +26,15 @@ const OLD_CHANNELS: u64 = 300
 @derive(std.Eq, std.Show) pub struct OldColumn { share: f32, splits: Vec<OldSplit> }
 
 /// `quiet` is for a tab that only lights for highlights.
-@derive(std.Eq, std.Show) pub struct OldTab { name: str, quiet: bool, columns: Vec<OldColumn> }
+@derive(std.Eq, std.Show) pub struct OldTab { name: str, quiet: bool, columns: Vec<OldColumn>, window: u64 = 0 }
 
 @derive(std.Eq, std.Show) pub struct OldFilter { id: str, name: str, text: str }
 
 /// What Chatterino's files have for Coven.
 @derive(std.Eq, std.Show) pub struct Brought {
     tabs: Vec<OldTab> = []
+    /// How large its windows are beside the main one, which is `OldTab.window` 0. The first is 1.
+    windows: Vec<(f32, f32)> = []
     highlights: Vec<protocol.Rule> = []
     /// The files of their sounds, whether there are sounds for the chat in view too, and the Twitch channels without any.
     sounds: Vec<SoundFile> = []
@@ -131,6 +133,8 @@ pub fn Brought.take_layout(mut b: Brought, file: [u8]) -> bool {
         let windows = old_list(c, "windows")
         while old_next(mut windows) is .Some(w) {
             if (old_text(w, "type") == "main") != main { continue }
+            let had = b.tabs.len()
+            let window = if main { 0 } else { b.windows.len() + 1 }
             let tabs = old_list(w, "tabs")
             while old_next(mut tabs) is .Some(t) {
                 let columns = if old_in(t, "splits2") is .Some(root) { b.columns_of(root, 0) } else { [] }
@@ -138,12 +142,16 @@ pub fn Brought.take_layout(mut b: Brought, file: [u8]) -> bool {
                 let left = b.once(columns, mut known, mut here)
                 if left.is_empty() { continue }
                 if b.tabs.len() >= OLD_CHANNELS { b.leave(.Tabs, "tab", "after the first $OLD_CHANNELS, which is as many as Coven brings", old_name(old_text(t, "title"))); continue }
-                b.tabs.push(OldTab { name: short(old_text(t, "title").trim(), NAME_MOST), quiet: !old_flag(t, "highlightsEnabled", true), columns: left })
+                b.tabs.push(OldTab { name: short(old_text(t, "title").trim(), NAME_MOST), quiet: !old_flag(t, "highlightsEnabled", true), columns: left, window })
             }
+            if !main && b.tabs.len() > had { b.windows.push((old_size(w, "width"), old_size(w, "height"))) }
         }
     }
     true
 }
+
+/// A side of a window, or 0 for one that makes no sense.
+fn old_size(w: std.json.Cursor, key: str) -> f32 { let n = old_number(w, key) ?? 0.0; if n >= OWN_LEAST_W.to_f64() && n <= 10000.0 { n.to_f32() } else { 0.0 } }
 
 /// Coven shows a channel once in a tab.
 fn Brought.once(mut b: Brought, columns: Vec<OldColumn>, mut known: Vec<Address>, mut here: Vec<Address>) -> Vec<OldColumn> {

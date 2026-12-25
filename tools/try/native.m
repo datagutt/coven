@@ -6,6 +6,9 @@
 #include "../../client/native/alerts_mac.m"
 #include <objc/runtime.h>
 
+// The UI library is not in this program.
+void *blood_mac_nswindow(uint64_t host) { (void)host; return NULL; }
+
 static int failed = 0;
 #define CHECK(x) do { bool ok = (x); printf("%s  %s\n", ok ? "ok    " : "FAILED", #x); failed += !ok; } while (0)
 
@@ -69,7 +72,7 @@ int main(void) { @autoreleasepool {
     [NSApplication sharedApplication];
     class_replaceMethod(NSApplication.class, @selector(activateIgnoringOtherApps:), (IMP)activate, "v@:c");
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
-    coven_window_start();
+    coven_window_start(0, 0);
     CHECK(coven_window_visible() == 1);  // Nothing to look at counts as seen.
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
     NSWindow *plain = [[NSWindow alloc] initWithContentRect:NSMakeRect(-9000, -9000, 100, 100) styleMask:style backing:NSBackingStoreBuffered defer:YES];
@@ -77,7 +80,7 @@ int main(void) { @autoreleasepool {
 
     Pane *w = [[Pane alloc] initWithContentRect:NSMakeRect(-9000, -9000, 100, 100) styleMask:style backing:NSBackingStoreBuffered defer:YES];
     w.shown = NSWindowOcclusionStateVisible;
-    coven_window_follow(w);
+    coven_window_follow(0, w);
     settle();
     CHECK(coven_window_visible() == 1 && coven_window_full() == 0);
     NSNotificationCenter *posts = NSNotificationCenter.defaultCenter;

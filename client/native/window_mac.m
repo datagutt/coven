@@ -1,13 +1,19 @@
-// What the UI library doesn't tell us about the window: whether any of it can be seen, whether it is
+// What the UI library doesn't tell us about the windows, and where they are: whether any of one can be seen, whether it is
 // open at all, and whether it fills the screen.
 #import <Cocoa/Cocoa.h>
 #include <stdatomic.h>
 #include "coven_mac.h"
 
-static NSWindow *window = nil;
-static atomic_bool visible = true;
-static atomic_bool open_now = true;
-static atomic_bool full = false;
+// The UI library's window for its number, or NULL when it has none on screen.
+extern void *blood_mac_nswindow(uint64_t host);
+
+// The app has a main window, number 0, and those that tabs have for themselves.
+enum { WINDOWS = 16 };
+static NSWindow *windows[WINDOWS];
+static NSArray *watched[WINDOWS];
+static atomic_bool visible[WINDOWS], open_now[WINDOWS], full[WINDOWS];
+// The one the app asks about.
+static int64_t at = 0;
 
 // An event that means nothing ends the wait for the next one, so the loop looks around.
 void coven_wake(void) {
@@ -18,37 +24,105 @@ void coven_wake(void) {
     });
 }
 
-static void look(void) {
-    atomic_store(&visible, (window.occlusionState & NSWindowOcclusionStateVisible) != 0);
-    atomic_store(&open_now, window.isVisible && !window.miniaturized);
+static void look(int64_t n) {
+    NSWindow *w = windows[n];
+    if (w == nil) return;
+    atomic_store(&visible[n], (w.occlusionState & NSWindowOcclusionStateVisible) != 0);
+    atomic_store(&open_now[n], w.isVisible && !w.miniaturized);
     coven_wake();
 }
 
-void coven_window_follow(NSWindow *w) {
-    window = w;
-    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    [center addObserverForName:NSWindowDidChangeOcclusionStateNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; look(); }];
-    // The window's buttons go once it fills the screen, and are back as soon as it starts to leave.
-    [center addObserverForName:NSWindowDidEnterFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; atomic_store(&full, true); coven_wake(); }];
-    [center addObserverForName:NSWindowWillExitFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; atomic_store(&full, false); coven_wake(); }];
-    look();
+void coven_window_stop(int64_t n) {
+    if (n < 0 || n >= WINDOWS) return;
+    for (id token in watched[n]) [NSNotificationCenter.defaultCenter removeObserver:token];
+    watched[n] = nil;
+    windows[n] = nil;
 }
 
-// Call on the main thread, once the app has its window. Without a window everything counts as seen.
-void coven_window_start(void) {
+void coven_window_follow(int64_t n, NSWindow *w) {
+    coven_window_stop(n);
+    windows[n] = w;
+    atomic_store(&full[n], false);
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    watched[n] = @[
+        [center addObserverForName:NSWindowDidChangeOcclusionStateNotification object:w queue:nil usingBlock:^(NSNotification *note) { (void)note; look(n); }],
+        // The window's buttons go once it fills the screen, and are back as soon as it starts to leave.
+        [center addObserverForName:NSWindowDidEnterFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *note) { (void)note; atomic_store(&full[n], true); coven_wake(); }],
+        [center addObserverForName:NSWindowWillExitFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *note) { (void)note; atomic_store(&full[n], false); coven_wake(); }],
+    ];
+    look(n);
+}
+
+void coven_window_at(int64_t n) { at = n >= 0 && n < WINDOWS ? n : 0; }
+
+// Call on the main thread, once the window is open.
+void coven_window_start(int64_t n, uint64_t handle) {
     @autoreleasepool {
-        if (window != nil) return;
-        for (NSWindow *w in NSApp.windows) if ((w.styleMask & NSWindowStyleMaskTitled) != 0) { coven_window_follow(w); return; }
+        coven_window_at(n);
+        NSWindow *w = (__bridge NSWindow *)blood_mac_nswindow(handle);
+        if (w != nil) coven_window_follow(at, w);
     }
 }
 
-uint32_t coven_window_visible(void) { return atomic_load(&visible); }
-uint32_t coven_window_open(void) { return atomic_load(&open_now); }
-uint32_t coven_window_full(void) { return atomic_load(&full); }
+// Without a window everything counts as seen.
+uint32_t coven_window_visible(void) { return windows[at] == nil || atomic_load(&visible[at]); }
+uint32_t coven_window_open(void) { return windows[at] == nil || atomic_load(&open_now[at]); }
+uint32_t coven_window_full(void) { return windows[at] != nil && atomic_load(&full[at]); }
 
-void coven_window_forward(void) {
-    if (window == nil) return;
-    if (window.miniaturized) [window deminiaturize:nil];
-    [window makeKeyAndOrderFront:nil];
+// Every window's events end the wait of any.
+int32_t coven_window_fd(void) { return -1; }
+
+static void raise_it(NSWindow *w) {
+    if (w == nil) return;
+    if (w.miniaturized) [w deminiaturize:nil];
+    [w makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+}
+
+void coven_window_raise(void) { raise_it(windows[at]); }
+void coven_window_forward(void) { raise_it(windows[0]); }
+
+// ---- Where the windows are: the lower left corner, from that of the first screen
+
+uint32_t coven_window_place(int32_t *out, uint64_t len) {
+    NSWindow *w = windows[at];
+    if (w == nil || len < 2) return 0;
+    out[0] = (int32_t)lround(w.frame.origin.x);
+    out[1] = (int32_t)lround(w.frame.origin.y);
+    return 1;
+}
+
+// The screens may be others than when the window was there.
+uint32_t coven_window_put(int64_t x, int64_t y) {
+    NSWindow *w = windows[at];
+    if (w == nil) return 0;
+    NSRect bar = NSMakeRect((CGFloat)x, (CGFloat)y + w.frame.size.height - 28, w.frame.size.width, 28);
+    for (NSScreen *s in NSScreen.screens) {
+        NSRect part = NSIntersectionRect(bar, s.visibleFrame);
+        if (part.size.width >= 60 && part.size.height >= 10) { [w setFrameOrigin:NSMakePoint((CGFloat)x, (CGFloat)y)]; return 1; }
+    }
+    return 0;
+}
+
+void coven_window_to_pointer(void) {
+    NSWindow *w = windows[at];
+    NSPoint p = NSEvent.mouseLocation;
+    if (w != nil) [w setFrameTopLeftPoint:NSMakePoint(p.x - fmin(120, w.frame.size.width / 2), p.y + 14)];
+}
+
+int64_t coven_window_under(int32_t *out, uint64_t len) {
+    @autoreleasepool {
+        NSPoint p = NSEvent.mouseLocation;
+        NSInteger number = [NSWindow windowNumberAtPoint:p belowWindowWithWindowNumber:0];
+        for (int64_t n = 0; n < WINDOWS; n++) {
+            NSWindow *w = windows[n];
+            if (w == nil || w.windowNumber != number || len < 2) continue;
+            NSRect r = [w convertRectToScreen:w.contentView.frame];
+            if (r.size.width < 1 || r.size.height < 1) return -1;
+            out[0] = (int32_t)((p.x - r.origin.x) / r.size.width * 10000);
+            out[1] = (int32_t)((r.origin.y + r.size.height - p.y) / r.size.height * 10000);
+            return n;
+        }
+        return -1;
+    }
 }

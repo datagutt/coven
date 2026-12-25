@@ -2,6 +2,7 @@
 # Runs the server and the app from this checkout against a pretend Twitch. Nothing opens a window.
 #
 #   try.sh DIR build              builds both, changed for testing, into DIR
+#   try.sh DIR build app          the same, but leaves the server that was built before
 #   try.sh DIR up                 starts Twitch, a fresh server and the app on ports chosen by `build`
 #   try.sh DIR alone              starts them and the app as somebody has it who just downloaded it: the
 #                                 server is beside it, for "Use this computer". `alone again` leaves
@@ -26,6 +27,13 @@
 # for a drag in parts, with move between. alert CHANNEL_ID TEXT acts as if a message deserved a
 # notification; app.log says what is shown. set hidden, set gone and set full act as if the window
 # was covered, minimised or in full screen, set light as if the Mac was light, set solid as if it reduced transparency, set away as if the user was in another app, and `unset` undoes it. set obs acts as if OBS ran.
+# window N: from the next `do` on, commands are for window N, where 0 is the main one and tabs moved to a window
+# of their own get 1 and up; `do` waits for nothing if there is no such window. close closes it, as its button does.
+# front N acts as if window N had the keyboard, and front none as if another app had. set hidden1, gone1 and
+# full1 are about window 1, and DIR/home/place1 is where it is, "X Y". under N X Y acts as if the pointer
+# was over window N, in parts of 10000 of its size, for dragging from one to another, and `unset under` as
+# if it was over none. set noscreen acts as if the screen they were on is gone.
+# set slow has the app wait as long as the real one does, a second at most, for measuring what it costs.
 # key NAME, a key as client/keys.blood writes it such as left, f5 or a letter, with any of cmd, shift, opt, ctrl after
 # it; compose TEXT and composed TEXT are an input method at work; say writes to app.log what is in the
 # message box; typing N types N letters, one a frame, and app.log says how long each took to show.
@@ -87,8 +95,10 @@ build)
   sed -i.bak "s/LOCAL_PORT: u16 = [0-9]*/LOCAL_PORT: u16 = $((base + 9))/" libs/protocol/local.blood
   rm -f server/*.bak libs/protocol/*.bak; [ -z "${FILM:-}" ] || python3 tools/try/film/film.py $((base + 8)) || exit 1
   blood pkg lock > /dev/null 2>&1
-  blood build coven_server.main --release -o "$dir/server" 2>&1 | grep -v '^  '
-  rm -f "$dir/coven-server"; cp "$dir/server" "$dir/coven-server"
+  if [ "${3:-}" != app ]; then
+    blood build coven_server.main --release -o "$dir/server" 2>&1 | grep -v '^  '
+    rm -f "$dir/coven-server"; cp "$dir/server" "$dir/coven-server"
+  fi
   blood build coven.main --release -o "$dir/app" 2>&1 | grep -v '^  ' ;;
 up|alone)
   "$here/try.sh" "$dir" down; ports; cd "$dir" || exit 1
@@ -129,6 +139,6 @@ import json,sys,urllib.request
 s=json.load(open(sys.argv[1])); urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{s['port']}/v1/local/{s['key']}",data=b''),timeout=2)
 PY
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,40p' "$0" ;;
+*) sed -n '2,48p' "$0" ;;
 esac
 exit 0
