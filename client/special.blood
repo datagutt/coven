@@ -5,23 +5,36 @@
 /// A new one needs its number in `SPECIALS` and a line in each function here that has a `match`.
 namespace coven
 
-const SPECIALS: Vec<i64> = [protocol.MENTIONS, protocol.STREAMS, protocol.AUTOMOD]
+const SPECIALS: Vec<i64> = [protocol.MENTIONS, protocol.STREAMS, protocol.AUTOMOD, protocol.ACTIVITY]
 
 pub fn is_special(id: i64) -> bool { id < 0 && id != protocol.WHISPERS }
 
 fn special_name(id: i64) -> str {
+    if protocol.is_activity(id) { return "Activity" }
     match id { protocol.MENTIONS => "Mentions", protocol.STREAMS => "Live", protocol.AUTOMOD => "AutoMod", _ => "" }
 }
 
 /// Whether a split may stay in a tab: it shows a channel the user has, or is one of these.
-fn may_stay(id: i64, channels: Vec<i64>) -> bool { if is_special(id) { SPECIALS.contains(id) } else { channels.contains(id) } }
+fn may_stay(id: i64, channels: Vec<i64>) -> bool { if protocol.is_activity(id) { true } else if is_special(id) { SPECIALS.contains(id) } else { channels.contains(id) } }
 
 /// A number for a split in the window's tree, where none may be below 0.
 fn split_key(id: i64) -> u64 { if id < 0 { (1000000000000 - id).to_u64() } else { id.to_u64() } }
 
-/// Whether some tab has this split.
+/// Whether some tab has this split, or an activity split showing this channel.
 fn Model.has_split(m: Model, id: i64) -> bool {
+    for t in m.tabs { if channels_in(t).contains(id) || (id > 0 && sources_in(t).contains(id)) { return true } }
+    false
+}
+
+/// Whether some tab has a chat (non-activity) split showing this channel.
+fn Model.has_chat_split(m: Model, id: i64) -> bool {
     for t in m.tabs { if channels_in(t).contains(id) { return true } }
+    false
+}
+
+/// Whether any tab has an activity split.
+fn Model.has_activity(m: Model) -> bool {
+    for t in m.tabs { for id in channels_in(t) { if protocol.is_activity(id) { return true } } }
     false
 }
 
@@ -38,6 +51,7 @@ fn Model.special_lit(m: Model, id: i64) -> Lit {
 /// Fills the `n`th pane, which `came` just now; false when it looks as it did.
 fn App.fill_special(mut a: App, sh: ui.Window, n: u64) -> bool needs { ui.WindowHost, std.sys.Clock } {
     let f = a.panes[n].frame
+    if protocol.is_activity(f.channel) { return a.fill_activity(sh, n) }
     match f.channel {
         protocol.MENTIONS => a.panes[n].rows.feed(mut a.ink, sh, mut a.m, f.w, f.h - HEAD)
         protocol.STREAMS => a.fill_streams()
@@ -48,6 +62,7 @@ fn App.fill_special(mut a: App, sh: ui.Window, n: u64) -> bool needs { ui.Window
 
 /// What `App.attend` does for channels.
 fn App.attend_special(mut a: App, n: u64, looking: bool) {
+    if protocol.is_activity(a.panes[n].frame.channel) { a.attend_activity(n); return }
     match a.panes[n].frame.channel {
         protocol.MENTIONS => {
             // There may be little to show of what comes, with a filter, or when the server has many words to look for.
@@ -64,6 +79,7 @@ fn draw_special(a: App, mut v: ui.View<Msg>, i: u64) {
     let l = a.look
     let f = a.panes[i].frame
     let id = f.channel
+    if protocol.is_activity(id) { draw_activity_split(a, mut v, i); return }
     let here = id == a.m.current && a.panes.len() > 1
     v.col_at("split", split_key(id), ui.Box { h: .Fixed(f.h) }) { mut v =>
         let head = v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true } })

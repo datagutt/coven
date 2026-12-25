@@ -341,9 +341,11 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, p: Pane, thread: bool = false) {
     let s = split.shape
     let size = s.size
     let at = p.rows.list.shown()
-    let origins = if p.also.is_empty() { [] } else { a.origins(p.all()) }
+    let mentions = p.frame.channel == protocol.MENTIONS
+    let activity = protocol.is_activity(p.frame.channel)
+    let origins = if activity { if !p.activity_all && p.sources.len() > 1 { a.origins(p.sources) } else { [] } } else if p.also.is_empty() { [] } else { a.origins(p.all()) }
     let slid = p.rows.slid
-    // Its rows say in words which channel they are from, and a click goes there.
+    // Mentions say in words which channel they are from, and a click goes there.
     let apart = is_special(p.frame.channel)
     let pane_ch = p.frame.channel
     let pane_plat = a.m.platform(pane_ch)
@@ -369,7 +371,7 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, p: Pane, thread: bool = false) {
             let slides = !row.notice && !row.user_id.is_empty() && (if same_ch { pane_can_mod } else { a.prefs.slide && !apart && !thread && a.m.moderator(a.liked(channel), channel).is_some() })
             let off = if thread { 0.0 } else { a.slide.offset(channel, row.seq) }
             v.stack_ix(row.seq.to_u64(), ui.Box { h: .Hug }) { mut v =>
-              if apart { v.on_click(.Find { what: .Show { channel, seq: row.seq } }) } else if speaks { v.on_click(.Choose { id: at_home }) }
+              if mentions { v.on_click(.Find { what: .Show { channel, seq: row.seq } }) } else if activity { v.on_click(.Choose { id: pane_ch }) } else if speaks { v.on_click(.Choose { id: at_home }) }
               if slides { drags(a, mut v, channel, row, .Choose { id: channel }) }
               v.col("lines", ui.Box { h: .Hug, pad: ui.Insets { left: s.margin + off + row.left, top: s.gap / 2.0, right: s.margin, bottom: s.gap / 2.0, specified: true }, style: st }) { mut v =>
                 for n in 0..row.lines() {
@@ -409,7 +411,7 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, p: Pane, thread: bool = false) {
                             if row.quote != 0 && run.style_ix == row.quote && !thread {
                                 v.on_click(threading(.Open { channel, seq: row.seq }))
                                 if slides { drags(a, mut v, channel, row, threading(.Open { channel, seq: row.seq })) }
-                                v.on_input() { move e => asks_menu(channel, row.seq, e) }
+                                v.on_input() { move e => asks_menu(channel, row.seq, e, if activity { pane_ch } else { 0 }) }
                             }
                             if !url.is_empty() {
                                 v.on_click(.Follow { url: url.clone() })
@@ -433,12 +435,12 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, p: Pane, thread: bool = false) {
               if row.deleted && s.gone is .Struck { draw_struck(mut v, l, s, row, s.margin + off + row.left) }
               if s.dividers { v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.divider) }) }) }
               if row.seq == p.rows.stop { draw_stop(mut v, l) }
-              if row.from != 0 && !apart { draw_from(a, mut v, origins, row, s) }
+              if row.from != 0 && row.left > 0.0 { draw_from(a, mut v, origins, row, s) }
               if row.mention { v.rect("edge", ui.Box { w: .Fixed(3.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.edge(row.tint)) }) }) }
               if off > 0.0 { draw_slide(a, mut v, std.f32.min(off, p.frame.w), row.h) }
               if speaks && !slid && !(a.slide.stage is .Sliding) && !row.user_id.is_empty() && v.hover_within(mine) { draw_acts(a, mut v, channel, row) }
             }
-            v.on_input() { move e => asks_menu(channel, row.seq, e) }
+            v.on_input() { move e => asks_menu(channel, row.seq, e, if activity { pane_ch } else { 0 }) }
         }
     }
 }

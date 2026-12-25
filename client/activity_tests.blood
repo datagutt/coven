@@ -1,27 +1,315 @@
 namespace coven
 
+fn act_msg(seq: i64, login: str, name: str, notice: str, text: str, facts: protocol.Facts) -> protocol.Message {
+    protocol.Message { seq, kind: if text.is_empty() { .Notice } else { .Chat }, user_id: login.clone(), login: login.clone(), name: name.clone(), notice: notice.clone(), text: text.clone(), sent_ms: seq * 1000, facts: .Some(facts.clone()) }
+}
+
+fn charity_msg(seq: i64, name: str, cents: i64, campaign: str) -> protocol.Message {
+    act_msg(seq, std.text.lower(name), name, "$name donated ${protocol.format_money(cents, 2, "USD")} to $campaign.", "", protocol.Facts { what: "charitydonation", charity_amount: cents, charity_decimals: 2, charity_currency: "USD", charity_name: campaign.clone() })
+}
+
+fn sub_msg(seq: i64, name: str, text: str = "") -> protocol.Message {
+    act_msg(seq, std.text.lower(name), name, "$name subscribed.", text, protocol.Facts { what: "resub" })
+}
+
+fn cheer_msg(seq: i64, name: str, bits: u64, text: str) -> protocol.Message {
+    act_msg(seq, std.text.lower(name), name, "", text, protocol.Facts { bits })
+}
+
+fn follow_msg(seq: i64, name: str) -> protocol.Message {
+    act_msg(seq, std.text.lower(name), name, "$name followed.", "", protocol.Facts { what: "follow" })
+}
+
+fn pane_seqs(a: App, pane_ix: u64) -> Vec<i64> { [r.seq for r in a.panes[pane_ix].rows.rows] }
+
+/// Channels 1 ("alveus", Twitch) and 2 ("alveus_kick", Kick) in separate tabs.
+fn activity_app() -> App {
+    let a = App { device: "test", account: .None, prefs: Prefs {}, screen: .Chat }
+    let c1 = channel(1, "alveus", 10)
+    let c2 = protocol.Channel { id: 2, platform: "kick", name: "alveus_kick", live: true, read: 0, newest: 10 }
+    let tabs: Vec<protocol.Tab> = [protocol.Tab { id: 1, columns: [one(1)] }, protocol.Tab { id: 2, columns: [one(2)] }]
+    a.m.hear(.Welcome { user: "me", host: true, channels: [c1, c2], tabs, images: "" })
+    a.m.hear(.Accounts { accounts: [account(7, false, [1])] })
+    a.m.out = []
+    a
+}
+
+test "activity splits live beside chat, allow duplicates in one tab, and keep channels alive" {
+    let m = joined()
+    // Open [Chat: 1] | [Activity: 1] | [Activity #2: 1] in tab 1.
+    m.open_activity([1], .Beside)
+    assert drawn(m.tabs) == "1:1|-1000 2:2" && m.current == protocol.ACTIVITY
+    m.open_activity([1], .Beside, [.Follow])
+    assert drawn(m.tabs) == "1:1|-1000|-1001 2:2" && m.current == protocol.ACTIVITY - 1
+
+    // Merging channel 2 into the activity split does NOT remove it from any chat split.
+    m.open(2, .Merge)
+    let s = m.activity_split_now(protocol.ACTIVITY - 1) ?? protocol.Split { channel: 0 }
+    assert s.also == [1, 2] && drawn(m.tabs) == "1:1|-1000|-1001 2:2"
+
+    // Standalone activity tab keeps its channel without spawning a spurious chat tab, and closing chat does not .Remove it.
+    m.move_split(1, protocol.ACTIVITY, .Apart)
+    assert m.tabs.len() == 3 && m.current == protocol.ACTIVITY
+    m.choose_tab(1)
+    m.out = []
+    m.close(1)
+    assert ![r is .Remove { .. } for r in m.out].contains(true)
+    assert m.tabs == fit(m.tabs, [1, 2])
+
+    // Closing the last activity splits referencing channel 1 removes channel 1; Reopen restores the split.
+    m.close(protocol.ACTIVITY - 1)
+    assert ![r is .Remove { .. } for r in m.out].contains(true)
+    m.choose_tab(3)
+    m.out = []
+    m.close(protocol.ACTIVITY)
+    assert m.out.contains(.Remove { channel: 1 })
+    m.out = []
+    m.reopen()
+    assert m.out.contains(.Add { platform: "twitch", name: "one" })
+}
+
+test "switching chat and activity in place, merging, parting, and moving across tabs" {
+    let m = joined()
+    // Chat -> Activity in place, then Activity -> Chat in place.
+    m.switch_split_mode(1)
+    assert drawn(m.tabs) == "1:-1000 2:2" && m.current == protocol.ACTIVITY
+    assert m.activity_sources_of(protocol.ACTIVITY) == [1]
+    m.switch_split_mode(protocol.ACTIVITY)
+    assert drawn(m.tabs) == "1:1 2:2" && m.current == 1
+
+    // Switch back to Activity, add channel 2, then part channel 2 into its own activity split.
+    m.switch_split_mode(1)
+    m.toggle_activity_source(protocol.ACTIVITY, 2)
+    assert m.activity_sources_of(protocol.ACTIVITY) == [1, 2]
+    m.part_activity(protocol.ACTIVITY, 2, false)
+    assert drawn(m.tabs) == "1:-1000|-1001 2:2"
+    assert m.activity_sources_of(protocol.ACTIVITY) == [1] && m.activity_sources_of(protocol.ACTIVITY - 1) == [2]
+
+    // Switching to All channels, unticking a source, or removing from a merged feed never deletes channels.
+    m.out = []
+    m.activity_all_sources(protocol.ACTIVITY)
+    assert (m.activity_split_now(protocol.ACTIVITY) ?? protocol.Split { channel: 0 }).also.is_empty()
+    assert m.activity_sources_of(protocol.ACTIVITY) == [1, 2]
+    assert ![r is .Remove { .. } for r in m.out].contains(true)
+    m.toggle_activity_source(protocol.ACTIVITY, 1)
+    m.toggle_activity_source(protocol.ACTIVITY, 2)
+    m.out = []
+    m.toggle_activity_source(protocol.ACTIVITY, 1)
+    assert ![r is .Remove { .. } for r in m.out].contains(true)
+    m.toggle_activity_source(protocol.ACTIVITY, 1)
+    m.out = []
+    m.part_activity(protocol.ACTIVITY, 1, true)
+    assert ![r is .Remove { .. } for r in m.out].contains(true)
+
+    // All-channels activity split refuses switch to chat until a channel is picked.
+    m.activity_all_sources(protocol.ACTIVITY)
+    m.choose(protocol.ACTIVITY)
+    m.switch_split_mode(protocol.ACTIVITY)
+    assert !m.failed.is_empty() && m.current == protocol.ACTIVITY
+
+    // Opening an activity feed while a split is zoomed clears the zoom and shows the new split.
+    m.choose_tab(2)
+    m.open_activity([2], .Beside)
+    m.zoom_to(2)
+    assert m.zoomed()
+    m.open_activity([2], .Beside)
+    assert !m.zoomed() && m.current == protocol.ACTIVITY - 1 && m.shows(protocol.ACTIVITY - 1)
+
+    // Moving an activity split into another tab that already has an activity split allocates a fresh id.
+    m.move_split(1, protocol.ACTIVITY - 1, .Beside { channel: 2, edge: .Right })
+    assert drawn(m.tabs) == "1:-1000 2:2|-1002|-1001|-1000"
+}
+
+test "activity tab titles, icons, live state, quick switcher, and search scope" {
+    let a = activity_app()
+    a.m.open_activity([1], .Beside)
+    assert a.title(a.m.tabs[0]) == "alveus + Activity"
+    a.prefs.icons = true
+    assert a.title_pieces(a.m.tabs[0]) == [("twitch", "alveus +"), ("", "Activity")]
+
+    // Standalone activity tab for channel 1 names its channel and carries its live dot.
+    a.m.open_activity([1], .Tab)
+    assert a.title(a.m.tabs[2]) == "alveus · Activity"
+    assert a.title_pieces(a.m.tabs[2]) == [("twitch", "alveus · Activity")]
+    a.m.hear(.OnAir { all: [protocol.OnAir { channel: 1, live: .Some(true) }, protocol.OnAir { channel: 2, live: .Some(false) }] })
+    assert a.m.any_live(a.m.tabs[2])
+    a.prefs.air.only_live = true
+    a.m.choose_tab(1)
+    assert a.shows_tab(a.m.tabs[2]) && !a.shows_tab(a.m.tabs[1])
+
+    // Quick switcher lists the activity split by its descriptive title.
+    assert a.all_stops().any({ w => w.label == "alveus · Activity" && w.channel == protocol.ACTIVITY })
+
+    // Search in a channel-scoped activity split searches that channel; in an all-channels split searches everywhere.
+    a.m.choose_tab(3)
+    a.m.open_find(false)
+    assert !a.m.find.everywhere && a.m.find.scope == [1]
+    a.m.close_find()
+    a.m.activity_all_sources(protocol.ACTIVITY)
+    a.m.open_find(false)
+    assert a.m.find.everywhere && a.m.find.scope.is_empty()
+}
+
+test "two activity panes for the same channel update independently and respect types and filters" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let a = activity_app()
+        // Tab 1: [Chat: 1] | [Activity #1: 1 (all)] | [Activity #2: 1 (Charity only)]
+        a.m.open_activity([1], .Beside)
+        a.m.open_activity([1], .Beside)
+        a.m.only_activity_kind(protocol.ACTIVITY - 1, .Charity)
+        arranged(mut a, sh)
+        assert a.panes.len() == 3
+
+        // Initial attend fetches history once for channel 1 (even with two activity panes watching it).
+        a.m.out = []
+        a.attend(true)
+        assert [r.clone() for r in a.m.out if r is .Activity { .. }] == [.Activity { id: 1, channel: 1, before: 0 }]
+
+        // Server responds with historical sub + charity donation; regular chat arrives via .Messages.
+        let old_sub = sub_msg(10, "Ada", "month 6!")
+        let old_charity = charity_msg(20, "Bob", 2500, "Alveus Sanctuary")
+        a.m.hear(.Activity { id: 1, hits: [protocol.Hit { channel: 1, message: old_charity }, protocol.Hit { channel: 1, message: old_sub }], before: 5 })
+        a.m.hear(.Messages { channel: 1, rev: 30, fresh: false, messages: [said(25, "carl", "just chatting"), cheer_msg(30, "Dana", 500, "cheer500 let's go")] })
+        arranged(mut a, sh)
+        // Pane 0 (Chat) sees plain chat + cheer; Pane 1 (All Activity) sees sub + charity + cheer (no plain chat); Pane 2 (Charity only) sees ONLY charity.
+        assert pane_seqs(a, 1) == [10, 20, 30]
+        assert pane_seqs(a, 2) == [20]
+        assert !pane_seqs(a, 1).contains(25)
+        // By default, bits chat messages aren't highlighted (.Cheer is off).
+        assert !a.m.judge(0, cheer_msg(30, "Dana", 500, "cheer500 let's go")).marked
+
+        // New charity donation arrives live -> BOTH activity panes append it independently!
+        a.m.hear(.Messages { channel: 1, rev: 40, fresh: false, messages: [charity_msg(40, "Eve", 10000, "Alveus Sanctuary")] })
+        arranged(mut a, sh)
+        assert pane_seqs(a, 1) == [10, 20, 30, 40]
+        assert pane_seqs(a, 2) == [20, 40]
+
+        // Live private follow arrives via .ActivityItem -> appears in Activity #1, NOT in Chat or Charity-only, and never in Mentions.
+        let follow_rule = protocol.Rule { notify: true, mention: true, ..protocol.special_rule(.Follow) }
+        a.m.hear(.Rules { rules: [follow_rule] })
+        a.m.alerts = []
+        a.m.hear(.ActivityItem { channel: 1, message: follow_msg(50, "Frank") })
+        arranged(mut a, sh)
+        assert pane_seqs(a, 1) == [10, 20, 30, 40, 50]
+        assert pane_seqs(a, 2) == [20, 40]
+        assert !pane_seqs(a, 0).contains(50)
+        assert a.m.alerts.len() == 1 && a.m.alerts[0].text.contains("Frank followed.")
+        assert a.m.feed.hits.is_empty()
+        // Follow context menu omits Reply, Delete, Pin and Show in chat, while keeping Ban and About.
+        let fmenu = [c.label.clone() for c in a.choices(Menu { channel: 1, seq: 50, x: 0.0, y: 0.0, pane: protocol.ACTIVITY })]
+        assert fmenu.contains("Ban") && fmenu.any({ l => l.starts_with("About ") })
+        assert !fmenu.contains("Show in chat") && !fmenu.contains("Reply") && !fmenu.contains("Delete message")
+
+        // Apply a custom split filter (charity.amount >= 5000) to Pane 2 -> keeps only $100 donation (seq 40).
+        a.m.hear(.Filters { filters: protocol.Filters { list: [protocol.Filter { id: 1, name: "Big donations", text: "charity.amount >= 5000" }] } })
+        a.m.put_strain(protocol.ACTIVITY - 1, [1])
+        arranged(mut a, sh)
+        assert pane_seqs(a, 2) == [40]
+        assert pane_seqs(a, 1) == [10, 20, 30, 40, 50]
+
+        // Older activity pagination when scrolled up / short list.
+        a.m.out = []
+        a.attend(true)
+        assert [r.clone() for r in a.m.out if r is .Activity { .. }] == [.Activity { id: 2, channel: 1, before: 5 }]
+        a.m.hear(.Activity { id: 2, hits: [protocol.Hit { channel: 1, message: charity_msg(2, "Zed", 5000, "Alveus Sanctuary") }], before: 0 })
+        arranged(mut a, sh)
+        assert pane_seqs(a, 1) == [2, 10, 20, 30, 40, 50]
+        assert pane_seqs(a, 2) == [2, 40]
+
+        // Reconnect refetches missed activity (such as follows) without losing older history.
+        a.m.lost()
+        let c1 = channel(1, "alveus", 60)
+        let c2 = protocol.Channel { id: 2, platform: "kick", name: "alveus_kick", live: true, read: 0, newest: 10 }
+        a.m.hear(.Welcome { user: "me", host: true, channels: [c1, c2], tabs: a.m.tabs.clone(), images: "" })
+        a.m.out = []
+        a.attend(true)
+        assert [r.clone() for r in a.m.out if r is .Activity { .. }] == [.Activity { id: 3, channel: 1, before: 0 }]
+        a.m.hear(.Activity { id: 3, hits: [protocol.Hit { channel: 1, message: follow_msg(60, "Grace") }], before: 0 })
+        arranged(mut a, sh)
+        assert pane_seqs(a, 1) == [2, 10, 20, 30, 40, 50, 60] && !a.m.rooms[0].activity.more
+    }
+}
+
+test "activity feeds show backfill notice, retry, and trim memory while following" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let a = activity_app()
+        a.m.open_activity([1], .Tab)
+        arranged(mut a, sh)
+        a.m.out = []
+        a.now = 1000000000
+        a.attend(true)
+        assert [r.clone() for r in a.m.out if r is .Activity { .. }] == [.Activity { id: 1, channel: 1, before: 0 }]
+        a.m.hear(.Activity { id: 1, hits: [], before: 0, indexing: true })
+        let split = a.m.activity_split_now(protocol.ACTIVITY) ?? protocol.Split { channel: protocol.ACTIVITY }
+        assert a.empty_activity(protocol.ACTIVITY, [1], split).contains("still being looked for")
+        // First tick arms the retry timer; after ACTIVITY_INDEX_NS it asks again.
+        a.m.out = []
+        a.attend(true)
+        assert ![r is .Activity { .. } for r in a.m.out].contains(true)
+        a.now += ACTIVITY_INDEX_NS
+        a.attend(true)
+        assert [r.clone() for r in a.m.out if r is .Activity { .. }] == [.Activity { id: 2, channel: 1, before: 0 }]
+        a.m.hear(.Activity { id: 2, hits: [protocol.Hit { channel: 1, message: sub_msg(1, "Ada") }], before: 0, indexing: false })
+        arranged(mut a, sh)
+        assert pane_seqs(a, 0) == [1]
+
+        // Trimming: when ACTIVITY_TRIM items arrive while following, the log trims down to ACTIVITY_KEEP.
+        let bulk: Vec<protocol.Message> = [sub_msg(k, "User$k") for k in 2i64..ACTIVITY_TRIM.to_i64() + 5]
+        a.m.hear(.Messages { channel: 1, rev: ACTIVITY_TRIM.to_i64() + 5, fresh: false, messages: bulk })
+        arranged(mut a, sh)
+        assert a.m.rooms[0].activity.items.len() == ACTIVITY_KEEP && a.panes[0].rows.rows.len() == ACTIVITY_KEEP && a.m.rooms[0].activity.more
+    }
+}
+
+test "merged cross-platform activity feed weaves Twitch and Kick events and preserves charity highlight" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let a = activity_app()
+        a.m.open_activity([], .Tab)
+        arranged(mut a, sh)
+        a.m.hear(.Messages { channel: 1, rev: 10, fresh: false, messages: [charity_msg(10, "Ada", 2500, "Alveus Sanctuary")] })
+        let kicks = act_msg(20, "bob", "Bob", "Bob sent Rage Quit for 500 Kicks.", "", protocol.Facts { what: "superchat", bits: 500 })
+        a.m.hear(.Messages { channel: 2, rev: 20, fresh: false, messages: [kicks] })
+        arranged(mut a, sh)
+        assert pane_seqs(a, 0) == [10, 20]
+        // All-channels activity shows channel names AND keeps the charity highlight tint!
+        assert a.panes[0].rows.rows[0].doc.text.contains("alveus") && a.panes[0].rows.rows[0].marked && a.panes[0].rows.rows[0].tint != 0
+        assert a.panes[0].rows.rows[1].doc.text.contains("alveus_kick (Kick)") && a.panes[0].rows.rows[1].from == 2
+        // Right-clicking an older activity event finds the message even when Room.messages is empty.
+        a.m.rooms[0].messages = []
+        assert a.m.message(1, 10) is .Some(found) && found.notice.contains("Alveus Sanctuary")
+    }
+}
+
 test "charity campaign bar updates live, expands, dismisses per campaign, and clears on stop" {
     provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
         let sh = ui.Window.headless(.Dark)
         defer sh.close()
-        let a = talking()
-        a.screen = .Chat
+        let a = activity_app()
+        a.m.open_activity([1], .Beside)
         arranged(mut a, sh)
         let chat_h = a.panes[0].rows.height
-        assert a.charity_h(1) == 0.0
+        let act_h = a.panes[1].rows.height
+        assert a.charity_h(1) == 0.0 && a.charity_h(protocol.ACTIVITY) == 0.0
 
         let camp = protocol.Charity { id: "c1", name: "Alveus Sanctuary", description: "Support animal ambassadors and wildlife education.", website: "https://alveussanctuary.org", current: 25000, target: 100000, decimals: 2, currency: "USD" }
         a.m.hear(.Charity { channel: 1, charity: .Some(camp.clone()) })
         arranged(mut a, sh)
         let bar_h = CHARITY_H + CHARITY_BAR_H + 1.0
-        assert a.charity_h(1) == bar_h && a.panes[0].rows.height == chat_h - bar_h
+        assert a.charity_h(1) == bar_h && a.charity_h(protocol.ACTIVITY) == bar_h
+        assert a.panes[0].rows.height == chat_h - bar_h && a.panes[1].rows.height == act_h - bar_h
 
         // Progress updates refresh the stored campaign without breaking layout.
         a.m.hear(.Charity { channel: 1, charity: .Some(protocol.Charity { current: 75000, ..camp.clone() }) })
         arranged(mut a, sh)
         assert a.m.charities.lookup(1) is .Some(now) && now.percent() == 75
 
-        // Expanding shows description and website and grows the bar.
+        // Expanding shows description & website and grows the bar.
         a.on_charity(.Fold { channel: 1 })
         arranged(mut a, sh)
         assert a.charity_h(1) > bar_h
@@ -29,12 +317,12 @@ test "charity campaign bar updates live, expands, dismisses per campaign, and cl
         // Dismissing hides the bar, saves prefs, and offers a restore menu entry.
         a.on_charity(.Close { channel: 1 })
         arranged(mut a, sh)
-        assert a.charity_h(1) == 0.0 && a.save_prefs
+        assert a.charity_h(1) == 0.0 && a.charity_h(protocol.ACTIVITY) == 0.0 && a.save_prefs
         let menu_lines: Vec<MenuLine> = []
         a.closed_charity_choice(1, mut menu_lines)
         assert menu_lines.len() == 1 && menu_lines[0].label.contains("Alveus Sanctuary")
 
-        // Bringing it back works, and a new campaign shows automatically.
+        // Bringing it back works, and a brand-new campaign shows automatically.
         a.on_charity(.Show { channel: 1 })
         arranged(mut a, sh)
         assert a.charity_h(1) > 0.0
@@ -48,9 +336,9 @@ test "charity campaign bar updates live, expands, dismisses per campaign, and cl
         // Campaign stop removes the bar completely.
         a.m.hear(.Charity { channel: 1, charity: .None })
         arranged(mut a, sh)
-        assert a.charity_h(1) == 0.0
+        assert a.charity_h(1) == 0.0 && a.charity_h(protocol.ACTIVITY) == 0.0
 
-        // Pointer held over the split delays a new charity bar until released.
+        // Pointer held over the split delays a new charity bar until released, unless the user clicks it.
         a.on_charity(.Fold { channel: 1 })
         a.charity_board.pressed = 0
         a.pointed = 1
@@ -62,5 +350,34 @@ test "charity campaign bar updates live, expands, dismisses per campaign, and cl
         arranged(mut a, sh)
         // Without a goal, no meter bar is drawn.
         assert a.charity_h(1) == CHARITY_H + 1.0
+    }
+}
+
+test "full scene draws chat, single activity, merged activity, charity bar and menus together" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let a = activity_app()
+        // Tab 1: [Chat: 1] | [Activity: 1] | [Activity: 1 + 2]
+        a.m.open_activity([1], .Beside)
+        a.m.open_activity([1, 2], .Beside)
+        let camp = protocol.Charity { id: "c1", name: "Alveus Sanctuary", description: "Wildlife education", website: "https://alveussanctuary.org", current: 50000, target: 100000, decimals: 2, currency: "USD" }
+        a.m.hear(.Charity { channel: 1, charity: .Some(camp) })
+        a.m.hear(.Messages { channel: 1, rev: 10, fresh: false, messages: [charity_msg(10, "Ada", 2500, "Alveus Sanctuary")] })
+        a.m.hear(.Messages { channel: 2, rev: 20, fresh: false, messages: [sub_msg(20, "Bob", "resub")] })
+        // Off-screen channel charity is unseen; on-screen activity channel charity is seen.
+        assert !a.m.unseen(.Charity { channel: 1, charity: .None })
+        assert !a.m.unseen(.Charity { channel: 2, charity: .None })
+        // Render full scene with expanded charity bar and open activity header menu.
+        a.on_charity(.Fold { channel: 1 })
+        a.menu = .Some(Menu { channel: protocol.ACTIVITY - 1, seq: 0, x: 400.0, y: 40.0, pane: 1 })
+        let s = shown_at(mut a, sh, 1000.0, 500.0)
+        assert place_of(s, split_id(1)).w > 0.0
+        assert place_of(s, split_id(protocol.ACTIVITY)).w > 0.0
+        assert place_of(s, split_id(protocol.ACTIVITY - 1)).w > 0.0
+        // Render with the Types menu open too.
+        a.menu = .Some(Menu { channel: protocol.ACTIVITY, seq: 0, x: 200.0, y: 40.0, activity_kinds: true })
+        let s2 = shown_at(mut a, sh, 1000.0, 500.0)
+        assert place_of(s2, split_id(protocol.ACTIVITY)).w > 0.0
     }
 }

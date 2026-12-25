@@ -28,6 +28,8 @@ pub struct Room {
     past: Past = Past {}
     /// Kept only while the channel is on screen.
     change: Change = Change {}
+    /// Activity events (subs, cheers, charity, rewards, raids, follows, streaks) for this channel.
+    activity: ActivityLog = ActivityLog {}
     /// The user emptied the chat here, up to this message.
     wiped: i64 = 0
 }
@@ -145,6 +147,9 @@ pub struct Model {
     held: Vec<protocol.Held> = []
     held_rev: u64 = 0
     feed: Feed = Feed {}
+    /// Activity requests in flight, by request id: channel and whether it was a refresh (`before == 0`).
+    activity_reqs: Map<u64, (i64, bool)> = Map.new()
+    activity_id: u64 = 0
     talk: Talk = Talk {}
     /// The threads the user follows, or wants to hear nothing of.
     follows: Vec<protocol.Followed> = []
@@ -201,7 +206,7 @@ pub fn Model.lit_by(m: Model, e: protocol.Event) -> Option<Lit> {
 /// Whether `e` is about held messages that aren't on screen.
 pub fn Model.unseen(m: Model, e: protocol.Event) -> bool {
     if e is .Pin { channel, .. } { return !m.shows(channel) }
-    if e is .Charity { channel, .. } { return !m.shows(channel) }
+    if e is .Charity { channel, .. } { return !m.shows(channel) && !m.shows_activity_for(channel) }
     if m.has_split(protocol.AUTOMOD) { return false }
     if e is .Held { held } { for x in held { if m.shows(x.channel) { return false } }; return true }
     if e is .Settled { channel, .. } { return !m.shows(channel) }
@@ -247,16 +252,24 @@ pub fn Model.turn(mut m: Model, by: i64) {
     m.choose_nth(((t.to_i64() + by + n) % n).to_u64())
 }
 
+/// The channels the current split reads from, whether it is a chat or an activity split.
+fn Model.sources_now(m: Model) -> Vec<i64> {
+    if !protocol.is_activity(m.current) { return m.mates(m.current) }
+    if tab_at(m.tabs, m.tab) is .Some(t) && split_in(m.tabs[t], m.current) is .Some(s) { sources_of(s) } else { [] }
+}
+
 /// Shows a channel the user has at `place`.
 pub fn Model.open(mut m: Model, id: i64, place: Place) {
-    let old = m.mates(m.current)
+    if protocol.is_activity(id) { m.open_activity([], place); return }
+    let old = m.sources_now()
+    let merging_activity = place == .Merge && protocol.is_activity(m.current)
     let changed = match place {
         .Tab => { let own = false; for t in m.tabs { if channels_in(t) == [id] { own = true; let tab = t.id; m.go(tab, id); break } }; if own { false } else { let tab = new_tab(mut m.tabs, id); m.go(tab, id); true } }
         _ => put_at(mut m.tabs, m.tab, m.current, id, place)
     }
     if place != .Tab {
         if changed && m.at(id) is .Some(i) { m.rooms[i].change = Change { reset: true } }
-        m.choose(id)
+        if !merging_activity { m.choose(id) }
     }
     if changed { m.ask(.Arrange { tabs: m.tabs.clone() }); if place is .Instead { m.let_go(old) } }
 }
@@ -403,8 +416,9 @@ pub fn Model.lost(mut m: Model) {
     m.code = .None
     m.more.lost()
     m.closing.lost()
+    m.activity_reqs = Map.new()
     if m.find.looking { m.find.looking = false; m.find.note = "The server was lost before it answered. Search again." }
-    for i in 0..m.rooms.len() { m.rooms[i].asked = false; m.rooms[i].past = Past { newer: m.rooms[i].past.newer } }
+    for i in 0..m.rooms.len() { m.rooms[i].asked = false; m.rooms[i].past = Past { newer: m.rooms[i].past.newer }; m.rooms[i].activity.asked = false; m.rooms[i].activity.due = true }
 }
 
 /// Follows a new list of channels, keeping the messages of those already here.
@@ -420,6 +434,8 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
             room.more = old[i].more
             room.past = std.mem.replace(mut old[i].past, Past {})
             room.change = std.mem.replace(mut old[i].change, Change {})
+            room.activity = std.mem.replace(mut old[i].activity, ActivityLog {})
+            if fresh_start { room.activity.asked = false; room.activity.due = true }
             room.asked = old[i].asked && !fresh_start
             room.behind = old[i].behind
             room.shown = old[i].shown
@@ -436,7 +452,8 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
         // YouTube link's channel is called.
         if !known && !m.adding.is_empty() && (info.name == m.adding || (!fresh_start && info.platform == "youtube")) { m.adding = ""; added = info.id }
     }
-    let gone = m.mates(m.current)
+    let gone = m.sources_now()
+    let merged_activity = added != 0 && m.adding_to == .Merge && protocol.is_activity(m.current)
     if added != 0 && m.adding_to != .Tab && put_at(mut m.tabs, m.tab, m.current, added, m.adding_to) {
         if m.at(added) is .Some(i) { m.rooms[i].change = Change { reset: true } }
         m.ask(.Arrange { tabs: m.tabs.clone() })
@@ -446,7 +463,7 @@ fn Model.set_channels(mut m: Model, move channels: Vec<protocol.Channel>, fresh_
     if m.bring_back() { m.ask(.Arrange { tabs: m.tabs.clone() }) }
     let tabs = m.tabs.clone()
     m.arrange(tabs)
-    if added != 0 { m.choose(added) }
+    if added != 0 && !merged_activity { m.choose(added) }
 }
 
 fn Model.edited(mut m: Model, i: u64, seq: i64) { if m.talk.channel == m.rooms[i].info.id { m.talk.stale = true }; if m.shows(m.rooms[i].info.id) && !m.rooms[i].change.reset { m.rooms[i].change.edited.push(seq) } }
@@ -458,6 +475,7 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
     m.rooms[i].behind = false
     if fresh {
         m.sifting.retain { s => s.channel != id }
+        m.rooms[i].activity.due = true
         m.rooms[i].messages = []
         m.rooms[i].rev = 0
         m.rooms[i].shown = 0
@@ -474,6 +492,7 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
         if m.rooms[i].wiped != 0 && seq <= m.rooms[i].wiped { continue }
         m.said(id, x)
         m.talked(id, x)
+        if x.activity().is_some() { m.activity_came(i, x) }
         if m.rooms[i].messages.is_empty() || m.rooms[i].messages[m.rooms[i].messages.len() - 1].seq < seq {
             m.rooms[i].info.newest = std.num.max<i64>(m.rooms[i].info.newest, seq)
             m.join_thread(i, x)
@@ -534,6 +553,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
             m.talk.clear(channel, user_id, since_ms, until_ms)
             let i = m.at(channel) ?? return
             m.rooms[i].rev = std.num.max<i64>(m.rooms[i].rev, rev)
+            m.rooms[i].activity.clear(user_id, since_ms, until_ms)
             for k in 0..m.rooms[i].messages.len() {
                 let x = m.rooms[i].messages[k].clone()
                 if x.sent_ms < since_ms || (until_ms != 0 && x.sent_ms > until_ms) || x.deleted || !(x.kind is .Chat || x.kind is .Action) || (!user_id.is_empty() && x.user_id != user_id) { continue }
@@ -589,7 +609,8 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Streams { platform, all } => m.take_streams(platform, all)
         .OnAir { all } => { let _ = m.take_airs(all) }
         .Mentions { id, hits, before, read } => m.take_mentions(id, hits, before, read)
-        .Activity { .. } | .ActivityItem { .. } => {}
+        .Activity { id, hits, before, indexing } => m.take_activity(id, hits, before, indexing)
+        .ActivityItem { channel, message } => m.take_activity_item(channel, message)
         .Thread { channel, seq, thread, first, messages, note } => m.take_talk(channel, seq, thread, first, move messages, note)
         .Threads { threads } => m.take_follows(threads)
         .About { about } => m.about = .Some(about)

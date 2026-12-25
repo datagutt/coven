@@ -19,6 +19,10 @@ pub struct Menu {
     tab: i64 = 0
     /// Of a split's title, only what is about its filters.
     strain: bool = false
+    /// Of an activity split's title, only its activity type toggles.
+    activity_kinds: bool = false
+    /// When opened from an activity split, its split id (or the channel id of a clicked chip in a merged activity header).
+    pane: i64 = 0
 }
 
 /// A line of the menu; without a `msg` it is a gap.
@@ -34,12 +38,24 @@ fn App.about(a: App, o: Menu) -> Option<protocol.Message> {
 fn App.choices(a: App, o: Menu) -> Vec<MenuLine> {
     if o.tab != 0 { return a.tab_choices(o.tab) }
     // One about a split's title, or a channel in it.
-    if o.seq == 0 { let lines = if o.strain { [] } else { a.source_choices(o.channel) }; if !o.strain { a.closed_charity_choice(o.channel, mut lines); a.closed_pin_choice(o.channel, mut lines) }; a.filter_choices(o, mut lines); return lines }
+    if o.seq == 0 {
+        if protocol.is_activity(o.channel) {
+            if o.strain { let lines: Vec<MenuLine> = []; a.filter_choices(o, mut lines); return lines }
+            return a.activity_choices(o)
+        }
+        let lines = if o.strain { [] } else { a.source_choices(o.channel) }
+        if !o.strain { a.closed_charity_choice(o.channel, mut lines); a.closed_pin_choice(o.channel, mut lines) }
+        a.filter_choices(o, mut lines)
+        return lines
+    }
     let out: Vec<MenuLine> = []
     let x = a.about(o) ?? return out
     let channel = o.channel
     if x.to.is_some() { return a.whisper_choices(o, x) }
     let follow = x.facts is .Some(f) && f.what == "follow"
+    if protocol.is_activity(o.pane) && !follow {
+        out.push(choice("Show in chat", .Find { what: .Show { channel, seq: x.seq } }))
+    }
     if !o.link.is_empty() { out.push(choice("Open link", .Follow { url: o.link.clone() })); out.push(choice("Copy link", .Copy { text: o.link.clone() })) }
     emote_choices(o, mut out)
     let someone = !(x.kind is .System) && !x.user_id.is_empty()
@@ -73,12 +89,12 @@ fn App.choices(a: App, o: Menu) -> Vec<MenuLine> {
 
 /// What a message does with the mouse: a Control-click, which a right-click becomes, opens the menu,
 /// and a double click copies a word.
-fn asks_menu(channel: i64, seq: i64, e: ui.InputEvent) -> ui.Reply<Msg> {
+fn asks_menu(channel: i64, seq: i64, e: ui.InputEvent, pane: i64 = 0) -> ui.Reply<Msg> {
     match e.kind {
         .Down { clicks, button } if clicks == 2 && button is .Left && !e.mods.ctrl => .Send(Msg.CopyWord { channel, seq, x: e.x, y: e.y })
-        .Down { .. } => if e.mods.ctrl { .Send(Msg.OpenMenu { menu: Menu { channel, seq, x: e.rect.x + e.x, y: e.rect.y + e.y } }) } else { .Pass }
+        .Down { .. } => if e.mods.ctrl { .Send(Msg.OpenMenu { menu: Menu { channel, seq, x: e.rect.x + e.x, y: e.rect.y + e.y, pane } }) } else { .Pass }
         // A wheel event goes to the innermost handler only, so it is passed on from here.
-        .Wheel { dx, dy, .. } => wheel(channel, dx, dy)
+        .Wheel { dx, dy, .. } => wheel(if protocol.is_activity(pane) { pane } else { channel }, dx, dy)
         _ => .Pass
     }
 }
