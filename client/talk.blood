@@ -75,9 +75,9 @@ fn App.say(mut a: App, channel: i64, keep: bool = false) {
     if a.opens_panel(channel, text) { a.done(channel, typed, keep); return }
     if a.does(channel, text) is .Some(why) { if why.is_empty() { a.done(channel, typed, keep) }; a.m.failed = why; return }
     let who = a.speaker(channel) ?? return
-    if !a.m.online { let n = a.hand(channel); a.writings[n].why = "The server is out of reach."; return }
+    if !a.m.online { let n = a.hand(channel); a.writings[n].why = a.t("The server is out of reach."); return }
     let most = protocol.max_text(a.m.platform(channel))
-    if protocol.counted(text.trim()).char_count() > most { let n = a.hand(channel); a.writings[n].why = "${protocol.platform_name(a.m.platform(channel))} allows $most characters."; return }
+    if protocol.counted(text.trim()).char_count() > most { let n = a.hand(channel); a.writings[n].why = a.fill("{site} allows {n} characters.", [("site", .Text(protocol.platform_name(a.m.platform(channel)))), ("n", .Count(most))]); return }
     let reply = if to != 0 { to } else if a.quotes.lookup(channel) is .Some(q) { q.seq } else { 0 }
     a.m.failed = ""
     // Whoever writes themselves is done with `/spam`, and Twitch would refuse one of the two.
@@ -137,7 +137,7 @@ fn App.next_account(mut a: App, channel: i64 = 0) {
 }
 
 fn App.moderate(mut a: App, channel: i64, act: protocol.Act) {
-    if !a.m.online { a.m.failed = "Nothing was done: the server is out of reach."; return }
+    if !a.m.online { a.m.failed = words.mark("Nothing was done: the server is out of reach."); return }
     let who = a.m.moderator(a.liked(channel), channel) ?? return
     a.m.failed = ""
     a.m.ask(.Moderate { channel, account: who, act: act.clone() })
@@ -181,7 +181,7 @@ fn App.tell_person(mut a: App) -> bool needs { std.sys.Clock } {
     if a.m.person is .Some(p) && p.card is .Some(c) {
         let name = if c.name.is_empty() { c.login.clone() } else { c.name.clone() }
         told.name = a.m.called(c.login, c.name)
-        if told.name != name { told.facts.push("Their name is $name") }
+        if told.name != name { told.facts.push(a.fill("Their name is {name}", [("name", .Text(name))])) }
         told.login = c.login.clone()
         told.color = name_color(protocol.Message { seq: 0, kind: .Chat, login: c.login.clone(), color: c.color.clone(), sent_ms: 0 }, [a.look.side])
         if c.messages.len() > 0 {
@@ -191,17 +191,17 @@ fn App.tell_person(mut a: App) -> bool needs { std.sys.Clock } {
             told.vip = a.m.role(p.channel, c.login, false, last.seq, told.vip)
         }
         a.tell_months(mut told, c)
-        if p.made_ms > 0 { told.known.push("Account made ${a.ink.day(p.made_ms)}") }
-        if p.followers is .Some(n) { told.known.push(if n == 1 { "1 follower" } else { "${counted_out(n)} followers" }) }
+        if p.made_ms > 0 { told.known.push(a.fill("Account made {day}", [("day", .Text(a.ink.day(p.made_ms)))])) }
+        if p.followers is .Some(n) { told.known.push(a.count(std.num.max<i64>(n, 0).to_u64(), "1 follower", "{n} followers")) }
         match p.follow {
-            .Since { ms } => told.known.push("Follows since ${a.ink.day(ms)}")
-            .Never => told.known.push("Doesn't follow")
+            .Since { ms } => told.known.push(a.fill("Follows since {day}", [("day", .Text(a.ink.day(ms)))]))
+            .Never => told.known.push(a.t("Doesn't follow"))
             .Unknown => {}
         }
         a.lack_login(mut told, p.channel)
         let watched = if a.hidden(.Held) { "" } else { a.m.watch_fact(p.channel, p.user_id) }
         if !watched.is_empty() { told.facts.push(watched) }
-        told.facts.push(if c.said == 1 { "1 message kept from this channel" } else { "${c.said} messages kept from this channel" })
+        told.facts.push(a.count(c.said.to_u64(), "1 message kept from this channel", "{n} messages kept from this channel"))
         let i = a.m.at(p.channel)
         for x in c.messages { let m = if i is .Some(n) { a.m.wording(n, x) } else { x.clone() }; told.lines.push((a.ink.clock(m.sent_ms), if m.text.is_empty() { m.notice.clone() } else { m.text.clone() }, m.deleted)) }
     }
@@ -218,8 +218,8 @@ fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64) {
     if a.quotes.lookup(channel) is .Some(q) {
         let st = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true }, clip_children: true })
         v.row("quote", ui.Box { h: .Fixed(QUOTE), gap: 6.0, align: .Center, style: st }) { mut v =>
-            say(mut v, "to", short("Replying to ${q.shown}", 90), 12.0, ui.FACE_REGULAR, l.muted)
-            close_icon(a, mut v, "stop", "Cancel reply", .StopReply { channel })
+            say(mut v, "to", short(a.fill("Replying to {text}", [("text", .Text(q.shown.clone()))]), 90), 12.0, ui.FACE_REGULAR, l.muted)
+            close_icon(a, mut v, "stop", a.t("Cancel reply"), .StopReply { channel })
         }
     }
     let bar = v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets.xy(6.0, BOX_ROOM) })
@@ -233,7 +233,7 @@ fn draw_box(a: App, mut v: ui.View<Msg>, channel: i64) {
         let n = protocol.counted(text).char_count()
         let most = protocol.max_text(a.m.platform(channel))
         let wait = if a.writing_of(channel) is .Some(i) { a.writings[i].wait } else { 0 }
-        if wait > 0 { v.text("wait", countdown(wait), v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(l.muted) })) }
+        if wait > 0 { v.text("wait", countdown(wait, a.words), v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(l.muted) })) }
         if n > most - 100 {
             let left = v.style(ui.Style { font: ui.Font.sized(11.0, 0), color: .Some(if n > most { l.warn } else { l.muted }) })
             v.text("left", "$n/$most", left)
@@ -266,7 +266,7 @@ fn draw_done(a: App, mut v: ui.View<Msg>) {
     v.row("done_place", ui.Box { h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, a.bars + HEAD + 8.0) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.raised), radius: 6.0, border_w: 1.0, border: .Some(l.line), overlay: true, blocks_input: false })
         v.row("done", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(12.0, 6.0), style: st }) { mut v =>
-            v.text("what", a.m.done, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(l.text) }))
+            v.text("what", a.known(a.m.done), v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(l.text) }))
         }
     }
 }
@@ -316,9 +316,9 @@ fn draw_about(a: App, mut v: ui.View<Msg>, p: Person) {
     if a.m.moderator(a.liked(p.channel), p.channel).is_some() {
         draw_times(a, mut v, p, std.f32.min(CARD, a.window_w - 24.0) - 24.0)
         v.row("ban", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            chip(a, mut v, "ban", "Ban", l.warn, .Act { channel: p.channel, act: .Ban { user_id: p.user_id.clone() } })
-            if a.tooled(p.channel).is_some() && !a.told.login.is_empty() { chip(a, mut v, "warn", "Warn…", l.text, .Panel { msg: .Warn { channel: p.channel, login: a.told.login.clone() } }) }
-            chip(a, mut v, "unban", unban_label(a.m.platform(p.channel)), l.text, .Act { channel: p.channel, act: .Unban { user_id: p.user_id.clone() } })
+            chip(a, mut v, "ban", a.t("Ban"), l.warn, .Act { channel: p.channel, act: .Ban { user_id: p.user_id.clone() } })
+            if a.tooled(p.channel).is_some() && !a.told.login.is_empty() { chip(a, mut v, "warn", a.t("Warn…"), l.text, .Panel { msg: .Warn { channel: p.channel, login: a.told.login.clone() } }) }
+            chip(a, mut v, "unban", a.known(unban_label(a.m.platform(p.channel))), l.text, .Act { channel: p.channel, act: .Unban { user_id: p.user_id.clone() } })
             v.space()
         }
         draw_watch(a, mut v, p)
@@ -326,7 +326,7 @@ fn draw_about(a: App, mut v: ui.View<Msg>, p: Person) {
     v.row("links", ui.Box { gap: 4.0 }) { mut v =>
         let platform = a.m.platform(p.channel)
         if !a.told.login.is_empty() { draw_whisper_chip(a, mut v, p.channel, a.told.login) }
-        if !a.told.login.is_empty() { chip(a, mut v, "page", "Open on ${protocol.platform_name(platform)}", l.text, .Browse { url: protocol.page_of(platform, a.told.login) }) }
+        if !a.told.login.is_empty() { chip(a, mut v, "page", a.fill("Open on {site}", [("site", .Text(protocol.platform_name(platform)))]), l.text, .Browse { url: protocol.page_of(platform, a.told.login) }) }
         v.space()
     }
     draw_card_ways(a, mut v, p)

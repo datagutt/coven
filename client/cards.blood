@@ -99,13 +99,13 @@ fn App.on_card(mut a: App, what: Carded) {
             return
         }
         .Keep => a.keep_note()
-        .Copy { what, text } => { a.copy = text.clone(); a.m.done = "Copied the $what." }
+        .Copy { what, text } => { a.copy = text.clone(); a.m.done = if what == "ID" { words.mark("Copied the ID.") } else { words.mark("Copied the name.") } }
         .Role { mod, on } => {
             let p = match a.m.person { .Some(p) => p, .None => return }
             let key = "$mod $on"
             if a.carding.sure != key { a.carding.sure = key; return }
             a.carding.sure = ""
-            if !a.m.online { a.m.failed = "Nothing was done: the server is out of reach."; return }
+            if !a.m.online { a.m.failed = words.mark("Nothing was done: the server is out of reach."); return }
             let account = a.m.owner(p.channel) ?? return
             let who = a.told.login.clone()
             a.m.ask(.Use { channel: p.channel, account, tool: if mod { .Mod { who, on } } else { .Vip { who, on } } })
@@ -161,14 +161,13 @@ fn App.tell_months(mut a: App, mut t: Told, c: protocol.Card) needs { std.sys.Cl
     if c.messages.len() > 0 { if c.messages[c.messages.len() - 1].facts is .Some(f) { now = f.months } }
     let n = if now > 0 { now } else { c.months }
     if n == 0 { return }
-    let long = if n == 1 { "1 month" } else { "$n months" }
-    t.facts.push(if now > 0 { "Subscribed for $long" } else { "Subscribed for $long as of ${a.ink.day(c.months_ms)}" })
+    t.facts.push(if now > 0 { a.count(n, "Subscribed for 1 month", "Subscribed for {n} months") } else { a.count(n, "Subscribed for 1 month as of {day}", "Subscribed for {n} months as of {day}", [("day", .Text(a.ink.day(c.months_ms)))]) })
 }
 
 /// Says why a card tells so little. Kick answers anybody, and the others only those who are logged in.
 fn App.lack_login(a: App, mut t: Told, channel: i64) {
     let platform = a.m.platform(channel)
-    if platform != "kick" && t.known.is_empty() && !a.speaks(channel) { t.known.push("Log in to ${protocol.platform_name(platform)} to see more") }
+    if platform != "kick" && t.known.is_empty() && !a.speaks(channel) { t.known.push(a.fill("Log in to {site} to see more", [("site", .Text(protocol.platform_name(platform)))])) }
 }
 
 /// Adds the pictures on the open card to `keys`.
@@ -188,7 +187,7 @@ fn draw_card_top(a: App, mut v: ui.View<Msg>, p: Person) {
             v.row("line", ui.Box { h: .Fixed(22.0), gap: 6.0, align: .Center }) { mut v =>
                 if a.brush(p.channel, p.user_id) is .Some(b) && !a.told.name.is_empty() { let c = [readable(x, [l.side]) for x in b]; draw_painted(a, mut v, "name", a.told.name, c.view_of(), l.text, ui.Font.sized(17.0, ui.FACE_BOLD), 21.0, .None, l.shape) }
                 else { v.text_box("name", if a.told.name.is_empty() { "…" } else { a.told.name.clone() }, .Fill, .Fixed(21.0), v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_BOLD), color: .Some(a.told.color), clip_children: true })) }
-                close_icon(a, mut v, "close", "Close user card", .CloseCard)
+                close_icon(a, mut v, "close", a.t("Close user card"), .CloseCard)
             }
             for i in 0..a.told.known.len() { v.text_box("known$i", a.told.known[i], .Fill, .Fixed(13.5), v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(l.muted) })) }
         }
@@ -215,9 +214,23 @@ fn draw_card_note(a: App, mut v: ui.View<Msg>) {
             pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(12.5, ui.FACE_REGULAR), focus_for: v.scope_id().child("text")
             bg: .Some(l.bg), color: .Some(if text.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
         })
-        v.field("text", "Your note. Only you see it.", text, ui.FieldSpec { h: .Fixed(27.0), style: st }) { move text => carding(.Note { text }) }
+        v.field("text", a.t("Your note. Only you see it."), text, ui.FieldSpec { h: .Fixed(27.0), style: st }) { move text => carding(.Note { text }) }
         v.on_key(.Enter, .{}, carding(.Keep))
-        if a.note_new() { chip(a, mut v, "keep", "Save", l.text, carding(.Keep)) }
+        if a.note_new() { chip(a, mut v, "keep", a.t("Save"), l.text, carding(.Keep)) }
+    }
+}
+
+/// What the button says that makes somebody a mod or VIP, or no longer one: before it is pressed, and to be `sure`.
+fn App.role_words(a: App, mod: bool, has: bool, sure: bool) -> str {
+    match (mod, has, sure) {
+        (true, false, false) => a.t("Make mod")
+        (true, true, false) => a.t("Remove mod")
+        (true, false, true) => a.t("Yes, make mod")
+        (true, true, true) => a.t("Yes, remove mod")
+        (false, false, false) => a.t("Make VIP")
+        (false, true, false) => a.t("Remove VIP")
+        (false, false, true) => a.t("Yes, make VIP")
+        (false, true, true) => a.t("Yes, remove VIP")
     }
 }
 
@@ -227,17 +240,16 @@ fn draw_card_ways(a: App, mut v: ui.View<Msg>, p: Person) {
     if a.m.owner(p.channel).is_some() && !a.told.login.is_empty() && !a.told.owner {
         v.row("roles", ui.Box { gap: 4.0 }) { mut v =>
             for (mod, has, what) in [(true, a.told.mod, "mod"), (false, a.told.vip, "VIP")] {
-                let say_it = "${if has { "Remove" } else { "Make" }} $what"
-                chip(a, mut v, what, if a.carding.sure == "$mod ${!has}" { "Yes, ${std.text.lower(say_it[0..1])}${say_it[1..say_it.len()]}" } else { say_it.clone() }, l.text, carding(.Role { mod, on: !has }))
+                chip(a, mut v, what, a.role_words(mod, has, a.carding.sure == "$mod ${!has}"), l.text, carding(.Role { mod, on: !has }))
             }
             v.space()
         }
     }
     // The library doesn't wrap rows, and cuts words that have no room.
-    let narrow = std.f32.min(CARD, a.window_w - 24.0) < CARD * a.widen
+    let narrow = std.f32.min(CARD, a.window_w - 24.0) < CARD * a.widen + a.more_for(["Copy name", "Copy ID"])
     v.row("more", ui.Box { gap: 4.0 }) { mut v =>
-        if !a.told.login.is_empty() { chip(a, mut v, "copy_name", "Copy name", l.text, carding(.Copy { what: "name", text: a.told.login.clone() })) }
-        chip(a, mut v, "copy_id", "Copy ID", l.text, carding(.Copy { what: "ID", text: p.user_id.clone() }))
+        if !a.told.login.is_empty() { chip(a, mut v, "copy_name", a.t("Copy name"), l.text, carding(.Copy { what: "name", text: a.told.login.clone() })) }
+        chip(a, mut v, "copy_id", a.t("Copy ID"), l.text, carding(.Copy { what: "ID", text: p.user_id.clone() }))
         if !narrow { draw_card_choices(a, mut v, p) }
         v.space()
     }

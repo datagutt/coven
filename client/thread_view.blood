@@ -31,7 +31,7 @@ fn App.on_thread(mut a: App, what: Threading, mut cmds: ui.Cmds<Msg>) {
         }
         .Close => a.close_thread()
         .Follow { on } => {
-            if !a.m.online { a.m.failed = "Threads can't be followed while the server is out of reach."; return }
+            if !a.m.online { a.m.failed = words.mark("Threads can't be followed while the server is out of reach."); return }
             a.m.ask(.Follow { channel: a.m.talk.channel, thread: a.m.talk.thread, on })
         }
         .Show { channel, seq } => { a.close_thread(); a.finding(.Show { channel, seq }, mut cmds) }
@@ -61,8 +61,8 @@ fn Draft.quoted(mut d: Draft, k: Ink, line: str) {
 
 /// What a message's menu says about its thread.
 fn App.thread_choices(a: App, channel: i64, x: protocol.Message, mut out: Vec<MenuLine>) {
-    if a.m.talk.channel == channel && place(a.m.talk.messages, x.seq).1 { out.push(choice("Show in chat", threading(.Show { channel, seq: x.seq }))) }
-    else if a.m.in_talk(channel, x) { out.push(choice("Show thread", threading(.Open { channel, seq: x.seq }))) }
+    if a.m.talk.channel == channel && place(a.m.talk.messages, x.seq).1 { out.push(choice(a.t("Show in chat"), threading(.Show { channel, seq: x.seq }))) }
+    else if a.m.in_talk(channel, x) { out.push(choice(a.t("Show thread"), threading(.Open { channel, seq: x.seq }))) }
 }
 
 /// The split an open thread is over, if that is on screen.
@@ -162,10 +162,10 @@ fn draw_talk(a: App, mut v: ui.View<Msg>, i: u64) {
         v.on_click(.CloseMenu)
         v.row("head", ui.Box { h: .Fixed(TALK_HEAD), gap: 6.0, align: .Center, style: v.style(ui.Style { bg: .Some(l.side), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true }, clip_children: true }) }) { mut v =>
             let n = a.talk.rows.rows.len()
-            v.text("title", "Thread", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(l.text) }))
-            v.text_box("note", if !a.m.talk.ready { "Looking for all of it…" } else if n == 0 { "Your rules hide all of it." } else if !a.m.talk.note.is_empty() { a.m.talk.note.clone() } else { "$n messages" }, .Fill, .Fixed(16.0), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) }))
-            if f.w >= 150.0 && a.m.talk.ready && a.m.heeds_talk() is .Some(on) { small(a, mut v, "follow", if on { "Unfollow" } else { "Follow" }, false, 12.0, threading(.Follow { on: !on })) }
-            close_icon(a, mut v, "close", "Close thread", threading(.Close))
+            v.text("title", a.t("Thread"), v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(l.text) }))
+            v.text_box("note", if !a.m.talk.ready { a.t("Looking for all of it…") } else if n == 0 { a.t("Your rules hide all of it.") } else if !a.m.talk.note.is_empty() { a.known(a.m.talk.note) } else { a.count(n, "1 message", "{n} messages") }, .Fill, .Fixed(16.0), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) }))
+            if f.w >= 150.0 + a.more_for(["Unfollow"]) && a.m.talk.ready && a.m.heeds_talk() is .Some(on) { small(a, mut v, "follow", if on { a.t("Unfollow") } else { a.t("Follow") }, false, 12.0, threading(.Follow { on: !on })) }
+            close_icon(a, mut v, "close", a.t("Close thread"), threading(.Close))
         }
         v.stack("said", ui.Box { h: .Fixed(f.h) }) { mut v =>
             draw_messages(a, mut v, a.talk, true)
@@ -183,9 +183,9 @@ fn App.answers(a: App, channel: i64, text: str) -> Option<Result<(i64, str), str
     if protocol.command_of(text) is .Some(c) && c.name == "reply" {} else { return .None }
     let platform = protocol.platform_name(a.m.platform(channel))
     let i = a.m.at(channel) ?? return .None
-    if !has_replies(a.m.platform(channel)) { return .Some(.Err("Messages can't be answered on $platform. Mention the name instead.")) }
+    if !has_replies(a.m.platform(channel)) { return .Some(.Err(a.fill("Messages can't be answered on {site}. Mention the name instead.", [("site", .Text(platform))]))) }
     let rest = text.trim()[6..text.trim().len()].trim().clone()
-    let end = rest.find(" ") ?? return .Some(.Err("Write it like this: /reply name text"))
+    let end = rest.find(" ") ?? return .Some(.Err(a.t("Write it like this: /reply name text")))
     let who = std.text.lower(rest[0..end].clone().replace("@", "").replace(",", ""))
     let n = a.m.rooms[i].messages.len()
     while n > 0 {
@@ -194,5 +194,5 @@ fn App.answers(a: App, channel: i64, text: str) -> Option<Result<(i64, str), str
         if x.deleted || x.user_id.is_empty() || (std.text.lower(x.login) != who && std.text.lower(x.name) != who) || a.m.see(i, x) is .Hidden || a.m.weigh(i, x).hidden { continue }
         return .Some(.Ok((x.seq, rest[end + 1..rest.len()].trim().clone())))
     }
-    .Some(.Err("Coven has no message from $who here that you could answer."))
+    .Some(.Err(a.fill("Coven has no message from {name} here that you could answer.", [("name", .Text(who))])))
 }
