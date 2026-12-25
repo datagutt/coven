@@ -1,0 +1,181 @@
+namespace coven_server
+
+/// Has the user of seat 0 rest with another device, which heard nothing for `ago`.
+fn rested(mut h: Hub, ago: i64, now: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let at = sit(mut h, 50 + h.seats.len())
+    h.seats[at].session = .Some(Session { user_id: 1, device_id: 77, user: "u1", host: false })
+    h.lie_down(at, ago, now)?
+    at
+}
+
+/// What the resting device in seat `at` is told: messages as `channel:text`, other events by their names.
+fn rest_told(mut h: Hub, at: u64, now: i64) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    while !h.lookouts.is_empty() { let _ = h.tend_lookouts()? }
+    let _ = h.tend_resting(now)?
+    let out: Vec<str> = []
+    for e in h.seats[at].out {
+        match e {
+            .Messages { channel, messages, .. } => for m in messages { out.push("$channel:${m.text}") }
+            .Read { channel, seq } => out.push("read $channel $seq")
+            .OnAir { all } => for a in all { out.push("${if a.live == .Some(true) { "on" } else { "off" }} ${a.channel}") }
+            .Threads { threads } => out.push("threads ${threads.len()}")
+            _ => out.push(std.json.encode(e).split("\"")[1].clone())
+        }
+    }
+    h.seats[at].out = []
+    std.text.join(out, " | ")
+}
+
+/// New messages, as the hub takes them in.
+fn Hub.said(mut h: Hub, batch: Vec<Incoming>, now: i64) needs { sql.Db } fails { sql.Error } {
+    for e in record(batch, DAY)? { if e is .Messages { channel, messages, .. } { h.tell_channel(channel, e); h.rouse(channel, messages, now)? } }
+}
+
+fn said_back(user: str, id: str, to: str, text: str) -> Incoming {
+    Incoming { channel: 1, what: .Said { platform_id: id.clone(), tags: "", message: protocol.Message { seq: 0, kind: .Chat, user_id: "9", login: user.clone(), text: text.clone(), sent_ms: DAY, reply: .Some(protocol.Reply { name: to.clone(), text: "?", thread: 5 }) } } }
+}
+
+test "a device that rests hears only of messages that may be worth a notification" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_names()?
+        h.ask(0, .SetRules { rules: [protocol.Rule { text: "cake" }, protocol.Rule { text: "pie", notify: false }, protocol.Rule { text: "loud", mention: false }] }, 1)?
+        // The user's other devices are all closed.
+        h.seats = []
+        let at = rested(mut h, 0, DAY)?
+        let _ = rest_told(mut h, at, DAY)?
+        let batch: Vec<Incoming> = []
+        for i in 0..500 { batch.push(wrote(1, "ada", "x$i", "busy $i")) }
+        batch.push(wrote(1, "ada", "a", "hi @ME_TOO!"))
+        for text in ["pie", "loud", "me here"] { batch.push(wrote(2, "ada", text, text)) }
+        batch.push(wrote(1, "me_too", "c", "cake, said by me"))
+        batch.push(wrote(3, "ada", "d", "cake elsewhere"))
+        h.said(batch, DAY)?
+        assert rest_told(mut h, at, DAY)? == "1:hi @ME_TOO! | 2:loud"
+        assert rest_told(mut h, at, DAY)? == ""
+        // A new rule counts from then on.
+        let boss = sit(mut h, 90)
+        h.seats[boss].session = h.seats[at].session.clone()
+        h.ask(boss, .SetRules { rules: [protocol.Rule { text: "busy" }] }, 1)?
+        assert rest_told(mut h, at, DAY)? == "Rules"
+        h.said([wrote(1, "ada", "e", "still busy"), wrote(1, "ada", "f", "cake")], DAY)?
+        assert rest_told(mut h, at, DAY)? == "" && rest_told(mut h, at, DAY + REST_WAIT_MS)? == "1:still busy"
+    }
+}
+
+test "what the user reads elsewhere meanwhile isn't told, and reading reaches the device only while it may show something" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_names()?
+        let at = rested(mut h, 0, DAY)?
+        let _ = rest_told(mut h, at, DAY)?
+        // Seat 0 is awake.
+        h.said([wrote(1, "ada", "a", "me 1")], DAY)?
+        assert rest_told(mut h, at, DAY)? == ""
+        h.ask(0, .Read { channel: 1, seq: 1 }, 1)?
+        assert rest_told(mut h, at, DAY + REST_WAIT_MS)? == ""
+        h.said([wrote(1, "ada", "b", "me 2"), wrote(1, "ada", "c", "x"), wrote(1, "ada", "d", "me 3")], DAY)?
+        assert rest_told(mut h, at, DAY + REST_WAIT_MS)? == "1:me 2 | 1:me 3"
+        h.ask(0, .Read { channel: 1, seq: 3 }, 1)?
+        h.ask(0, .Read { channel: 1, seq: 4 }, 1)?
+        assert rest_told(mut h, at, DAY)? == "read 1 3 | read 1 4"
+        h.said([wrote(1, "ada", "e", "y")], DAY)?
+        h.ask(0, .Read { channel: 1, seq: 5 }, 1)?
+        assert rest_told(mut h, at, DAY)? == ""
+        // What it showed over an earlier connection also goes.
+        h.said([wrote(1, "ada", "f", "me 4")], DAY)?
+        let next = rested(mut h, 0, DAY)?
+        assert h.seats[at].leave && !h.rests(at) && h.rests(next) && h.resting.len() == 1
+        let _ = rest_told(mut h, next, DAY)?
+        h.ask(0, .Read { channel: 1, seq: 6 }, 1)?
+        assert rest_told(mut h, next, DAY)? == "read 1 6"
+    }
+}
+
+test "a device that was away hears what it missed, and that before what is new" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_names()?
+        let old = Incoming { channel: 1, what: .Said { platform_id: "o", tags: "", message: protocol.Message { seq: 0, kind: .Chat, user_id: "9", login: "bo", text: "me long ago", sent_ms: DAY - 100000 } } }
+        let _ = record([move old, wrote(1, "ada", "a", "me missed"), wrote(1, "ada", "b", "no"), wrote(2, "ada", "c", "no")], DAY)?
+        h.seats = []
+        let at = rested(mut h, 1000, DAY + 500)?
+        h.said([wrote(1, "ada", "d", "me now")], DAY)?
+        // The search isn't over.
+        let _ = h.tend_resting(DAY + 500)?
+        assert !h.seats[at].out.any({ e => e is .Messages { .. } })
+        assert rest_told(mut h, at, DAY + 500)? == "1:me missed | 1:me now"
+        // One that was away for less than the server takes a little more, and those that were read aren't told.
+        let _ = mark_read(1, 1, 2)?
+        let again = rested(mut h, 1, DAY + 500)?
+        assert rest_told(mut h, again, DAY + 500)? == "1:me now"
+    }
+}
+
+test "threads the user takes part in are told of until they mute them" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_names()?
+        let _ = record([said_back("me_too", "a", "bo", "I think so")], DAY)?
+        let at = rested(mut h, 0, DAY)?
+        h.seats[0].session = .None
+        h.said([said_back("ada", "b", "bo", "me neither"), said_back("ada", "c", "bo", "no way")], DAY)?
+        assert rest_told(mut h, at, DAY)? == "1:me neither | 1:no way"
+        h.seats[at].out.push(.Threads { threads: [] })
+        assert rest_told(mut h, at, DAY)? == "threads 1"
+        h.follow(1, 1, 5, false)?
+        assert rest_told(mut h, at, DAY)? == "threads 1"
+        h.said([said_back("ada", "d", "bo", "quite")], DAY)?
+        assert rest_told(mut h, at, DAY)? == ""
+    }
+}
+
+test "a stream is told of when it starts or ends, and nothing else of it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = with_names()?
+        let at = rested(mut h, 0, DAY)?
+        let _ = rest_told(mut h, at, DAY)?
+        let cases: Vec<(Vec<protocol.OnAir>, str)> = [([on(1), off(2)], "on 1 | off 2"), ([on(1, "Other"), off(2)], ""), ([on(1), on(2)], "on 2"), ([protocol.OnAir { channel: 1 }], ""), ([off(1)], "off 1")]
+        for (all, told) in cases {
+            h.tell_user(1, .OnAir { all: all.clone() })
+            h.tell_user(1, .Pin { channel: 1, pin: .None })
+            assert rest_told(mut h, at, DAY)? == told
+        }
+    }
+}
+
+test "whispers reach a device that rests, and nobody else's do" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = whispering()?
+        let at = rested(mut h, 0, 20000)?
+        h.seats[0].session = .None
+        let _ = rest_told(mut h, at, 20000)?
+        h.overheard(whispered(1, "w1", "7", "secret plan"), 20000)?
+        h.overheard(whispered(1, "w2", "8", "x"), 20000)?
+        assert rest_told(mut h, at, 20000)? == "-2:secret plan"
+        let seq = sql"SELECT MAX(seq) FROM whispers".scalar<i64>()?
+        h.read_whispers(1, seq)?
+        assert rest_told(mut h, at, 20000)? == "read -2 $seq"
+        h.set_rules(0, 1, [protocol.Rule { notify: false, ..protocol.special_rule(.Whisper) }])?
+        h.overheard(whispered(1, "w3", "7", "psst"), 20000)?
+        assert rest_told(mut h, at, 20000)? == "Rules"
+    }
+}
+
+test "what a moderator may want to know is told when they asked for it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = suspecting()?
+        let at = rested(mut h, 0, 20000)?
+        h.seats[0].session = .None
+        let _ = rest_told(mut h, at, 30000)?
+        h.said([tagged(1, "33", "a", "", "bad stuff")], 20000)?
+        h.overheard(odd(SUSPECT_MESSAGE, "active_monitoring", "a"), 20000)?
+        assert rest_told(mut h, at, 30000)? == ""
+        h.set_rules(0, 1, [protocol.Rule { notify: true, ..wanting(.Suspicious) }])?
+        let _ = rest_told(mut h, at, 20000)?
+        h.overheard(odd(ODD_UPDATE, "none"), 20000)?
+        h.overheard(odd(SUSPECT_MESSAGE, "active_monitoring", "a"), 20000)?
+        assert rest_told(mut h, at, 30000)? == "Suspects | Suspects | 1:bad stuff"
+        h.said([tagged(1, "33", "b", "", "more bad stuff")], 20000)?
+        h.overheard(odd(SUSPECT_MESSAGE, "restricted", "c"), 20000)?
+        assert rest_told(mut h, at, 30000)?.contains("Held")
+    }
+}

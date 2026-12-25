@@ -74,6 +74,8 @@ pub struct Hub {
     indexing: bool = false
     indexed_ms: i64 = 0
     lookouts: Vec<Lookout> = []
+    /// The devices that rest.
+    resting: Vec<Rest> = []
     misses: u64 = 0
     misses_since: i64 = 0
     plugs: Plugs = Plugs {}
@@ -321,9 +323,10 @@ fn Hub.join(mut h: Hub, user: i64, platform: str, name: str, now_ms: i64) needs 
 /// A connection's first request, before we know who it is.
 fn Hub.greet(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     match move r {
-        .Hello { version, token } => {
+        .Hello { version, token, rests } => {
             if wrong_version(version) is .Some(why) { h.refuse(at, why); return }
             h.welcome(at, token, now_ms)?
+            if rests is .Some(ago) { h.lie_down(at, ago, now_ms)? }
         }
         .Claim { version, code, user, device } => {
             if wrong_version(version) is .Some(why) { h.refuse(at, why); return }
@@ -463,7 +466,7 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
     let writers = h.youtube_writers(batch)
     for e in record(batch, now_ms)? {
         match e {
-            .Messages { channel, messages, .. } => { h.tell_channel(channel, e); h.confide_all(channel, messages)?; h.offer(channel, messages, now_ms) }
+            .Messages { channel, messages, .. } => { h.tell_channel(channel, e); h.confide_all(channel, messages)?; h.offer(channel, messages, now_ms); h.rouse(channel, messages, now_ms)? }
             .Cleared { channel, .. } => h.tell_channel(channel, e)
             _ => {}
         }
