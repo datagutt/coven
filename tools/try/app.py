@@ -62,7 +62,7 @@ for a,b,n in [('ui.SurfaceMode.Standard { tabbed: true, start_hidden: true }','u
               ('mut o.ev, ','mut o.ev, o.home, ',2),
               ('    all: Vec<Own> = []\n','    all: Vec<Own> = []\n    home: str = ""\n',1),
               ('struct Own {\n','struct Own {\n    shot: str = ""\n',1),
-              ('    let open = {\n        let into = ev','    if x.shot.is_empty() && read_file("$home/window") == "${x.id}" { x.shot = obey(home, mut a, mut x.w); if !x.shot.is_empty() { x.woken = true } }\n    let open = {\n        let into = ev',1),
+              ('    let open = {\n        let into = ev','    if x.shot.is_empty() && read_file("$home/window") == "${x.id}" { if (try std.sys.Fs.exists("$home/cmd")) is .Ok(yes) && yes { x.woken = true }; x.shot = obey(home, mut a, mut x.w) }\n    let open = {\n        let into = ev',1),
               ('    if !open { x.closing = true }','    if x.shot == "close" { x.closing = true }\n    if !open { x.closing = true }',1),
               ('    if some { x.woken = true }','    x.looking = read_file("$home/front") == "${x.id}"\n    if some { x.woken = true }',1),
               ('|| moved { x.show(kind) }','|| moved || !x.shot.is_empty() { x.show(kind) }',1),
