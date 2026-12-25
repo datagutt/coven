@@ -17,6 +17,39 @@ fn App.count(a: App, n: u64, one: str, many: str, with: Vec<(str, words.Value)> 
 /// For a text that isn't written there: from the server, or marked with `words.mark`. An unknown one stays as it is.
 fn App.known(a: App, text: str) -> str { a.words.known(text) }
 
+/// A channel's name in the settings. Whispers are among the channels too, and have no name of their own.
+fn App.room_name(a: App, c: protocol.Channel) -> str { if c.id == protocol.WHISPERS { a.t("Whispers") } else { c.name.clone() } }
+
+/// Why something couldn't be done. A text that says why in turn has the reason in it, which `known` can't find.
+fn App.why(a: App, failed: str) -> str {
+    if inside(failed, "This pattern doesn't work: ", ".") is .Some(why) { return a.fill("This pattern doesn't work: {why}.", [("why", .Text(a.known(why)))]) }
+    if inside(failed, "This filter can't be kept. ", "") is .Some(why) { return a.fill("This filter can't be kept. {why}", [("why", .Text(a.known(why)))]) }
+    if inside(failed, "You already have a command called ", ".") is .Some(name) { return a.fill("You already have a command called {name}.", [("name", .Text(name))]) }
+    if inside(failed, "the part that reads them stopped at once. The file ", " may say why") is .Some(file) { return a.fill("the part that reads them stopped at once. The file {file} may say why", [("file", .Text(file))]) }
+    if inside(failed, "the part that reads them keeps stopping. The file ", " may say why") is .Some(file) { return a.fill("the part that reads them keeps stopping. The file {file} may say why", [("file", .Text(file))]) }
+    a.known(failed)
+}
+
+/// What stands between a start and an end, if it has both.
+fn inside(text: str, start: str, end: str) -> Option<str> {
+    if text.starts_with(start) && text.ends_with(end) && text.len() > start.len() + end.len() { .Some(text[start.len()..text.len() - end.len()].clone()) } else { .None }
+}
+
+/// What the regex library says about the patterns people get wrong, for tools/words.py. Rarer reasons stay English.
+const PATTERN_WHYS: Vec<str> = [
+    words.mark("an unmatched `)`")
+    words.mark("a group needs `)`")
+    words.mark("an unclosed character class")
+    words.mark("a class range needs one scalar on each side, in order")
+    words.mark("a repetition has nothing before it to repeat")
+    words.mark("a repetition bound has nothing before it to repeat")
+    words.mark("a repetition bound ends before it starts")
+    words.mark("a repetition bound needs a number")
+    words.mark("a repetition bound needs `}`")
+    words.mark("an unknown escape")
+    words.mark("trailing backslash")
+]
+
 /// The language that the computer's own words are in, as the system calls it, or "".
 fn computer_speaks() -> str needs { NativeTranslate } {
     let out = std.buf.filled<u8>(64, 0)
@@ -31,6 +64,8 @@ fn App.speak(mut a: App) {
     a.words = words.Words.of(to)
     // What isn't made anew for every picture, and the other windows.
     a.ink.rev += 1
+    a.sample = []
+    a.studio.stale = true
 }
 
 fn App.choose_speech(mut a: App, to: Speech) { a.prefs.speech = to; a.save_prefs = true; a.speak() }
@@ -41,5 +76,5 @@ fn draw_speech(a: App, mut v: ui.View<Msg>) {
     say(mut v, "title", a.t("Language"), 15.0, ui.FACE_SEMIBOLD, l.text)
     // A language has its own name in every language.
     draw_options(a, mut v, "speech", [a.t("As this computer"), "English", "Norsk"], match a.prefs.speech { .Computer => 0, .English => 1, .Norwegian => 2 }) { n => .Speech { to: match n { 0 => .Computer, 1 => .English, _ => .Norwegian } } }
-    say(mut v, "draft", a.t("The Norwegian is a draft, and most of Coven is still in English."), 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "draft", a.t("The Norwegian is a draft, and only Settings is translated so far."), 13.0, ui.FACE_REGULAR, l.muted)
 }

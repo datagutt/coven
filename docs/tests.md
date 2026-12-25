@@ -1190,3 +1190,16 @@ Run on 25 December 2026 on an M3 Pro with `tools/try`, after pull requests #5, #
 The database was made up, with 400,000 messages in 21 channels, 192 MB. The server listened after 0.05 seconds, and after up to 1 second the first time a new binary ran. It indexed the old messages in 37 seconds in the background, with about 6% of a core. Answers took 51 ms at most meanwhile. With 20 channels at 5 messages a second each it used 3.5% of a core and 46 MB, and the one before the feeds 3.7% and 48 MB.
 
 Not covered: the real Twitch, and so whether a campaign and its subscriptions behave as documented there; more than 50 moderated channels, beyond a test; a real window; feeds on a phone, beyond building the app and a test.
+
+## Coven in Norwegian, all of Settings: passed in the scripted app
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x720, in Dark. This is the first half of step 2 of [languages.md](languages.md).
+
+- Seen in Norwegian and in the made-up language, wide and narrow: all sixteen pages, the forms for a highlight, an ignored word, a nickname, a filter with its help, a mod button, a command, a key and a plugin, the import from Chatterino before it, the links for a device and an invite, *This computer* with its server running and stopped, a search, and the six parts of the theme editor.
+- Rows of buttons that were cut off in a narrow window go to a second line now. So do the choices of the theme editor, and the words at its foot, which were cut off in English too.
+- In the made-up language two buttons are still cut off at 340 points: *Cut it out, or put something else* in the form for an ignored word, and *Word* in the one for a mod button. They fit in English and Norwegian. Some long hints in text fields end in "…", as they do in English.
+- Every text of Settings in English was compared with the one before the translation, page by page and form by form. Nothing that is shown had changed, but for one line that is given on purpose: the one beside the language, which says what is translated.
+- Tests draw the pages, forms, other states and the theme editor in the made-up language, and fail for any text that isn't in it. Another searches for every part by all its words in both languages.
+- Typing 60 letters in the search took a median of 4.1 to 4.7 ms from key to picture in Norwegian, and 5.2 to 5.4 ms in English, three times each. The slowest letter took 16.5 ms, in English. Drawing every setting twice is lost in that.
+
+Not covered: a real window; Windows and Linux, where the words in the file dialogs are in English; the app on a phone, which was only built; opening Coven to the network, whose texts are seen in the tests only.
