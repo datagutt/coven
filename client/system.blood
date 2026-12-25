@@ -45,6 +45,9 @@ struct SystemItem {
 
 fn Row.is_system(r: Row) -> bool { !(r.system is .None) }
 
+/// Whether the row is one system line by itself.
+fn Row.is_single(r: Row) -> bool { match r.system { .Alone => true, .Closed { group } => group.seqs.len() == 1, _ => false } }
+
 /// Height of the clickable divider above an opened group's first row, or 0 for every other row.
 fn Row.head_h(r: Row, s: Shape) -> f32 { if r.system is .Head { .. } { system_line_h(s) } else { 0.0 } }
 
@@ -56,6 +59,9 @@ fn Row.cuts_at(r: Row, first: i64) -> bool {
         .None | .Alone => false
     }
 }
+
+/// The first message a row stands for. A closed group goes by its last one, but opens from the first.
+fn Row.starts(r: Row) -> i64 { if r.system is .Closed { group } && !group.seqs.is_empty() { group.seqs[0] } else { r.seq } }
 
 /// How many real messages (not Coven's own lines) arrived below what the user is reading.
 pub fn Rows.news_below(r: Rows) -> u64 {
@@ -187,6 +193,18 @@ fn closed_row(k: Ink, move group: SystemGroup, from: i64) -> Row {
     }
 }
 
+/// Whether a changed system line must stay as it is for now, because the user is reading or pointing there and
+/// the messages below it would move.
+fn Rows.waits(r: Rows, messages: Vec<protocol.Message>, seq: i64) -> bool {
+    let n = r.row_with(seq) ?? return false
+    if !r.rows[n].is_system() || !r.reading(n) { return false }
+    let (at, here) = place(messages, seq)
+    // A closed line is as tall whatever it says.
+    if r.rows[n].system is .Closed { .. } && here && !is_retired_system(messages[at]) { return false }
+    for i in n + 1..r.rows.len() { if !r.rows[i].is_system() { return true } }
+    false
+}
+
 /// Whether removing a message between two system groups left them sitting directly next to each other.
 fn has_split_system(rows: Vec<Row>) -> bool {
     for i in 1..rows.len() {
@@ -238,12 +256,32 @@ fn flush_system(mut k: Ink, sh: ui.Window, m: Model, mut pending: Vec<SystemItem
 }
 
 /// Builds rows for `items`, folding gaps and consecutive non-mod system lines.
-fn collect_rows(mut k: Ink, sh: ui.Window, m: Model, items: Vec<(u64, u64)>, width: f32, channels: Vec<i64>, blended: bool) -> Vec<Row> needs { ui.WindowHost, std.sys.Clock } {
+fn collect_rows(mut k: Ink, sh: ui.Window, m: Model, items: Vec<(u64, u64)>, width: f32, channels: Vec<i64>, blended: bool) -> Vec<Row> needs { ui.WindowHost, std.sys.Clock } { fold_rows(mut k, sh, m, items, width, channels, blended, [], []) }
+
+/// The same when only system lines changed: messages keep the rows they have in `old`, because laying out a
+/// full chat takes longer than a frame. A retired line in `late` keeps its row too.
+fn fold_rows(mut k: Ink, sh: ui.Window, m: Model, items: Vec<(u64, u64)>, width: f32, channels: Vec<i64>, blended: bool, move old: Vec<Row>, late: Vec<i64>) -> Vec<Row> needs { ui.WindowHost, std.sys.Clock } {
     let out: Vec<Row> = []
     let pending: Vec<SystemItem> = []
+    let had = move old
+    had.reverse()
     for at in items {
         let x = m.rooms[at.0].messages[at.1]
-        if is_retired_system(x) { continue }
+        while !had.is_empty() && had[had.len() - 1].seq < x.seq { let _ = try had.pop() }
+        let own = !had.is_empty() && had[had.len() - 1].seq == x.seq
+        if is_retired_system(x) {
+            if own && late.contains(x.seq) && had[had.len() - 1].is_single() && (try had.pop()) is .Ok(row) {
+                if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, width, channels, blended) }
+                out.push(move row)
+            }
+            continue
+        }
+        // Plugins may have put notes on a line of Coven's own since.
+        if own && had[had.len() - 1].system is .None && (!(x.kind is .System) || x.modded.is_some()) && (try had.pop()) is .Ok(row) {
+            if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, width, channels, blended) }
+            out.push(move row)
+            continue
+        }
         let id = m.rooms[at.0].info.id
         let nk = notice_kind(x)
         // A line that a plugin put notes on stays visible on its own so the notes never vanish.
