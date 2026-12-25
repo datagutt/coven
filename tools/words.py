@@ -127,6 +127,9 @@ def look(code, where, texts, counts, wrong, literals):
                 wrong.append(f"{place}: one and many have different names.")
         else:
             texts.setdefault(wanted[0][0][1], place)
+            note = re.search(r"\S#(.*)", wanted[0][0][1], re.S)
+            if note and not re.fullmatch(r"[A-Za-z][A-Za-z ]*", note.group(1)):
+                wrong.append(f"{place}: what follows the # would be taken for a note and not shown. Put it in a {{name}}.")
             if kind in ("mark", "numbered") and re.search(r"\S#", wanted[0][0][1]):
                 wrong.append(f"{place}: a marked text can't have a note, which would be shown.")
 
