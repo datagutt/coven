@@ -32,6 +32,8 @@ open(p,'w').write(s)
 p='client/native/translate_mac.m'; s=open(p).read()
 for a in ['    if (known == nil) return 0;\n','    if (answers == nil) return 0;\n']:
     assert a in s,a; s=s.replace(a,a+'    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, false);\n',1)
+# As on a Mac without macOS 26.
+a='void coven_translate_start(void) {\n'; assert a in s; s=s.replace(a,a+'    if (getenv("NO_MAC_TRANSLATION") != NULL && getenv("NO_MAC_TRANSLATION")[0] != 0) return;\n',1)
 open(p,'w').write(s)
 p='client/main.blood'; s=open(p).read()
 def r(a,b):

@@ -13,6 +13,7 @@ void coven_swift_translate(int64_t id, const char *text, const char *from, const
 static dispatch_queue_t queue = nil;
 // Guarded by themselves being locked: what macOS can translate, and answers as `id, what, language, text`.
 static NSMutableArray<NSString *> *known = nil;
+static bool told = false;
 static NSMutableArray<NSString *> *answers = nil;
 // The language each unanswered text is in, by id. Locked with `answers`.
 static NSMutableDictionary<NSNumber *, NSString *> *sources = nil;
@@ -60,7 +61,7 @@ static void learned(const char *all) {
             return id.length > 0 && (![ids containsObject:base(id)] || [id isEqualToString:base(id)] || [@[@"zh", @"pt"] containsObject:base(id)]);
         }];
         NSArray<NSString *> *kept = [[ids filteredArrayUsingPredicate:own] sortedArrayUsingComparator:^(NSString *a, NSString *b) { return [name_of(a) compare:name_of(b)]; }];
-        @synchronized (known) { [known setArray:kept]; }
+        @synchronized (known) { [known setArray:kept]; told = true; }
         coven_wake();
     }
 }
@@ -78,6 +79,12 @@ static size_t give(NSString *s, uint8_t *out, size_t room) {
     NSUInteger used = 0;
     [s getBytes:out maxLength:room usedLength:&used encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, s.length) remainingRange:NULL];
     return used;
+}
+
+// Whether macOS translates here, even if it hasn't told yet into what.
+uint32_t coven_translate_able(void) {
+    if (known == nil) return 0;
+    @synchronized (known) { return !told || known.count > 0; }
 }
 
 // The languages macOS can translate as `id, name` lines, first the one this Mac's user reads. Nothing
@@ -147,12 +154,23 @@ size_t coven_translate_answer(uint8_t *out, size_t room) {
 }
 #else
 void coven_translate_start(void) {}
+uint32_t coven_translate_able(void) { return 0; }
 size_t coven_translate_languages(uint8_t *out, size_t room) { (void)out; (void)room; return 0; }
 void coven_translate_ask(int64_t id, const uint8_t *clue, size_t clue_len, const uint8_t *text, size_t text_len, const uint8_t *to, size_t to_len, uint32_t asked) {
     (void)id; (void)clue; (void)clue_len; (void)text; (void)text_len; (void)to; (void)to_len; (void)asked;
 }
 size_t coven_translate_answer(uint8_t *out, size_t room) { (void)out; (void)room; return 0; }
 #endif
+
+// The language this Mac's user reads, such as "nb-NO", or nothing.
+size_t coven_translate_own(uint8_t *out, size_t room) {
+    @autoreleasepool {
+        NSString *own = NSLocale.preferredLanguages.firstObject ?: @"";
+        NSUInteger used = 0;
+        [own getBytes:out maxLength:room usedLength:&used encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, own.length) remainingRange:NULL];
+        return used;
+    }
+}
 
 // Main thread. Only the user can download a language, under Translation Languages on this page.
 void coven_translate_settings(void) {

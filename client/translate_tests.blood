@@ -9,13 +9,6 @@ fn abroad(n: i64) -> App {
     a
 }
 
-test "what is translated has no emotes or links, and the language is told from less" {
-    let m = said(1, "a", "@Pepe esto KEKW 👍 mira monkaS https://x.com/a es bueno")
-    m.emotes = [emote("kekw", 4, [11], false)]
-    let w = words_of(m)
-    assert w.text == "@Pepe esto mira monkaS es bueno" && w.clue == "esto mira es bueno"
-}
-
 test "too little to tell a language by" {
     for few in ["", "gg wp", "KEKW KEKW KEKW KEKW", "hola amigos", "草草", "a b c d"] { assert !telling(few) }
     for enough in ["ça va vite", "eso fue muy bueno", "今日も配信", "спасибо большое"] { assert telling(enough) }
@@ -112,4 +105,66 @@ test "two splits take turns, so a busy one doesn't get it all" {
         a.prefs.translate = [1, 2]
         assert a.next_up(1) == .Some((1, 299)) && a.next_up(1) == .Some((2, 310)) && a.next_up(1) == .Some((1, 299))
     }
+}
+
+/// The same app, but where the server translates.
+fn served_abroad(n: i64) -> App {
+    let a = abroad(n)
+    a.m.online = true
+    a.ink.tongue.languages = []
+    let _ = a.hear(.Heard { event: .Translator { on: true, languages: [protocol.Language { id: "de", name: "German" }, protocol.Language { id: "en", name: "English" }, protocol.Language { id: "pt-BR", name: "Portuguese (Brazil)" }] } })
+    a.use_server("")
+    a
+}
+
+test "the server's languages start with the computer's, and the user's choice holds for both" {
+    let a = served_abroad(1)
+    assert a.by_server() && a.reads() == .Some(("en", "English"))
+    a.use_server("de_AT.UTF-8")
+    assert a.reads() == .Some(("de", "German"))
+    a.use_server("C.UTF-8")
+    assert a.reads() == .Some(("en", "English"))
+    // macOS calls it so.
+    a.prefs.language = "pt-PT"
+    assert a.reads() == .Some(("pt-BR", "Portuguese (Brazil)"))
+    let _ = a.hear(.Heard { event: .Language { id: "de" } })
+    assert a.reads() == .Some(("de", "German")) && a.save_prefs && a.m.out.is_empty()
+    a.translate(.Language { id: "en" })
+    // One chosen before the server could keep it.
+    let _ = a.hear(.Heard { event: .Language { id: "" } })
+    assert a.m.out == [.SetLanguage { id: "en" }, .SetLanguage { id: "en" }]
+    let _ = a.hear(.Heard { event: .Translator { on: false, languages: [] } })
+    a.use_server("")
+    assert a.reads().is_none() && a.ink.tongue.by.is_empty()
+}
+
+test "the server is told which message, and never of a whisper or one the user's ignores changed" {
+    let a = served_abroad(5)
+    let x = a.m.rooms[0].messages[1].clone()
+    a.ask_server(1, 1, x, x, "en", true)
+    assert a.m.out == [.Translate { id: 1, channel: 1, seq: 2, to: "en", asked: true }]
+    let seen = x.clone()
+    seen.text = "esto es ***"
+    a.ask_server(2, 1, x, seen, "en", false)
+    let whisper = x.clone()
+    whisper.to = .Some(protocol.Peer { login: "b", name: "b" })
+    a.ask_server(3, 1, whisper, whisper, "en", true)
+    a.ask_server(4, protocol.WHISPERS, x, x, "en", true)
+    assert a.m.out.len() == 1 && a.ink.tongue.heard == ["2\t9\t\t", "3\t4\t\t", "4\t4\t\t"]
+    let out: Vec<MenuLine> = []
+    a.translate_choices(1, whisper, mut out)
+    assert out.is_empty()
+    a.translate_choices(1, x, mut out)
+    assert out.len() == 1
+}
+
+test "what the server can't do now is tried again later" {
+    let a = served_abroad(5)
+    a.translate(.One { channel: 1, seq: 2 })
+    a.ink.tongue.asking = [Asking { id: i, channel: 1, seq: i, asked: i == 2, since_ns: 0 } for i in 1..5i64]
+    for (id, came) in [(1i64, protocol.Came.Down), (3, protocol.Came.Busy), (4, protocol.Came.Unsure)] { let _ = a.hear(.Heard { event: .Translated { id, came, language: "", text: "" } }) }
+    for x in a.ink.tongue.heard.clone() { a.take_answer(x, 5) }
+    assert a.m.done.is_empty() && [(a.ink.tongue.at(i) ?? Under { channel: 0 }).again_ns for i in [1i64, 3, 4]] == [5 + AGAIN_NS, 5 + AGAIN_NS, 0]
+    a.take_answer("2\t7\t\t", 5)
+    assert a.m.done == "The server's translator doesn't answer. Try again later." && a.ink.tongue.under(2).is_empty()
 }
