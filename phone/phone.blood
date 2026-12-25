@@ -1,0 +1,241 @@
+/// Coven for Android, a prototype: signing in, one chat at a time, and writing. The model, the connection,
+/// the rows of a chat and how they are drawn are the desktop app's; these files are only what is different
+/// on a phone. See README.md beside this.
+namespace coven
+
+/// native/phone.c.
+extern service NativePhone {
+    /// Starts a thread that runs `phone_run`.
+    fn start(mail: u64) = "coven_phone_start"
+    /// Waits until a byte arrives on a socket and takes all that are there.
+    fn wait(fd: i32) = "coven_phone_wait"
+    /// Puts a byte on a socket.
+    fn poke(fd: i32) = "coven_phone_poke"
+    /// Tells the view that something came from the server.
+    fn news() = "coven_phone_news"
+    /// Asks for a frame in a while.
+    fn later(ms: u64) = "coven_phone_later"
+    /// Whether what the system draws in its bars must be dark.
+    fn bars(dark: u32) = "coven_phone_bars"
+    /// Opens a page in the browser, and copies a text.
+    fn open(url: [u8]) = "coven_phone_open"
+    fn copy(text: [u8]) = "coven_phone_copy"
+    /// Lets the user feel that a long press did something.
+    fn buzz() = "coven_phone_buzz"
+    /// Says that there is a chat on screen, for measuring how long starting takes.
+    fn shown() = "coven_phone_shown"
+}
+
+/// What Phone.java sends: something came from the server, and the app or the network came back.
+const NEWS: i32 = 1
+const AWAKE: i32 = 2
+
+/// The smallest thing a finger can hit.
+const TOUCH: f32 = 48.0
+/// How large letters are for somebody who hasn't changed it, before the phone's own setting.
+const LETTERS: f32 = 15.0
+/// Pictures that stay uploaded after they went off screen. Whenever one picture changes the renderer
+/// copies all of them, so moving emotes cost more the more there are.
+const SPARE: u64 = 24
+
+pub struct Phone {
+    a: App = App {}
+    /// Where the token is kept.
+    dir: str = ""
+    link: ui.android.Editor = ui.android.Editor { keyboard: .Link, action: .Next, placeholder: "https://chat.example.com/i/…" }
+    name: ui.android.Editor = ui.android.Editor { action: .Done }
+    words: ui.android.Editor = ui.android.Editor { keyboard: .Message, action: .Send, max_height: 120.0 }
+    /// The channel that `words` is for.
+    writes: i64 = 0
+    /// The list of channels is on screen.
+    list: bool = false
+    /// What the system's bars, the camera and the keyboard cover.
+    edges: ui.android.Insets = ui.android.Insets.zero()
+    pull: Finger = Finger {}
+    /// A long press is being passed on as the desktop's right-click.
+    held: bool = false
+    /// What was pressed once and needs a second press, by its words.
+    sure: str = ""
+    /// Where the user was when Android last stopped the app.
+    back_to: Option<(i64, i64)> = .None
+    /// The system's icons are dark now.
+    dark_icons: Option<bool> = .None
+}
+
+fn phone_msg(does: str) -> Msg { .Key { does: "phone.$does" } }
+
+/// The channels one can go to, tab by tab, each with its tab. A merged split counts once. The splits that
+/// aren't a chat, such as mentions, stay on the desktop.
+fn App.places(a: App) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for t in a.m.tabs { for s in leaves(t.columns) { if s.channel > 0 && a.m.at(s.channel).is_some() { out.push((t.id, s.channel)) } } }
+    out
+}
+
+/// Which of `places` is on screen.
+fn App.place_now(a: App, places: Vec<(i64, i64)>) -> Option<u64> {
+    let home = a.m.home(a.m.current)
+    for i in 0..places.len() { if places[i] == (a.m.tab, home) { return .Some(i) } }
+    .None
+}
+
+/// Shows one channel, alone also when its tab has more.
+fn App.goes(mut a: App, tab: i64, id: i64) {
+    a.m.go(tab, id)
+    a.m.zoom = id
+}
+
+/// Makes sure that a chat is on screen, if there is one.
+fn Phone.settle(mut p: Phone) {
+    let places = p.a.places()
+    if places.is_empty() { return }
+    if p.back_to is .Some(at) { p.back_to = .None; if places.contains(at) { p.a.goes(at.0, at.1); return } }
+    if p.a.place_now(places) is .Some(i) { if p.a.m.shown() != p.a.m.mates(places[i].1) { p.a.goes(places[i].0, places[i].1) }; return }
+    p.a.goes(places[0].0, places[0].1)
+}
+
+/// The place `way` places from the one on screen, if there is one.
+fn Phone.beside(p: Phone, way: i32) -> Option<u64> {
+    let places = p.a.places()
+    let now = p.a.place_now(places) ?? return .None
+    if way > 0 && now + 1 < places.len() { .Some(now + 1) } else if way < 0 && now > 0 { .Some(now - 1) } else { .None }
+}
+
+fn Phone.visit(mut p: Phone, n: u64) {
+    let places = p.a.places()
+    if n < places.len() { p.a.goes(places[n].0, places[n].1) }
+    p.list = false
+}
+
+/// How much of the window is left for the messages.
+fn Phone.room(p: Phone) -> f32 {
+    let foot = if p.a.speaks(p.a.aim(p.a.m.current)) { p.words.height + 8.0 + p.why_h() + p.quote_h() } else { TOUCH }
+    p.a.window_h - p.edges.top - p.edges.bottom - TOUCH - (if p.a.m.online { 0.0 } else { BANNER }) - foot
+}
+
+/// Why the last message wasn't sent, or nothing.
+fn Phone.why(p: Phone) -> str {
+    if !p.a.m.failed.is_empty() { return p.a.m.failed.clone() }
+    if p.a.writing_of(p.a.aim(p.a.m.current)) is .Some(i) { p.a.writings[i].why.clone() } else { "" }
+}
+
+fn Phone.why_h(p: Phone) -> f32 { if p.why().is_empty() { 0.0 } else { BANNER } }
+
+/// How much the message that is being answered takes.
+fn Phone.quote_h(p: Phone) -> f32 { if p.a.quotes.contains(p.a.aim(p.a.m.current)) { TOUCH - 8.0 } else { 0.0 } }
+
+/// The phone's `App.arrange`: fills the one chat on screen. False when nothing changed.
+fn Phone.arrange(mut p: Phone, sh: ui.Window) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    p.a.tend_display()
+    let changed = p.a.m.try_patterns()
+    if p.a.tend_filters() { changed = true }
+    if p.a.tend_lights() { changed = true }
+    if p.a.m.tend_sifting() { changed = true }
+    if p.a.m.tend_veil() { changed = true }
+    if !(p.a.screen is .Chat) { return changed }
+    p.a.tend_between()
+    p.settle()
+    if p.a.wait() { changed = true }
+    if p.a.tell_person() { changed = true }
+    p.a.follow_card()
+    p.a.follow_plates()
+    if p.follow_box() { changed = true }
+    let id = p.a.m.home(p.a.m.current)
+    let f = Frame { channel: id, x: 0.0, y: 0.0, w: p.a.window_w - p.edges.left - p.edges.right, h: p.room() }
+    if p.a.m.at(id).is_none() || f.h < TOUCH || f.w < TOUCH { return changed }
+    let all = p.a.m.mates(id)
+    let also = all.slice(1, all.len())
+    let rows = Rows {}
+    let known = false
+    for old in move std.mem.replace(mut p.a.panes, []) { if old.frame.channel == id && old.also == also { rows = old.rows; known = true } }
+    if !known { changed = true; for x in all { if p.a.m.at(x) is .Some(i) { p.a.m.rooms[i].change = Change { reset: true } } } }
+    p.a.m.strain_rows(mut rows, all)
+    p.a.panes.push(Pane { frame: f, also: move also, rows: move rows })
+    if if all.len() > 1 { p.a.panes[0].rows.blend(mut p.a.ink, sh, mut p.a.m, all, f.w, f.h) } else { p.a.panes[0].rows.sync(mut p.a.ink, sh, mut p.a.m, id, f.w, f.h) } { changed = true }
+    if p.a.settle_past(0, !known) { changed = true }
+    // There is no pointer here for whose sake a message would show buttons.
+    p.a.panes[0].rows.slid = true
+    if p.a.paint_names() { changed = true }
+    changed
+}
+
+/// Has the box show what is written for the channel on screen; also what the app itself changed in it.
+fn Phone.follow_box(mut p: Phone) -> bool {
+    let to = p.a.aim(p.a.m.current)
+    let text = p.a.typed.lookup(to) ?? ""
+    if to == p.writes && text == p.words.value { return false }
+    p.writes = to
+    let n = text.len()
+    p.words.set(text.clone(), n, n)
+    if n == 0 { p.words.height = 44.0 }
+    true
+}
+
+/// Puts words such as a name at the end of what is being written.
+fn Phone.add_words(mut p: Phone, words: str) {
+    let to = p.a.aim(p.a.m.current)
+    let text = p.a.typed.lookup(to) ?? ""
+    p.a.typed.insert(to, "$text${if text.is_empty() || text.ends_with(" ") { "" } else { " " }}$words ")
+}
+
+fn Phone.send(mut p: Phone) {
+    let to = p.a.aim(p.a.m.current)
+    if p.a.speaks(to) { p.a.say(to) }
+}
+
+fn Phone.sign_in(mut p: Phone) {
+    p.a.link = p.link.value.clone()
+    p.a.name = p.name.value.clone()
+    p.a.sign_in()
+}
+
+/// What a finger does to the chat; true when the chat took it.
+fn Phone.scrolled(mut p: Phone, phase: u32, dx: f32, dy: f32, speed: f32) -> bool {
+    if phase == ui.android.BACK_START { p.pull = Finger {} }
+    let ends = phase >= ui.android.BACK_COMMIT
+    let far = p.pull.moved(dx, dy, ends)
+    if far != 0.0 && !p.a.panes.is_empty() { p.a.panes[0].rows.scroll(-far) }
+    if phase == ui.android.BACK_COMMIT && p.beside(p.pull.leads(speed)) is .Some(n) { p.visit(n) }
+    // What glides on after the finger let go is still along the chat.
+    if ends { p.pull = if p.pull.how is .Along { Finger { how: .Along } } else { Finger {} } }
+    true
+}
+
+impl ui.App<Msg> for Phone {
+    fn draw(p: Phone, mut v: ui.View<Msg>) { draw_phone(p, mut v) }
+
+    /// Only what can be done on a phone; the rest of what the desktop's messages offer does nothing here.
+    fn on(mut p: Phone, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .SignIn => { p.sign_in(); cmds.focus(ui.Id.none()) }
+            .Retry => if p.a.account is .Some(s) { p.a.busy = true; p.a.problem = ""; p.a.tell.push(.SignIn { account: s.clone() }) }
+            .ChooseNth { n } => p.visit(n)
+            .Latest { channel } => p.a.newest(if channel == 0 { p.a.m.current } else { channel })
+            .Dismiss => { p.a.m.failed = ""; let n = p.a.hand(p.a.aim(p.a.m.current)); p.a.writings[n].why = "" }
+            .Look { channel, user_id } => { p.shut(); p.a.m.look(channel, user_id); cmds.focus(ui.Id.none()) }
+            .OpenMenu { menu } => { p.shut(); p.a.menu = .Some(menu.clone()); cmds.focus(ui.Id.none()) }
+            // On a computer a right-click on a name mentions it at once.
+            .Mention { channel, seq } if p.held => { p.shut(); p.a.menu = .Some(Menu { channel, seq, x: 0.0, y: 0.0 }); cmds.focus(ui.Id.none()) }
+            .Mention { channel, seq } => if p.a.m.message(channel, seq) is .Some(x) { p.a.aim_at(channel); p.add_words(calling(x)); cmds.focus(phone_field("words")) }
+            .ReplyTo { channel, seq } => { p.a.aim_at(channel); p.a.quote(channel, seq); cmds.focus(phone_field("words")) }
+            .StopReply { channel } => p.a.unquote(channel)
+            .Follow { url } => p.a.follow = url.clone()
+            .Browse { url } => p.a.browse = url.clone()
+            .Copy { text } => p.a.copy = text.clone()
+            .CopyLine { channel, seq } => p.a.copy_line = .Some((channel, seq))
+            .Act { channel, act } => p.a.moderate(channel, act)
+            .Key { does } => match does {
+                "phone.list" => { p.list = !p.list; cmds.focus(ui.Id.none()) }
+                // The keyboard stays for the next one.
+                "phone.send" => { p.send(); cmds.focus(phone_field("words")) }
+                "phone.shut" => p.shut()
+                "phone.call" => { let name = p.a.told.login.clone(); p.shut(); p.add_words("@$name"); cmds.focus(phone_field("words")) }
+                _ => if does.starts_with("phone.do ") {
+                    let n = std.num.parse_u64(does[9..does.len()]) ?? return
+                    if p.press_line(n) is .Some(msg) { p.on(msg, mut cmds) }
+                }
+            }
+            _ => {}
+        }
+    }
+}

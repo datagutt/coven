@@ -1,0 +1,322 @@
+/// What Android calls: opening, events, frames and the text field; and the thread behind the window.
+namespace coven
+
+/// How long a finger rests for a long press; Android's own is 400 to 500.
+const HOLD_MS: u64 = 400
+/// Control among an event's `mods`.
+const CONTROL: u32 = 8
+
+/// What the window and the thread behind it leave for each other. Blood's channels can't be reached from
+/// two threads that Java started, so that thread has them, as `main` has them on a computer.
+pub struct Mail {
+    tell: Vec<ToNet> = [], want: Vec<Want> = [], news: Vec<FromNet> = [], got: Vec<Got> = []
+    /// Where a byte wakes the thread, once it runs.
+    wake: i32 = -1
+    closed: bool = false
+}
+
+/// One open app. Android's view calls it from one thread.
+linear struct Droid {
+    p: Phone, s: ui.android.Surface<Msg>
+    /// For measuring text and uploading pictures; it is Android's view once that sent something.
+    sh: ui.Window = ui.Window.headless(.Dark)
+    there: bool = false
+    mail: std.sync.Shared<std.sync.Mutex<Mail>>
+    seen_ns: u64 = 0
+    /// A chat was on screen.
+    shown: bool = false
+    /// Where a finger rests on the chat, and since when.
+    rests: Option<(i32, i32, u64)> = .None
+}
+
+/// Carries mail to and from the connection and the fetchers until the app closes.
+fn carry(mail: std.sync.Shared<std.sync.Mutex<Mail>>, asked: std.sync.Channel<ToNet>, news: std.sync.Channel<FromNet>, wanted: std.sync.Channel<Want>, got: std.sync.Channel<Got>, near: std.os.Fd) needs { std.sys.Net, NativePhone } {
+    loop {
+        let heard: Vec<FromNet> = []
+        let came: Vec<Got> = []
+        while news.try_recv() is .Ok(n) { heard.push(move n) }
+        while got.try_recv() is .Ok(g) { came.push(move g) }
+        let any = !heard.is_empty() || !came.is_empty()
+        // Whoever has mail already was told.
+        let (tell, want, closed, fresh) = std.sync.Shared.with_mutex<Mail, (Vec<ToNet>, Vec<Want>, bool, bool)>(mail, |mut m: Mail| -> (Vec<ToNet>, Vec<Want>, bool, bool) {
+            let fresh = any && m.news.is_empty() && m.got.is_empty()
+            m.news.append_move(move heard)
+            m.got.append_move(move came)
+            (std.mem.replace(mut m.tell, []), std.mem.replace(mut m.want, []), m.closed, fresh)
+        })
+        if closed { return }
+        if fresh { NativePhone.news() }
+        for w in move want { let _ = wanted.send(move w) }
+        if !tell.is_empty() { for t in move tell { let _ = asked.send(move t) }; nudge(near) }
+        NativePhone.wait(near.borrow().raw_fd())
+    }
+}
+
+/// The app's `main` without a window, on a thread of its own.
+fn run_phone(mail: std.sync.Shared<std.sync.Mutex<Mail>>) needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks, wire.NativeWire, NativeEmoji, NativePhone } fails { std.os.Errno, std.sys.IoError } {
+    let (near, far) = wire.wake_pair()?
+    let asked = std.sync.Channel.unbounded<ToNet>()
+    let news = std.sync.Channel.unbounded<FromNet>()
+    let wanted = std.sync.Channel.unbounded<Want>()
+    let got = std.sync.Channel.unbounded<Got>()
+    let wake = far.borrow().raw_fd()
+    std.sync.Shared.with_mutex<Mail, ()>(mail, |mut m: Mail| -> () { m.wake = wake })
+    scope {
+        let net = fork { run_net(asked, news, far) }
+        let fetchers = [fork { run_fetcher(wanted, got, far) } for _ in 0..3u64]
+        carry(mail, asked, news, wanted, got, near)
+        while wanted.try_recv() is .Ok(_) {}
+        wanted.close()
+        asked.close()
+        nudge(near)
+        net.join_ok()
+        for f in move fetchers { f.join_ok() }
+    }
+    std.sync.Shared.with_mutex<Mail, ()>(mail, |mut m: Mail| -> () { m.wake = -1 })
+    asked.release()
+    news.release()
+    wanted.release()
+    got.release()
+    std.sys.Net.close_quiet(move near)
+    std.sys.Net.close_quiet(move far)
+}
+
+@export("coven_phone_run")
+pub fn phone_run(kept: u64) {
+    provide { std.os.Libc, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks, wire.NativeWire, NativeEmoji, NativePhone } {
+        let .Some(mail) = std.hot.try_box_into_inner<std.sync.Shared<std.sync.Mutex<Mail>>>(kept) else { return }
+        try { run_phone(mail)? } catch { std.os.Errno { .. } => {}, std.sys.IoError { .. } => {} }
+        std.sync.Shared.release_mutex<Mail>(move mail)
+    }
+}
+
+/// `snapshot` says which tab and channel were on screen when Android stopped the app.
+@export("blood_android_open")
+pub fn phone_open(snapshot: [u8]) -> u64 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, NativePhone } {
+        let mail = std.sync.Shared.new_mutex<Mail>(Mail {})
+        let kept = match std.hot.try_box_new_shared<std.sync.Shared<std.sync.Mutex<Mail>>>(mail.share()) { .Ok(k) => k, .Err(m) => { std.sync.Shared.release_mutex<Mail>(move m); std.sync.Shared.release_mutex<Mail>(move mail); return 0 } }
+        let p = Phone { dir: std.sys.Env.var("COVEN_HOME") ?? "." }
+        p.a.account = load_account(p.dir)
+        p.a.prefs = load_prefs(p.dir)
+        // It would turn messages aside for moderating, and nothing here does that.
+        p.a.prefs.slide = false
+        p.a.m.themes = p.a.prefs.themes.clone()
+        p.a.device = std.sys.Env.var("COVEN_DEVICE") ?? "phone"
+        p.a.tells = true
+        if p.a.account is .Some(x) { p.a.screen = .Chat; p.a.typed = load_drafts(p.dir); p.a.tell.push(.SignIn { account: x.clone() }) }
+        else if std.sys.Env.var("COVEN_LINK") is .Some(link) { let n = link.len(); p.link.set(move link, n, n) }
+        if snapshot.len() == 16 { p.back_to = .Some((std.bytes.load_u64_le(snapshot, 0).to_i64(), std.bytes.load_u64_le(snapshot, 8).to_i64())) }
+        let s = ui.android.Surface.new<Msg>(4096, .Dark)
+        NativePhone.start(kept)
+        match std.hot.try_box_new<Droid>(Droid { p: move p, s: move s, mail: move mail }) { .Ok(handle) => handle, .Err(d) => { shut(move d); 0 } }
+    }
+}
+
+fn shut(move d: Droid) needs { std.sys.Fs, NativePhone } {
+    let Droid { p, mail, .. } = move d
+    let _ = try store_drafts(p.dir, p.a)
+    std.sync.Shared.with_mutex<Mail, ()>(mail, |mut m: Mail| -> () { m.closed = true; if m.wake >= 0 { NativePhone.poke(m.wake) } })
+    std.sync.Shared.release_mutex<Mail>(move mail)
+}
+
+@export("blood_android_close")
+pub fn phone_close(handle: u64) -> bool {
+    provide { std.sys.SystemFs, NativePhone } {
+        let .Some(d) = std.hot.try_box_into_inner<Droid>(handle) else { return false }
+        shut(move d)
+        true
+    }
+}
+
+@export("blood_android_snapshot")
+pub fn phone_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    if out.len() < 16 { return 16 }
+    let (tab, id) = provide { std.sys.SystemFs } {
+        std.hot.with_box<Droid, (i64, i64)>(handle, |d: Droid| -> (i64, i64) {
+            // Android may stop the app after this without closing it.
+            let _ = try store_drafts(d.p.dir, d.p.a)
+            (d.p.a.m.tab, d.p.a.m.home(d.p.a.m.current))
+        })
+    }
+    std.bytes.store_u64_le_slice(mut out, 0, tab.to_u64())
+    std.bytes.store_u64_le_slice(mut out, 8, id.to_u64())
+    16
+}
+
+/// What Android's own field is to show over the one we drew, or nothing when none has the keyboard.
+fn Droid.field(d: Droid) -> Vec<u8> {
+    let at = d.s.inner.window.focused()
+    let e = if at == phone_field("words") { d.p.words.clone() } else if at == phone_field("link") { d.p.link.clone() } else if at == phone_field("name") { d.p.name.clone() } else { return [] }
+    let room = std.buf.filled<u8>(80 + e.value.len, 0)
+    let into: [u8] = std.buf.slice_mut(mut room, 0, 80 + e.value.len)
+    let n = e.write(d.s, at, mut into)
+    [room[i] for i in 0..n]
+}
+
+@export("blood_android_editor")
+pub fn phone_editor(handle: u64, mut out: [u8]) -> u64 {
+    let all = std.hot.with_box<Droid, Vec<u8>>(handle, |d: Droid| -> Vec<u8> { d.field() })
+    if out.len() >= all.len() { for i in 0..all.len() { out[i] = all[i] } }
+    all.len()
+}
+
+@export("blood_android_event")
+pub fn phone_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, _reduce_motion: bool, text: [u8]) -> u32 {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, ui.WindowHost, NativeLook, NativePhone } {
+        std.hot.with_box_mut<Droid, u32>(handle, |mut d: Droid| -> u32 {
+            d.event(handle, ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }, text)
+        })
+    }
+}
+
+fn Droid.event(mut d: Droid, handle: u64, e: ui.engine.HostEvent, text: [u8]) -> u32 needs { std.sys.Fs, std.sys.Clock, ui.WindowHost, NativeLook, NativePhone } {
+    if !d.there { d.there = true; d.sh = ui.Window.adopt(handle, .Dark, ui.SurfaceMode.Standard { tabbed: false }) }
+    let more: u32 = 0
+    let editing: u32 = 0
+    if e.kind == ui.engine.EV_DOWN {
+        let y = e.b.to_f32() / 16.0
+        let top = d.p.edges.top + TOUCH
+        if d.p.a.screen is .Chat && !d.p.list && !d.p.sheet() && y > top && y < top + d.p.room() { d.rests = .Some((e.a, e.b, std.sys.Clock.now())); NativePhone.later(HOLD_MS) }
+    }
+    else if e.kind == ui.engine.EV_UP || e.kind == ui.engine.EV_SCROLL || e.kind == ui.engine.EV_BLUR || e.kind == ui.engine.EV_RESIZE { d.rests = .None }
+    match e.kind {
+        ui.android.EV_EXTERNAL => {
+            if e.a == AWAKE && d.p.a.account is .Some(x) && !d.p.a.busy { d.p.a.tell.push(.SignIn { account: x.clone() }); d.send() }
+            if d.hear() { d.s.inner.window.invalidate() }
+        }
+        ui.android.EV_EDGES => if ui.android.Edges.decode(text) is .Some(all) { d.p.edges = all.combined(); d.s.inner.window.invalidate() }
+        // The same comes with EV_EDGES, together with the rest.
+        ui.android.EV_IME | ui.android.EV_PINCH | ui.android.EV_ACCESS_ACTION => {}
+        ui.android.EV_ACCESS => { let _ = d.s.reader_enabled(e) }
+        ui.android.EV_TEXT_SCALE => {
+            d.p.a.prefs.size = ui.android.scaled_size(text, LETTERS)
+            let size = ui.android.scaled_size(text, 16.0)
+            d.p.words.size = size
+            d.p.link.size = size
+            d.p.name.size = size
+            d.s.inner.window.invalidate()
+        }
+        ui.android.EV_EDIT | ui.android.EV_EDITOR_HEIGHT => if d.edited(e, text) { d.s.inner.window.invalidate() }
+        ui.android.EV_SUBMIT => { if d.s.inner.window.focused() == phone_field("words") { d.p.send() } else { d.p.sign_in() }; d.send(); d.s.inner.window.invalidate() }
+        ui.engine.EV_SCROLL if d.p.a.screen is .Chat && !d.p.list && !d.p.sheet() => {
+            let phase = std.num.max<u32>((e.mods >> 16) & 7, (e.mods >> 19) & 7)
+            let gliding = (e.mods >> 19) & 7 != 0
+            ui.android.cancel(mut d.s.inner.window)
+            let (speed, _) = ui.android.scroll_velocity(text)
+            if gliding && !(d.p.pull.how is .Along) { more = ui.android.REQ_STOP_FLING }
+            else if d.p.scrolled(if gliding && phase == ui.android.BACK_START { ui.android.BACK_PROGRESS } else { phase }, e.a.to_f32() / 16.0, e.b.to_f32() / 16.0, speed) { d.s.inner.window.invalidate() }
+            if d.p.pull.how is .Across { more = ui.android.REQ_STOP_FLING }
+        }
+        ui.engine.EV_TICK => {
+            if d.rests is .Some(at) && std.sys.Clock.now() - at.2 >= HOLD_MS * 1000000 { d.hold(e, at.0, at.1) }
+            ui.android.route(mut d.s.inner.window, mut d.p, e)
+            editing = d.frame(handle)
+        }
+        _ => {
+            if e.kind == ui.engine.EV_RESIZE { d.p.a.window_w = e.a.to_f32() / 16.0; d.p.a.window_h = e.b.to_f32() / 16.0 }
+            ui.android.route(mut d.s.inner.window, mut d.p, e)
+            d.send()
+        }
+    }
+    if (d.p.list || d.p.sheet()) && d.p.a.screen is .Chat { more = more | ui.android.REQ_BACK }
+    d.s.requests(editing, false) | more
+}
+
+/// A finger rested long enough: the message under it gets what a right-click is on a computer, and the press
+/// that began does nothing when the finger lets go.
+fn Droid.hold(mut d: Droid, e: ui.engine.HostEvent, a: i32, b: i32) needs { ui.WindowHost, NativePhone } {
+    d.rests = .None
+    ui.android.cancel(mut d.s.inner.window)
+    d.p.held = true
+    ui.android.route(mut d.s.inner.window, mut d.p, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: CONTROL, a, b, t_ns: e.t_ns })
+    ui.android.route(mut d.s.inner.window, mut d.p, ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: e.t_ns })
+    d.p.held = false
+    if d.p.a.menu.is_some() { NativePhone.buzz(); d.s.inner.window.invalidate() }
+}
+
+/// Does what the desktop's `main` does for the app: opens pages and copies.
+fn Droid.serve(mut d: Droid) needs { std.sys.Clock, NativePhone } {
+    d.p.a.tend_copy()
+    if may_follow(d.p.a.follow) { NativePhone.open(std.bytes.of_str(d.p.a.follow)) } else if may_open(d.p.a.browse) { NativePhone.open(std.bytes.of_str(d.p.a.browse)) }
+    if !d.p.a.copy.is_empty() { NativePhone.copy(std.bytes.of_str(d.p.a.copy)) }
+    d.p.a.follow = ""
+    d.p.a.browse = ""
+    d.p.a.copy = ""
+}
+
+/// Takes what the keyboard wrote; false when it was for nothing here.
+fn Droid.edited(mut d: Droid, e: ui.engine.HostEvent, text: [u8]) -> bool {
+    if d.p.words.receive(phone_field("words"), e, text) { if d.p.writes != 0 { d.p.a.typed.insert(d.p.writes, d.p.words.value.clone()) }; return true }
+    d.p.link.receive(phone_field("link"), e, text) || d.p.name.receive(phone_field("name"), e, text)
+}
+
+/// Takes what came from the server; false when nothing on screen changes.
+fn Droid.hear(mut d: Droid) -> bool needs { std.sys.Clock } {
+    let changed = false
+    let now = std.sys.Clock.now() / 1000000
+    let (news, got) = std.sync.Shared.with_mutex<Mail, (Vec<FromNet>, Vec<Got>)>(d.mail, |mut m: Mail| -> (Vec<FromNet>, Vec<Got>) { (std.mem.replace(mut m.news, []), std.mem.replace(mut m.got, [])) })
+    for n in move news { if d.p.a.hear(move n) { changed = true } }
+    for g in move got { d.p.a.gallery.take(move g, now); changed = true }
+    changed
+}
+
+/// Gives the thread what is for it, and keeps what is to be kept.
+fn Droid.send(mut d: Droid) needs { std.sys.Fs, NativePhone } {
+    if d.p.a.save { d.p.a.save = false; if (try store_account(d.p.dir, d.p.a.account)) is .Err(_) { d.p.a.m.failed = "Could not keep this phone signed in." } }
+    for r in std.mem.replace(mut d.p.a.m.out, []) { d.p.a.tell.push(.Say { request: r.clone() }) }
+    let tell = std.mem.replace(mut d.p.a.tell, [])
+    let keys = std.mem.replace(mut d.p.a.gallery.want, [])
+    let want: Vec<Want> = if d.p.a.account is .Some(s) { [Want { account: s.clone(), images: d.p.a.gallery.images.clone(), key: key.clone() } for key in keys] } else { [] }
+    if tell.is_empty() && want.is_empty() { return }
+    std.sync.Shared.with_mutex<Mail, ()>(d.mail, |mut m: Mail| -> () {
+        m.tell.append_move(move tell)
+        m.want.append_move(move want)
+        if m.wake >= 0 { NativePhone.poke(m.wake) }
+    })
+}
+
+/// Draws, if something changed. Returns 1 while a text field has the keyboard.
+fn Droid.frame(mut d: Droid, handle: u64) -> u32 needs { std.sys.Fs, std.sys.Clock, ui.WindowHost, NativeLook, NativePhone } {
+    let changed = d.hear()
+    let moved = false
+    let now = std.sys.Clock.now()
+    // The user's themes, but light or dark as the phone is.
+    let theme = protocol.Picked { follow: true, ..d.p.a.m.themes.picked.clone() }
+    if !(d.p.a.prefs.look is .Some(now) && now == theme) { d.p.a.prefs.look = .Some(move theme) }
+    if d.p.a.restyle(mut d.sh) {
+        changed = true
+        let ink = rgb_of(d.p.a.look.text)
+        d.p.words.rgb = ink
+        d.p.link.rgb = ink
+        d.p.name.rgb = ink
+    }
+    if d.p.arrange(d.sh) { changed = true }
+    d.serve()
+    let look = now - d.seen_ns > SEEN_EVERY_NS
+    if look { d.seen_ns = now }
+    d.p.a.attend(look && !d.p.list)
+    let keys = d.p.a.pictures()
+    let few = keys.len()
+    d.p.a.gallery.show(mut d.sh, keys, now / 1000000, mut changed, mut moved)
+    while d.p.a.gallery.uploaded_ix[0].len() > few + SPARE && d.p.a.gallery.hide_one(mut d.sh) {}
+    let light = light_of(d.p.a.look.side) > 0.18
+    if d.p.dark_icons != .Some(light) { d.p.dark_icons = .Some(light); NativePhone.bars(if light { 1 } else { 0 }) }
+    d.send()
+    if changed { d.s.inner.window.invalidate() }
+    // A moving emote's next step changes its image, not where anything is.
+    else if moved { d.s.inner.window.pending = d.s.inner.window.pending.join(.Paint) }
+    d.s.step(d.p, handle)
+    let editing = d.s.overlay(d.s.inner.window.focused())
+    d.s.show(handle)
+    if !d.shown && !d.p.a.panes.is_empty() && !d.p.a.panes[0].rows.rows.is_empty() { d.shown = true; NativePhone.shown() }
+    let due = d.p.a.gallery.due_ms
+    if d.rests is .Some(at) { due = std.num.min<u64>(due, at.2 / 1000000 + HOLD_MS) }
+    // Goes away by itself.
+    if !d.p.a.m.done.is_empty() { due = std.num.min<u64>(due, now / 1000000 + 500) }
+    if due != NEVER {
+        let ms = now / 1000000
+        NativePhone.later(std.num.max<u64>(due - std.num.min<u64>(ms, due), TICK_MS))
+    }
+    if editing { 1 } else { 0 }
+}

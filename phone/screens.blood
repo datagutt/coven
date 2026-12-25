@@ -1,0 +1,177 @@
+/// What the phone shows: signing in, the list of channels, and a chat with its message box.
+namespace coven
+
+/// Where the fields are in the window's tree.
+fn phone_field(name: str) -> ui.Id {
+    match name {
+        "words" => ui.Id.root().child("all").child("phone").child("chat").child("box").child("words")
+        _ => ui.Id.root().child("all").child("phone").child("form").child(name)
+    }
+}
+
+fn byte_of(x: f32) -> u32 { (std.num.clamp<f32>(if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+
+/// The colour as Android's own text field takes it.
+fn rgb_of(c: ui.Color) -> u32 { byte_of(c.r) * 65536 + byte_of(c.g) * 256 + byte_of(c.b) }
+
+/// Something to press, at least as large as a finger needs.
+fn tap_button(mut v: ui.View<Msg>, key: str, label: str, size: f32, color: ui.Color, back: Option<ui.Color>, move msg: Msg) {
+    let words = v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_MEDIUM), color: .Some(color) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(TOUCH - 4.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: back }) }) { mut v => v.text("label", label, words) }
+    v.on_click(move msg)
+}
+
+fn phone_entry(l: Look, mut v: ui.View<Msg>, e: ui.android.Editor, key: str, label: str) {
+    e.declare(mut v, key, label, ui.Style { pad: ui.Insets.xy(12.0, 11.0), radius: 6.0, bg: .Some(l.raised), border_w: 1.0, border: .Some(l.line) })
+}
+
+fn draw_phone(p: Phone, mut v: ui.View<Msg>) {
+    let a = p.a
+    let l = a.look
+    let e = p.edges
+    let chat = a.screen is .Chat
+    // What comes up from below lies over the rest.
+    v.stack("all", ui.Box { h: .Fill }) { mut v =>
+        v.col("phone", ui.Box { h: .Fill, pad: ui.Insets { left: e.left, top: e.top, right: e.right, bottom: e.bottom, specified: true }, style: v.style(ui.Style { bg: .Some(l.side) }) }) { mut v =>
+            if !chat { draw_form(p, mut v) } else if p.list { draw_phone_list(p, mut v) } else { draw_chat(p, mut v) }
+        }
+        if chat && p.sheet() { draw_sheet(p, mut v) }
+    }
+    if chat && p.list && !p.sheet() { v.key(.Escape, .{}, phone_msg("list")) }
+}
+
+fn draw_form(p: Phone, mut v: ui.View<Msg>) {
+    let a = p.a
+    let l = a.look
+    v.col("form", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(20.0, 32.0) }) { mut v =>
+        say(mut v, "title", "Coven", 30.0, ui.FACE_BOLD, l.text)
+        say(mut v, "how", "Paste the link you were given. A link from the host makes an account; a link from another of your devices signs this one in.", 15.0, ui.FACE_REGULAR, l.muted)
+        phone_entry(l, mut v, p.link, "link", "Link")
+        // Only an invite can make an account.
+        if p.link.value.contains("/i/") { phone_entry(l, mut v, p.name, "name", "Your name, if this is a new account") }
+        v.row("buttons", ui.Box { h: .Fixed(TOUCH), gap: 8.0, align: .Center }) { mut v =>
+            tap_button(mut v, "go", if a.busy { "Connecting…" } else { "Connect" }, 15.0, l.on_accent, .Some(l.accent), .SignIn)
+            if a.account.is_some() && !a.busy { tap_button(mut v, "retry", "Try again without a link", 15.0, l.text, .Some(l.raised), .Retry) }
+        }
+        if !a.problem.is_empty() { say(mut v, "problem", a.problem, 15.0, ui.FACE_REGULAR, l.warn) }
+    }
+}
+
+/// What a place is called: its channel, or those of a merged split.
+fn App.called_place(a: App, tab: i64, id: i64) -> str {
+    let names: Vec<str> = []
+    if tab_at(a.m.tabs, tab) is .Some(t) { for x in mates(a.m.tabs[t], id) { if a.m.at(x) is .Some(i) { names.push(titled(a.m.rooms[i].info)) } } }
+    std.text.join(names, " + ")
+}
+
+fn draw_phone_list(p: Phone, mut v: ui.View<Msg>) {
+    let a = p.a
+    let l = a.look
+    let places = a.places()
+    let here = a.place_now(places)
+    v.row("head", ui.Box { h: .Fixed(TOUCH), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { bg: .Some(l.side) }) }) { mut v => say(mut v, "title", "Channels", 18.0, ui.FACE_SEMIBOLD, l.text) }
+    draw_away(a, mut v)
+    v.scroll("places", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.bg) }) }) { mut v =>
+        if places.is_empty() { v.row("none", ui.Box { h: .Fixed(TOUCH), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => say(mut v, "why", "No channels yet. Add them in Coven on a computer.", 15.0, ui.FACE_REGULAR, l.muted) } }
+        for n in 0..places.len() {
+            let (tab, id) = places[n]
+            let lit: Lit = .Quiet
+            // What was open until now has been read.
+            if here != .Some(n) && tab_at(a.m.tabs, tab) is .Some(t) { for x in mates(a.m.tabs[t], id) { match a.m.lit_of(x) { .Highlighted => lit = .Highlighted, .Unread => if lit is .Quiet { lit = .Unread }, .Quiet => {} } } }
+            let st = v.style(ui.Style { bg: .Some(if here == .Some(n) { l.raised } else { l.bg }) })
+            v.row_ix(n, ui.Box { h: .Fixed(TOUCH + 4.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v =>
+                say(mut v, "name", a.called_place(tab, id), 16.0, if lit is .Quiet { ui.FACE_REGULAR } else { ui.FACE_SEMIBOLD }, if lit is .Quiet { l.muted } else { l.text })
+                if a.m.at(id) is .Some(i) && !a.m.rooms[i].info.live && a.m.online { draw_state(a, mut v, a.m.rooms[i].info.offline) }
+                if !(lit is .Quiet) { v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { radius: 4.0, bg: .Some(if lit is .Highlighted { l.danger } else { l.accent }) }) }) }
+            }
+            v.on_click(.ChooseNth { n })
+        }
+    }
+}
+
+/// Says that the server is out of reach.
+fn draw_away(a: App, mut v: ui.View<Msg>) {
+    if a.m.online { return }
+    let l = a.look
+    v.row("away", ui.Box { h: .Fixed(BANNER), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { bg: .Some(l.banner), clip_children: true }) }) { mut v =>
+        say(mut v, "why", if a.offline.is_empty() { "Connecting…" } else { "Lost the server: ${a.offline}. Trying again…" }, 13.0, ui.FACE_MEDIUM, l.warn)
+    }
+}
+
+fn draw_chat(p: Phone, mut v: ui.View<Msg>) {
+    let a = p.a
+    let l = a.look
+    let places = a.places()
+    v.row("head", ui.Box { h: .Fixed(TOUCH), align: .Center, style: v.style(ui.Style { bg: .Some(l.side) }) }) { mut v =>
+        tap_button(mut v, "list", "≡", 22.0, l.text, .None, phone_msg("list"))
+        say(mut v, "name", a.called_place(a.m.tab, a.m.home(a.m.current)), 17.0, ui.FACE_SEMIBOLD, l.text)
+        if a.m.at(a.m.current) is .Some(i) && !a.m.rooms[i].info.live && a.m.online { draw_state(a, mut v, a.m.rooms[i].info.offline) }
+        v.spacer("end", .Fixed(14.0), .Fixed(1.0))
+    }
+    draw_away(a, mut v)
+    // A channel can have colours of its own.
+    let own = a.look_at(a.m.current)
+    v.stack("messages", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(own.bg), clip_children: true }) }) { mut v =>
+        if a.panes.is_empty() || a.panes[0].rows.rows.is_empty() {
+            v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("why", if places.is_empty() && a.m.online { "No channels yet. Add them in Coven on a computer." } else if a.m.online { "Nothing said here since Coven joined." } else { "" }, v.style(ui.Style { font: ui.Font.sized(15.0, 0), color: .Some(own.muted) }))
+            }
+            return
+        }
+        draw_messages(a, mut v, a.panes[0])
+        if p.pull.how is .Across { draw_pull(p, mut v, places) }
+        if !a.m.done.is_empty() {
+            v.row("done_place", ui.Box { h: .Hug, justify: .Center, pad: ui.Insets.all(10.0) }) { mut v =>
+                v.row("done", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(14.0, 8.0), style: v.style(ui.Style { bg: .Some(l.raised), radius: 6.0, border_w: 1.0, border: .Some(l.line) }) }) { mut v => v.text("what", short(a.m.done, 60), v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(l.text) })) }
+            }
+        }
+        if !a.panes[0].rows.follow {
+            let n = a.panes[0].rows.below
+            v.col("float", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(10.0) }) { mut v =>
+                tap_button(mut v, "latest", if n == 0 { "Go to the newest" } else if n == 1 { "1 new message" } else { "$n new messages" }, 14.0, l.on_accent, .Some(l.accent), .Latest { channel: 0 })
+            }
+        }
+    }
+    if a.panes.is_empty() { return }
+    v.col("chat", ui.Box { h: .Hug, style: v.style(ui.Style { bg: .Some(l.side) }) }) { mut v => draw_foot(p, mut v) }
+}
+
+/// Comes in from the side while a finger pulls, and says where that leads. It lights up once letting go goes there.
+fn draw_pull(p: Phone, mut v: ui.View<Msg>, places: Vec<(i64, i64)>) {
+    let l = p.a.look
+    let next = p.pull.x < 0.0
+    let to = p.beside(if next { 1 } else { -1 })
+    let ready = to.is_some() && p.pull.leads() != 0
+    let name = if to is .Some(n) { short(p.a.called_place(places[n].0, places[n].1), 24) } else if next { "The last channel" } else { "The first channel" }
+    v.row("pull", ui.Box { h: .Fill, align: .Center, justify: if next { .End } else { .Start } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if ready { l.accent } else { l.raised }), radius: 8.0, clip_children: true })
+        v.row("to", ui.Box { w: .Fixed(std.f32.min(std.f32.abs(p.pull.x) * 1.6, p.a.window_w * 0.6)), h: .Fixed(TOUCH + 8.0), align: .Center, justify: .Center, style: st }) { mut v =>
+            v.text("name", if to.is_none() { name } else if next { "$name ›" } else { "‹ $name" }, v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(if ready { l.on_accent } else { l.muted }) }))
+        }
+    }
+}
+
+fn draw_foot(p: Phone, mut v: ui.View<Msg>) {
+    let a = p.a
+    let l = a.look
+    if !a.speaks(a.aim(a.m.current)) {
+        v.row("mute", ui.Box { h: .Fixed(TOUCH), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => say(mut v, "why", "To write here, log in under Settings in Coven on a computer.", 13.0, ui.FACE_REGULAR, l.muted) }
+        return
+    }
+    let why = p.why()
+    if !why.is_empty() {
+        v.row("why", ui.Box { h: .Fixed(BANNER), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => say(mut v, "why", why, 13.0, ui.FACE_MEDIUM, l.warn) }
+        v.on_click(.Dismiss)
+    }
+    let to = a.aim(a.m.current)
+    if a.quotes.lookup(to) is .Some(q) {
+        v.row("quote", ui.Box { h: .Fixed(TOUCH - 8.0), align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 4.0, bottom: 0.0, specified: true }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            say(mut v, "to", short("Replying to ${q.shown}", 48), 14.0, ui.FACE_REGULAR, l.muted)
+            tap_button(mut v, "stop", "×", 20.0, l.text, .None, .StopReply { channel: to })
+        }
+    }
+    v.row("box", ui.Box { h: .Fixed(p.words.height + 8.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, top: 4.0, right: 4.0, bottom: 4.0, specified: true } }) { mut v =>
+        phone_entry(l, mut v, p.words, "words", "Message")
+        tap_button(mut v, "send", "Send", 15.0, if p.words.value.trim().is_empty() { l.muted } else { l.accent }, .None, phone_msg("send"))
+    }
+}
