@@ -1,0 +1,65 @@
+/// The chat window in other languages. In the made-up one every text of Coven's own stands between brackets, so
+/// what doesn't was forgotten. What people wrote has `zz` in it here.
+namespace coven
+
+/// Names of what isn't Coven's own words.
+const PLAIN: Vec<str> = ["AutoMod", "Twitch", "Kick", "YouTube", "7TV", "BTTV", "FFZ", "Coven", "one", "two", "one + two", "Me2", "Me3", "a", "a: ", "/ban {user}"]
+
+/// Adds every text in a window this wide that isn't in the made-up language.
+fn see(mut left: Vec<str>, mut a: App, sh: ui.Window, what: str, wide: f32 = 1000.0) needs { ui.WindowHost, std.sys.Clock } {
+    let _ = a.arrange(sh, wide, 720.0)
+    let v = ui.View.new<Msg>(64, wide, 720.0)
+    draw(a, mut v)
+    for x in texts_of(v) { if !x.contains("[") && !x.contains("~") && !x.contains("zz") && !PLAIN.contains(x) && !is_code(x) && !is_time(x) { let said = "$what: $x"; if !left.contains(said) { left.push(said) } } }
+}
+
+/// Clock times, and lengths of time whose short units every language has.
+fn is_time(x: str) -> bool { let t = x.trim(); t.contains(" Jan ") || t.ends_with(" AM") || t.ends_with(" PM") || t.ends_with(" min") || t.ends_with(" s") || t.ends_with(" h") || t.ends_with(" d") || t.ends_with(" w") }
+
+/// Somebody who owns channel 1, in the made-up language.
+fn one_of_mine() -> App {
+    let a = extra(3)
+    a.words = words.made_up()
+    a.say_with(words.made_up())
+    a.screen = .Chat
+    a.m.rooms[0].info.name = "one"
+    for i in 0..a.m.accounts.len() { if a.m.accounts[i].id == 3 { a.m.accounts[i].login = "one" } }
+    a
+}
+
+test "no English is left in the mod tools" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let a = one_of_mine()
+        let left: Vec<str> = []
+        assert a.m.owner(1).is_some()
+        press(mut a, .Open { channel: 1 })
+        let choices: Vec<protocol.Choice> = [protocol.Choice { id: "y", title: "zz yes", votes: 1, points: 10 }, protocol.Choice { id: "n", title: "zz no", votes: 0, points: 0 }]
+        let vote = protocol.Vote { id: "v", title: "zz win?", choices: choices.clone(), stage: .Open, winner: "" }
+        for known in [false, true] {
+            if known {
+                a.m.hear(.Found { channel: 1, found: .Modes { modes: protocol.Modes { slow: 7, followers: .Some(15), subscribers: true, emotes: false, unique: true } } })
+                a.m.hear(.Found { channel: 1, found: .Shield { on: true } })
+            }
+            for sheet in [Sheet.Chat, .Requests, .Terms, .Votes, .Channel, .Log] {
+                press(mut a, .Turn { sheet })
+                see(mut left, mut a, sh, "sheet")
+                match sheet {
+                    .Requests => for some in [true, false] { a.m.hear(.Found { channel: 1, found: .Requests { requests: if some { [protocol.Plea { id: "p", user_id: "7", login: "zz", name: "zz", text: "zz let me in", sent_ms: 1000 }] } else { [] }, next: "" } }); see(mut left, mut a, sh, "requests") }
+                    .Terms => for some in [true, false] { a.m.hear(.Found { channel: 1, found: .Terms { terms: if some { [protocol.Term { id: "t", text: "zz bad" }] } else { [] }, next: if some { "c" } else { "" } } }); see(mut left, mut a, sh, "terms") }
+                    .Votes => for stage in [protocol.Stage.Open, .Locked, .Over] {
+                        let one = protocol.Vote { stage, ..vote.clone() }
+                        a.m.hear(.Found { channel: 1, found: .Poll { votes: [one.clone()] } })
+                        a.m.hear(.Found { channel: 1, found: .Prediction { votes: [one.clone()] } })
+                        see(mut left, mut a, sh, "votes")
+                    }
+                    .Log => for some in [true, false] { a.m.hear(.Extra { channel: 1, extra: .Log { deeds: if some { [protocol.Deed { about: "zz", what: "zz", note: "zz", at_ms: 1000 }] } else { [] }, why: "" } }); see(mut left, mut a, sh, "log") }
+                    _ => {}
+                }
+            }
+        }
+        for tool in [protocol.Tool.Clear, .Commercial { seconds: 60 }, .Settle { prediction: "v", winner: "y" }, .Settle { prediction: "v", winner: "" }, .EndPoll, .CancelPoll] { press(mut a, .Ask { tool: tool.clone() }); see(mut left, mut a, sh, "asks") }
+        assert left == []
+    }
+}
