@@ -12,7 +12,7 @@
 static JavaVM *vm;
 static pthread_key_t attached;
 static jclass phone, tls;
-static jmethodID m_news, m_later, m_dark, m_emoji, m_bars, m_shown, m_open, m_copy, m_buzz;
+static jmethodID m_news, m_later, m_dark, m_emoji, m_bars, m_shown, m_open, m_copy, m_buzz, m_language;
 
 int32_t blood_android_register_view(uint64_t java_vm);
 
@@ -50,7 +50,8 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *java_vm, void *reserved) {
     m_open = (*env)->GetStaticMethodID(env, phone, "open", "([B)V");
     m_copy = (*env)->GetStaticMethodID(env, phone, "copy", "([B)V");
     m_buzz = (*env)->GetStaticMethodID(env, phone, "buzz", "()V");
-    if (!m_open || !m_copy || !m_buzz || !m_shown || !m_bars || !m_news || !m_later || !m_dark || !m_emoji) return JNI_ERR;
+    m_language = (*env)->GetStaticMethodID(env, phone, "language", "()[B");
+    if (!m_language || !m_open || !m_copy || !m_buzz || !m_shown || !m_bars || !m_news || !m_later || !m_dark || !m_emoji) return JNI_ERR;
     return blood_android_register_view((uint64_t)(uintptr_t)java_vm);
 }
 
@@ -153,6 +154,18 @@ void coven_phone_buzz(void) {
     JNIEnv *env = coven_env();
     (*env)->CallStaticVoidMethod(env, phone, m_buzz);
     forget_exception(env);
+}
+
+uint64_t coven_phone_language(uint8_t *out, uint64_t cap) {
+    JNIEnv *env = coven_env();
+    jbyteArray got = (*env)->CallStaticObjectMethod(env, phone, m_language);
+    forget_exception(env);
+    if (!got) return 0;
+    uint64_t n = (uint64_t)(*env)->GetArrayLength(env, got);
+    if (n > cap) n = 0;
+    (*env)->GetByteArrayRegion(env, got, 0, (jsize)n, (jbyte *)out);
+    (*env)->DeleteLocalRef(env, got);
+    return n;
 }
 
 void coven_phone_shown(void) {

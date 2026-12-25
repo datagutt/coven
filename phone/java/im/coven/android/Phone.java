@@ -21,6 +21,7 @@ import android.view.WindowInsetsController;
 import android.widget.Toast;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import org.bloodlang.ui.BloodView;
 
 /** What the app's own code (phone.c) asks of Android. Called from any thread. */
@@ -30,6 +31,9 @@ final class Phone {
     private static final Runnable frame = () -> { BloodView v = Phone.view; if (v != null) v.requestFrame(); };
     static volatile BloodView view;
     private static volatile boolean dark = true;
+
+    /** The phone's language, such as "nb-NO". */
+    static byte[] language() { return Locale.getDefault().toLanguageTag().getBytes(StandardCharsets.UTF_8); }
 
     /** Something came from the server. */
     static void news() {
