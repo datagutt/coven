@@ -152,9 +152,10 @@ pub struct App {
     lines: Vec<Line> = []
     menu: Option<Menu> = .None
     hover: Hover = Hover {}
-    /// A tab or split being dragged, and a tab being named.
+    /// A tab or split being dragged, a tab being named, and a split of which is asked whether to close it.
     moving: Option<Moving> = .None
     naming: Option<Naming> = .None
+    ask_close: Option<i64> = .None
     slide: Slide = Slide {}
     stops: Stops = Stops {}
     /// What AutoMod holds back, by split, and the channel whose strip the pointer is on.
@@ -225,6 +226,8 @@ pub enum Msg {
     Size { path: Vec<u64>, n: u64, at: f32 }
     Sized
     Close { channel: i64 }
+    /// Closes a split, but asks first when a channel would go from the user's list.
+    AskClose { channel: i64 }
     StartAdding { place: Place }
     StopAdding
     /// Puts away the last failure.
@@ -353,6 +356,7 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
         .SignedIn { account } => { a.account = .Some(move account); a.save = true }
         .Lost { why, again } => {
             a.m.lost()
+            a.ask_close = .None
             a.offline = why.clone()
             a.busy = false
             if !again { a.problem = "Could not reach the server: $why." }
@@ -374,6 +378,7 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
             }
             if event is .Refused { why } {
                 a.m.lost()
+                a.ask_close = .None
                 a.busy = false
                 a.problem = refusal(why)
                 a.screen = .SignIn
@@ -436,10 +441,11 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     // In a message box Escape does what it does elsewhere.
     if msg is .Box { channel, stroke: .Key { key: .Escape, .. }, .. } { if a.suggesting(channel, .Escape) { return move cmds }; msg = .Latest { channel: 0 } }
     if msg is .Key { does } && a.key_means(does) is .Some(m) { msg = m }
-    // Whatever the user does next closes the menu.
+    // Whatever the user does next closes the menu and the question whether to close a split.
     let had_menu = a.menu.is_some()
+    let was_ask = a.ask_close
     let still = msg is .Point { .. } | .Over { .. } | .Leave { .. } | .OnStrip { .. } | .Air { what: .Tip { .. } }
-    if !still { a.menu = .None; a.air.tip = .None; a.hover.quiet = true }
+    if !still { a.menu = .None; a.ask_close = .None; a.air.tip = .None; a.hover.quiet = true }
     // It also ends a drag, but the wheel does nothing then, so the chat stays still.
     let had_slide = !(a.slide.stage is .Idle)
     if had_slide && msg is .Wheel { .. } { return move cmds }
@@ -455,7 +461,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Latest { channel } => {
             // Escape first puts away what is open. Whatever that was, the next words are for the chat.
             if channel == 0 && a.speaks() { a.to_box = a.m.current }
-            if channel == 0 && (had_menu || had_slide) { return move cmds }
+            if channel == 0 && (had_menu || had_slide || was_ask.is_some()) { return move cmds }
             if channel == 0 && a.end_row() { return move cmds }
             if channel == 0 && a.moving.is_some() { a.let_down(); return move cmds }
             if channel == 0 && a.switcher.is_some() { a.switcher = .None; return move cmds }
@@ -476,7 +482,12 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Turn { by } => { a.turn_tab(by); a.screen = .Chat }
         .Size { path, n, at } => a.m.size(path, n, at)
         .Sized => a.m.sized()
-        .Close { channel } => a.m.close(if channel == 0 { a.m.current } else { channel })
+        .Close { channel } => { a.m.close(if channel == 0 { a.m.current } else { channel }); if was_ask.is_some() && a.speaks() { a.to_box = a.m.current } }
+        .AskClose { channel } => {
+            let id = a.m.home(if channel == 0 { a.m.current } else { channel })
+            if !a.m.online || was_ask == .Some(id) || !a.m.shows(id) { return move cmds }
+            if a.m.leaving_with(id).is_empty() { a.m.close(id) } else { a.ask_close = .Some(id); cmds.focus(close_cancel_id()) }
+        }
         .StartAdding { place } => {
             a.adding = .Some(if a.m.tabs.is_empty() { .Tab } else { place })
             a.screen = .Chat
@@ -664,6 +675,7 @@ pub fn App.arrange(mut a: App, sh: ui.Window, w: f32, h: f32) -> bool needs { ui
         a.tend_spots(n, pane_changed)
     }
     a.m.take_in()
+    if a.ask_close is .Some(id) && a.pane(id).is_none() { a.ask_close = .None; changed = true }
     if a.say_air(sh) { changed = true }
     if a.tend_buttons(sh) { changed = true }
     if a.tend_panel() { changed = true }

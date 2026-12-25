@@ -151,3 +151,92 @@ fn App.walk(mut a: App, to: Edge) {
     }
     if best is .Some(b) { a.m.choose(b.1); if a.speaks() { a.to_box = a.m.current } }
 }
+
+// ---- Asking before a channel goes
+
+const ASK_CLOSE_W: f32 = 236.0
+const ASK_CLOSE_H: f32 = 78.0
+const ASK_CLOSE_TALL_H: f32 = 98.0
+const CLOSE_BTN_W: f32 = 25.0
+
+/// The channels that leave the user's list when the split that shows `id` closes, see `Model.let_go`.
+fn Model.leaving_with(m: Model, id: i64) -> Vec<i64> {
+    let all = m.tabs.clone()
+    for t in m.elsewhere.tabs { all.push(t.clone()) }
+    // What the split that follows the browser shows is the user's only when it has a split of its own.
+    [x for x in m.mates(id) if x > 0 && m.slot(m.tab, x) == x && !all.any({ t => t.id != m.tab && plain_channels(t).contains(x) })]
+}
+
+/// What is asked before those go.
+fn App.close_question(a: App, channel: i64) -> str {
+    let all = a.m.mates(channel)
+    let leaving = a.m.leaving_with(channel)
+    let who = if leaving.len() == 1 && a.m.at(leaving[0]) is .Some(i) { short(a.m.rooms[i].info.name, 20) } else { "${leaving.len()} channels" }
+    if leaving.len() == all.len() { "Remove $who?" } else { "Close this split and remove $who?" }
+}
+
+/// The button that closes a split. It asks first when that takes a channel off the user's list.
+fn draw_close_button(a: App, mut v: ui.View<Msg>, channel: i64) {
+    small(a, mut v, "close", "×", a.ask_close == .Some(channel), 15.0, .AskClose { channel })
+}
+
+priv fn ask_close_button(a: App, mut v: ui.View<Msg>, key: str, label: str, removes: bool, move msg: Msg) {
+    let l = a.look
+    let on = ui.Color.from_rgb(if light_of(l.danger) > 0.55 { 0x000000 } else { 0xffffff }, 1.0)
+    let (bg, ink) = if removes { (l.danger, on) } else { (l.raised, l.text) }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 5.0), radius: 4.0, font: ui.Font.sized(12.5, ui.FACE_MEDIUM), focus_for: v.scope_id().child(key)
+        bg: .Some(bg), hover_bg: .Some(ui.Color.mix_srgb(bg, ink, 0.14)), color: .Some(ink)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// *Cancel*, which has the keyboard first.
+fn close_cancel_id() -> ui.Id { ui.Id.root().child("window").child("close_confirm").child("place").child("popover").child("actions").child("cancel") }
+
+/// Asks below the button whether the channel may go.
+fn draw_ask_close(a: App, mut v: ui.View<Msg>) {
+    let channel = a.ask_close ?? return
+    let i = a.pane(channel) ?? return
+    let f = a.panes[i].frame
+    let right = a.left + f.x + f.w - 2.0
+    let top = a.top + f.y
+    let wide = std.f32.max(120.0, std.f32.min(ASK_CLOSE_W * a.widen, a.window_w - 12.0))
+    let ask = a.close_question(channel)
+    let est_h = if ask.len() > 26 { ASK_CLOSE_TALL_H } else { ASK_CLOSE_H }
+    let anchor = ui.PtRect.new(ui.engine.units(right - CLOSE_BTN_W), ui.engine.units(top), ui.engine.units(CLOSE_BTN_W), ui.engine.units(HEAD))
+    let vp = ui.PtRect.new(0, 0, ui.engine.units(a.window_w), ui.engine.units(a.window_h))
+    let at = ui.resolve_anchor(
+        ui.AnchorSpec { anchor, offset_main: ui.engine.units(4.0), offset_cross: 0, margin: ui.engine.units(6.0), placement: .BottomEnd, flip: true, shift: true },
+        ui.engine.units(wide),
+        ui.engine.units(est_h),
+        vp,
+    )
+    let x = ui.engine.points(at.x)
+    let y = ui.engine.points(at.y)
+    let l = a.look
+    v.stack("close_confirm", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.key(.Escape, .{}, .Latest { channel: 0 })
+        v.rect("backdrop", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Latest { channel: 0 })
+        v.decorative()
+        v.col("place", placed(Frame { channel: 0, x, y, w: 0.0, h: 0.0 })) { mut v =>
+            let st = v.style(ui.Style {
+                bg: .Some(l.side), radius: 7.0, border_w: 1.0, border: .Some(l.line)
+                overlay: true, blocks_input: true
+                shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4
+                fade_enter: true, enter_dy: if at.flipped { 4.0 } else { -4.0 }
+            })
+            v.col("popover", ui.Box { w: .Fixed(wide), h: .Hug, gap: 10.0, pad: ui.Insets.all(10.0), style: st }) { mut v =>
+                v.describe(ui.EXPANDED, "popover")
+                v.key(.Escape, .{}, .Latest { channel: 0 })
+                say(mut v, "ask", ask, 13.0, ui.FACE_REGULAR, l.text)
+                v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.space()
+                    ask_close_button(a, mut v, "cancel", "Cancel", false, .Latest { channel: 0 })
+                    ask_close_button(a, mut v, "confirm", "Remove", true, .Close { channel })
+                }
+            }
+        }
+    }
+}
