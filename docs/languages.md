@@ -1,6 +1,6 @@
 # Coven in more languages
 
-A plan, made on 25 December 2026. Nothing here is built.
+A plan, made on 25 December 2026. Step 1 is built the same day, and the owner has yet to see it.
 
 The owner wants the app in Norwegian and English first. This is about Coven's own words: buttons, settings, errors, the server's pages. Translating what people write in chat is there already and stays a setting of its own, since someone can use Coven in English and still want French chat in Norwegian.
 
@@ -39,6 +39,7 @@ So the code still reads as English, a text without a translation shows in Englis
 
 - Sentences are whole. Those put together from pieces become one text for each case, because word order differs between languages.
 - Where English has one word for two things, the text gets a note that isn't shown: `"Open#the filter is open"`.
+- A text that isn't written where it is shown, such as one from the server or a page's name, goes through `a.known(text)`, which leaves alone what it doesn't know. Where the app itself writes it, `words.mark("...")` tells the script that it is translated.
 - A language brings its own rule for numbers. Norwegian has the same two forms as English. Polish has three, and gets room for them.
 - Names and numbers in a text are typed: a name, a count, a length of time, a day. The language decides how "1 h 15 min", "1,234" and "24 Dec" are written. In Norwegian that is "1 t 15 min", "1 234" and "24. des.".
 
@@ -60,14 +61,22 @@ Tried with 1,500 made-up texts: it builds in a second, loads in under a millisec
 
 Each can be released by itself, since what isn't translated yet is in English.
 
-### 1. The package and one screen
+### 1. The package and one screen: built
 
-`libs/words`, the language setting, days, times and numbers, and all of Settings' first page in Norwegian. With it come the two things that keep it whole:
+What was tried is in [tests.md](tests.md#coven-in-norwegian-the-first-page-of-settings-passed-in-the-scripted-app). `libs/words`, the language setting, days, times and numbers, and all of Settings' first page in Norwegian. With it come the two things that keep it whole:
 
 - **`tools/words.py`**, run with the other checks: lists texts without a translation, translations no longer used, and those whose `{name}`s differ from the English. A missing translation is reported but doesn't fail the check, so that nobody has to know Norwegian to send a change. Before a release the list must be empty.
 - **A made-up language** for the scripted app, `[Ċļöšé šþļîţ ~~~]`, a third longer than English. In its pictures, a plain English text is one we forgot, and a cut-off one has too little room.
 
-*Good enough when:* the owner has seen that page in Norwegian and likes how it sounds.
+As built:
+
+- The setting is at the end of the first page, *Accounts*, so that the whole page can be judged at once. The list of pages and the search are in Norwegian for all pages, and what is on the others is English.
+- Days, clock times, lengths of time and thousands are in `libs/words` with tests, but nothing on that page shows any. The chat still writes them the English way, until step 2.
+- The script also fails for a translation that is there twice, and for a call whose text isn't a plain one written right there, since it can't follow that.
+- A few fixed texts that the server sends to that page are already translated in the app, by their English. Those with names in them stay English until step 3.
+- On Windows the app asks for the language of Windows' own words. What translating chat goes by there is how dates are written, which is often Norwegian where Windows is in English.
+
+*Good enough when:* the owner has seen that page in Norwegian and likes how it sounds. That is still to come.
 
 ### 2. The rest of the app
 

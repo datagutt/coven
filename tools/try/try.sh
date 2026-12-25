@@ -40,6 +40,8 @@
 # full1 are about window 1, and DIR/home/place1 is where it is, "X Y". under N X Y acts as if the pointer
 # was over window N, in parts of 10000 of its size, for dragging from one to another, and `unset under` as
 # if it was over none. set noscreen acts as if the screen they were on is gone.
+# The computer is in English. set norsk acts as if it was in Norwegian, and set madeup has the app in a made-up
+# language: what is still plain English isn't translated yet, and what has no ] at its end is cut off.
 # set slow has the app wait as long as the real one does, a second at most, for measuring what it costs.
 # key NAME, a key as client/keys.blood writes it such as left, f5 or a letter, with any of cmd, shift, opt, ctrl after
 # it; compose TEXT and composed TEXT are an input method at work; say writes to app.log what is in the
@@ -156,6 +158,6 @@ import json,sys,urllib.request
 s=json.load(open(sys.argv[1])); urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{s['port']}/v1/local/{s['key']}",data=b''),timeout=2)
 PY
   if [ -f "$dir/pids" ]; then while read -r p; do kill "$p" 2> /dev/null; done < "$dir/pids"; rm "$dir/pids"; sleep 0.5; fi ;;
-*) sed -n '2,48p' "$0" ;;
+*) sed -n '2,50p' "$0" ;;
 esac
 exit 0

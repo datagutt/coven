@@ -1,0 +1,172 @@
+/// Coven's own words in other languages. A text is found by its English, and stays English where there is no
+/// translation. What a language brings is in a file of its own, such as norwegian.blood.
+///
+/// Places for values are written `{name}`. Two uses of one English text are told apart by a note that nobody
+/// sees: `Open#the filter is open`. `tools/words.py` looks whether everything has its translation.
+namespace words
+
+@derive(std.Eq, std.Show, Copy) pub enum Language { English, Norwegian }
+
+/// What can be put in a text. The language decides how it is written.
+pub enum Value {
+    Text { text: str }
+    /// A number, with its thousands apart.
+    Count { n: u64 }
+    /// A length of time.
+    Length { seconds: u64 }
+    Day { date: std.time.Date, year: bool }
+}
+
+/// How a language writes what isn't words.
+struct Ways {
+    /// Between thousands.
+    thousands: str
+    /// Days, hours, minutes and seconds, shortened.
+    units: [str; 4]
+    months: [str; 12]
+    /// After the number of a day.
+    after_day: str
+    /// Before the last thing in a list.
+    last: str
+}
+
+/// A language, ready to be used. Make one and keep it: it holds every translation.
+pub struct Words {
+    language: Language
+    priv texts: Map<str, str>
+    /// By the English for many. `form` says which of them a number has.
+    priv counts: Map<str, Vec<str>>
+    priv made_up: bool = false
+}
+
+/// The language for what a system calls one, such as "nb-NO" or "nn_NO.UTF-8": every kind of Norwegian is
+/// Bokmål, and what Coven doesn't have is English.
+pub fn Language.of(id: str) -> Language {
+    let end: u64 = 0
+    while end < id.len() && !ends_language(id.byte(end)) { end += 1 }
+    match std.text.lower(id[0..end]) { "nb" | "nn" | "no" => .Norwegian, _ => .English }
+}
+
+fn ends_language(b: u8) -> bool { b == '-' || b == '_' || b == '.' || b == '@' }
+
+pub fn english() -> Words { Words { language: .English, texts: Map.new(), counts: Map.new() } }
+
+pub fn Words.of(language: Language) -> Words {
+    let w = Words { language, texts: Map.new(), counts: Map.new() }
+    match language {
+        .English => {}
+        .Norwegian => {
+            for (from, to) in NORWEGIAN { w.texts.insert(from.clone(), to.clone()) }
+            for (from, to) in NORWEGIAN_COUNTS { w.counts.insert(from.clone(), to.clone()) }
+        }
+    }
+    w
+}
+
+fn Language.ways(l: Language) -> Ways { match l { .English => ENGLISH, .Norwegian => NORWEGIAN_WAYS } }
+
+/// Which of a language's forms goes with a number, from 0. Polish would have three here.
+fn Language.form(l: Language, n: u64) -> u64 { match l { .English | .Norwegian => if n == 1 { 0 } else { 1 } } }
+
+/// Says that a text is translated where it is shown, with `known`. It is for those that are written elsewhere.
+pub fn mark(text: str) -> str { text.clone() }
+
+/// A text without its note. A `#` that starts a word, as in `#coven`, starts no note.
+fn bare(text: str) -> str {
+    for i in 1..std.num.max<u64>(text.len(), 1) { if text.byte(i) == '#' && text.byte(i - 1) != ' ' { return text[0..i].clone() } }
+    text.clone()
+}
+
+/// The translation of a text that is written right there.
+pub fn Words.t(w: Words, english: str) -> str {
+    if w.made_up { return disguise(bare(english)) }
+    if w.texts.lookup(english) is .Some(t) { return t }
+    bare(english)
+}
+
+/// The same for a text that comes from elsewhere, such as the server. What isn't known stays exactly as it is.
+pub fn Words.known(w: Words, text: str) -> str {
+    let t = w.texts.lookup(text) ?? return text.clone()
+    if w.made_up { disguise(bare(text)) } else { t }
+}
+
+/// A translation with values in its places.
+pub fn Words.fill(w: Words, english: str, with: Vec<(str, Value)>) -> str { w.place(w.t(english), with) }
+
+/// One of something or several, by the language's own rule. `{n}` is the number.
+pub fn Words.count(w: Words, n: u64, one: str, many: str, with: Vec<(str, Value)> = []) -> str {
+    let forms = if w.made_up { [] } else { w.counts.lookup(many) ?? [] }
+    let text = if !forms.is_empty() { forms[std.num.min<u64>(w.language.form(n), forms.len() - 1)].clone() } else { bare(if n == 1 { one } else { many }) }
+    w.place(if w.made_up { disguise(text) } else { text }, with, .Some(n))
+}
+
+/// Puts the values in their places, in one pass, so that what a value says is never read as a place itself. A
+/// name that nobody gave stays, to be seen.
+fn Words.place(w: Words, text: str, with: Vec<(str, Value)>, n: Option<u64> = .None) -> str {
+    let out = ""
+    let at: u64 = 0
+    while std.text.find_sub_in(text, at, text.len(), "{") is .Some(open) {
+        let close = std.text.find_sub_in(text, open, text.len(), "}") ?? break
+        let name = text[open + 1..close].clone()
+        out.push(text[at..open])
+        at = close + 1
+        let value: Option<str> = if name == "n" && n is .Some(number) { .Some(w.number(number)) } else { .None }
+        for (own, v) in with { if value.is_none() && own == name { value = .Some(w.say(v)) } }
+        if value is .Some(said) {
+            out.push(said)
+            // "24. des." at the end of a sentence has one full stop.
+            if said.ends_with(".") && at < text.len() && text.byte(at) == '.' { at += 1 }
+        } else { out.push("{$name}") }
+    }
+    out.push(text[at..text.len()])
+    out
+}
+
+pub fn Words.say(w: Words, v: Value) -> str {
+    match v { .Text { text } => text.clone(), .Count { n } => w.number(n), .Length { seconds } => w.length(seconds), .Day { date, year } => w.day(date, year) }
+}
+
+/// 12345 as `12,345`, or as `12 345` with a space that no line ends at.
+pub fn Words.number(w: Words, n: u64) -> str {
+    let s = "$n"
+    let out = ""
+    let between = w.language.ways().thousands
+    for i in 0..s.len() { if i > 0 && (s.len() - i) % 3 == 0 { out.push(between) }; out.push(s[i..i + 1]) }
+    out
+}
+
+/// A length of time by its largest unit and the one below that: `1 h 15 min`, `2 d`, `45 s`.
+pub fn Words.length(w: Words, seconds: u64) -> str {
+    let units = w.language.ways().units
+    let sizes: [u64; 4] = [86400, 3600, 60, 1]
+    let i: u64 = 0
+    while i < 3 && seconds < sizes[i] { i += 1 }
+    let first = "${w.number(seconds / sizes[i])} ${units[i]}"
+    if i == 3 { return first }
+    let rest = seconds % sizes[i] / sizes[i + 1]
+    if rest == 0 { first } else { "$first $rest ${units[i + 1]}" }
+}
+
+/// A day: `24 Dec` or `24 Dec 2026`.
+pub fn Words.day(w: Words, date: std.time.Date, year: bool) -> str {
+    let ways = w.language.ways()
+    let day = "${date.day.to_u64()}${ways.after_day} ${ways.months[date.month.to_u64() - 1]}"
+    if year { "$day ${date.year}" } else { day }
+}
+
+/// A time of day: `21:07`, `21:07:45`, or `9:07 PM` for those who chose that. So far every language does it alike.
+pub fn Words.clock(w: Words, hour: u64, minute: u64, second: Option<u64> = .None, half: bool = false) -> str {
+    let _ = w
+    let rest = "${two(minute)}${if second is .Some(s) { ":${two(s)}" } else { "" }}"
+    if half { "${if hour % 12 == 0 { 12 } else { hour % 12 }}:$rest ${if hour < 12 { "AM" } else { "PM" }}" } else { "${two(hour)}:$rest" }
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Such as `raids, polls and AutoMod`.
+pub fn Words.listed(w: Words, all: Vec<str>) -> str {
+    if all.is_empty() { return "" }
+    let last = all.len() - 1
+    if last == 0 { return all[0].clone() }
+    "${std.text.join([all[i].clone() for i in 0..last], ", ")} ${w.language.ways().last} ${all[last]}"
+}

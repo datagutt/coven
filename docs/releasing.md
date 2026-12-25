@@ -18,7 +18,7 @@ Blood has no compiler for Macs with Intel processors, so there is nothing for th
 
 ## Making one
 
-1. Give `client/package.blood`, `server/package.blood` and `phone/package.blood` the new version, and commit that without pushing `main`: the website takes its download links from there, and they lead nowhere until the release is public.
+1. `tools/words.py --release` must find no text without a translation. Then give `client/package.blood`, `server/package.blood` and `phone/package.blood` the new version, and commit that without pushing `main`: the website takes its download links from there, and they lead nowhere until the release is public.
 2. `git tag v0.2.0 && git push origin v0.2.0`. GitHub tests, builds and packs everything, and puts it in a draft release that only people with access to the repository see.
 3. Download from the draft and try it, also over the version before. Then write what is new, and publish. That makes the Docker image.
 4. Push `main`, and see that the website's downloads work.

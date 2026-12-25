@@ -1,0 +1,45 @@
+/// The language of Coven's own words. The words themselves are in libs/words. What chat is translated into is
+/// something else (translate.blood).
+namespace coven
+
+/// What the user chose on this device.
+@derive(std.Json, std.Eq, std.Show, Copy) pub enum Speech { Computer, English, Norwegian }
+
+/// The translation of a text in Coven's own words. Write the English right there: tools/words.py looks for it.
+fn App.t(a: App, english: str) -> str { a.words.t(english) }
+
+/// The same with values in its places: `a.fill("Open {site}", [("site", .Text(site.clone()))])`.
+fn App.fill(a: App, english: str, with: Vec<(str, words.Value)>) -> str { a.words.fill(english, with) }
+
+/// One or several: `a.count(n, "1 message", "{n} messages")`.
+fn App.count(a: App, n: u64, one: str, many: str, with: Vec<(str, words.Value)> = []) -> str { a.words.count(n, one, many, with) }
+
+/// For a text that isn't written there: from the server, or marked with `words.mark`. An unknown one stays as it is.
+fn App.known(a: App, text: str) -> str { a.words.known(text) }
+
+/// The language that the computer's own words are in, as the system calls it, or "".
+fn computer_speaks() -> str needs { NativeTranslate } {
+    let out = std.buf.filled<u8>(64, 0)
+    let n = { let into: [u8] = std.buf.slice_mut(mut out, 0, 64); NativeTranslate.speaks(mut into) }
+    std.text.from_utf8_lossy(std.buf.slice(out, 0, n))
+}
+
+/// Speaks the language the user chose, or the computer's.
+fn App.speak(mut a: App) {
+    let to: words.Language = match a.prefs.speech { .Computer => words.Language.of(a.computer_speech), .English => .English, .Norwegian => .Norwegian }
+    if to == a.words.language { return }
+    a.words = words.Words.of(to)
+    // What isn't made anew for every picture, and the other windows.
+    a.ink.rev += 1
+}
+
+fn App.choose_speech(mut a: App, to: Speech) { a.prefs.speech = to; a.save_prefs = true; a.speak() }
+
+/// The part of the settings about it.
+fn draw_speech(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "title", a.t("Language"), 15.0, ui.FACE_SEMIBOLD, l.text)
+    // A language has its own name in every language.
+    draw_options(a, mut v, "speech", [a.t("As this computer"), "English", "Norsk"], match a.prefs.speech { .Computer => 0, .English => 1, .Norwegian => 2 }) { n => .Speech { to: match n { 0 => .Computer, 1 => .English, _ => .Norwegian } } }
+    say(mut v, "draft", a.t("The Norwegian is a draft, and most of Coven is still in English."), 13.0, ui.FACE_REGULAR, l.muted)
+}

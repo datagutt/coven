@@ -1,0 +1,136 @@
+namespace coven
+
+fn plainly(a: App) -> Vec<str> { let v = ui.View.new<Msg>(64, PAGE_MOST, PAGE_MOST); draw_settings(a, mut v); texts_of(v) }
+
+fn texts_of(v: ui.View<Msg>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.decl.text_at.len() {
+        let from = v.decl.text_at[i].to_u64()
+        out.push(std.text.from_utf8_lossy(std.buf.slice(v.decl.bytes.items, from, from + v.decl.text_len[i].to_u64())))
+    }
+    out
+}
+
+fn login(id: i64, platform: str) -> protocol.Account { protocol.Account { id, platform: platform.clone(), login: "mia", name: "mia", mods: [] } }
+
+test "a new app speaks English, and the user or the computer decides" {
+    let a = in_settings(false)
+    assert a.t("Log out") == "Log out"
+    a.computer_speech = "nn-NO"
+    a.speak()
+    assert a.t("Log out") == "Logg ut" && !a.save_prefs
+    let rev = a.ink.rev
+    let _ = on(mut a, .Speech { to: .English }, ui.Cmds.new<Msg>())
+    assert a.t("Log out") == "Log out" && a.save_prefs && a.ink.rev == rev + 1
+    let _ = on(mut a, .Speech { to: .Norwegian }, ui.Cmds.new<Msg>())
+    a.computer_speech = "en-GB"
+    a.speak()
+    assert a.t("Log out") == "Logg ut" && a.ink.rev == rev + 2
+    let _ = on(mut a, .Speech { to: .Computer }, ui.Cmds.new<Msg>())
+    assert a.t("Log out") == "Log out"
+}
+
+test "it is kept on this device, and apart from the language chat is translated into" {
+    let a = in_settings(false)
+    a.m.online = true
+    a.m.out = []
+    a.prefs.language = "fr"
+    a.choose_speech(.Norwegian)
+    assert a.prefs.language == "fr" && a.m.out.is_empty()
+    let kept = (try std.json.decode<Prefs>(std.json.encode(a.prefs))).ok() ?? Prefs {}
+    assert kept.speech == .Norwegian && kept.language == "fr"
+    let old = (try std.json.decode<Prefs>("{\"size\":15.0,\"language\":\"nb\"}")).ok() ?? Prefs {}
+    assert old.speech == .Computer && old.language == "nb"
+}
+
+test "a setting is found by its Norwegian and by its English words" {
+    let a = in_settings(true)
+    a.choose_speech(.Norwegian)
+    for (typed, topic) in [("språk", Topic.Language), ("language", Topic.Language), ("ØVERST", Topic.Window), ("always on top", Topic.Window), ("mørkt tema", Topic.Theme), ("timestamps", Topic.Theme), ("legg til konto", Topic.Twitch), ("log in to twitch", Topic.Twitch), ("google-app", Topic.YouTube), ("utheving", Topic.Highlights), ("hurtigtaster next tab", Topic.TabKeys), ("varsler lyd", Topic.Alerts), ("invitere", Topic.Invite)] {
+        assert looked(mut a, typed).contains(topic)
+    }
+    assert a.words.language == .Norwegian && looked(mut a, "xyzzy").is_empty()
+    for p in a.parts() { for name in [p.page.clone(), a.known(p.page)] { assert looked(mut a, name).contains(p.topic) } }
+    // English doesn't find by Norwegian words.
+    a.choose_speech(.English)
+    assert looked(mut a, "hurtigtaster").is_empty()
+}
+
+test "pages keep their places in another language" {
+    let a = in_settings(false)
+    let english = pages_of(a.parts())
+    a.choose_speech(.Norwegian)
+    assert pages_of(a.parts()) == english && a.page(english) == ACCOUNTS
+    page(mut a, .Open { page: RULES })
+    assert a.pages.at == RULES
+    let said = plainly(a)
+    assert said.contains("Uthevinger") && said.contains("Innstillinger") && !said.contains("Settings")
+    for name in english { assert name == CHAT || a.known(name) != name }
+}
+
+/// Draws the first page and gives back what isn't in the made-up language.
+fn forgotten(a: App) -> Vec<str> {
+    // Names, codes and addresses, and languages by their own names.
+    let own: Vec<str> = ["", "mia", "mia (@mia)", "ABCD-EFGH", "https://a.b/back", "x", "xyzzy", "norwegian", "English", "Norsk"]
+    [x.clone() for x in plainly(a) if !x.starts_with("[") && !own.contains(x)]
+}
+
+test "nothing on the first page of Settings is forgotten, whatever state it is in" {
+    for wide in [1000.0f32, 340.0] {
+        let a = in_settings(true)
+        a.words = words.made_up()
+        a.window_w = wide
+        a.m.online = true
+        a.m.accounts = []
+        assert forgotten(a).is_empty()
+        a.m.online = false
+        assert forgotten(a).is_empty()
+        a.offline = "it took too long to answer"
+        assert forgotten(a).is_empty()
+        a.m.failed = "Could not open the browser."
+        a.m.login_problem = "The server is out of reach."
+        let broken = login(1, "twitch")
+        broken.broken = true
+        let second = login(2, "twitch")
+        second.missing = ["AutoMod", "all the mod tools"]
+        second.extras = .Offered
+        let third = login(3, "twitch")
+        third.extras = .Ended
+        let fourth = login(4, "twitch")
+        fourth.extras = .On
+        a.m.accounts = [move broken, move second, move third, move fourth, login(5, "kick"), login(6, "youtube"), login(7, "youtube")]
+        assert forgotten(a).is_empty()
+        a.m.more.explain = 2
+        for on in ["twitch", "kick", "youtube", "twitch-tv"] {
+            a.m.login_on = on.clone()
+            for busy in [false, true] {
+                a.m.logging_in = busy
+                a.m.coming = .None
+                assert forgotten(a).is_empty()
+                a.m.coming = .Some(Coming { url: "https://a.b", code: if on.starts_with("twitch") { "ABCD-EFGH" } else { "" } })
+                assert forgotten(a).is_empty()
+            }
+        }
+        a.m.logging_in = false
+        for (host, own) in [(false, false), (true, false), (true, true)] { a.m.google = Googles { host, own, back: "https://a.b/back" }; assert forgotten(a).is_empty() }
+        a.m.google.own = false
+        a.google = .Some(GoogleForm {})
+        assert forgotten(a).is_empty()
+        a.google = .Some(GoogleForm { id: "", secret: "x", copied: true })
+        assert forgotten(a).is_empty()
+        a.google = .None
+        a.prefs.streamer.when = .On
+        assert forgotten(a).is_empty()
+        a.prefs.streamer.when = .Off
+        a.account = .Some(Account { host: "127.0.0.1", port: 5, tls: false, token: "", local: true })
+        a.m.accounts = []
+        for (runs, problem) in [(false, ""), (true, ""), (true, "it closed the connection")] { a.local.choice.on = runs; a.local.problem = problem.clone(); assert forgotten(a).is_empty() }
+        a.pages.listing = true
+        assert forgotten(a).is_empty()
+        // A search that finds nothing, and one that finds something on this page.
+        let _ = looked(mut a, "xyzzy")
+        assert forgotten(a).is_empty()
+        let _ = looked(mut a, "norwegian")
+        assert forgotten(a).is_empty()
+    }
+}

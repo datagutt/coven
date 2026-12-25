@@ -172,6 +172,9 @@ size_t coven_translate_own(uint8_t *out, size_t room) {
     }
 }
 
+// The language of macOS itself, which is the same here.
+size_t coven_translate_speaks(uint8_t *out, size_t room) { return coven_translate_own(out, room); }
+
 // Main thread. Only the user can download a language, under Translation Languages on this page.
 void coven_translate_settings(void) {
     @autoreleasepool { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Localization-Settings.extension"]]; }
