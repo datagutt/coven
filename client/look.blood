@@ -282,9 +282,10 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
         draw_pins(a, mut v, f.channel)
         if a.panes[i].rows.rows.is_empty() && a.talk_in() != .Some(i) {
             let own = a.look_at(f.channel)
+            let empty = no_live_messages(a.m.rooms[r].messages)
             v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(PAD_X), style: v.style(ui.Style { bg: .Some(own.sheet(own.bg)) }) }) { mut v =>
                 let st = v.style(ui.Style { font: ui.Font.sized(13.0, 0), color: .Some(own.muted) })
-                v.text("hint", if a.m.rooms[r].info.offline { "Not streaming now. Its chat appears here when it does." } else if a.m.rooms[r].messages.is_empty() && a.m.rooms[r].wiped != 0 { "You emptied this chat. New messages appear here." } else if f.channel == protocol.WHISPERS && a.m.rooms[r].messages.is_empty() { a.no_whispers() } else if a.m.rooms[r].messages.is_empty() { "Nothing said here since Coven joined." } else { a.why_empty(f.channel) }, st)
+                v.text("hint", if a.m.rooms[r].info.offline { "Not streaming now. Its chat appears here when it does." } else if empty && a.m.rooms[r].wiped != 0 { "You emptied this chat. New messages appear here." } else if f.channel == protocol.WHISPERS && empty { a.no_whispers() } else if empty { "Nothing said here since Coven joined." } else { a.why_empty(f.channel) }, st)
             }
             // Scrolling up looks for older messages that aren't hidden.
             v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(Msg.Wheel { channel: f.channel, dy }), _ => .Pass } }
@@ -306,7 +307,7 @@ fn draw_rows(a: App, mut v: ui.View<Msg>, i: u64) {
         draw_messages(a, mut v, a.panes[i])
         if !a.panes[i].rows.follow {
             v.col("float", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(10.0) }) { mut v =>
-                let n = a.panes[i].rows.below
+                let n = a.panes[i].rows.news_below()
                 button(a, mut v, "latest", if n == 0 { "Go to the newest" } else if n == 1 { "1 new message" } else { "$n new messages" }, true, .Latest { channel })
             }
         }
@@ -348,11 +349,74 @@ fn draw_mark(a: App, mut v: ui.View<Msg>, key: str, m: Mark, w: f32, l: Look, s:
     }
 }
 
+/// Draws the text and marks of one message row.
+fn draw_row_lines(a: App, mut v: ui.View<Msg>, l: Look, s: Shape, channel: i64, plat: str, row: Row, found: bool, speaks: bool, replies: bool, slides: bool, thread: bool, st: ui.StyleId, off: f32) {
+    let size = s.size
+    v.col("lines", ui.Box { h: .Hug, pad: ui.Insets { left: s.margin + off + row.left, top: s.gap / 2.0, right: s.margin, bottom: s.gap / 2.0, specified: true }, style: st }) { mut v =>
+        for n in 0..row.lines() {
+            let line = row.lay.lines[n]
+            v.row_ix(n, ui.Box { h: .Fixed(line.height.to_f32() / 64.0), align: .Center }) { mut v =>
+                if n > 0 && row.indent > 0.0 { v.spacer("in", .Fixed(row.indent), .Fixed(1.0)) }
+                for k in line.run_start.to_u64()..(line.run_start + line.run_len).to_u64() {
+                    let run = row.lay.runs[k]
+                    let w = run.width.to_f32() / 64.0
+                    if run.is_atom { draw_mark(a, mut v, "$k", row.marks[run.atom_id.to_u64()], w, l, s); continue }
+                    let from = run.byte_start.to_u64()
+                    let part: view str = row.doc.text[from..from + run.byte_len.to_u64()]
+                    let (pt, face, color) = match run.style_ix {
+                        NAME => (size, ui.FACE_SEMIBOLD, row.color)
+                        TIME => (time_size(size), ui.FACE_REGULAR, l.muted)
+                        TINTED => (size, ui.FACE_REGULAR, row.color)
+                        QUIET => (size, ui.FACE_REGULAR, l.muted)
+                        NAMED if channel == protocol.WHISPERS => (size, ui.FACE_SEMIBOLD, row.tints[0])
+                        x if x >= NAMED => (size, ui.FACE_REGULAR, row.tints[(x - NAMED).to_u64()])
+                        _ => (size, ui.FACE_REGULAR, l.text)
+                    }
+                    if found { color = readable(color, shown_as(l.found, l.solid)) }
+                    // Its width is known. Measured again it can come out a hair wider, and wrap.
+                    let look = v.style(ui.Style { font: chat_font(s, pt, face), color: .Some(color), hover_color: if row.quote != 0 && run.style_ix == row.quote && !thread { .Some(l.text) } else { .None }, skip_text_measure: true })
+                    let h: ui.Sizing = .Fixed(std.f32.ceil(pt * s.tall))
+                    let url = row.link(run.style_ix)
+                    if run.style_ix == NAME && s.name_colors && a.brush_for(channel, plat, row.user_id) is .Some(b) {
+                        if found {
+                            let fb = [readable(c, shown_as(l.found, l.solid)) for c in b.view_of()]
+                            draw_painted(a, mut v, "$k", part, fb.view_of(), l.text, chat_font(s, pt, face), std.f32.ceil(pt * s.tall), .Some(w), s)
+                        } else {
+                            draw_painted(a, mut v, "$k", part, b.view_of(), l.text, chat_font(s, pt, face), std.f32.ceil(pt * s.tall), .Some(w), s)
+                        }
+                    }
+                    else if !url.is_empty() { draw_link(mut v, "$k", if row.mixed { "\u{200e}$part" } else { "$part" }, w, std.f32.ceil(pt * s.tall), look, color) }
+                    else if row.mixed { v.text_box("$k", "\u{200e}$part", .Fixed(w), h, look) } else { v.text_box("$k", part, .Fixed(w), h, look) }
+                    if row.quote != 0 && run.style_ix == row.quote && !thread {
+                        v.on_click(threading(.Open { channel, seq: row.seq }))
+                        if slides { drags(a, mut v, channel, row, threading(.Open { channel, seq: row.seq })) }
+                        v.on_input() { move e => asks_menu(channel, row.seq, e) }
+                    }
+                    if !url.is_empty() {
+                        v.on_click(.Follow { url: url.clone() })
+                        if slides { drags(a, mut v, channel, row, .Follow { url: url.clone() }) }
+                        v.on_input() { move e => on_link(channel, row.seq, url, e) }
+                    }
+                    if channel == protocol.WHISPERS && (run.style_ix == NAME || run.style_ix == NAMED) {
+                        v.on_click(.ReplyTo { channel, seq: row.seq })
+                        v.on_input() { move e => on_name(channel, row.seq, speaks, replies, e) }
+                    }
+                    else if run.style_ix == NAME && !row.user_id.is_empty() {
+                        v.on_click(.Look { channel, user_id: row.user_id.clone() })
+                        if slides { drags(a, mut v, channel, row, .Look { channel, user_id: row.user_id.clone() }) }
+                        v.on_input() { move e => on_name(channel, row.seq, speaks, replies, e) }
+                    }
+                }
+            }
+        }
+        if row.folded > 0 { draw_fold(mut v, l, s, channel, row) }
+    }
+}
+
 /// The messages of a split, or with `thread` those of the open thread.
 fn draw_messages(a: App, mut v: ui.View<Msg>, p: Pane, thread: bool = false) {
     let split = a.look_at(p.frame.channel)
     let s = split.shape
-    let size = s.size
     let at = p.rows.list.shown()
     let origins = if p.also.is_empty() { [] } else { a.origins(p.all()) }
     let slid = p.rows.slid
@@ -368,6 +432,14 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, p: Pane, thread: bool = false) {
             let row = p.rows.rows[i2]
             let same_ch = row.from == 0
             let channel = if same_ch { pane_ch } else { row.from }
+            if row.system is .Closed { group } {
+                v.stack_ix(row.seq.to_u64(), ui.Box { h: .Hug }) { mut v =>
+                    draw_system_line(a, mut v, origins, split, s, pane_ch, group, false)
+                    if row.seq == p.rows.stop { draw_stop(mut v, split) }
+                }
+                v.on_input() { move e => on_system_line(channel, row.seq, e) }
+                continue
+            }
             let plat = if same_ch { pane_plat.clone() } else { a.m.platform(channel) }
             // A whisper among the messages of a chat is as they are, and a press on it stays there.
             let whisper = row.from == protocol.WHISPERS && p.inline
@@ -382,74 +454,31 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, p: Pane, thread: bool = false) {
             let slides = !row.notice && !row.user_id.is_empty() && (if same_ch { pane_can_mod } else { a.prefs.slide && !apart && !thread && a.m.moderator(a.liked(channel), channel).is_some() })
             let off = if thread { 0.0 } else { a.slide.offset(channel, row.seq) }
             v.stack_ix(row.seq.to_u64(), ui.Box { h: .Hug }) { mut v =>
-              if apart { v.on_click(.Find { what: .Show { channel, seq: row.seq } }) } else if speaks { v.on_click(.Choose { id: at_home }) }
-              if slides { drags(a, mut v, channel, row, .Choose { id: channel }) }
-              v.col("lines", ui.Box { h: .Hug, pad: ui.Insets { left: s.margin + off + row.left, top: s.gap / 2.0, right: s.margin, bottom: s.gap / 2.0, specified: true }, style: st }) { mut v =>
-                for n in 0..row.lines() {
-                    let line = row.lay.lines[n]
-                    v.row_ix(n, ui.Box { h: .Fixed(line.height.to_f32() / 64.0), align: .Center }) { mut v =>
-                        if n > 0 && row.indent > 0.0 { v.spacer("in", .Fixed(row.indent), .Fixed(1.0)) }
-                        for k in line.run_start.to_u64()..(line.run_start + line.run_len).to_u64() {
-                            let run = row.lay.runs[k]
-                            let w = run.width.to_f32() / 64.0
-                            if run.is_atom { draw_mark(a, mut v, "$k", row.marks[run.atom_id.to_u64()], w, l, s); continue }
-                            let from = run.byte_start.to_u64()
-                            let part: view str = row.doc.text[from..from + run.byte_len.to_u64()]
-                            let (pt, face, color) = match run.style_ix {
-                                NAME => (size, ui.FACE_SEMIBOLD, row.color)
-                                TIME => (time_size(size), ui.FACE_REGULAR, l.muted)
-                                TINTED => (size, ui.FACE_REGULAR, row.color)
-                                QUIET => (size, ui.FACE_REGULAR, l.muted)
-                                NAMED if channel == protocol.WHISPERS => (size, ui.FACE_SEMIBOLD, row.tints[0])
-                                x if x >= NAMED => (size, ui.FACE_REGULAR, row.tints[(x - NAMED).to_u64()])
-                                _ => (size, ui.FACE_REGULAR, l.text)
-                            }
-                            if found { color = readable(color, shown_as(l.found, l.solid)) }
-                            // Its width is known. Measured again it can come out a hair wider, and wrap.
-                            let look = v.style(ui.Style { font: chat_font(s, pt, face), color: .Some(color), hover_color: if row.quote != 0 && run.style_ix == row.quote && !thread { .Some(l.text) } else { .None }, skip_text_measure: true })
-                            let h: ui.Sizing = .Fixed(std.f32.ceil(pt * s.tall))
-                            let url = row.link(run.style_ix)
-                            if run.style_ix == NAME && s.name_colors && a.brush_for(channel, plat, row.user_id) is .Some(b) {
-                                if found {
-                                    let fb = [readable(c, shown_as(l.found, l.solid)) for c in b.view_of()]
-                                    draw_painted(a, mut v, "$k", part, fb.view_of(), l.text, chat_font(s, pt, face), std.f32.ceil(pt * s.tall), .Some(w), s)
-                                } else {
-                                    draw_painted(a, mut v, "$k", part, b.view_of(), l.text, chat_font(s, pt, face), std.f32.ceil(pt * s.tall), .Some(w), s)
-                                }
-                            }
-                            else if !url.is_empty() { draw_link(mut v, "$k", if row.mixed { "\u{200e}$part" } else { "$part" }, w, std.f32.ceil(pt * s.tall), look, color) }
-                            else if row.mixed { v.text_box("$k", "\u{200e}$part", .Fixed(w), h, look) } else { v.text_box("$k", part, .Fixed(w), h, look) }
-                            if row.quote != 0 && run.style_ix == row.quote && !thread {
-                                v.on_click(threading(.Open { channel, seq: row.seq }))
-                                if slides { drags(a, mut v, channel, row, threading(.Open { channel, seq: row.seq })) }
-                                v.on_input() { move e => asks_menu(channel, row.seq, e) }
-                            }
-                            if !url.is_empty() {
-                                v.on_click(.Follow { url: url.clone() })
-                                if slides { drags(a, mut v, channel, row, .Follow { url: url.clone() }) }
-                                v.on_input() { move e => on_link(channel, row.seq, url, e) }
-                            }
-                            if channel == protocol.WHISPERS && (run.style_ix == NAME || run.style_ix == NAMED) {
-                                v.on_click(.ReplyTo { channel, seq: row.seq })
-                                v.on_input() { move e => on_name(channel, row.seq, speaks, replies, e) }
-                            }
-                            else if run.style_ix == NAME && !row.user_id.is_empty() {
-                                v.on_click(.Look { channel, user_id: row.user_id.clone() })
-                                if slides { drags(a, mut v, channel, row, .Look { channel, user_id: row.user_id.clone() }) }
-                                v.on_input() { move e => on_name(channel, row.seq, speaks, replies, e) }
-                            }
-                        }
+              if row.system is .Head { group } {
+                v.col("open", ui.Box { h: .Hug }) { mut v =>
+                    draw_system_line(a, mut v, origins, split, s, pane_ch, group, true)
+                    v.stack("body", ui.Box { h: .Hug }) { mut v =>
+                        if speaks { v.on_click(.Choose { id: at_home }) }
+                        draw_row_lines(a, mut v, l, s, channel, plat, row, found, speaks, replies, slides, thread, st, off)
+                        v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
+                        if row.from != 0 && !apart { draw_from(a, mut v, origins, row, s) }
                     }
                 }
-                if row.folded > 0 { draw_fold(mut v, l, s, channel, row) }
+                if s.dividers { v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.divider) }) }) }
+                if row.seq == p.rows.stop { draw_stop(mut v, l) }
+              } else {
+                if apart { v.on_click(.Find { what: .Show { channel, seq: row.seq } }) } else if speaks { v.on_click(.Choose { id: at_home }) }
+                if slides { drags(a, mut v, channel, row, .Choose { id: channel }) }
+                draw_row_lines(a, mut v, l, s, channel, plat, row, found, speaks, replies, slides, thread, st, off)
+                if row.system is .Body { v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
+                if row.deleted && s.gone is .Struck { draw_struck(mut v, l, s, row, s.margin + off + row.left) }
+                if s.dividers { v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.divider) }) }) }
+                if row.seq == p.rows.stop { draw_stop(mut v, l) }
+                if row.from != 0 && !apart { draw_from(a, mut v, origins, row, s) }
+                if row.mention { v.rect("edge", ui.Box { w: .Fixed(3.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.edge(row.tint)) }) }) }
+                if off > 0.0 { draw_slide(a, mut v, std.f32.min(off, p.frame.w), row.h) }
+                if speaks && !slid && !(a.slide.stage is .Sliding) && !row.user_id.is_empty() && v.hover_within(mine) { draw_acts(a, mut v, channel, row) }
               }
-              if row.deleted && s.gone is .Struck { draw_struck(mut v, l, s, row, s.margin + off + row.left) }
-              if s.dividers { v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.divider) }) }) }
-              if row.seq == p.rows.stop { draw_stop(mut v, l) }
-              if row.from != 0 && !apart { draw_from(a, mut v, origins, row, s) }
-              if row.mention { v.rect("edge", ui.Box { w: .Fixed(3.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.edge(row.tint)) }) }) }
-              if off > 0.0 { draw_slide(a, mut v, std.f32.min(off, p.frame.w), row.h) }
-              if speaks && !slid && !(a.slide.stage is .Sliding) && !row.user_id.is_empty() && v.hover_within(mine) { draw_acts(a, mut v, channel, row) }
             }
             v.on_input() { move e => asks_menu(channel, row.seq, e) }
         }

@@ -1,0 +1,308 @@
+namespace coven
+
+fn sys_gap(seq: i64, times: u64, span_ms: i64, filled: bool = false, notice: str = "") -> protocol.Message {
+    let text = if !notice.is_empty() { notice.clone() } else if times <= 1 {
+        "The server wasn't getting this chat from Twitch for ${protocol.duration(span_ms)}. ${if filled { "What was sent then comes from recent-messages.robotty.de." } else { "Messages sent then are missing." }}"
+    } else {
+        "The server wasn't getting this chat from Twitch $times times (${protocol.duration(span_ms)} in all). ${if filled { "What was sent then comes from recent-messages.robotty.de." } else { "Messages sent then are missing." }}"
+    }
+    protocol.Message { seq, kind: .System, notice: text, sent_ms: seq * 1000, facts: .Some(protocol.Facts { what: "gap", times, span_ms, filled }) }
+}
+
+fn sys_air(seq: i64, text: str) -> protocol.Message {
+    protocol.Message { seq, kind: .System, notice: text.clone(), sent_ms: seq * 1000, facts: .Some(protocol.Facts { what: "air" }) }
+}
+
+fn sys_emotes(seq: i64, text: str) -> protocol.Message {
+    protocol.Message { seq, kind: .System, notice: text.clone(), sent_ms: seq * 1000, facts: .Some(protocol.Facts { what: "emotes" }) }
+}
+
+fn sys_mod(seq: i64, text: str) -> protocol.Message {
+    protocol.Message { seq, kind: .System, notice: text.clone(), sent_ms: seq * 1000, modded: .Some(.Ban) }
+}
+
+fn sys_retired(seq: i64) -> protocol.Message {
+    protocol.Message { seq, kind: .System, notice: "", sent_ms: seq * 1000, deleted: true }
+}
+
+fn sys_app(move msgs: Vec<protocol.Message>) -> App {
+    let a = App { device: "test", account: .None, prefs: Prefs {} }
+    a.m.hear(.Welcome { user: "me", host: true, channels: [channel(1, "forsen", 0)], tabs: [protocol.Tab { id: 1, columns: [one(1)] }], images: "" })
+    a.m.hear(.Messages { channel: 1, rev: 100, fresh: true, messages: move msgs })
+    a.screen = .Chat
+    a
+}
+
+test "gaps collapse into a slim grey divider from Facts and expand and collapse on click" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(600.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let msgs: Vec<protocol.Message> = [said(1, "ada", "hello")]
+        for s in 2..11i64 { msgs.push(sys_gap(s, 1, 60000)) }
+        msgs.push(said(11, "bo", "still here?"))
+        let a = sys_app(move msgs)
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert a.panes[0].rows.rows.len() == 3
+        let mid = a.panes[0].rows.rows[1]
+        assert mid.seq == 10
+        assert mid.system is .Closed { group } && group.label == "9 gaps · 9 min" && group.seqs.len() == 9
+
+        // Clicking opens the group with a Head row followed by Body rows.
+        a.on_display(.ToggleSystem { channel: 1, seqs: [2, 3, 4, 5, 6, 7, 8, 9, 10] })
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert a.panes[0].rows.rows.len() == 11
+        assert a.panes[0].rows.rows[1].system is .Head { group } && group.label == "9 gaps · 9 min"
+        assert a.panes[0].rows.rows[2].system is .Body && a.panes[0].rows.rows[9].system is .Body
+
+        // Clicking again folds them back into one divider.
+        a.on_display(.ToggleSystem { channel: 1, seqs: [2, 3, 4, 5, 6, 7, 8, 9, 10] })
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert a.panes[0].rows.rows.len() == 3 && a.panes[0].rows.rows[1].system is .Closed { .. }
+    }
+}
+
+test "retired rows vanish, air notices prune to the latest, moderator lines split runs, and tabs stay quiet" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(600.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let msgs: Vec<protocol.Message> = [
+            said(1, "ada", "hi")
+            sys_retired(2)
+            sys_air(3, "forsen is live: morning")
+            sys_air(4, "forsen is no longer live.")
+            sys_mod(5, "ada was banned.")
+            sys_gap(6, 1, 15000, true)
+            sys_emotes(7, "7TV added Pog")
+            sys_emotes(8, "7TV added LUL")
+        ]
+        let a = sys_app(move msgs)
+        let _ = a.arrange(sh, 600.0, 400.0)
+        // Row 0: chat 1; Row 1: solo latest air 4 (3 pruned, 2 retired); Row 2: mod ban 5; Row 3: collapsed 3 notices (6, 7, 8).
+        assert a.panes[0].rows.rows.len() == 4
+        assert a.panes[0].rows.rows[0].seq == 1 && a.panes[0].rows.rows[0].system is .None
+        assert a.panes[0].rows.rows[1].seq == 4 && a.panes[0].rows.rows[1].system is .Alone
+        assert a.panes[0].rows.rows[2].seq == 5 && a.panes[0].rows.rows[2].system is .None
+        assert a.panes[0].rows.rows[3].system is .Closed { group } && group.label == "3 notices" && group.seqs == [6, 7, 8]
+
+        // Only filled gaps label as "Gap filled · ...".
+        let b = sys_app(move [sys_gap(1, 1, 60000, true)])
+        let _ = b.arrange(sh, 600.0, 400.0)
+        assert b.panes[0].rows.rows.len() == 1 && b.panes[0].rows.rows[0].system is .Closed { group } && group.label == "Gap filled · 1 min"
+
+        // Only retired lines leave the room empty with no_live_messages true.
+        let c = sys_app(move [sys_retired(1)])
+        let _ = c.arrange(sh, 600.0, 400.0)
+        assert c.panes[0].rows.rows.is_empty() && no_live_messages(c.m.rooms[0].messages)
+
+        // System notices never light up an unread tab.
+        let m = joined()
+        m.rooms[1].info.read = 5
+        m.rooms[1].shown = 5
+        assert m.rooms[1].lit() == .Quiet
+        m.hear(.Messages { channel: 2, rev: 10, fresh: false, messages: [sys_gap(6, 1, 10000), sys_air(7, "two is live."), sys_emotes(8, "7TV added Pog")] })
+        assert m.rooms[1].lit() == .Quiet
+    }
+}
+
+test "below stays accurate across gaps in single and merged splits, and holding recovers on release" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 120.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        // Single split: scroll up, chat arrives, then gap 1, then gap 2.
+        let a = sys_app(move [said(s, "ada", "line $s") for s in 1..25i64])
+        let _ = a.arrange(sh, 500.0, 120.0)
+        a.panes[0].rows.scroll(-200.0)
+        assert !a.panes[0].rows.follow && a.panes[0].rows.below == 0
+        a.m.hear(.Messages { channel: 1, rev: 25, fresh: false, messages: [said(25, "bo", "real")] })
+        assert a.arrange(sh, 500.0, 120.0) && a.panes[0].rows.below == 1 && a.panes[0].rows.news_below() == 1
+        a.m.hear(.Messages { channel: 1, rev: 26, fresh: false, messages: [sys_gap(26, 1, 2000)] })
+        assert a.arrange(sh, 500.0, 120.0) && a.panes[0].rows.below == 2 && a.panes[0].rows.news_below() == 1
+        a.m.hear(.Messages { channel: 1, rev: 27, fresh: false, messages: [sys_gap(27, 1, 3000)] })
+        assert a.arrange(sh, 500.0, 120.0) && a.panes[0].rows.below == 2 && a.panes[0].rows.news_below() == 1
+
+        // Following while held: a gap arrives, then hold expires -> chat catches up to bottom, and slid is set.
+        a.panes[0].rows.latest()
+        let _ = a.arrange(sh, 500.0, 120.0)
+        a.panes[0].rows.slid = false
+        a.m.hear(.Messages { channel: 1, rev: 28, fresh: false, messages: [said(28, "bo", "split")] })
+        assert a.arrange(sh, 500.0, 120.0) && a.panes[0].rows.slid
+        a.panes[0].rows.slid = false
+        // A new gap line arriving while following sets slid too.
+        a.m.hear(.Messages { channel: 1, rev: 29, fresh: false, messages: [sys_gap(29, 1, 4000)] })
+        assert a.arrange(sh, 500.0, 120.0) && a.panes[0].rows.slid
+        // Now hold under pointer while a chat + gap arrive, then release.
+        a.pointed = 1
+        let _ = a.arrange(sh, 500.0, 120.0)
+        assert a.panes[0].rows.held
+        a.m.hear(.Messages { channel: 1, rev: 30, fresh: false, messages: [said(30, "bo", "under"), sys_gap(31, 1, 2000)] })
+        let _ = a.arrange(sh, 500.0, 120.0)
+        assert a.panes[0].rows.held && !a.panes[0].rows.at_end()
+        a.held_until = 0
+        assert a.arrange(sh, 500.0, 120.0) && !a.panes[0].rows.held && a.panes[0].rows.at_end() && a.panes[0].rows.slid
+
+        // Merged split: same scroll-up + chat + gap 1 + gap 2 preserves news_below == 1.
+        let m = merged()
+        let _ = m.arrange(sh, 500.0, 120.0)
+        m.panes[0].rows.scroll(-200.0)
+        m.m.hear(.Messages { channel: 1, rev: 320, fresh: false, messages: [said(320, "bo", "real")] })
+        assert m.arrange(sh, 500.0, 120.0) && m.panes[0].rows.news_below() == 1
+        m.m.hear(.Messages { channel: 2, rev: 321, fresh: false, messages: [sys_gap(321, 1, 5000)] })
+        assert m.arrange(sh, 500.0, 120.0) && m.panes[0].rows.news_below() == 1
+        m.m.hear(.Messages { channel: 2, rev: 322, fresh: false, messages: [sys_gap(322, 1, 7000)] })
+        assert m.arrange(sh, 500.0, 120.0) && m.panes[0].rows.news_below() == 1
+        let last = m.panes[0].rows.rows[m.panes[0].rows.rows.len() - 1]
+        assert last.system is .Closed { group } && group.channels == [2] && group.label == "2 gaps · 12 s"
+    }
+}
+
+test "plugin answers skip gaps, remarks on a system line stay visible, and emptying allows later notices" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(600.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = sys_app(move [said(1, "ada", "hi"), sys_gap(2, 1, 5000)])
+        let _ = a.arrange(sh, 600.0, 400.0)
+        // Plugin answer attaches to chat message 1, not the collapsed gap 2.
+        a.m.hear(.Answered { channel: 1, by: "Dice", text: [protocol.Bit { text: "6" }], asked: true })
+        assert protocol.plain_text(a.m.notes_on(1, 1)) == "\nDice: 6" && a.m.notes_on(1, 2).is_empty()
+        // If only system lines exist, an asked answer falls back to `m.done`.
+        let b = sys_app(move [sys_gap(1, 1, 5000)])
+        b.m.hear(.Answered { channel: 1, by: "Dice", text: [protocol.Bit { text: "4" }], asked: true })
+        assert b.m.done == "Dice: 4"
+        // A remark placed directly on a system line keeps it uncollapsed so the note stays visible.
+        a.m.hear(.Remarks { channel: 1, fresh: false, remarks: [protocol.Remark { seq: 2, plugin: 1, by: "P", note: [protocol.Bit { text: "noted" }] }] })
+        assert a.arrange(sh, 600.0, 400.0) && a.panes[0].rows.rows.len() == 2 && a.panes[0].rows.rows[1].system is .None
+
+        // Emptying the chat (`wiped`) still shows a later live/offline notice that arrives at a higher seq.
+        a.m.rooms[0].wiped = 2
+        a.m.rooms[0].messages = []
+        a.m.rooms[0].change = Change { reset: true }
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert a.panes[0].rows.rows.is_empty()
+        a.m.hear(.Messages { channel: 1, rev: 4, fresh: false, messages: [sys_retired(2), sys_air(4, "forsen is live.")] })
+        assert a.arrange(sh, 600.0, 400.0) && a.panes[0].rows.rows.len() == 1 && a.panes[0].rows.rows[0].seq == 4
+    }
+}
+
+test "jumping to a collapsed or superseded system line reveals it without polluting expanded for chat" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(600.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = sys_app(move [said(1, "ada", "hi"), sys_air(2, "forsen is live: old"), sys_air(3, "forsen is no longer live."), sys_gap(4, 1, 10000), said(5, "bo", "yo")])
+        let _ = a.arrange(sh, 600.0, 400.0)
+        // Jumping to superseded live line 2 reveals it without an error message.
+        let cmds = ui.Cmds.new<Msg>()
+        a.finding(.Show { channel: 1, seq: 2 }, mut cmds)
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert a.m.done.is_empty() && a.panes[0].rows.mark == 2 && a.panes[0].rows.has_exact(2)
+        // Jumping to an unloaded normal chat message must not add it to `ink.expanded`.
+        a.m.online = true
+        let cmds2 = ui.Cmds.new<Msg>()
+        a.finding(.Show { channel: 1, seq: 999 }, mut cmds2)
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert !a.ink.expanded.contains(999)
+    }
+}
+
+test "trimming through a collapsed or expanded group rebuilds the front cleanly" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(600.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        // Build TRIM_AT messages where the trim boundary (KEEP from the end = index 1000) cuts a 4-gap run.
+        let msgs: Vec<protocol.Message> = [said(s, "ada", "$s") for s in 1..999i64]
+        for s in 999..1003i64 { msgs.push(sys_gap(s, 1, 5000)) }
+        for s in 1003..3000i64 { msgs.push(said(s, "ada", "$s")) }
+        let a = sys_app(move msgs)
+        let _ = a.arrange(sh, 600.0, 400.0)
+        // One more message reaches TRIM_AT (3000) and drops 1..1000 (1000 messages), leaving gaps 1001 and 1002.
+        a.m.hear(.Messages { channel: 1, rev: 3000, fresh: false, messages: [said(3000, "ada", "3000")] })
+        let _ = a.arrange(sh, 600.0, 400.0)
+        assert a.m.rooms[0].messages[0].seq == 1001
+        assert a.panes[0].rows.rows[0].system is .Closed { group } && group.seqs == [1001, 1002] && group.label == "2 gaps · 10 s"
+
+        // Same test when the group is expanded: dropping Head promotes the first surviving gap to Head.
+        let msgs2: Vec<protocol.Message> = [said(s, "ada", "$s") for s in 1..999i64]
+        for s in 999..1003i64 { msgs2.push(sys_gap(s, 1, 5000)) }
+        for s in 1003..3000i64 { msgs2.push(said(s, "ada", "$s")) }
+        let b = sys_app(move msgs2)
+        for s in 999..1003i64 { let _ = b.ink.expanded.insert(s) }
+        let _ = b.arrange(sh, 600.0, 400.0)
+        b.m.hear(.Messages { channel: 1, rev: 3000, fresh: false, messages: [said(3000, "ada", "3000")] })
+        let _ = b.arrange(sh, 600.0, 400.0)
+        assert b.panes[0].rows.rows[0].seq == 1001 && b.panes[0].rows.rows[0].system is .Head { group } && group.seqs == [1001, 1002]
+        assert b.panes[0].rows.rows[1].seq == 1002 && b.panes[0].rows.rows[1].system is .Body
+    }
+}
+
+test "the grey divider lays out centered hairlines, opens and closes on click, and allows double-click word copy" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = sys_app(move [said(1, "ada", "before"), sys_gap(2, 1, 30000), sys_gap(3, 1, 90000), said(4, "bo", "after")])
+        let w = ui.Scene.open<Msg>(4096, 800.0, 400.0)
+        let sh = ui.Window.open(800.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        next_frame(mut a, mut w, mut sh)
+        let row_id = split_id(1).child("messages").child("list").index(3)
+        let line_id = row_id.child("system_line")
+        let left_r = w.rect_of(line_id.child("left")) ?? ui.Rect.zero()
+        let label_r = w.rect_of(line_id.child("label")) ?? ui.Rect.zero()
+        let right_r = w.rect_of(line_id.child("right")) ?? ui.Rect.zero()
+        assert left_r.w > 10.0 && right_r.w > 10.0 && label_r.w > 10.0
+        assert left_r.h == 1.0 && right_r.h == 1.0 && left_r.x + left_r.w <= label_r.x + 1.0 && label_r.x + label_r.w <= right_r.x + 20.0
+
+        // Clicking the divider opens both gap rows in place, with the clickable header on the first.
+        click_id(mut a, mut w, mut sh, line_id)
+        next_frame(mut a, mut w, mut sh)
+        assert a.panes[0].rows.rows.len() == 4
+        assert a.panes[0].rows.rows[1].system is .Head { .. } && a.panes[0].rows.rows[2].system is .Body
+
+        // Double-clicking a word in the opened Head row copies it instead of collapsing the group.
+        let head_id = split_id(1).child("messages").child("list").index(2)
+        let head_r = w.rect_of(head_id) ?? ui.Rect.zero()
+        let body_y = system_line_h(a.look.shape) + 8.0
+        let _ = on(mut a, .CopyWord { channel: 1, seq: 2, x: 120.0, y: body_y }, ui.Cmds.new<Msg>())
+        assert head_r.h > system_line_h(a.look.shape) && !a.copy.is_empty() && a.panes[0].rows.rows.len() == 4
+
+        // Clicking the opened header divider folds them back into one grey line.
+        click_id(mut a, mut w, mut sh, head_id.child("open").child("system_line"))
+        next_frame(mut a, mut w, mut sh)
+        assert a.panes[0].rows.rows.len() == 3 && a.panes[0].rows.rows[1].system is .Closed { .. }
+    }
+}
+
+test "loading older messages in a heavily filtered split keeps scrolled up, merged divider right-click works, and hiding a deleted separator merges gaps" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        // Filtered/short split stays unfollowed while paging older messages.
+        let a = sys_app(move [said(10, "b", "hidden")])
+        a.m.rooms[0].more = true
+        assert a.m.put_ignore(.None, .Some(protocol.Ignore { text: "b", chatter: true }))
+        let _ = a.arrange(sh, 500.0, 300.0)
+        assert a.panes[0].rows.rows.is_empty() && a.panes[0].rows.short()
+        a.panes[0].rows.scroll(-20.0)
+        assert !a.panes[0].rows.follow && a.panes[0].rows.near_top()
+        a.m.hear(.Older { channel: 1, messages: [said(5, "a", "shown"), said(6, "b", "hidden")], more: true })
+        assert a.arrange(sh, 500.0, 300.0) && a.panes[0].rows.rows.len() == 1 && !a.panes[0].rows.follow && a.panes[0].rows.near_top()
+
+        // Multi-channel merged divider sets `from` to the channel owning `seq` so right-click menu works.
+        let m = merged()
+        let _ = m.arrange(sh, 500.0, 300.0)
+        m.m.hear(.Messages { channel: 1, rev: 320, fresh: false, messages: [sys_gap(320, 1, 5000)] })
+        m.m.hear(.Messages { channel: 2, rev: 321, fresh: false, messages: [sys_gap(321, 1, 7000)] })
+        assert m.arrange(sh, 500.0, 300.0)
+        let div = m.panes[0].rows.rows[m.panes[0].rows.rows.len() - 1]
+        assert div.seq == 321 && div.from == 2 && div.system is .Closed { group } && group.channels == [1, 2]
+        assert !m.choices(Menu { channel: div.from, seq: div.seq, x: 0.0, y: 0.0 }).is_empty()
+
+        // Deleting a hidden message between two gaps merges them into one divider.
+        let c = sys_app(move [sys_gap(1, 1, 4000), said(2, "ada", "bye"), sys_gap(3, 1, 6000)])
+        c.ink.base.shape.gone = .Hidden
+        c.ink.rev += 1
+        let _ = c.arrange(sh, 500.0, 300.0)
+        assert c.panes[0].rows.rows.len() == 3
+        let gone = said(2, "ada", "bye")
+        gone.deleted = true
+        c.m.hear(.Messages { channel: 1, rev: 4, fresh: false, messages: [gone] })
+        assert c.arrange(sh, 500.0, 300.0) && c.panes[0].rows.rows.len() == 1
+        assert c.panes[0].rows.rows[0].system is .Closed { group } && group.seqs == [1, 3] && group.label == "2 gaps · 10 s"
+    }
+}

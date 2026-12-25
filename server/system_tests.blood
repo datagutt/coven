@@ -1,0 +1,161 @@
+namespace coven_server
+
+test "consecutive gaps fold by retiring the old row, and moderator lines or real chat split them" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = Hub.new()?
+        joined(mut h, "kaia", NOW)?
+        h.ask(0, .Add { platform: "twitch", name: "forsen" }, NOW)?
+        h.hear(.In { platform: "twitch", name: "forsen", id: "1" }, NOW)?
+        // Three gaps in a silent chat retire the older rows and keep one combined row at the newest seq.
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 2000, NOW + 10000) }], NOW + 10000)?
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 5000, NOW + 20000) }], NOW + 20000)?
+        let ev = record([Incoming { channel: 1, what: gap_message("twitch", 120000, NOW + 200000) }], NOW + 200000)?
+        let rows = page(1, std.i64.MAX)?.0
+        assert rows.len() == 1
+        assert rows[0].notice == "The server wasn't getting this chat from Twitch 3 times (2 min in all). Messages sent then are missing."
+        assert rows[0].facts == .Some(protocol.Facts { what: "gap", times: 3, span_ms: 127000, filled: false })
+        assert ev[0] is .Messages { messages, .. } && messages.len() == 2 && messages[0].deleted && messages[1].seq == rows[0].seq
+        // System lines alone do not count as unread channel news.
+        assert channels_of(1, h.live)?[0].newest == 0
+
+        // A moderator line ends the silent stretch, so a later gap does not fold across it.
+        let ban = Act { what: .Ban, user: "7", name: "ada", since: NOW + 210000, at: NOW + 210000 }
+        let _ = record([Incoming { channel: 1, what: .Did { act: ban } }], NOW + 210000)?
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 4000, NOW + 220000) }], NOW + 220000)?
+        let after_ban = page(1, std.i64.MAX)?.0
+        assert after_ban.len() == 3 && after_ban[0].facts == .Some(protocol.Facts { what: "gap", times: 3, span_ms: 127000, filled: false })
+        assert after_ban[1].modded == .Some(.Ban)
+        assert after_ban[2].facts == .Some(protocol.Facts { what: "gap", times: 1, span_ms: 4000, filled: false })
+
+        // An untagged legacy row is left alone and never counted into a new gap.
+        let _ = record([Incoming { channel: 1, what: system_message("The server wasn't getting this chat from Twitch for 5 s. Nothing was sent then, says recent-messages.robotty.de.", NOW + 230000) }], NOW + 230000)?
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 2000, NOW + 240000) }], NOW + 240000)?
+        let with_old = page(1, std.i64.MAX)?.0
+        assert with_old.len() == 4
+        assert with_old[3].facts == .Some(protocol.Facts { what: "gap", times: 2, span_ms: 6000, filled: false })
+
+        // Real chat starts a fresh stretch and advances `newest`.
+        let _ = record([Incoming { channel: 1, what: said_by("7", "m1", "hello", NOW + 250000) }], NOW + 250000)?
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 3000, NOW + 260000) }], NOW + 260000)?
+        let final_rows = page(1, std.i64.MAX)?.0
+        assert final_rows.len() == 6 && final_rows[5].facts == .Some(protocol.Facts { what: "gap", times: 1, span_ms: 3000, filled: false })
+        assert channels_of(1, h.live)?[0].newest == final_rows[4].seq
+    }
+}
+
+test "superseded live and offline lines retire and insert at the end to keep timestamps in order" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let _ = record([Incoming { channel: 1, what: air_message("forsen is live: morning", NOW) }], NOW)?
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 30000, NOW + 60000) }], NOW + 60000)?
+        let _ = record([Incoming { channel: 1, what: air_message("forsen is no longer live.", NOW + 120000) }], NOW + 120000)?
+        let rows = page(1, std.i64.MAX)?.0
+        assert rows.len() == 2
+        // The gap stays first (NOW + 60s), and the new offline line sits after it (NOW + 120s).
+        assert rows[0].facts is .Some(f) && f.what == "gap" && rows[0].sent_ms == NOW + 60000
+        assert rows[1].notice == "forsen is no longer live." && rows[1].sent_ms == NOW + 120000 && rows[1].seq > rows[0].seq
+    }
+}
+
+test "a gap confirmed empty is retired, excluded from pages and search, and still anchors the next gap" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = curious(true, "xqc")?
+        let _ = record([Incoming { channel: 1, what: said_by("7", "m1", "before", NOW) }], NOW)?
+        mark_alive(NOW + 1000)?
+        let h2 = Hub.new()?
+        h2.earlier = Earlier { on: true }
+        let at_reconnect = NOW + 61000
+        comes_in(mut h2, at_reconnect)?
+        let before_fill = page(1, std.i64.MAX)?.0
+        assert before_fill.len() == 2
+        let gap_seq = before_fill[1].seq
+        // The service returns only the overlap message `m1`: nothing was sent during the gap.
+        give(mut h2, .Some([old("m1", "7", NOW, "before")]), at_reconnect)?
+        let after_fill = page(1, std.i64.MAX)?.0
+        assert after_fill.len() == 1 && after_fill[0].text == "before"
+        assert page_after(1, 0)?.0.len() == 1
+        assert around(1, after_fill[0].seq)? is .Around { messages, .. } && messages.len() == 1
+        // A leaf search (regex/flag) also skips retired rows.
+        let s = Search { seat: 1, id: 1, channels: [1], wanted: sought("has:text"), sieve: sought("has:text").sieve(), before: std.i64.MAX }
+        while !look(mut s)? {}
+        assert !s.hits.any({ x => x.message.seq == gap_seq })
+        // A client catching up from before the retirement still learns the gap was retired.
+        assert catch_up(1, gap_seq)? is .Messages { messages: missed, .. } && missed.any({ m => m.seq == gap_seq && m.deleted && m.notice.is_empty() })
+        // Reconnecting later without `h.lost` (e.g. re-added channel) uses the retired gap's timestamp, not `m1`'s older time.
+        let h3 = Hub.new()?
+        let _ = h3.lost.remove(1)
+        h3.hear(.In { platform: "twitch", name: "xqc", id: "71092938" }, at_reconnect + 10000)?
+        let next_rows = page(1, std.i64.MAX)?.0
+        assert next_rows.len() == 2 && next_rows[1].facts == .Some(protocol.Facts { what: "gap", times: 1, span_ms: 10000, filled: false })
+    }
+}
+
+test "a partially filled folded gap is not reported as fully filled, and later gaps do not fold into it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let _ = curious(true, "xqc")?
+        let _ = record([Incoming { channel: 1, what: said_by("7", "m1", "before", NOW) }], NOW)?
+        mark_alive(NOW + 1000)?
+        let h = Hub.new()?
+        h.earlier = Earlier { on: true }
+        // Gap 1 opens and is already in flight before Gap 2 opens with no chat in between.
+        comes_in(mut h, NOW + 61000)?
+        h.tend_earlier(NOW + 61000 + DRESS_MS)?
+        let q1 = std.mem.replace(mut h.earlier.ask, .None) ?? fail sql.Error.NotFound
+        h.hear(.Lost { platform: "twitch", name: "", why: "drop" }, NOW + 62000)?
+        comes_in(mut h, NOW + 65000)?
+        // Gap 1 arrives WITHOUT `m1` (partial fill: only `m5` from during Gap 1).
+        h.recalled(Recalled { gap: q1.gap, lines: .Some(recalls([old("m5", "7", NOW + 50000, "mid1")])) }, NOW + 65000 + DRESS_MS)
+        h.tend_earlier(NOW + 65000 + DRESS_MS + SETTLE_MS)?
+        // Gap 2 arrives with `m5` (from Gap 1) and `m6` (from Gap 2), still WITHOUT `m1`.
+        give(mut h, .Some([old("m5", "7", NOW + 50000, "mid1"), old("m6", "7", NOW + 63000, "mid2")]), NOW + 70000 + DRESS_MS)?
+        let rows = page(1, std.i64.MAX)?.0
+        let gap_rows = [r.clone() for r in rows if r.facts is .Some(f) && f.what == "gap"]
+        assert gap_rows.len() == 1
+        assert gap_rows[0].notice.contains("Some of what was sent then comes from recent-messages.robotty.de.")
+        assert gap_rows[0].facts is .Some(f) && !f.filled && f.times == 2
+        // Even if no newer chat exists after a partial gap, another gap must not fold into it.
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 5000, NOW + 90000) }], NOW + 90000)?
+        let after = [r.clone() for r in page(1, std.i64.MAX)?.0 if r.facts is .Some(f) && f.what == "gap"]
+        assert after.len() == 2 && after[1].facts == .Some(protocol.Facts { what: "gap", times: 1, span_ms: 5000, filled: false })
+    }
+}
+
+test "a folded gap marks its replacement partial when the first fetch arrives, and upgrades if the second completes it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        // Case 1: Gap 1 stores messages while Gap 2 fails -> combined line says some messages came from the service.
+        let _ = curious(true, "xqc")?
+        let _ = record([Incoming { channel: 1, what: said_by("7", "m1", "before", NOW) }], NOW)?
+        mark_alive(NOW + 1000)?
+        let h = Hub.new()?
+        h.earlier = Earlier { on: true }
+        comes_in(mut h, NOW + 61000)?
+        h.tend_earlier(NOW + 61000 + DRESS_MS)?
+        let q1 = std.mem.replace(mut h.earlier.ask, .None) ?? fail sql.Error.NotFound
+        h.hear(.Lost { platform: "twitch", name: "", why: "drop" }, NOW + 62000)?
+        comes_in(mut h, NOW + 65000)?
+        h.recalled(Recalled { gap: q1.gap, lines: .Some(recalls([old("m5", "7", NOW + 50000, "mid1")])) }, NOW + 65000 + DRESS_MS)
+        h.tend_earlier(NOW + 65000 + DRESS_MS + SETTLE_MS)?
+        give(mut h, .None, NOW + 70000 + DRESS_MS)?
+        let gaps1 = [r.clone() for r in page(1, std.i64.MAX)?.0 if r.facts is .Some(f) && f.what == "gap"]
+        assert gaps1.len() == 1 && gaps1[0].notice.contains("Some of what was sent then comes from recent-messages.robotty.de.")
+        assert gaps1[0].facts is .Some(f) && !f.filled && f.times == 2
+    }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        // Case 2: Gap 1 marks the combined line partial, then Gap 2 arrives with full overlap and upgrades it to filled.
+        let _ = curious(true, "xqc")?
+        let _ = record([Incoming { channel: 1, what: said_by("7", "m1", "before", NOW) }], NOW)?
+        mark_alive(NOW + 1000)?
+        let h = Hub.new()?
+        h.earlier = Earlier { on: true }
+        comes_in(mut h, NOW + 61000)?
+        h.tend_earlier(NOW + 61000 + DRESS_MS)?
+        let q1 = std.mem.replace(mut h.earlier.ask, .None) ?? fail sql.Error.NotFound
+        h.hear(.Lost { platform: "twitch", name: "", why: "drop" }, NOW + 62000)?
+        comes_in(mut h, NOW + 65000)?
+        h.recalled(Recalled { gap: q1.gap, lines: .Some(recalls([old("m5", "7", NOW + 50000, "mid1")])) }, NOW + 65000 + DRESS_MS)
+        h.tend_earlier(NOW + 65000 + DRESS_MS + SETTLE_MS)?
+        give(mut h, .Some([old("m1", "7", NOW, "before"), old("m5", "7", NOW + 50000, "mid1"), old("m6", "7", NOW + 63000, "mid2")]), NOW + 70000 + DRESS_MS)?
+        let gaps2 = [r.clone() for r in page(1, std.i64.MAX)?.0 if r.facts is .Some(f) && f.what == "gap"]
+        assert gaps2.len() == 1 && gaps2[0].notice.contains("What was sent then comes from recent-messages.robotty.de.")
+        assert gaps2[0].facts is .Some(f) && f.filled && f.times == 2
+    }
+}
