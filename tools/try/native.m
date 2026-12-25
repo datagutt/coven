@@ -79,6 +79,7 @@ int main(void) { @autoreleasepool {
     w.shown = NSWindowOcclusionStateVisible;
     coven_window_follow(w);
     settle();
+    CHECK(!w.movable);
     CHECK(coven_window_visible() == 1 && coven_window_full() == 0);
     NSNotificationCenter *posts = NSNotificationCenter.defaultCenter;
     w.shown = 0; [posts postNotificationName:NSWindowDidChangeOcclusionStateNotification object:w];

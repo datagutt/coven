@@ -106,9 +106,13 @@ fn draw_strip(a: App, mut v: ui.View<Msg>) {
     for n in 0..a.strip.len() {
         if !a.strip_shows(n) { continue }
         v.row_at("strip", n, ui.Box { h: .Fixed(STRIP), align: .Center, style: bar }) { mut v =>
-            if n == 0 && a.prefs.tabs == .Top { v.spacer("lights", .Fixed(a.lights()), .Fixed(1.0)) }
+            if n == 0 && a.prefs.tabs == .Top && a.lights() > 0.0 {
+                v.row("lights", ui.Box { w: .Fixed(a.lights()), h: .Fill }) { mut v => }
+                mac_title_drag(mut v, true)
+            }
             for id in a.strip[n] { draw_tab(a, mut v, id, false) }
-            v.spacer("fill", .Fill, .Fixed(1.0))
+            v.row("fill", ui.Box { w: .Fill, h: .Fill }) { mut v => }
+            if a.prefs.tabs == .Top { mac_title_drag(mut v, true) }
             if n == 0 {
                 draw_login_button(a, mut v)
                 draw_add_button(a, mut v)
@@ -159,6 +163,10 @@ fn draw_add_places(a: App, mut v: ui.View<Msg>, place: Place, first: bool, last:
 
 fn draw_sign_in(a: App, mut v: ui.View<Msg>) {
     let l = a.look
+    if on_mac() {
+        v.row("bar", ui.Box { h: .Fixed(STRIP) }) { mut v => }
+        mac_title_drag(mut v)
+    }
     v.col("sign_in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("form", ui.Box { w: .Fixed(std.f32.min(400.0, a.window_w - 32.0)), gap: 12.0 }) { mut v =>
             say(mut v, "title", "Coven", 30.0, ui.FACE_BOLD, l.text)
@@ -244,24 +252,29 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
     let to = a.aim(f.channel)
     let here = f.channel == a.m.current && a.panes.len() > 1
     let room = a.title_room(i)
+    let drag = a.head_drag(i)
     v.col_at("split", split_key(f.channel), ui.Box { h: .Fixed(f.h) }) { mut v =>
-        let head = v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true } })
+        let head = v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets { left: PAD_X, top: 0.0, right: if drag > 0.0 { 0.0 } else { 2.0 }, bottom: 0.0, specified: true } })
         v.row("head", ui.Box { h: .Fixed(HEAD), gap: 8.0, align: .Center, style: head }) { mut v =>
             v.on_click(.Choose { id: f.channel })
             if i == 0 { draw_corner(a, mut v, "head") }
-            if !a.panes[i].also.is_empty() { draw_sources(a, mut v, i); return }
-            // With less room these would push out the button that closes the split.
-            if room >= 70.0 { draw_icon(a, mut v, a.m.rooms[r].info.platform) }
-            draw_name(a, mut v, f.channel, a.m.rooms[r].info.name, room, if here { l.accent } else { l.text })
-            if room >= 120.0 { draw_platform(a, mut v, a.m.rooms[r].info.platform) }
-            if !a.m.rooms[r].info.live && a.m.online {
-                draw_state(a, mut v, a.m.rooms[r].info.offline)
+            if !a.panes[i].also.is_empty() {
+                draw_sources(a, mut v, i)
+            } else {
+                // With less room these would push out the button that closes the split.
+                if room >= 70.0 { draw_icon(a, mut v, a.m.rooms[r].info.platform) }
+                draw_name(a, mut v, f.channel, a.m.rooms[r].info.name, room, if here { l.accent } else { l.text })
+                if room >= 120.0 { draw_platform(a, mut v, a.m.rooms[r].info.platform) }
+                if !a.m.rooms[r].info.live && a.m.online {
+                    draw_state(a, mut v, a.m.rooms[r].info.offline)
+                }
+                draw_filtered(a, mut v, i)
+                draw_zoomed(a, mut v, f.channel)
+                draw_translates(a, mut v, i)
+                draw_opener(a, mut v, f.channel)
+                small(a, mut v, "close", "×", false, 15.0, .Close { channel: f.channel })
             }
-            draw_filtered(a, mut v, i)
-            draw_zoomed(a, mut v, f.channel)
-            draw_translates(a, mut v, i)
-            draw_opener(a, mut v, f.channel)
-            small(a, mut v, "close", "×", false, 15.0, .Close { channel: f.channel })
+            draw_head_drag(a, mut v, drag)
         }
         if f.channel == protocol.WHISPERS && a.covered(.Private, "whispers") { draw_covered(a, mut v, i, "whispers", "Whispers are"); return }
         if a.finds_in(f.channel) { draw_find(a, mut v); return }
