@@ -106,6 +106,7 @@ pub fn phone_open(snapshot: [u8]) -> u64 {
         p.a.tells = true
         if p.a.account is .Some(x) { p.a.screen = .Chat; p.a.typed = load_drafts(p.dir); p.a.tell.push(.SignIn { account: x.clone() }) }
         else if std.sys.Env.var("COVEN_LINK") is .Some(link) { let n = link.len(); p.link.set(move link, n, n) }
+        if std.sys.Env.var("COVEN_GO") is .Some(n) { p.going = std.num.parse_i64(n) ?? 0 }
         if snapshot.len() == 16 { p.back_to = .Some((std.bytes.load_u64_le(snapshot, 0).to_i64(), std.bytes.load_u64_le(snapshot, 8).to_i64())) }
         let s = ui.android.Surface.new<Msg>(4096, .Dark)
         NativePhone.start(kept)
@@ -177,12 +178,15 @@ fn Droid.event(mut d: Droid, handle: u64, e: ui.engine.HostEvent, text: [u8]) ->
     if e.kind == ui.engine.EV_DOWN {
         let y = e.b.to_f32() / 16.0
         let top = d.p.edges.top + TOUCH
-        if d.p.a.screen is .Chat && !d.p.list && !d.p.sheet() && y > top && y < top + d.p.room() { d.rests = .Some((e.a, e.b, std.sys.Clock.now())); NativePhone.later(HOLD_MS) }
+        if d.p.a.screen is .Chat && !d.p.list && !d.p.tidings && !d.p.sheet() && y > top && y < top + d.p.room() { d.rests = .Some((e.a, e.b, std.sys.Clock.now())); NativePhone.later(HOLD_MS) }
     }
     else if e.kind == ui.engine.EV_UP || e.kind == ui.engine.EV_SCROLL || e.kind == ui.engine.EV_BLUR || e.kind == ui.engine.EV_RESIZE { d.rests = .None }
     match e.kind {
         ui.android.EV_EXTERNAL => {
             if e.a == AWAKE && d.p.a.account is .Some(x) && !d.p.a.busy { d.p.a.tell.push(.SignIn { account: x.clone() }); d.send() }
+            // Nobody looks, and messages would only cost battery. What may be worth a notification is for the service.
+            if e.a == LEFT && !d.p.a.busy { d.p.seen = 0; d.p.a.tell.push(.Leave); d.send() }
+            if e.a == GO && text.len() == 8 { d.p.shut(); d.p.list = false; d.p.tidings = false; d.p.going = std.bytes.load_u64_le(text, 0).to_i64(); d.s.inner.window.invalidate() }
             if d.hear() { d.s.inner.window.invalidate() }
         }
         ui.android.EV_EDGES => if ui.android.Edges.decode(text) is .Some(all) { d.p.edges = all.combined(); d.s.inner.window.invalidate() }
@@ -199,7 +203,7 @@ fn Droid.event(mut d: Droid, handle: u64, e: ui.engine.HostEvent, text: [u8]) ->
         }
         ui.android.EV_EDIT | ui.android.EV_EDITOR_HEIGHT => if d.edited(e, text) { d.s.inner.window.invalidate() }
         ui.android.EV_SUBMIT => { if d.s.inner.window.focused() == phone_field("words") { d.p.send() } else { d.p.sign_in() }; d.send(); d.s.inner.window.invalidate() }
-        ui.engine.EV_SCROLL if d.p.a.screen is .Chat && !d.p.list && !d.p.sheet() => {
+        ui.engine.EV_SCROLL if d.p.a.screen is .Chat && !d.p.list && !d.p.tidings && !d.p.sheet() => {
             let phase = std.num.max<u32>((e.mods >> 16) & 7, (e.mods >> 19) & 7)
             let gliding = (e.mods >> 19) & 7 != 0
             ui.android.cancel(mut d.s.inner.window)
@@ -219,7 +223,7 @@ fn Droid.event(mut d: Droid, handle: u64, e: ui.engine.HostEvent, text: [u8]) ->
             d.send()
         }
     }
-    if (d.p.list || d.p.sheet()) && d.p.a.screen is .Chat { more = more | ui.android.REQ_BACK }
+    if (d.p.list || d.p.tidings || d.p.sheet()) && d.p.a.screen is .Chat { more = more | ui.android.REQ_BACK }
     d.s.requests(editing, false) | more
 }
 
@@ -264,6 +268,7 @@ fn Droid.hear(mut d: Droid) -> bool needs { std.sys.Clock } {
 /// Gives the thread what is for it, and keeps what is to be kept.
 fn Droid.send(mut d: Droid) needs { std.sys.Fs, NativePhone } {
     if d.p.a.save { d.p.a.save = false; if (try store_account(d.p.dir, d.p.a.account)) is .Err(_) { d.p.a.m.failed = "Could not keep this phone signed in." } }
+    if d.p.a.save_prefs { d.p.a.save_prefs = false; if (try store_prefs(d.p.dir, d.p.a.prefs)) is .Err(_) { d.p.a.m.failed = "Could not keep that." } }
     for r in std.mem.replace(mut d.p.a.m.out, []) { d.p.a.tell.push(.Say { request: r.clone() }) }
     let tell = std.mem.replace(mut d.p.a.tell, [])
     let keys = std.mem.replace(mut d.p.a.gallery.want, [])
@@ -296,6 +301,10 @@ fn Droid.frame(mut d: Droid, handle: u64) -> u32 needs { std.sys.Fs, std.sys.Clo
     let look = now - d.seen_ns > SEEN_EVERY_NS
     if look { d.seen_ns = now }
     d.p.a.attend(look && !d.p.list)
+    let here = d.p.a.m.home(d.p.a.m.current)
+    if look && !d.p.list && d.p.a.m.online && d.p.seen != here { d.p.seen = here; for x in d.p.a.m.mates(here) { NativePhone.seen(x) } }
+    if d.p.turn != 9 { NativePhone.rest(d.p.turn); d.p.turn = 9 }
+    if d.p.tidings { let rests = NativePhone.rests(); if rests != d.p.rests { d.p.rests = rests; changed = true } }
     let keys = d.p.a.pictures()
     let few = keys.len()
     d.p.a.gallery.show(mut d.sh, keys, now / 1000000, mut changed, mut moved)
