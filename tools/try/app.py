@@ -88,6 +88,10 @@ p2='client/theme.blood'; t=open(p2).read(); assert 'NativeLook.dark() != 0' in t
 assert 'NativeLook.solid() != 0' in t
 open(p2,'w').write(t.replace('a.mac_dark = NativeLook.dark() != 0\n','').replace('a.mac_solid = NativeLook.solid() != 0\n',''))
 r('        if a.restyle(mut sh)','        a.mac_dark = !((try std.sys.Fs.exists("$dir/light")) is .Ok(yes) && yes)\n        a.mac_solid = (try std.sys.Fs.exists("$dir/solid")) is .Ok(yes) && yes\n        if a.restyle(mut sh)')
+# The computer's language is English whatever this one has. `set norsk` acts as if it was Norwegian, and `set madeup`
+# has the made-up language of libs/words, which users can't choose.
+r('    a.computer_speech = computer_speaks()\n','')
+r('        if a.restyle(mut sh)','        let odd = (try std.sys.Fs.exists("$dir/madeup")) is .Ok(yes) && yes\n        let spoken = a.ink.rev\n        if odd != a.words.made_up { a.words = if odd { words.made_up() } else { words.english() }; a.ink.rev += 1 }\n        a.computer_speech = if (try std.sys.Fs.exists("$dir/norsk")) is .Ok(yes) && yes { "nb-NO" } else { "" }\n        if !odd { a.speak() }\n        if a.ink.rev != spoken { changed = true }\n        if a.restyle(mut sh)')
 # `set away` acts as if the user was in another app.
 r('a.prefs.display.still(others.front(looking))','a.prefs.display.still(others.front(looking) && !((try std.sys.Fs.exists("$dir/away")) is .Ok(yes) && yes))')
 # The user's clipboard is theirs, and a file dialog would open a window.
