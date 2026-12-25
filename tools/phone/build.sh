@@ -38,7 +38,7 @@ fi
 name=$("$root/tools/release/version.sh")
 [ -x "$HOME/.blood/toolchains/v$version/blood" ] || say "no Blood $version: blood toolchain install $version"
 # Apple's tools go first: another clang may look for an SDK that isn't there.
-export PATH=$JAVA_HOME/bin:/usr/bin:$PATH BLOOD_TOOLCHAIN=$version
+export PATH=$JAVA_HOME/bin:/usr/bin:$HOME/.blood/toolchains/v$version:$PATH BLOOD_TOOLCHAIN=$version
 
 echo "== the workspace"
 src=$dir/src; mkdir -p "$src"
