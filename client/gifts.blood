@@ -1,0 +1,464 @@
+/// Folds sub-gift floods into one notice row so a gift bomb doesn't take a line per recipient.
+/// When more than `GIFT_PREVIEW` names are folded in, a line under the notice shows or hides the rest.
+namespace coven
+
+/// Recipients shown while collapsed.
+const GIFT_PREVIEW: u64 = 5
+/// How long after the header or previous gift another gift may still join the same bomb.
+const GIFT_WINDOW_MS: i64 = 30000
+/// Clock skew allowed between a bomb header and its child notices.
+const GIFT_JITTER_MS: i64 = 5000
+const YT_GIFT: str = " received a gift membership by "
+
+/// Folded sub-gift state on a row: every `seq` in the group (leader first), how many recipients
+/// are hidden when collapsed (0 when all fit), and whether all are shown.
+pub struct GiftRow {
+    seqs: Vec<i64> = []
+    more: u64 = 0
+    open: bool = false
+}
+
+@derive(Copy, std.Eq, std.Show)
+enum GiftRole { None, Mystery, SubGift }
+
+/// What part `x` plays in gift grouping, or `.None` when it isn't a plain sub-gift notice.
+fn gift_kind(x: protocol.Message) -> GiftRole {
+    if !(x.kind is .Notice) || !x.text.is_empty() { return .None }
+    match x.facts {
+        .Some(f) if f.what == "submysterygift" => .Mystery
+        .Some(f) if f.what == "subgift" => .SubGift
+        _ => .None
+    }
+}
+
+/// Whether `x` is a sub-gift notice (deleted ones included, so edits still trigger regrouping).
+fn is_gift(x: protocol.Message) -> bool { !(gift_kind(x) is .None) }
+
+/// Trims whitespace, a leading `@` and trailing punctuation from a parsed name.
+fn clean_name(raw: view str) -> str {
+    let s = raw.trim().clone()
+    if s.starts_with("@") { s = s[1..s.len()].clone() }
+    while !s.is_empty() {
+        let last = s.byte(s.len() - 1)
+        if last == '!' || last == '.' || last == ',' || last == ':' { s = s[0..s.len() - 1].clone() } else { break }
+    }
+    s
+}
+
+/// First word of `raw`, stopping at whitespace or punctuation.
+fn take_token(raw: view str) -> str {
+    let s = raw.trim()
+    let end: u64 = 0
+    while end < s.len() {
+        let b = s.byte(end)
+        if b == '!' || b == '.' || b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == ',' { break }
+        end += 1
+    }
+    s[0..end].clone()
+}
+
+/// Unsigned number at the start of `raw`, or 0.
+fn leading_u64(raw: view str) -> u64 {
+    let s = raw.trim()
+    let end: u64 = 0
+    while end < s.len() && s.byte(end) >= '0' && s.byte(end) <= '9' { end += 1 }
+    if end == 0 { 0 } else { std.num.parse_u64(s[0..end]) ?? 0 }
+}
+
+/// How many subs a mass-gift header announces, or 0 when unknown.
+fn gift_count(notice: str) -> u64 {
+    for needle in [" is gifting ", " gifted ", " Gifted ", " gave "] {
+        if (try notice.find(needle)) is .Ok(at) {
+            let n = leading_u64(notice[at + needle.len()..notice.len()])
+            if n > 0 { return n }
+        }
+    }
+    0
+}
+
+/// Shared-chat source key so gifts from different channels in a shared chat never merge.
+fn gift_shared(x: protocol.Message) -> str {
+    if x.facts is .Some(f) && f.shared { if f.source.is_empty() { "shared" } else { "shared:${std.text.lower(f.source)}" } } else { "" }
+}
+
+/// `(key, name)` for who gave a gift, or `("", "")` when unknown.
+fn gift_gifter(x: protocol.Message, role: GiftRole, platform: str) -> (str, str) {
+    // YouTube redemptions put the recipient in `name`/`login` and the gifter (often `@handle`) after " by ".
+    if role is .SubGift && (try x.notice.find(YT_GIFT)) is .Ok(at) {
+        let who = clean_name(x.notice[at + YT_GIFT.len()..x.notice.len()])
+        return if who.is_empty() { ("", "") } else { ("yt:${std.text.lower(who)}", who) }
+    }
+    if role is .Mystery && (platform == "youtube" || x.notice.contains(": Gifted ")) {
+        let who = clean_name(if !x.name.is_empty() { x.name } else { x.login })
+        return if who.is_empty() { ("", "") } else { ("yt:${std.text.lower(who)}", who) }
+    }
+    let name = if x.notice.starts_with("An anonymous user ") {
+        "An anonymous user"
+    } else if !x.name.is_empty() {
+        x.name.clone()
+    } else if !x.login.is_empty() {
+        x.login.clone()
+    } else {
+        for sep in [" is gifting ", " gifted ", " gave "] {
+            if (try x.notice.find(sep)) is .Ok(at) {
+                let who = x.notice[0..at].trim().clone()
+                if !who.is_empty() { break who }
+            }
+        } else { "" }
+    }
+    let key = if !x.user_id.is_empty() {
+        "id:${x.user_id}"
+    } else if !x.login.is_empty() {
+        "login:${std.text.lower(x.login)}"
+    } else if !name.is_empty() {
+        "who:${std.text.lower(name)}"
+    } else {
+        ""
+    }
+    (key, name)
+}
+
+/// Who received a `subgift` notice, or "" when the wording isn't recognised.
+fn gift_recipient(x: protocol.Message) -> str {
+    if (try x.notice.find(YT_GIFT)) is .Ok(at) {
+        let who = x.notice[0..at].trim().clone()
+        if !who.is_empty() { return who }
+    }
+    for needle in [" sub to ", " Sub to ", " of Tier 1 to ", " of Tier 2 to ", " of Tier 3 to "] {
+        if (try x.notice.find(needle)) is .Ok(at) {
+            let rest = x.notice[at + needle.len()..x.notice.len()].trim()
+            if rest.starts_with("this chat") { return "" }
+            let who = take_token(rest)
+            if !who.is_empty() { return who }
+        }
+    }
+    ""
+}
+
+/// Tier label in a `subgift` notice (such as `Tier 1`), or "".
+fn gift_tier(notice: str) -> str {
+    for label in ["Tier 1", "Tier 2", "Tier 3"] { if notice.contains(label) { return label.clone() } }
+    ""
+}
+
+struct GiftGroup {
+    mystery: bool
+    channel: i64
+    shared: str
+    gifter: str
+    name: str
+    user_id: str
+    tier: str
+    expected: u64
+    seen: u64
+    sent_ms: i64
+    last_ms: i64
+    marked: bool
+    mention: bool
+    tint: u32
+    leader: u64
+    seqs: Vec<i64> = []
+    recipients: Vec<str> = []
+}
+
+fn GiftGroup.add(mut g: GiftGroup, x: protocol.Message, move rec: str) {
+    g.seqs.push(x.seq)
+    g.recipients.push(move rec)
+    g.last_ms = std.num.max<i64>(g.last_ms, x.sent_ms)
+    if !g.mystery && gift_tier(x.notice) != g.tier { g.tier = "" }
+}
+
+struct GiftPlan {
+    groups: Map<u64, GiftGroup> = Map.new()
+    folded: Set<u64> = Set.new()
+}
+
+/// The message as the user sees it and its verdict, or none when this split hides it.
+fn gift_visible(k: Ink, m: Model, at: (u64, u64), channels: Vec<i64>, blended: bool) -> Option<(protocol.Message, Verdict)> {
+    if blended && m.is_copy(at.0, at.1, channels) { return .None }
+    let x = m.rooms[at.0].messages[at.1]
+    let seen = match m.see(at.0, x) { .Hidden => return .None, .Same => x.clone(), .Changed { message } => message }
+    if k.skips(seen) || (seen.deleted && k.shape.gone is .Hidden) { return .None }
+    let id = m.rooms[at.0].info.id
+    let among = if blended && !channels.contains(id) { channels[0] } else { 0 }
+    let v = m.weigh(at.0, seen)
+    if v.hidden || !m.passes(k.filters, if among != 0 { m.at(among) ?? at.0 } else { at.0 }, seen, v.marked) { return .None }
+    if among == 0 && !v.marked && m.repeats(at.0, at.1, k.display, k.filters) && k.display.alike is .Hide { return .None }
+    .Some((move seen, v))
+}
+
+/// Whether `x` carries a plugin note or a private note on someone other than the group's leader.
+fn gift_has_notes(m: Model, room: u64, channel: i64, x: protocol.Message, leader_user: str) -> bool {
+    !m.notes_on(channel, x.seq).is_empty() || (x.user_id != leader_user && !m.note_after(room, x).is_empty())
+}
+
+/// Plans which gift notices fold together: mass-gift headers with their child `subgift`s (even
+/// across interleaved chat) and consecutive headerless `subgift`s from the same gifter.
+fn plan_gifts(k: Ink, m: Model, items: Vec<(u64, u64)>, channels: Vec<i64>, blended: bool) -> GiftPlan {
+    let plan = GiftPlan {}
+    let any = for at in items { if is_gift(m.rooms[at.0].messages[at.1]) { break true } } else { false }
+    if !any { return plan }
+    let all: Vec<GiftGroup> = []
+    let open: Vec<u64> = []
+    let run: Option<u64> = .None
+    for idx in 0..items.len() {
+        let (room, at) = items[idx]
+        let orig = m.rooms[room].messages[at]
+        let role = if orig.deleted || orig.notice.is_empty() { GiftRole.None } else { gift_kind(orig) }
+        if role is .None {
+            if run.is_some() && gift_visible(k, m, (room, at), channels, blended).is_some() { run = .None }
+            continue
+        }
+        let (seen, v) = gift_visible(k, m, (room, at), channels, blended) ?? continue
+        let channel = m.rooms[room].info.id
+        let platform = m.rooms[room].info.platform
+        let (gifter, name) = gift_gifter(seen, role, platform)
+        let shared = gift_shared(seen)
+        if gifter.is_empty() { run = .None; continue }
+        match role {
+            .Mystery => {
+                run = .None
+                // Kick's mass-gift notice stands alone and sends no per-recipient children.
+                if platform == "kick" || seen.notice.ends_with(" to this chat.") { continue }
+                let gi = all.len()
+                all.push(GiftGroup {
+                    mystery: true, channel, shared, gifter, name, user_id: seen.user_id.clone(), tier: ""
+                    expected: gift_count(seen.notice), seen: 0, sent_ms: seen.sent_ms, last_ms: seen.sent_ms
+                    marked: v.marked, mention: v.mention, tint: v.tint, leader: idx, seqs: [seen.seq], recipients: []
+                })
+                open.push(gi)
+            }
+            .SubGift => {
+                // Keep a notice standalone if its recipient can't be read, so no name is ever lost.
+                let rec = gift_recipient(seen)
+                if rec.is_empty() { run = .None; continue }
+                // Twitch includes "They have given ..." only on direct single gifts, not bomb children.
+                let direct = seen.notice.contains("They have given ")
+                let hit: Option<u64> = if direct { .None } else {
+                    for pos in 0..open.len() {
+                        let g = all[open[pos]]
+                        if g.channel != channel || g.shared != shared || g.gifter != gifter { continue }
+                        if seen.sent_ms < g.sent_ms - GIFT_JITTER_MS || seen.sent_ms > g.last_ms + GIFT_WINDOW_MS { continue }
+                        if g.expected > 0 && g.seen >= g.expected { continue }
+                        break .Some(pos)
+                    } else { .None }
+                }
+                if hit is .Some(pos) {
+                    let gi = open[pos]
+                    all[gi].seen += 1
+                    all[gi].last_ms = std.num.max<i64>(all[gi].last_ms, seen.sent_ms)
+                    if all[gi].expected > 0 && all[gi].seen >= all[gi].expected {
+                        if (try open.remove(pos)) is .Err(_) {}
+                    }
+                    // Keep a child standalone when it mentions or highlights differently, or carries its own note.
+                    let own_hit = (v.mention && !all[gi].mention) || (v.marked && (!all[gi].marked || v.tint != all[gi].tint))
+                    if own_hit || gift_has_notes(m, room, channel, seen, all[gi].user_id) { run = .None; continue }
+                    let _ = plan.folded.insert(idx)
+                    all[gi].add(seen, move rec)
+                    continue
+                }
+                if !m.notes_on(channel, seen.seq).is_empty() { run = .None; continue }
+                if run is .Some(gi) {
+                    let g = all[gi]
+                    let same_mark = g.marked == v.marked && g.mention == v.mention && g.tint == v.tint
+                    if g.channel == channel && g.shared == shared && g.gifter == gifter && same_mark
+                        && seen.sent_ms >= g.sent_ms - GIFT_JITTER_MS && seen.sent_ms <= g.last_ms + GIFT_WINDOW_MS
+                        && !gift_has_notes(m, room, channel, seen, g.user_id) {
+                        let _ = plan.folded.insert(idx)
+                        all[gi].add(seen, move rec)
+                        continue
+                    }
+                }
+                let gi = all.len()
+                all.push(GiftGroup {
+                    mystery: false, channel, shared, gifter, name, user_id: seen.user_id.clone(), tier: gift_tier(seen.notice)
+                    expected: 0, seen: 0, sent_ms: seen.sent_ms, last_ms: seen.sent_ms
+                    marked: v.marked, mention: v.mention, tint: v.tint, leader: idx, seqs: [seen.seq], recipients: [move rec]
+                })
+                run = .Some(gi)
+            }
+            .None => {}
+        }
+    }
+    for g in move all { if g.seqs.len() > 1 { plan.groups.insert(g.leader, move g) } }
+    plan
+}
+
+/// Combined notice text for a grouped gift, capping names at `GIFT_PREVIEW` while collapsed.
+fn gift_notice(orig: str, g: GiftGroup, open: bool) -> str {
+    let show = if open || g.recipients.len() <= GIFT_PREVIEW { g.recipients.len() } else { GIFT_PREVIEW }
+    let list = std.text.join([g.recipients[i].clone() for i in 0..show], ", ")
+    if g.mystery { return "${orig}\nTo $list" }
+    let who = if g.name.is_empty() { "Someone" } else { g.name.clone() }
+    let n = g.recipients.len()
+    if g.tier.is_empty() { "$who gifted $n subs to $list." } else { "$who gifted $n ${g.tier} subs to $list." }
+}
+
+/// Builds the grouped notice row for leader `at`.
+fn build_gift_row(mut k: Ink, sh: ui.Window, m: Model, at: (u64, u64), g: GiftGroup, width: f32, channels: Vec<i64>, blended: bool) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+    let id = m.rooms[at.0].info.id
+    if blended && m.is_copy(at.0, at.1, channels) { return .None }
+    let more = if g.recipients.len() > GIFT_PREVIEW { g.recipients.len() - GIFT_PREVIEW } else { 0 }
+    let open = more > 0 && g.seqs.any({ s => k.gifts.contains(s) })
+    let x = match m.see(at.0, m.rooms[at.0].messages[at.1]) { .Hidden => return .None, .Same => m.rooms[at.0].messages[at.1].clone(), .Changed { message } => message }
+    let notice = gift_notice(x.notice, g, open)
+    let left = if blended && channels.len() > 1 { gutter(k.size) } else { 0.0 }
+    let among = if blended && !channels.contains(id) { channels[0] } else { 0 }
+    let row = row_seen(mut k, sh, m, at.0, x, width - left, among, "", at.1, notice, more > 0) ?? return .None
+    if more > 0 { row.h += fold_height(k.shape) }
+    row.gift = .Some(GiftRow { seqs: g.seqs.clone(), more, open })
+    if blended {
+        row.from = if channels == [id] { 0 } else { id }
+        row.left = left
+    }
+    .Some(move row)
+}
+
+/// Builds rows for `items`, folding sub-gift floods into one notice row per bomb.
+fn collect_rows(mut k: Ink, sh: ui.Window, m: Model, items: Vec<(u64, u64)>, width: f32, channels: Vec<i64>, blended: bool) -> Vec<Row> needs { ui.WindowHost, std.sys.Clock } {
+    let gifts = plan_gifts(k, m, items, channels, blended)
+    let out: Vec<Row> = []
+    for idx in 0..items.len() {
+        if gifts.folded.contains(idx) { continue }
+        let at = items[idx]
+        let row = if gifts.groups.get_view(idx) is .Some(g) {
+            build_gift_row(mut k, sh, m, at, g, width, channels, blended)
+        } else if blended {
+            marked(mut k, sh, m, at, width, channels)
+        } else {
+            row_for(mut k, sh, m, at.0, at.1, width)
+        }
+        if row is .Some(r) { out.push(move r) }
+    }
+    out
+}
+
+/// Index of the row holding `seq`, directly or folded into a grouped gift.
+fn Rows.find_row(r: Rows, seq: i64) -> Option<u64> {
+    let n = r.find(seq)
+    if n < r.rows.len() && r.rows[n].seq == seq { return .Some(n) }
+    for idx in 0..r.rows.len() { if r.rows[idx].contains_seq(seq) { return .Some(idx) } }
+    .None
+}
+
+/// Whether row `n` is on screen while the user is reading or pointing there, so resizing it would move visible text.
+fn Rows.in_view(r: Rows, n: u64) -> bool {
+    r.reading(n) && n >= r.list.anchor.row && r.list.rows.top(n) < r.list.offset() + r.list.view
+}
+
+/// Checks whether any edit hits a gift notice. Edits to a row the user is reading wait in `r.late`
+/// unless the user just toggled it; returns `(rebuild, deferred)`.
+fn Rows.gift_edits(mut r: Rows, m: Model, edits: Vec<(u64, i64)>) -> (bool, Vec<i64>) {
+    let rebuild = false
+    let deferred: Vec<i64> = []
+    for (room, seq) in edits {
+        let (at, here) = place(m.rooms[room].messages, seq)
+        if !here || !is_gift(m.rooms[room].messages[at]) { continue }
+        if r.find_row(seq) is .Some(n) && r.in_view(n) && r.opened != r.rows[n].seq {
+            // Standalone gifts go through `redo`, which updates strike-through and highlights immediately.
+            if r.rows[n].gift.is_none() { continue }
+            let leader = r.rows[n].seq
+            if leader == seq { r.rows[n].deleted = m.rooms[room].messages[at].deleted }
+            if !r.late.contains(leader) { r.late.push(leader) }
+            deferred.push(seq)
+        } else {
+            rebuild = true
+        }
+    }
+    (rebuild, deferred)
+}
+
+/// Rebuilds only the tail affected by newly arrived gift notices, for both single and merged splits.
+/// If a row the user is reading would change height, its leader waits in `r.late` instead of moving text.
+fn Rows.sync_gift_tail(mut r: Rows, mut k: Ink, sh: ui.Window, m: Model, spans: Vec<Span>, news: Vec<(u64, u64)>, width: f32, channels: Vec<i64>, blended: bool, keep: i64, within: i64, odd: bool, taller: bool) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    if news.is_empty() { return false }
+    let tail_seq = m.rooms[news[0].0].messages[news[0].1].seq
+    for s in spans {
+        let earliest_ms = std.i64.MAX
+        for at in news {
+            if at.0 == s.room {
+                let msg = m.rooms[at.0].messages[at.1]
+                if is_gift(msg) && msg.sent_ms < earliest_ms { earliest_ms = msg.sent_ms }
+            }
+        }
+        if earliest_ms == std.i64.MAX { continue }
+        let idx = s.end
+        while idx > s.at {
+            idx -= 1
+            let msg = m.rooms[s.room].messages[idx]
+            if is_gift(msg) && msg.sent_ms + GIFT_WINDOW_MS + GIFT_JITTER_MS >= earliest_ms {
+                if msg.seq < tail_seq { tail_seq = msg.seq }
+                if msg.sent_ms < earliest_ms { earliest_ms = msg.sent_ms }
+            }
+        }
+    }
+    let cut = r.rows.len()
+    let i = r.rows.len()
+    while i > 0 {
+        i -= 1
+        if r.rows[i].seq >= tail_seq || r.rows[i].last_seq() >= tail_seq {
+            cut = i
+            if r.rows[i].seq < tail_seq { tail_seq = r.rows[i].seq }
+        }
+    }
+    let tail_spans: Vec<Span> = []
+    for s in spans {
+        let at = std.num.max<u64>(s.at, place(m.rooms[s.room].messages, tail_seq).0)
+        if at < s.end { tail_spans.push(Span { room: s.room, at, end: s.end }) }
+    }
+    let tail_items = if tail_spans.len() == 1 { [(tail_spans[0].room, n) for n in tail_spans[0].at..tail_spans[0].end] } else { weave(m, tail_spans) }
+    let tail = collect_rows(mut k, sh, m, tail_items, width, channels, blended)
+    let deferred = false
+    if cut < r.rows.len() {
+        for n in cut..r.rows.len() {
+            if !r.in_view(n) { continue }
+            let seq = r.rows[n].seq
+            let at = std.slice.partition_point(tail.view_of()) { row => row.seq < seq }
+            let moves = at >= tail.len() || tail[at].seq != seq || tail[at].h != r.rows[n].h
+            if moves && r.opened != seq {
+                if !r.late.contains(seq) { r.late.push(seq) }
+                deferred = true
+            }
+        }
+    }
+    if deferred {
+        // Queue grouped leaders too so an off-screen bomb header still catches up after an unrelated visible row wakes.
+        for row in tail { if row.gift.is_some() && !r.late.contains(row.seq) { r.late.push(row.seq) } }
+        if taller { r.relist(r.find(keep), within) }
+        let after = if r.rows.is_empty() { std.i64.MIN } else { r.rows[r.rows.len() - 1].seq }
+        let added = false
+        for row in move tail {
+            if row.seq <= after { continue }
+            let h = row.h
+            row.odd = !r.rows.is_empty() && !r.rows[r.rows.len() - 1].odd
+            r.rows.push(move row)
+            if !r.list.push(h, false) { r.relist(r.list.anchor.row, r.list.anchor.within) }
+            added = true
+        }
+        return added
+    }
+    if cut < r.rows.len() {
+        while r.rows.len() > cut { if (try r.rows.pop()) is .Err(_) { break } }
+        for row in move tail { r.rows.push(move row) }
+        r.renew(keep, within, odd)
+        return true
+    }
+    if taller { r.relist(r.find(keep), within) }
+    let added = !tail.is_empty()
+    for row in move tail {
+        let h = row.h
+        row.odd = !r.rows.is_empty() && !r.rows[r.rows.len() - 1].odd
+        r.rows.push(move row)
+        if !r.list.push(h, false) { r.relist(r.list.anchor.row, r.list.anchor.within) }
+    }
+    added
+}
+
+/// The line under a grouped sub-gift notice that shows or hides the rest of its recipients.
+fn draw_gift_fold(mut v: ui.View<Msg>, l: Look, s: Shape, channel: i64, g: GiftRow) {
+    v.row("gift_fold", ui.Box { h: .Fixed(fold_height(s)), align: .Center }) { mut v =>
+        let st = v.style(ui.Style { font: chat_font(s, time_size(s.size), ui.FACE_SEMIBOLD), color: .Some(l.muted), hover_color: .Some(l.text) })
+        v.text("more", if g.open { "Show fewer" } else { "Show ${g.more} more" }, st)
+        v.on_click(displaying(.ToggleGift { channel, seqs: g.seqs.clone() }))
+    }
+}

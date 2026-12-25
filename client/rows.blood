@@ -58,10 +58,18 @@ pub struct Row {
     folded: u64 = 0
     /// What stands under it: a translation.
     under: str = ""
+    /// Grouped sub-gift notices folded into this row, see `gifts.blood`.
+    gift: Option<GiftRow> = .None
 }
 
 /// How many of its lines show.
 fn Row.lines(r: Row) -> u64 { r.lay.lines.len() - r.folded }
+
+/// Highest `seq` represented by `r`, including any folded sub-gifts.
+fn Row.last_seq(r: Row) -> i64 { if r.gift is .Some(g) && !g.seqs.is_empty() { std.num.max<i64>(r.seq, g.seqs[g.seqs.len() - 1]) } else { r.seq } }
+
+/// Whether `r` represents message `seq`, directly or inside a grouped gift notice.
+fn Row.contains_seq(r: Row, seq: i64) -> bool { r.seq == seq || (r.gift is .Some(g) && g.seqs.contains(seq)) }
 
 fn right_to_left(s: str) -> bool {
     for c in s.chars() { if (c >= 0x590 && c <= 0x8ff) || (c >= 0xfb1d && c <= 0xfefc) { return true } }
@@ -151,9 +159,10 @@ pub struct Ink {
     without: Vec<Between> = []
     /// Leaves out who is suspicious.
     coy: bool = false
-    /// The choices the rows were laid out for, and the long messages shown in full.
+    /// The choices the rows were laid out for, and the long messages and gift bombs shown in full.
     display: Display = Display {}
     opened: Set<i64> = Set.new()
+    gifts: Set<i64> = Set.new()
     plates: Plates = Plates {}
 }
 
@@ -358,7 +367,7 @@ fn own_color(color: str, login: str = "") -> ui.Color {
 
 fn plain(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
 
-fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<protocol.Bit> = [], called: bool = false, from: str = "") -> Row needs { ui.WindowHost, std.sys.Clock } {
+fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<protocol.Bit> = [], called: bool = false, from: str = "", no_fold: bool = false) -> Row needs { ui.WindowHost, std.sys.Clock } {
     let d = Draft { doc: ui.tokens.RichDoc.new(), marks: [] }
     let from = k.labelled(from, m)
     let own = own_color(m.color, m.login)
@@ -401,7 +410,7 @@ fn build(mut k: Ink, sh: ui.Window, m: protocol.Message, width: f32, notes: Vec<
     let wrapped = indent > 0.0 && lay.lines.len() > 1
     if wrapped { let _ = ui.tokens.layout_rich(d.doc, pt64(width - 2.0 * s.margin - indent), k.measurer(), mut lay) }
     // What a plugin or a translation adds stands at the end, so nothing is cut off there.
-    let folded = if s.longest > 0 && lay.lines.len() > s.longest + 1 && under.is_empty() && notes.is_empty() && !k.opened.contains(m.seq) { lay.lines.len() - s.longest } else { 0 }
+    let folded = if !no_fold && s.longest > 0 && lay.lines.len() > s.longest + 1 && under.is_empty() && notes.is_empty() && !k.opened.contains(m.seq) { lay.lines.len() - s.longest } else { 0 }
     let tall = if folded == 0 { lay.total_height.to_f32() / 64.0 } else { fold_height(s) }
     if folded > 0 { for n in 0..s.longest { tall += lay.lines[n].height.to_f32() / 64.0 } }
     let Draft { doc, marks, tints, links, quote } = move d
@@ -417,7 +426,7 @@ fn row_for(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32, amon
 
 /// The row for a message as the user sees it. Among the mentions it says that it is `from` a channel, and
 /// has no colour behind it, as all of them would.
-fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, width: f32, among: i64, from: str = "", at: u64 = 0) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, width: f32, among: i64, from: str = "", at: u64 = 0, notice: str = "", no_fold: bool = false) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
     if k.skips(x) { return .None }
     let v = m.weigh(i, x)
     if v.hidden || !m.passes(k.filters, if among != 0 { m.at(among) ?? i } else { i }, x, v.marked) || (x.deleted && k.shape.gone is .Hidden) { return .None }
@@ -430,7 +439,13 @@ fn row_seen(mut k: Ink, sh: ui.Window, m: Model, i: u64, x: protocol.Message, wi
     notes.append_move(m.notes_on(m.rooms[i].info.id, x.seq))
     // Everybody suspicious has a word before their name, except among the mentions.
     let word = if from.is_empty() && !k.coy { m.watch_word(m.rooms[i].info.id, x.user_id) } else { from.clone() }
-    let row = match m.veil.renamed(x) { .Some((y, called)) => build(mut k, sh, y, width, notes, called, word), .None => build(mut k, sh, x, width, notes, false, word) }
+    let row = if !notice.is_empty() {
+        let (y, called) = match m.veil.renamed(x) { .Some(p) => p, .None => (x.clone(), false) }
+        y.notice = notice.clone()
+        build(mut k, sh, y, width, notes, called, word, no_fold)
+    } else {
+        match m.veil.renamed(x) { .Some((y, called)) => build(mut k, sh, y, width, notes, called, word, no_fold), .None => build(mut k, sh, x, width, notes, false, word, no_fold) }
+    }
     row.marked = v.marked
     row.mention = v.mention
     row.tint = v.tint
@@ -457,14 +472,19 @@ fn Rows.relist(mut r: Rows, top: u64, within: i64) {
 pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: i64, width: f32, height: f32) -> bool needs { ui.WindowHost, std.sys.Clock } {
     let i = m.at(channel) ?? return false
     r.wake(mut m, [channel])
-    if !m.elsewhere.others.is_empty() && !m.rooms[i].messages.is_empty() { let _ = r.shed(m.rooms[i].messages[0].seq) }
+    let shed_gift = false
+    if !m.elsewhere.others.is_empty() && !m.rooms[i].messages.is_empty() {
+        let head = m.rooms[i].messages[0].seq
+        shed_gift = r.rows.any({ row => row.seq < head && row.last_seq() >= head })
+        let _ = r.shed(head)
+    }
     let c = std.mem.replace(mut m.rooms[i].change, Change {})
     k.wear(channel)
     k.filters = r.filters.clone()
     let rewrap = width != r.width || k.size != r.size || k.rev != r.rev
     let taller = height != r.height
     r.more = m.rooms[i].more
-    if c.is_empty() && !rewrap && !taller { return false }
+    if c.is_empty() && !rewrap && !taller && !shed_gift { return false }
     r.width = width
     r.height = height
     r.size = k.size
@@ -478,11 +498,18 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
     // The first message below what the user is reading, in case rules now hide some of those.
     let unseen = if r.below > 0 && r.below <= r.rows.len() { r.rows[r.rows.len() - r.below].seq } else { std.i64.MAX }
     let all = m.rooms[i].messages.len()
-    let anew = c.reset || c.sifted || rewrap
-    let same = !anew && !taller && c.older == 0 && c.edited.is_empty()
+    let gift_older = for n in 0..c.older {
+        if is_gift(m.rooms[i].messages[n]) { break true }
+    } else { false }
+    let (gift_edited, deferred_edits) = r.gift_edits(m, [(i, seq) for seq in c.edited])
+    let gift_added = for n in all - c.added..all {
+        if is_gift(m.rooms[i].messages[n]) { break true }
+    } else { false }
+    let anew = c.reset || c.sifted || rewrap || shed_gift || gift_older || gift_edited
+    let same = !anew && !taller && c.older == 0 && c.edited.is_empty() && !gift_added
+    let tail_changed = false
     if anew {
-        r.rows = []
-        for n in 0..all { if row_for(mut k, sh, m, i, n, width) is .Some(row) { r.rows.push(move row) } }
+        r.rows = collect_rows(mut k, sh, m, [(i, n) for n in 0..all], width, [channel], false)
         r.renew(first, within, odd)
     } else {
         if c.older > 0 {
@@ -492,15 +519,20 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
             r.rows = move rows
         }
         if c.older > 0 || taller { r.relist(r.find(first), within) }
-        for n in all - c.added..all {
-            let .Some(row) = row_for(mut k, sh, m, i, n, width) else { continue }
-            let h = row.h
-            row.odd = !r.rows.is_empty() && !r.rows[r.rows.len() - 1].odd
-            r.rows.push(move row)
-            if !r.list.push(h, false) { r.relist(r.list.anchor.row, r.list.anchor.within) }
+        if gift_added {
+            tail_changed = r.sync_gift_tail(mut k, sh, m, [Span { room: i, at: 0, end: all }], [(i, n) for n in all - c.added..all], width, [channel], false, first, within, odd, false)
+        } else {
+            for n in all - c.added..all {
+                let .Some(row) = row_for(mut k, sh, m, i, n, width) else { continue }
+                let h = row.h
+                row.odd = !r.rows.is_empty() && !r.rows[r.rows.len() - 1].odd
+                r.rows.push(move row)
+                if !r.list.push(h, false) { r.relist(r.list.anchor.row, r.list.anchor.within) }
+            }
         }
         let hidden: Vec<i64> = []
         for seq in c.edited {
+            if deferred_edits.contains(seq) { continue }
             let n = r.find(seq)
             let (from, here) = place(m.rooms[i].messages, seq)
             if !here || n >= r.rows.len() || r.rows[n].seq != seq { continue }
@@ -509,20 +541,26 @@ pub fn Rows.sync(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channel: 
         }
         r.drop(hidden)
     }
+    r.opened = 0
     let news = if c.added == 0 { 0 } else { r.rows.len() - r.find(m.rooms[i].messages[all - c.added].seq) }
-    if c.sifted && r.below > 0 { r.below = r.rows.len() - news - r.find(unseen) }
+    if (c.sifted || gift_edited) && r.below > 0 { r.below = r.rows.len() - news - r.find(unseen) }
     // More hidden messages change nothing to see.
-    let changed = !same || news > 0 || r.rows.is_empty()
+    let changed = !same || news > 0 || tail_changed || r.rows.is_empty()
     // When all of it is in view nothing is below, even if the user scrolled up before.
     if (news > 0 || c.sifted) && r.short() && !r.past { r.follow = true }
     if !c.reset && (!r.follow || r.held) { r.below += news; return changed }
     r.below = 0
-    if news > 0 { r.slid = true }
+    if news > 0 || tail_changed { r.slid = true }
     let gone = m.trim(channel)
     if gone > 0 {
-        let kept: Vec<Row> = []
-        for row in move std.mem.replace(mut r.rows, []) { if row.seq >= m.rooms[i].messages[0].seq { kept.push(move row) } }
-        r.rows = move kept
+        let head = m.rooms[i].messages[0].seq
+        if r.rows.any({ row => row.seq < head && row.last_seq() >= head }) {
+            r.rows = collect_rows(mut k, sh, m, [(i, n) for n in 0..m.rooms[i].messages.len()], width, [channel], false)
+        } else {
+            let kept: Vec<Row> = []
+            for row in move std.mem.replace(mut r.rows, []) { if row.seq >= head { kept.push(move row) } }
+            r.rows = move kept
+        }
         r.relist(0, 0)
     }
     let _ = r.list.scroll_to(BOTTOM)

@@ -139,7 +139,11 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     if m.turning(channels) && !r.rows.is_empty() { return false }
     r.wake(mut m, channels)
     let floor = m.floor(channels)
-    if !m.elsewhere.others.is_empty() { let _ = r.shed(floor) }
+    let shed_gift = false
+    if !m.elsewhere.others.is_empty() {
+        shed_gift = r.rows.any({ row => row.seq < floor && row.last_seq() >= floor })
+        let _ = r.shed(floor)
+    }
     let top = m.ceiling(channels)
     let reset = false
     let sifted = false
@@ -180,7 +184,11 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     }
     r.floor = floor
     r.top = top
-    let anew = reset || sifted || width != r.width || k.size != r.size || k.rev != r.rev
+    let news = weave(m, missing)
+    let (gift_edited, deferred_edits) = r.gift_edits(m, edited)
+    let gift_news = news.any({ at => is_gift(m.rooms[at.0].messages[at.1]) })
+    let gift_older = gift_news && !r.rows.is_empty() && m.rooms[news[0].0].messages[news[0].1].seq < r.rows[0].seq
+    let anew = reset || sifted || shed_gift || gift_edited || gift_older || width != r.width || k.size != r.size || k.rev != r.rev
     let taller = height != r.height
     if !anew && missing.is_empty() && edited.is_empty() && !taller { return false }
     r.width = width
@@ -194,38 +202,47 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     let within = r.list.anchor.within
     // The first message below what the user is reading, in case rules now hide some of those.
     let unseen = if r.below > 0 && r.below <= r.rows.len() { r.rows[r.rows.len() - r.below].seq } else { std.i64.MAX }
-    let news = weave(m, missing)
     // How many of the news aren't hidden, and how many of those are below the top edge.
     let came: u64 = 0
     let under: u64 = 0
+    let tail_changed = false
     if anew {
-        r.rows = []
-        for at in weave(m, every) { if marked(mut k, sh, m, at, width, channels) is .Some(row) { r.rows.push(move row) } }
+        r.rows = collect_rows(mut k, sh, m, weave(m, every), width, channels, true)
         r.renew(keep, within, odd)
         for at in news {
             let seq = m.rooms[at.0].messages[at.1].seq
             let n = r.find(seq)
             if n < r.rows.len() && r.rows[n].seq == seq { came += 1; if seq > keep && seq < unseen { under += 1 } }
         }
-        if sifted && r.below > 0 { r.below = r.rows.len() - r.find(unseen); under = 0 }
+        if (sifted || gift_edited || gift_older) && r.below > 0 { r.below = r.rows.len() - r.find(unseen); under = 0 }
     } else {
-        let fresh: Vec<Row> = []
-        for at in news { if marked(mut k, sh, m, at, width, channels) is .Some(row) { came += 1; if row.seq > keep { under += 1 }; fresh.push(move row) } }
-        let after = r.rows.is_empty() || fresh.is_empty() || fresh[0].seq > r.rows[r.rows.len() - 1].seq
-        if after {
-            if taller { r.relist(r.find(keep), within) }
-            for row in move fresh {
-                let h = row.h
-                row.odd = !r.rows.is_empty() && !r.rows[r.rows.len() - 1].odd
-                r.rows.push(move row)
-                if !r.list.push(h, false) { r.relist(r.list.anchor.row, r.list.anchor.within) }
+        if gift_news {
+            tail_changed = r.sync_gift_tail(mut k, sh, m, every, news, width, channels, true, keep, within, odd, taller)
+            for at in news {
+                let seq = m.rooms[at.0].messages[at.1].seq
+                let n = r.find(seq)
+                if n < r.rows.len() && r.rows[n].seq == seq { came += 1; if seq > keep { under += 1 } }
             }
         } else {
-            r.rows = braid(std.mem.replace(mut r.rows, []), move fresh)
-            r.relist(r.find(keep), within)
+            let fresh: Vec<Row> = []
+            for at in news { if marked(mut k, sh, m, at, width, channels) is .Some(row) { came += 1; if row.seq > keep { under += 1 }; fresh.push(move row) } }
+            let after = r.rows.is_empty() || fresh.is_empty() || fresh[0].seq > r.rows[r.rows.len() - 1].seq
+            if after {
+                if taller { r.relist(r.find(keep), within) }
+                for row in move fresh {
+                    let h = row.h
+                    row.odd = !r.rows.is_empty() && !r.rows[r.rows.len() - 1].odd
+                    r.rows.push(move row)
+                    if !r.list.push(h, false) { r.relist(r.list.anchor.row, r.list.anchor.within) }
+                }
+            } else {
+                r.rows = braid(std.mem.replace(mut r.rows, []), move fresh)
+                r.relist(r.find(keep), within)
+            }
         }
         let hidden: Vec<i64> = []
         for (i, seq) in edited {
+            if deferred_edits.contains(seq) { continue }
             let n = r.find(seq)
             let (at, here) = place(m.rooms[i].messages, seq)
             if !here || n >= r.rows.len() || r.rows[n].seq != seq { continue }
@@ -234,20 +251,31 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
         }
         r.drop(hidden)
     }
+    r.opened = 0
     // More hidden messages change nothing to see.
-    let changed = anew || taller || came > 0 || !edited.is_empty() || r.rows.is_empty()
+    let changed = anew || taller || came > 0 || tail_changed || !edited.is_empty() || r.rows.is_empty()
     if (came > 0 || sifted) && r.short() && !r.past { r.follow = true }
     if !reset && (!r.follow || r.held) { r.below += under; return changed }
     r.below = 0
-    if came > 0 { r.slid = true }
+    if came > 0 || tail_changed { r.slid = true }
     let gone: u64 = 0
     for id in channels { gone += m.trim(id) }
     if gone > 0 {
         // The others go no further back than the one that was trimmed.
         r.floor = m.floor(channels)
-        let kept: Vec<Row> = []
-        for row in move std.mem.replace(mut r.rows, []) { if row.seq >= r.floor { kept.push(move row) } }
-        r.rows = move kept
+        if r.rows.any({ row => row.seq < r.floor && row.last_seq() >= r.floor }) {
+            let trimmed: Vec<Span> = []
+            for s in every {
+                let (from, _) = place(m.rooms[s.room].messages, r.floor)
+                let end = std.num.max<u64>(from, m.rooms[s.room].upto(r.top))
+                if from < end { trimmed.push(Span { room: s.room, at: from, end }) }
+            }
+            r.rows = collect_rows(mut k, sh, m, weave(m, trimmed), width, channels, true)
+        } else {
+            let kept: Vec<Row> = []
+            for row in move std.mem.replace(mut r.rows, []) { if row.seq >= r.floor { kept.push(move row) } }
+            r.rows = move kept
+        }
         r.relist(0, 0)
     }
     let _ = r.list.scroll_to(BOTTOM)

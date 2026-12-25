@@ -208,13 +208,15 @@ fn Model.come_forward(mut m: Model, channel: i64, move messages: Vec<protocol.Me
 fn Rows.show(mut r: Rows, seq: i64) -> bool {
     r.mark = seq
     if r.rows.is_empty() { return false }
-    let n = std.num.min<u64>(r.find(seq), r.rows.len() - 1)
+    let found = r.find_row(seq)
+    let n = found ?? std.num.min<u64>(r.find(seq), r.rows.len() - 1)
+    if found.is_some() { r.mark = r.rows[n].seq }
     r.relist(n, 0)
     let _ = r.list.scroll_by((r.rows[n].h - r.height) / 2.0)
     r.follow = !r.past && r.at_end()
     r.below = 0
     r.slid = true
-    r.rows[n].seq == seq
+    found.is_some()
 }
 
 fn Rows.near_end(r: Rows) -> bool { ui.engine.points(r.list.rows.total() - r.list.view - r.list.offset()) < 2.0 * r.height }
@@ -235,6 +237,13 @@ fn App.settle_past(mut a: App, n: u64, came: bool) -> bool {
     for id in all { if a.m.at(id) is .Some(i) { target = std.num.max<i64>(target, std.mem.replace(mut a.m.rooms[i].past.target, 0)) } }
     if target == 0 { if came { a.m.newest(all[0]) }; return changed }
     if !a.panes[n].rows.show(target) { a.m.done = if a.prefs.display.alike is .Hide { "Your rules or a filter hide that message, or it repeats another." } else if a.m.strained(all[0]).is_empty() { "Your rules hide that message." } else { "Your rules or this split's filters hide that message." } }
+    else if a.panes[n].rows.mark != target {
+        let at = a.panes[n].rows.find(a.panes[n].rows.mark)
+        if at < a.panes[n].rows.rows.len() && a.panes[n].rows.rows[at].gift is .Some(g) && g.more > 0 && !g.open {
+            let from = a.panes[n].rows.rows[at].from
+            a.on_display(.ToggleGift { channel: if from == 0 { a.panes[n].frame.channel } else { from }, seqs: g.seqs.clone() })
+        }
+    }
     true
 }
 
@@ -267,7 +276,16 @@ fn App.finding(mut a: App, what: Finding, mut cmds: ui.Cmds<Msg>) {
             a.m.close_find()
             if a.speaks() { cmds.focus(a.box_id(at)) }
         }
-        .Show { channel, seq } => { a.m.close_find(); if channel == protocol.WHISPERS && !a.m.has_split(channel) { a.open_whispers() }; a.m.go_to(channel, seq) }
+        .Show { channel, seq } => {
+            a.m.close_find()
+            if channel == protocol.WHISPERS && !a.m.has_split(channel) { a.open_whispers() }
+            let open = a.m.message(channel, seq) is .Some(x) && is_gift(x)
+            a.m.go_to(channel, seq)
+            if open && a.ink.gifts.insert(seq) {
+                for p in mut a.panes { if p.rows.find_row(seq) is .Some(idx) { p.rows.opened = p.rows.rows[idx].seq } }
+                if a.m.at(channel) is .Some(i) { a.m.edited(i, seq) }
+            }
+        }
     }
 }
 
