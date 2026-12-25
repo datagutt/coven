@@ -1,6 +1,8 @@
-/// Keeps inactive chats from filling with Coven's own grey lines: hides retired lines, keeps only
-/// the latest live or offline line in a silent stretch, and folds gaps and runs of system lines into
-/// a slim grey divider that opens and closes on click.
+/// Decides which messages share a row, in one walk over them: Coven's own grey lines and floods of gifts.
+///
+/// Of Coven's own lines, retired ones are hidden, only the latest live or offline line in a silent stretch is
+/// kept, and gaps and runs of lines fold into a slim grey divider that opens and closes on click. Gifts are in
+/// gifts.blood. What the user is reading holds still: see `Hold`.
 namespace coven
 
 /// A group of Coven's own lines folded under one divider.
@@ -74,9 +76,12 @@ pub fn Rows.news_below(r: Rows) -> u64 {
 /// The row that shows `seq`, either directly or folded inside a collapsed divider.
 fn Rows.row_with(r: Rows, seq: i64) -> Option<u64> {
     let n = r.find(seq)
-    if n >= r.rows.len() { return .None }
-    if r.rows[n].seq == seq { return .Some(n) }
-    if r.rows[n].system is .Closed { group } && group.seqs.contains(seq) { return .Some(n) }
+    if n < r.rows.len() {
+        if r.rows[n].seq == seq { return .Some(n) }
+        if r.rows[n].system is .Closed { group } && group.seqs.contains(seq) { return .Some(n) }
+    }
+    // Gifts go by their first one.
+    for i in 0..n { if r.rows[n - 1 - i].gift is .Some(g) && g.seqs.contains(seq) { return .Some(n - 1 - i) } }
     .None
 }
 
@@ -205,24 +210,68 @@ fn Rows.waits(r: Rows, messages: Vec<protocol.Message>, seq: i64) -> bool {
     false
 }
 
-/// Whether removing a message between two system groups left them sitting directly next to each other.
-fn has_split_system(rows: Vec<Row>) -> bool {
-    for i in 1..rows.len() {
-        if rows[i - 1].is_system() && rows[i].is_system() && !(rows[i].system is .Body) { return true }
+/// What a split shows, for laying out its messages.
+struct Fold { channels: Vec<i64>, width: f32, blended: bool = false, feed: Option<FeedFold> = .None }
+
+/// For an activity feed: the kinds it leaves out, whether it is of all channels, and whether of more than one.
+struct FeedFold { off: Vec<protocol.ActivityKind>, all: bool, many: bool }
+
+fn Fold.message(p: Fold, m: Model, at: (u64, u64)) -> view protocol.Message from { m } {
+    if p.feed.is_some() { m.rooms[at.0].activity.items[at.1] } else { m.rooms[at.0].messages[at.1] }
+}
+
+/// What must hold still while rows are folded anew: those from `from` to `to`, which the user is reading or
+/// pointing at. Below the `last` row nothing can move, and the user just `opened` one.
+struct Hold {
+    from: i64 = std.i64.MAX
+    to: i64 = std.i64.MIN
+    last: i64 = 0
+    opened: i64 = 0
+    /// Changes that wait until the user has read on, see `Rows.wake`.
+    late: Vec<i64> = []
+    /// Messages that changed, so their rows can't be kept.
+    stale: Vec<i64> = []
+}
+
+fn Hold.still(h: Hold, seq: i64) -> bool { seq >= h.from && seq <= h.to && seq != h.last && seq != h.opened }
+
+/// Whether a new row here would push down one that must hold still.
+fn Hold.between(h: Hold, seq: i64) -> bool { seq > h.from && seq < h.to }
+
+fn Hold.wait(mut h: Hold, seq: i64) { if !h.late.contains(seq) { h.late.push(seq) } }
+
+/// Folds the split's messages anew. `at_top` and `within` say what stays at the top edge.
+fn Rows.refold(mut r: Rows, mut k: Ink, sh: ui.Window, m: Model, items: Vec<(u64, u64)>, p: Fold, stale: Vec<i64>, at_top: i64, within: i64, odd: bool) needs { ui.WindowHost, std.sys.Clock } {
+    let hold = Hold { late: std.mem.replace(mut r.late, []), stale: stale.clone() }
+    if (!r.follow || r.held) && !r.rows.is_empty() {
+        // Only what is in sight: the list also has rows a little beyond the edges.
+        let first = r.list.anchor.row
+        let end = std.num.min<u64>(r.list.shown().end, r.rows.len())
+        while end > first && r.list.rows.top(end - 1) >= r.list.offset() + r.list.view { end -= 1 }
+        if first < end {
+            hold.from = r.rows[first].seq
+            hold.to = r.rows[end - 1].seq
+            hold.last = r.rows[r.rows.len() - 1].seq
+            hold.opened = r.opened
+        }
     }
-    false
+    r.rows = fold_rows(mut k, sh, m, items, p, std.mem.replace(mut r.rows, []), mut hold)
+    r.late = std.mem.replace(mut hold.late, [])
+    r.renew(at_top, within, odd)
 }
 
-fn build_item(mut k: Ink, sh: ui.Window, m: Model, at: (u64, u64), width: f32, channels: Vec<i64>, blended: bool) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
-    if blended { marked(mut k, sh, m, at, width, channels) } else { row_for(mut k, sh, m, at.0, at.1, width) }
+/// A row for one message, or for the group it leads, which then says `told`.
+fn build_item(mut k: Ink, sh: ui.Window, m: Model, at: (u64, u64), p: Fold, told: str = "") -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+    if p.feed is .Some(f) { return activity_row(mut k, sh, m, at.0, at.1, p.width, f.off, f.all, f.many, told) }
+    if p.blended { marked(mut k, sh, m, at, p.width, p.channels, told) } else { row_for(mut k, sh, m, at.0, at.1, p.width, 0, told) }
 }
 
-fn flush_system(mut k: Ink, sh: ui.Window, m: Model, mut pending: Vec<SystemItem>, mut out: Vec<Row>, width: f32, channels: Vec<i64>, blended: bool) needs { ui.WindowHost, std.sys.Clock } {
+fn flush_system(mut k: Ink, sh: ui.Window, m: Model, mut pending: Vec<SystemItem>, mut out: Vec<Row>, p: Fold) needs { ui.WindowHost, std.sys.Clock } {
     let kept = prune_system(std.mem.replace(mut pending, []), k.expanded)
     if kept.is_empty() { return }
     // A single non-gap notice (such as the latest live line or one emote change) shows directly.
     if kept.len() == 1 && !(kept[0].kind is .Gap) {
-        if build_item(mut k, sh, m, (kept[0].room, kept[0].at), width, channels, blended) is .Some(row) {
+        if build_item(mut k, sh, m, (kept[0].room, kept[0].at), p) is .Some(row) {
             row.system = .Alone
             out.push(move row)
         }
@@ -230,19 +279,19 @@ fn flush_system(mut k: Ink, sh: ui.Window, m: Model, mut pending: Vec<SystemItem
     }
     let seqs = [it.seq for it in kept]
     let from_channels: Vec<i64> = []
-    if channels.len() > 1 {
+    if p.channels.len() > 1 {
         for it in kept { if !from_channels.contains(it.channel) { from_channels.push(it.channel) } }
     }
     let group = SystemGroup { sum: system_sum(m, kept), seqs: move seqs, channels: move from_channels }
     let open = group.seqs.any({ s => k.expanded.contains(s) })
     if !open {
-        let from = if channels.len() > 1 { kept[kept.len() - 1].channel } else { 0 }
+        let from = if p.channels.len() > 1 { kept[kept.len() - 1].channel } else { 0 }
         out.push(closed_row(k, move group, from))
         return
     }
     let first = true
     for it in kept {
-        if build_item(mut k, sh, m, (it.room, it.at), width, channels, blended) is .Some(row) {
+        if build_item(mut k, sh, m, (it.room, it.at), p) is .Some(row) {
             if first {
                 row.system = .Head { group: group.clone() }
                 row.h += system_line_h(k.shape)
@@ -255,30 +304,84 @@ fn flush_system(mut k: Ink, sh: ui.Window, m: Model, mut pending: Vec<SystemItem
     }
 }
 
-/// Builds rows for `items`, folding gaps and consecutive non-mod system lines.
-fn collect_rows(mut k: Ink, sh: ui.Window, m: Model, items: Vec<(u64, u64)>, width: f32, channels: Vec<i64>, blended: bool) -> Vec<Row> needs { ui.WindowHost, std.sys.Clock } { fold_rows(mut k, sh, m, items, width, channels, blended, [], []) }
+/// Builds rows for `items`, all of them anew.
+fn collect_rows(mut k: Ink, sh: ui.Window, m: Model, items: Vec<(u64, u64)>, p: Fold) -> Vec<Row> needs { ui.WindowHost, std.sys.Clock } {
+    let hold = Hold {}
+    fold_rows(mut k, sh, m, items, p, [], mut hold)
+}
 
-/// The same when only system lines changed: messages keep the rows they have in `old`, because laying out a
-/// full chat takes longer than a frame. A retired line in `late` keeps its row too.
-fn fold_rows(mut k: Ink, sh: ui.Window, m: Model, items: Vec<(u64, u64)>, width: f32, channels: Vec<i64>, blended: bool, move old: Vec<Row>, late: Vec<i64>) -> Vec<Row> needs { ui.WindowHost, std.sys.Clock } {
+/// The same when only some messages changed: the others keep the rows they have in `old`, because laying out a
+/// full chat takes longer than a frame. What would move a row that holds still waits in `hold.late`.
+fn fold_rows(mut k: Ink, sh: ui.Window, m: Model, items: Vec<(u64, u64)>, p: Fold, move old: Vec<Row>, mut hold: Hold) -> Vec<Row> needs { ui.WindowHost, std.sys.Clock } {
     let out: Vec<Row> = []
     let pending: Vec<SystemItem> = []
+    let gifts = Gifts {}
+    let folds_gifts = !(k.display.gifts is .Each)
+    // Gifts whose name stands in a row that holds still, by that row.
+    let kept: Map<i64, i64> = Map.new()
+    for row in old { if row.gift is .Some(g) && hold.still(row.seq) { for s in g.seqs { if s != row.seq { kept.insert(s, row.seq) } } } }
     let had = move old
     had.reverse()
     for at in items {
-        let x = m.rooms[at.0].messages[at.1]
+        let x = p.message(m, at)
         while !had.is_empty() && had[had.len() - 1].seq < x.seq { let _ = try had.pop() }
         let own = !had.is_empty() && had[had.len() - 1].seq == x.seq
         if is_retired_system(x) {
-            if own && late.contains(x.seq) && had[had.len() - 1].is_single() && (try had.pop()) is .Ok(row) {
-                if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, width, channels, blended) }
+            if own && hold.late.contains(x.seq) && had[had.len() - 1].is_single() && (try had.pop()) is .Ok(row) {
+                if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, p) }
+                gifts.run = .None
                 out.push(move row)
+            }
+            continue
+        }
+        if folds_gifts && is_gift(x) {
+            let was: Option<Row> = if own { try had.pop() } else { .None }
+            let still = was.is_some() && hold.still(x.seq)
+            let fate = gifts.judge(k, m, at, p)
+            // It is in a row that holds still, or would push one down.
+            if kept.lookup(x.seq) is .Some(lead) {
+                if fate is .Joins { group, name } && gifts.all[group].seqs[0] == lead {
+                    gifts.all[group].seqs.push(x.seq)
+                    gifts.all[group].names.push(name)
+                    gifts.count(group, x.sent_ms)
+                } else { hold.wait(lead) }
+                continue
+            }
+            if was.is_none() && !(fate is .Joins { .. } | .Hidden) && hold.between(x.seq) { hold.wait(x.seq); continue }
+            match move fate {
+                .Joins { group, name } => {
+                    gifts.count(group, x.sent_ms)
+                    if still && was is .Some(row) { hold.wait(x.seq); if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, p) }; gifts.run = .None; out.push(row.clone()); continue }
+                    gifts.all[group].seqs.push(x.seq)
+                    gifts.all[group].names.push(move name)
+                }
+                .Leads { group } => {
+                    if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, p) }
+                    let n = gifts.all.len()
+                    group.slot = out.len()
+                    group.was = move was
+                    if group.bomb { gifts.open.push(n); gifts.run = .None } else { gifts.run = .Some(n) }
+                    gifts.all.push(move group)
+                    out.push(blank_row(x.seq))
+                }
+                .Alone { bomb } => {
+                    if bomb is .Some(n) { gifts.count(n, x.sent_ms) }
+                    let same = was is .Some(row) && row.gift.is_none() && !hold.stale.contains(x.seq)
+                    let settled = if same { was } else { let next = build_item(mut k, sh, m, at, p); settled(move was, move next, mut hold) }
+                    if settled is .Some(row) {
+                        if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, p) }
+                        gifts.run = .None
+                        out.push(move row)
+                    }
+                }
+                .Hidden => if still && was is .Some(row) { hold.wait(x.seq); out.push(row.clone()) }
             }
             continue
         }
         // Plugins may have put notes on a line of Coven's own since.
         if own && had[had.len() - 1].system is .None && (!(x.kind is .System) || x.modded.is_some()) && (try had.pop()) is .Ok(row) {
-            if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, width, channels, blended) }
+            if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, p) }
+            gifts.run = .None
             out.push(move row)
             continue
         }
@@ -286,59 +389,69 @@ fn fold_rows(mut k: Ink, sh: ui.Window, m: Model, items: Vec<(u64, u64)>, width:
         let nk = notice_kind(x)
         // A line that a plugin put notes on stays visible on its own so the notes never vanish.
         if nk is .None || !m.notes_on(id, x.seq).is_empty() {
-            if build_item(mut k, sh, m, at, width, channels, blended) is .Some(row) {
-                if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, width, channels, blended) }
+            if build_item(mut k, sh, m, at, p) is .Some(row) {
+                if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, p) }
+                gifts.run = .None
                 out.push(move row)
             }
             continue
         }
-        let among = if blended && !channels.contains(id) { channels[0] } else { 0 }
+        let among = if p.blended && !p.channels.contains(id) { p.channels[0] } else { 0 }
         if system_visible(k, m, at.0, x, among) {
             pending.push(SystemItem { channel: id, room: at.0, at: at.1, seq: x.seq, kind: nk })
+            gifts.run = .None
         }
     }
-    if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, width, channels, blended) }
+    if !pending.is_empty() { flush_system(mut k, sh, m, mut pending, mut out, p) }
+    // Only now it is known who else is in a group.
+    let gone = false
+    for g in move gifts.all {
+        let was = std.mem.replace(mut g.was, .None)
+        let same = was is .Some(row) && row.has_gifts(g, k) && !g.seqs.any({ s => hold.stale.contains(s) })
+        let row = if same { was } else {
+            let next = if g.seqs.len() > 1 { gift_row(mut k, sh, m, g, p) } else { build_item(mut k, sh, m, g.at, p) }
+            settled(move was, move next, mut hold)
+        }
+        if row is .Some(x) { out[g.slot] = move x } else { out[g.slot].seq = 0; gone = true }
+    }
+    if gone { out.retain() { row => row.seq != 0 } }
     out
 }
 
-/// Drops rows older than `first` after trimming, rebuilding the leading system run if `first`
-/// cut through a folded or opened group.
-priv fn trim_front(mut r: Rows, mut k: Ink, sh: ui.Window, m: Model, channels: Vec<i64>, first: i64, width: f32, blended: bool, inline: bool) needs { ui.WindowHost, std.sys.Clock } {
-    if r.rows.is_empty() || (r.rows[0].seq >= first && !r.rows[0].cuts_at(first)) { return }
-    let kept: Vec<Row> = []
-    for row in move std.mem.replace(mut r.rows, []) { if row.seq >= first { kept.push(move row) } }
-    if !kept.is_empty() && kept[0].cuts_at(first) {
-        let cut: u64 = 0
-        while cut < kept.len() && kept[cut].is_system() { cut += 1 }
-        let stop = if cut < kept.len() { kept[cut].seq } else { std.i64.MAX }
-        let spans: Vec<Span> = []
-        for id in channels {
-            if m.at(id) is .Some(i) {
-                let (from, _) = place(m.rooms[i].messages, first)
-                let (end, _) = place(m.rooms[i].messages, stop)
-                if from < end { spans.push(Span { room: i, at: from, end }) }
-            }
-        }
-        if inline && m.at(protocol.WHISPERS) is .Some(i) {
-            let (from, _) = place(m.rooms[i].messages, first)
-            let (end, _) = place(m.rooms[i].messages, stop)
-            if from < end { spans.push(Span { room: i, at: from, end }) }
-        }
-        let rebuilt = collect_rows(mut k, sh, m, weave(m, spans), width, channels, blended)
-        let n: u64 = 0
-        for row in move kept {
-            if n >= cut { rebuilt.push(move row) }
-            n += 1
-        }
-        r.rows = move rebuilt
-    } else {
-        r.rows = move kept
+fn blank_row(seq: i64) -> Row {
+    Row {
+        seq, h: 0.0, doc: ui.tokens.RichDoc.new(), lay: ui.tokens.RichLayout.new(), marks: []
+        color: ui.Color.from_rgb(0, 1.0), notice: true, deleted: false, tints: [], user_id: "", mixed: false
     }
-    r.relist(0, 0)
 }
 
-/// Opens a folded grey divider, or folds an opened group back into one.
-fn App.toggle_system(mut a: App, channel: i64, seqs: Vec<i64>) {
+/// The new row for a message, or the one it `was` when that is of another height and must hold still.
+fn settled(move was: Option<Row>, move next: Option<Row>, mut hold: Hold) -> Option<Row> {
+    let row = (move was) ?? return next
+    if !hold.still(row.seq) || (next is .Some(n) && n.h == row.h) { return next }
+    if next is .Some(n) { row.mark_as(n) }
+    hold.wait(row.seq)
+    .Some(move row)
+}
+
+/// Drops rows older than `first` after trimming. What was folded together with them is folded anew.
+fn Rows.trim_front(mut r: Rows, mut k: Ink, sh: ui.Window, m: Model, items: Vec<(u64, u64)>, p: Fold, first: i64) needs { ui.WindowHost, std.sys.Clock } {
+    if r.cut(first) { r.refold(mut k, sh, m, items, p, [], 0, 0, false) } else { r.relist(0, 0) }
+}
+
+/// Takes away the rows before `first`. True when that cut through some that stand for more than one message.
+fn Rows.cut(mut r: Rows, first: i64) -> bool {
+    let through = false
+    if !r.rows.is_empty() && r.rows[0].seq < first {
+        let kept: Vec<Row> = []
+        for row in move std.mem.replace(mut r.rows, []) { if row.seq >= first { kept.push(move row) } else if row.last_seq() >= first { through = true } }
+        r.rows = move kept
+    }
+    through || (!r.rows.is_empty() && r.rows[0].cuts_at(first))
+}
+
+/// Opens a folded grey divider or the names of many gifts, or folds them back. `channel` is the split's.
+fn App.toggle_fold(mut a: App, channel: i64, seqs: Vec<i64>) {
     if seqs.is_empty() { return }
     let open = seqs.any({ s => a.ink.expanded.contains(s) })
     for s in seqs {
@@ -353,13 +466,17 @@ fn App.toggle_system(mut a: App, channel: i64, seqs: Vec<i64>) {
                 a.panes[n].rows.held = false
             }
         }
-        for id in a.panes[n].all() { if a.m.at(id) is .Some(i) { a.m.rooms[i].change.sifted = true } }
-    } else if a.m.at(channel) is .Some(i) {
-        a.m.rooms[i].change.sifted = true
-    }
+        a.unfold_in(if protocol.is_activity(channel) { a.panes[n].sources.clone() } else { a.panes[n].all() })
+    } else { a.unfold_in([channel]) }
 }
 
-/// If split `n` is about to jump to a folded or superseded system line, opens it first so it shows.
+/// Has the splits with these channels made anew, and the activity feeds.
+fn App.unfold_in(mut a: App, channels: Vec<i64>) {
+    for id in channels { if a.m.at(id) is .Some(i) { a.m.rooms[i].change.sifted = true; a.m.rooms[i].activity.rev += 1 } }
+}
+
+/// If split `n` is about to jump to a folded or superseded system line, or to a gift whose name doesn't show,
+/// opens it first.
 fn App.reveal_target(mut a: App, n: u64, all: Vec<i64>) -> bool {
     if a.m.turning(all) { return false }
     let target: i64 = 0
@@ -367,10 +484,10 @@ fn App.reveal_target(mut a: App, n: u64, all: Vec<i64>) -> bool {
     if target == 0 || a.panes[n].rows.has_exact(target) || a.ink.expanded.contains(target) { return false }
     let found = for id in all {
         if a.m.message(id, target) is .Some(x) && is_system_groupable(x) { break true }
-    } else { false }
+    } else { a.panes[n].rows.row_with(target) is .Some(at) && a.panes[n].rows.rows[at].gift is .Some(g) && g.hides(target) }
     if !found { return false }
     let _ = a.ink.expanded.insert(target)
-    for id in all { if a.m.at(id) is .Some(i) { a.m.rooms[i].change.sifted = true } }
+    a.unfold_in(all)
     true
 }
 

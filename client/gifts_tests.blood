@@ -1,0 +1,398 @@
+namespace coven
+
+fn mystery_gift(seq: i64, gifter: str, count: u64, sent_ms: i64, user_id: str = "42", total: u64 = 2020) -> protocol.Message {
+    protocol.Message {
+        seq, kind: .Notice, user_id: user_id.clone(), login: std.text.lower(gifter), name: gifter.clone(), sent_ms
+        notice: "$gifter is gifting $count Tier 1 ${if count == 1 { "Sub" } else { "Subs" }} to Acie's community! They've gifted a total of $total in the channel!"
+        facts: .Some(protocol.Facts { what: "submysterygift" })
+    }
+}
+
+fn sub_gift(seq: i64, gifter: str, recipient: str, sent_ms: i64, user_id: str = "42", tier: str = "Tier 1", tail: str = "") -> protocol.Message {
+    protocol.Message {
+        seq, kind: .Notice, user_id: user_id.clone(), login: std.text.lower(gifter), name: gifter.clone(), sent_ms
+        notice: "$gifter gifted a $tier sub to $recipient!$tail"
+        facts: .Some(protocol.Facts { what: "subgift" })
+    }
+}
+
+test "a Twitch 20-sub gift bomb folds into one notice and expands or collapses from Show more" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = talking()
+        a.screen = .Chat
+        a.ink.dress_in(look_of(protocol.Theme { longest: .Some(3.0) }), Map.new())
+        let names = [
+            "RentACat", "CaguasMade", "Bulldomm", "hondajoe44", "mrveillon"
+            "Kenxjoh32", "jake9734", "mitchel_l08", "iq_31", "Palenkoe"
+            "SorensenDKuki", "ZombyBunny", "OblivionOfTarthus", "Krimp_s", "AmjDeArtist"
+            "astropp10", "muhff_", "Martence", "Hopsiyo", "p1ntbasedham"
+        ]
+        let msgs: Vec<protocol.Message> = [mystery_gift(10, "bigmac1312", 20, 60000)]
+        for i in 0..names.len() { msgs.push(sub_gift(11 + i.to_i64(), "bigmac1312", names[i], 60000 + i.to_i64() * 20)) }
+        a.m.hear(.Messages { channel: 1, rev: 30, fresh: false, messages: msgs })
+        let w = ui.Scene.open<Msg>(4096, 1000.0, 720.0)
+        let sh = ui.Window.open(1000.0, 720.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        next_frame(mut a, mut w, mut sh)
+        assert a.panes[0].rows.rows.len() == 4
+        let row = a.panes[0].rows.rows[3]
+        assert row.seq == 10 && row.notice && row.folded == 0
+        assert row.gift is .Some(g) && g.seqs.len() == 21 && g.more == 15 && !g.open
+        assert row.doc.text.contains("bigmac1312 is gifting 20 Tier 1 Subs to Acie's community!")
+        assert row.doc.text.contains("To RentACat, CaguasMade, Bulldomm, hondajoe44, mrveillon")
+        assert !row.doc.text.contains("p1ntbasedham")
+        // Clicking the row body itself doesn't toggle, leaving double-click word copy intact.
+        let row_id = split_id(1).child("messages").child("list").index(10)
+        click_id(mut a, mut w, mut sh, row_id)
+        next_frame(mut a, mut w, mut sh)
+        assert a.panes[0].rows.rows[3].gift is .Some(g) && !g.open
+        // Clicking "Show 15 more" expands every recipient without long-message folding kicking in.
+        let fold_id = row_id.child("lines").child("gift_fold").child("more")
+        click_id(mut a, mut w, mut sh, fold_id)
+        next_frame(mut a, mut w, mut sh)
+        let open = a.panes[0].rows.rows[3]
+        assert open.folded == 0 && open.gift is .Some(g) && g.more == 15 && g.open && open.doc.text.contains("p1ntbasedham")
+        // Clicking "Show fewer" collapses back to the five-name preview.
+        click_id(mut a, mut w, mut sh, fold_id)
+        next_frame(mut a, mut w, mut sh)
+        let shut = a.panes[0].rows.rows[3]
+        assert shut.gift is .Some(g) && g.more == 15 && !g.open && !shut.doc.text.contains("p1ntbasedham")
+    }
+}
+
+test "small gift bombs list every recipient directly and standalone single gifts stay untouched" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        m.hear(.Messages { channel: 1, rev: 20, fresh: true, messages: [
+            sub_gift(1, "ada", "Bob", 1000, "1", "Tier 1", " They have given 5 Gift Subs in the channel!")
+            said(2, "bob", "thanks!")
+            mystery_gift(3, "cleo", 3, 2000, "2", 3)
+            sub_gift(4, "cleo", "Dorthe", 2010, "2")
+            protocol.Message { seq: 5, kind: .Notice, user_id: "2", login: "cleo", name: "cleo", sent_ms: 2020, notice: "cleo gifted 3 months of Tier 1 to Erik!", facts: .Some(protocol.Facts { what: "subgift" }) }
+            sub_gift(6, "cleo", "Freja", 2030, "2")
+            sub_gift(7, "cleo", "Gert", 3000, "2", "Tier 1", " They have given 4 Gift Subs in the channel!")
+        ] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 300.0)
+        assert [row.seq for row in r.rows] == [1, 2, 3, 7]
+        assert r.rows[0].gift.is_none() && r.rows[0].doc.text.contains("ada gifted a Tier 1 sub to Bob!")
+        assert r.rows[2].gift is .Some(g) && g.more == 0 && g.seqs == [3, 4, 5, 6]
+        assert r.rows[2].doc.text.contains("To Dorthe, Erik, Freja")
+        assert r.rows[3].gift.is_none() && r.rows[3].doc.text.contains("cleo gifted a Tier 1 sub to Gert!")
+    }
+}
+
+test "gift bombs group across interleaved chat and keep personal mentions standalone" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        m.hear(.Accounts { accounts: [protocol.Account { id: 1, platform: "twitch", login: "me7", name: "Me7" }] })
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        m.hear(.Messages { channel: 1, rev: 30, fresh: true, messages: [
+            mystery_gift(10, "bigmac1312", 4, 10000, "42")
+            said(11, "viewer1", "PogChamp")
+            sub_gift(12, "bigmac1312", "RentACat", 10100, "42")
+            sub_gift(13, "bigmac1312", "Me7", 10200, "42")
+            said(14, "viewer2", "THANK YOU")
+            sub_gift(15, "bigmac1312", "Bulldomm", 10300, "42")
+            sub_gift(16, "bigmac1312", "CaguasMade", 10400, "42")
+        ] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 300.0)
+        assert [row.seq for row in r.rows] == [10, 11, 13, 14]
+        assert r.rows[0].doc.text.contains("To RentACat, Bulldomm, CaguasMade")
+        assert r.rows[2].mention && r.rows[2].doc.text.contains("to Me7!")
+    }
+}
+
+test "a private note on the gifter does not break grouping, while a note on a YouTube recipient does" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        m.hear(.Notes { fresh: true, notes: [
+            protocol.Note { platform: "twitch", user_id: "42", text: "generous" }
+            protocol.Note { platform: "twitch", user_id: "UCfay", text: "friend" }
+        ] })
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        m.hear(.Messages { channel: 1, rev: 60, fresh: true, messages: [
+            mystery_gift(10, "bigmac1312", 2, 10000, "42")
+            sub_gift(11, "bigmac1312", "RentACat", 10050, "42")
+            sub_gift(12, "bigmac1312", "CaguasMade", 10100, "42")
+            protocol.Message { seq: 20, kind: .Notice, user_id: "UCzork", login: "zork", name: "zork", notice: "zork: Gifted 2 Channel memberships", sent_ms: 20000, facts: .Some(protocol.Facts { what: "submysterygift" }) }
+            protocol.Message { seq: 21, kind: .Notice, user_id: "UCkaia", login: "kaia", name: "kaia", notice: "kaia received a gift membership by @zork", sent_ms: 20050, facts: .Some(protocol.Facts { what: "subgift" }) }
+            protocol.Message { seq: 22, kind: .Notice, user_id: "UCfay", login: "fay", name: "fay", notice: "fay received a gift membership by @zork", sent_ms: 20100, facts: .Some(protocol.Facts { what: "subgift" }) }
+        ] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 300.0)
+        assert [row.seq for row in r.rows] == [10, 20, 22]
+        assert r.rows[0].doc.text.contains("To RentACat, CaguasMade") && r.rows[0].doc.text.contains("generous")
+        assert r.rows[1].doc.text.contains("To kaia")
+        assert r.rows[2].doc.text.contains("fay received a gift membership") && r.rows[2].doc.text.contains("friend")
+    }
+}
+
+test "Kick mass gifts stay standalone and notices without a readable recipient are never folded" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        m.rooms[0].info.platform = "kick"
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        m.hear(.Messages { channel: 1, rev: 60, fresh: true, messages: [
+            // Kick mass gift never swallows a separate gift seconds later.
+            protocol.Message { seq: 10, kind: .Notice, notice: "Ada gave 5 subs to this chat.", sent_ms: 10000, facts: .Some(protocol.Facts { what: "submysterygift" }) }
+            protocol.Message { seq: 11, kind: .Notice, notice: "Ada gave a sub to dorthe.", sent_ms: 18000, facts: .Some(protocol.Facts { what: "subgift" }) }
+            // Single gift with "this chat" has no recipient and must not turn into "this".
+            protocol.Message { seq: 12, kind: .Notice, notice: "Ada gave a sub to this chat.", sent_ms: 18100, facts: .Some(protocol.Facts { what: "subgift" }) }
+            // Consecutive named single Kick gifts do fold together.
+            protocol.Message { seq: 20, kind: .Notice, notice: "Ada gave a sub to erik.", sent_ms: 20000, facts: .Some(protocol.Facts { what: "subgift" }) }
+            protocol.Message { seq: 21, kind: .Notice, notice: "Ada gave a sub to freja.", sent_ms: 20100, facts: .Some(protocol.Facts { what: "subgift" }) }
+            // Unrecognised wording stays standalone so no recipient name is ever lost.
+            protocol.Message { seq: 30, kind: .Notice, user_id: "9", login: "bo", name: "bo", notice: "bo passed along a sub for Gert.", sent_ms: 30000, facts: .Some(protocol.Facts { what: "subgift" }) }
+            protocol.Message { seq: 31, kind: .Notice, user_id: "9", login: "bo", name: "bo", notice: "bo passed along a sub for Hans.", sent_ms: 30100, facts: .Some(protocol.Facts { what: "subgift" }) }
+        ] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 300.0)
+        assert [row.seq for row in r.rows] == [10, 11, 12, 20, 30, 31]
+        assert r.rows[0].gift.is_none() && r.rows[1].gift.is_none() && r.rows[2].gift.is_none()
+        assert r.rows[3].doc.text.contains("Ada gifted 2 subs to erik, freja.")
+        assert r.rows[4].doc.text.contains("Gert") && r.rows[5].doc.text.contains("Hans")
+    }
+}
+
+test "YouTube gift purchases group with @handle redemptions" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        m.rooms[0].info.platform = "youtube"
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        m.hear(.Messages { channel: 1, rev: 60, fresh: true, messages: [
+            protocol.Message { seq: 50, kind: .Notice, user_id: "UCzork", login: "zork", name: "zork", notice: "zork: Gifted 2 Channel memberships", sent_ms: 40000, facts: .Some(protocol.Facts { what: "submysterygift" }) }
+            protocol.Message { seq: 51, kind: .Notice, user_id: "UCkaia", login: "kaia", name: "kaia", notice: "kaia received a gift membership by @zork", sent_ms: 40100, facts: .Some(protocol.Facts { what: "subgift" }) }
+            protocol.Message { seq: 52, kind: .Notice, user_id: "UCfay", login: "fay", name: "fay", notice: "fay received a gift membership by @zork", sent_ms: 40200, facts: .Some(protocol.Facts { what: "subgift" }) }
+        ] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 300.0)
+        assert [row.seq for row in r.rows] == [50]
+        assert r.rows[0].doc.text.contains("To kaia, fay")
+    }
+}
+
+test "anonymous bombs and headerless subgifts merge cleanly when older pages load" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        m.hear(.Messages { channel: 1, rev: 60, fresh: true, messages: [
+            sub_gift(20, "bigmac1312", "Bulldomm", 10200, "42")
+            sub_gift(21, "bigmac1312", "hondajoe44", 10300, "42")
+            sub_gift(22, "bigmac1312", "mrveillon", 10400, "42")
+            said(25, "a", "break")
+            protocol.Message { seq: 30, kind: .Notice, user_id: "274598607", login: "ananonymousgifter", name: "AnAnonymousGifter", notice: "An anonymous user is gifting 2 Tier 1 Subs to Acie's community!", sent_ms: 20000, facts: .Some(protocol.Facts { what: "submysterygift" }) }
+            protocol.Message { seq: 31, kind: .Notice, user_id: "274598607", login: "ananonymousgifter", name: "AnAnonymousGifter", notice: "An anonymous user gifted a Tier 1 sub to Alice!", sent_ms: 20050, facts: .Some(protocol.Facts { what: "subgift" }) }
+            protocol.Message { seq: 32, kind: .Notice, user_id: "274598607", login: "ananonymousgifter", name: "AnAnonymousGifter", notice: "An anonymous user gifted a Tier 1 sub to Bob!", sent_ms: 20100, facts: .Some(protocol.Facts { what: "subgift" }) }
+        ] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 300.0)
+        assert [row.seq for row in r.rows] == [20, 25, 30]
+        assert r.rows[0].doc.text.contains("bigmac1312 gifted 3 Tier 1 subs to Bulldomm, hondajoe44, mrveillon.")
+        assert r.rows[2].doc.text.contains("To Alice, Bob")
+        m.hear(.Older { channel: 1, messages: [
+            mystery_gift(17, "bigmac1312", 5, 10000, "42")
+            sub_gift(18, "bigmac1312", "RentACat", 10050, "42")
+            sub_gift(19, "bigmac1312", "CaguasMade", 10100, "42")
+        ], more: false })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 300.0)
+        assert [row.seq for row in r.rows] == [17, 25, 30]
+        assert r.rows[0].doc.text.contains("To RentACat, CaguasMade, Bulldomm, hondajoe44, mrveillon")
+    }
+}
+
+test "arriving gifts wait rather than moving text while reading, and live rows match a full rebuild" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        m.hear(.Messages { channel: 1, rev: 12, fresh: true, messages: [
+            said(1, "a", "one"), said(2, "b", "two"), said(3, "c", "three")
+            mystery_gift(10, "bigmac1312", 5, 50000, "42")
+            said(11, "bob", "below header")
+            said(12, "cat", "even lower")
+        ] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 40.0)
+        // Scroll up so the mystery header (row 3) sits on screen while reading.
+        r.relist(3, 0)
+        r.follow = false
+        let y_below = r.list.rows.top(4) - r.list.offset()
+        // A child arrives while reading: row 11 must not move, and new chat still appends below.
+        m.hear(.Messages { channel: 1, rev: 14, fresh: false, messages: [
+            sub_gift(13, "bigmac1312", "RentACat", 50100, "42")
+            said(14, "dan", "after")
+        ] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 40.0)
+        assert r.list.rows.top(4) - r.list.offset() == y_below
+        assert r.late.contains(10) && r.below == 1 && !r.rows[3].doc.text.contains("RentACat")
+        // Once the user returns to following, the deferred header catches up with its recipients.
+        r.latest()
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 40.0)
+        assert r.rows[3].doc.text.contains("To RentACat") && r.late.is_empty()
+        // Even across > 300 intervening chat lines within 30 s, live rows match a full rebuild.
+        let busy: Vec<protocol.Message> = []
+        for n in 0..320 { busy.push(said(20 + n.to_i64(), "u", "msg $n")) }
+        m.hear(.Messages { channel: 1, rev: 340, fresh: false, messages: busy })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 40.0)
+        m.hear(.Messages { channel: 1, rev: 341, fresh: false, messages: [sub_gift(341, "bigmac1312", "CaguasMade", 55000, "42")] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 40.0)
+        let live_len = r.rows.len()
+        assert r.rows[3].doc.text.contains("To RentACat, CaguasMade")
+        k.rev += 1
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 40.0)
+        assert r.rows.len() == live_len
+    }
+}
+
+test "merged splits fold live gifts incrementally, keep unread counts exact, and auto-expand on search" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = merged()
+        let _ = a.arrange(sh, 500.0, 400.0)
+        // Scroll up with 1 unread row already below.
+        a.panes[0].rows.scroll(-40.0)
+        assert !a.panes[0].rows.follow
+        a.m.hear(.Messages { channel: 1, rev: 311, fresh: false, messages: [said(311, "a", "first unread")] })
+        assert a.arrange(sh, 500.0, 400.0) && a.panes[0].rows.below == 1
+        // Two chats and a mystery header arrive together -> unread count grows by 3 to 4.
+        a.m.hear(.Messages { channel: 1, rev: 320, fresh: false, messages: [
+            said(318, "a", "chat one")
+            said(319, "b", "chat two")
+            mystery_gift(320, "bigmac1312", 7, 70000, "42")
+        ] })
+        assert a.arrange(sh, 500.0, 400.0) && a.panes[0].rows.below == 4
+        // Child subgifts arrive in a second batch -> fold into row 320 and add 0 unread.
+        let names = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf"]
+        let children: Vec<protocol.Message> = []
+        for i in 0..names.len() { children.push(sub_gift(321 + i.to_i64(), "bigmac1312", names[i], 70010 + i.to_i64() * 10, "42")) }
+        a.m.hear(.Messages { channel: 1, rev: 327, fresh: false, messages: children })
+        // Simultaneous bomb by the same gifter in channel 2 stays separate (+1 unread -> 5).
+        a.m.hear(.Messages { channel: 2, rev: 332, fresh: false, messages: [
+            mystery_gift(330, "bigmac1312", 2, 70050, "42")
+            sub_gift(331, "bigmac1312", "Hotel", 70060, "42")
+            sub_gift(332, "bigmac1312", "India", 70070, "42")
+        ] })
+        assert a.arrange(sh, 500.0, 400.0) && a.panes[0].rows.below == 5
+        let n = a.panes[0].rows.rows.len()
+        assert a.panes[0].rows.rows[n - 2].seq == 320 && a.panes[0].rows.rows[n - 2].from == 1
+        assert a.panes[0].rows.rows[n - 2].gift is .Some(g) && g.more == 2 && !g.open
+        assert a.panes[0].rows.rows[n - 1].seq == 330 && a.panes[0].rows.rows[n - 1].from == 2
+        assert a.panes[0].rows.rows[n - 1].doc.text.contains("To Hotel, India")
+        // Searching for Golf (seq 327) auto-expands and marks row 320.
+        let _ = on(mut a, .Find { what: .Show { channel: 1, seq: 327 } }, ui.Cmds.new<Msg>())
+        assert a.arrange(sh, 500.0, 400.0)
+        assert a.panes[0].rows.mark == 320 && a.m.done.is_empty()
+        assert a.panes[0].rows.rows[n - 2].doc.text.contains("Golf")
+        assert a.panes[0].rows.rows[n - 2].gift is .Some(g) && g.open
+        // Toggling closes it again in the merged split.
+        let seqs = if a.panes[0].rows.rows[n - 2].gift is .Some(g) { g.seqs.clone() } else { [] }
+        let _ = on(mut a, displaying(.ToggleGift { channel: 1, seqs }), ui.Cmds.new<Msg>())
+        assert a.arrange(sh, 500.0, 400.0)
+        assert a.panes[0].rows.rows[n - 2].gift is .Some(g) && !g.open && !a.panes[0].rows.rows[n - 2].doc.text.contains("Golf")
+    }
+}
+
+test "trimming a bomb header keeps its remaining children grouped instead of dropping them" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        // Place a 3-sub bomb right across the TRIM_AT -> KEEP boundary (message index 1000).
+        let batch: Vec<protocol.Message> = []
+        for i in 1..1000 { batch.push(said(i.to_i64(), "u", "old $i")) }
+        batch.push(mystery_gift(1000, "bigmac1312", 3, 50000, "42"))
+        batch.push(sub_gift(1001, "bigmac1312", "RentACat", 50010, "42"))
+        batch.push(sub_gift(1002, "bigmac1312", "CaguasMade", 50020, "42"))
+        batch.push(sub_gift(1003, "bigmac1312", "Bulldomm", 50030, "42"))
+        for i in 1004..3000 { batch.push(said(i.to_i64(), "u", "new $i")) }
+        m.hear(.Messages { channel: 1, rev: 3000, fresh: true, messages: batch })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 300.0)
+        // One more message triggers m.trim (keeps last 2000 -> starts at seq 1001, trimming header 1000).
+        m.hear(.Messages { channel: 1, rev: 3001, fresh: false, messages: [said(3001, "u", "trigger")] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 300.0)
+        assert m.rooms[0].messages[0].seq == 1001
+        assert r.rows[0].seq == 1001 && r.rows[0].doc.text.contains("bigmac1312 gifted 3 Tier 1 subs to RentACat, CaguasMade, Bulldomm.")
+    }
+}
+
+test "a waiting visible chat line does not drop a recipient from an off-screen bomb header" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        m.hear(.Messages { channel: 1, rev: 15, fresh: true, messages: [
+            mystery_gift(10, "bigmac1312", 2, 50000, "42")
+            said(11, "a", "one"), said(12, "b", "two"), said(13, "c", "three")
+            said(14, "d", "four"), said(15, "e", "five")
+        ] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 40.0)
+        // Put the bomb header above the viewport and hold row 13 on screen with a waiting plugin note.
+        r.relist(3, 0)
+        r.follow = false
+        m.remark(1, false, [protocol.Remark { seq: 13, plugin: 1, by: "bot", note: [protocol.Bit { text: "extra line" }] }])
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 40.0) && r.late.contains(13)
+        // A subgift arrives while row 13 is still waiting. Header 10 is above the view, so it changes at once.
+        let y = r.list.rows.top(3) - r.list.offset()
+        m.hear(.Messages { channel: 1, rev: 16, fresh: false, messages: [sub_gift(16, "bigmac1312", "RentACat", 50100, "42")] })
+        let _ = r.sync(mut k, sh, mut m, 1, 500.0, 40.0)
+        assert r.late == [13] && r.rows[0].doc.text.contains("To RentACat") && r.list.rows.top(3) - r.list.offset() == y
+        // Returning to live wakes the row that waited.
+        r.latest()
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 40.0)
+        assert r.late.is_empty() && r.rows[0].seq == 10 && r.rows[0].doc.text.contains("To RentACat")
+    }
+}
+
+test "deleting a visible gift strikes it through right away while reading" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        m.hear(.Messages { channel: 1, rev: 20, fresh: true, messages: [
+            sub_gift(10, "ada", "Bob", 1000, "1", "Tier 1", " They have given 5 Gift Subs in the channel!")
+            mystery_gift(11, "cleo", 2, 2000, "2", 2)
+            sub_gift(12, "cleo", "Dorthe", 2010, "2")
+            sub_gift(13, "cleo", "Erik", 2020, "2")
+            said(14, "x", "tail")
+        ] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 200.0)
+        r.relist(0, 0)
+        r.follow = false
+        let gone_single = sub_gift(10, "ada", "Bob", 1000, "1", "Tier 1", " They have given 5 Gift Subs in the channel!")
+        gone_single.deleted = true
+        let gone_leader = mystery_gift(11, "cleo", 2, 2000, "2", 2)
+        gone_leader.deleted = true
+        m.hear(.Messages { channel: 1, rev: 22, fresh: false, messages: [gone_single, gone_leader] })
+        let _ = r.sync(mut k, sh, mut m, 1, 500.0, 200.0)
+        assert r.rows[0].seq == 10 && r.rows[0].deleted
+        assert r.rows[1].seq == 11 && r.rows[1].deleted && r.late.contains(11)
+        // Once the user resumes following, the deleted leader ungroups from its remaining children.
+        r.latest()
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 200.0)
+        assert r.rows[1].seq == 11 && r.rows[1].deleted && r.rows[1].gift.is_none()
+        assert r.rows[2].seq == 12 && r.rows[2].doc.text.contains("cleo gifted 2 Tier 1 subs to Dorthe, Erik.")
+    }
+}

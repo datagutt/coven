@@ -131,6 +131,9 @@ fn Rows.reading(r: Rows, n: u64) -> bool {
     n >= at.first && n < at.end
 }
 
+/// Takes what can change without moving anything.
+fn Row.mark_as(mut r: Row, next: Row) { r.deleted = next.deleted; r.marked = next.marked; r.mention = next.mention; r.tint = next.tint }
+
 /// Puts the new version of a message in row `n`, or with none takes the row away. A change that
 /// would move what the user is reading waits until they have scrolled on.
 fn Rows.redo(mut r: Rows, n: u64, move row: Option<Row>) {
@@ -139,10 +142,7 @@ fn Rows.redo(mut r: Rows, n: u64, move row: Option<Row>) {
         .Some(next) => {
             if next.h != r.rows[n].h {
                 if r.reading(n) && r.opened != seq {
-                    r.rows[n].deleted = next.deleted
-                    r.rows[n].marked = next.marked
-                    r.rows[n].mention = next.mention
-                    r.rows[n].tint = next.tint
+                    r.rows[n].mark_as(next)
                     if !r.late.contains(seq) { r.late.push(seq) }
                     return
                 }
@@ -166,12 +166,17 @@ fn Rows.redo(mut r: Rows, n: u64, move row: Option<Row>) {
 
 /// Lets the changes that waited happen where the user no longer reads.
 fn Rows.wake(mut r: Rows, mut m: Model, channels: Vec<i64>) {
-    if r.late.is_empty() { return }
-    let still: Vec<i64> = []
+    for seq in r.awake() { for id in channels { if m.at(id) is .Some(i) && place(m.rooms[i].messages, seq).1 { m.edited(i, seq) } } }
+}
+
+/// Takes the changes that need to wait no longer out of `late`.
+fn Rows.awake(mut r: Rows) -> Vec<i64> {
+    if r.late.is_empty() { return [] }
+    let (still, up): (Vec<i64>, Vec<i64>) = ([], [])
     for seq in std.mem.replace(mut r.late, []) {
         let n = r.find(seq)
-        if n < r.rows.len() && r.reading(n) { still.push(seq); continue }
-        for id in channels { if m.at(id) is .Some(i) && place(m.rooms[i].messages, seq).1 { m.edited(i, seq) } }
+        if n < r.rows.len() && r.reading(n) { still.push(seq) } else { up.push(seq) }
     }
     r.late = move still
+    up
 }

@@ -135,7 +135,7 @@ Settings, *Highlights* takes a word and Enter. *More* finds parts of words, patt
 
 ## Between the messages
 
-Coven says in the chat who was timed out or banned and for how long, and whose message was deleted. Where you moderate on Twitch you also see who did it and why; on Kick everybody sees who. Before a message it says what is special about it: a first message, bits, a reward, or which channel of a shared chat it is from. In a merged split, a message of a shared chat is there once. Twitch only tells the names of a channel's rewards to its owner.
+Coven says in the chat who was timed out or banned and for how long, and whose message was deleted. Where you moderate on Twitch you also see who did it and why; on Kick everybody sees who. Before a message it says what is special about it: a first message, bits, a reward, or which channel of a shared chat it is from. In a merged split, a message of a shared chat is there once. Twitch only tells the names of a channel's rewards to its owner. Sub gifts from a gift bomb are folded into one notice, with the rest of the names behind *Show … more*.
 
 When you come back to a chat, a line shows where you stopped reading. The scrollbar has marks for that, and for highlights, mentions and subs. Settings, *Between the messages* under *Chat*, turns each of these off.
 

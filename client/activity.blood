@@ -423,7 +423,7 @@ fn weave_activity(m: Model, sources: Vec<i64>, floor: i64) -> Vec<(u64, u64)> {
 }
 
 /// Builds a row for one activity item, respecting `off` kinds, ignores, highlights and split filters.
-fn activity_row(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32, off: Vec<protocol.ActivityKind>, all_channels: bool, many: bool) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+fn activity_row(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32, off: Vec<protocol.ActivityKind>, all_channels: bool, many: bool, told: str = "") -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
     let x = m.rooms[i].activity.items[n]
     let kind = x.activity() ?? return .None
     if off.contains(kind) || (k.coy && x.alone()) { return .None }
@@ -432,8 +432,8 @@ fn activity_row(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32,
     let from = if all_channels && many { titled(m.rooms[i].info) } else { "" }
     let row = match m.see(i, x) {
         .Hidden => return .None
-        .Same => row_seen(mut k, sh, m, i, x, width - left, 0, from, 0, true) ?? return .None
-        .Changed { message } => row_seen(mut k, sh, m, i, message, width - left, 0, from, 0, true) ?? return .None
+        .Same => row_seen(mut k, sh, m, i, x, width - left, 0, from, 0, true, told) ?? return .None
+        .Changed { message } => row_seen(mut k, sh, m, i, message, width - left, 0, from, 0, true, told) ?? return .None
     }
     row.from = id
     row.left = left
@@ -483,7 +483,9 @@ fn App.fill_activity(mut a: App, sh: ui.Window, n: u64) -> bool needs { ui.Windo
     let rewrap = width != r.width || a.ink.size != r.size || a.ink.rev != r.rev
     let taller = height != r.height
     a.panes[n].rows.more = more
-    if revs_same && !config_changed && !rewrap && !taller {
+    // Changes that waited until the user had read on.
+    let woken = a.panes[n].rows.awake()
+    if revs_same && !config_changed && !rewrap && !taller && woken.is_empty() {
         a.tend_spots(n, bar_changed)
         return bar_changed
     }
@@ -496,7 +498,8 @@ fn App.fill_activity(mut a: App, sh: ui.Window, n: u64) -> bool needs { ui.Windo
     let top = a.panes[n].rows.list.anchor.row
     let within = a.panes[n].rows.list.anchor.within
     let first = if top < a.panes[n].rows.rows.len() { a.panes[n].rows.rows[top].seq } else { 0 }
-    let newest = if a.panes[n].rows.rows.is_empty() { 0 } else { a.panes[n].rows.rows[a.panes[n].rows.rows.len() - 1].seq }
+    let newest: i64 = 0
+    for row in a.panes[n].rows.rows { newest = std.num.max<i64>(newest, row.last_seq()) }
     let first_time = a.panes[n].rows.width == 0.0
     a.panes[n].rows.width = width
     a.panes[n].rows.height = height
@@ -505,12 +508,10 @@ fn App.fill_activity(mut a: App, sh: ui.Window, n: u64) -> bool needs { ui.Windo
     let many = sources.len() > 1
     let anew = first_time || config_changed || full_changed || rewrap || floor != a.panes[n].rows.floor
     a.panes[n].rows.floor = floor
+    let p = Fold { channels: sources.clone(), width, feed: .Some(FeedFold { off: split.activity_off.clone(), all: all_channels, many }) }
     if anew {
-        let rows: Vec<Row> = []
-        for (ri, mi) in weave_activity(a.m, sources, floor) {
-            if activity_row(mut a.ink, sh, a.m, ri, mi, width, split.activity_off, all_channels, many) is .Some(row) { rows.push(move row) }
-        }
-        a.panes[n].rows.rows = move rows
+        a.panes[n].rows.rows = collect_rows(mut a.ink, sh, a.m, weave_activity(a.m, sources, floor), p)
+        a.panes[n].rows.late = []
         a.panes[n].rows.renew(first, within, odd)
     } else {
         if taller { a.panes[n].rows.relist(a.panes[n].rows.find(first), within) }
@@ -523,9 +524,10 @@ fn App.fill_activity(mut a: App, sh: ui.Window, n: u64) -> bool needs { ui.Windo
         }
         let order = [(a.m.rooms[appended[k].0].activity.items[appended[k].1].seq, k) for k in 0..appended.len()]
         order.sort()
-        for (_, k) in order {
-            let (ri, mi) = appended[k]
-            let .Some(row) = activity_row(mut a.ink, sh, a.m, ri, mi, width, split.activity_off, all_channels, many) else { continue }
+        let refold = !woken.is_empty() || appended.any({ at => a.ink.folds_gift(a.m.rooms[at.0].activity.items[at.1]) })
+        if refold { a.panes[n].rows.refold(mut a.ink, sh, a.m, weave_activity(a.m, sources, floor), p, woken, first, within, odd) }
+        for (_, k) in if refold { [] } else { order } {
+            let row = build_item(mut a.ink, sh, a.m, appended[k], p) ?? continue
             let h = row.h
             row.odd = !a.panes[n].rows.rows.is_empty() && !a.panes[n].rows.rows[a.panes[n].rows.rows.len() - 1].odd
             a.panes[n].rows.rows.push(move row)
@@ -548,10 +550,7 @@ fn App.fill_activity(mut a: App, sh: ui.Window, n: u64) -> bool needs { ui.Windo
             let new_floor = a.m.activity_floor(sources)
             a.panes[n].rows.floor = new_floor
             a.panes[n].rows.more = true
-            let kept: Vec<Row> = []
-            for row in move std.mem.replace(mut a.panes[n].rows.rows, []) { if row.seq >= new_floor { kept.push(move row) } }
-            a.panes[n].rows.rows = move kept
-            a.panes[n].rows.relist(0, 0)
+            a.panes[n].rows.trim_front(mut a.ink, sh, a.m, weave_activity(a.m, sources, new_floor), p, new_floor)
             for k in 0..a.panes[n].activity_seen.len() {
                 if a.m.at(a.panes[n].activity_seen[k].0) is .Some(ri) {
                     a.panes[n].activity_seen[k] = (a.panes[n].activity_seen[k].0, a.m.rooms[ri].activity.rev, a.m.rooms[ri].activity.added_rev)

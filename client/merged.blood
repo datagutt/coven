@@ -172,11 +172,11 @@ fn mark_size(size: f32) -> f32 { std.f32.round(size * 0.95) }
 fn gutter(size: f32) -> f32 { mark_size(size) + 5.0 }
 
 /// Like `row_for`, with room for the mark that says which channel it is from. `all` are the split's.
-fn marked(mut k: Ink, sh: ui.Window, m: Model, at: (u64, u64), width: f32, all: Vec<i64>) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
+fn marked(mut k: Ink, sh: ui.Window, m: Model, at: (u64, u64), width: f32, all: Vec<i64>, told: str = "") -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
     let id = m.rooms[at.0].info.id
     if m.is_copy(at.0, at.1, all) { return .None }
     let left = if all.len() > 1 { gutter(k.size) } else { 0.0 }
-    let row = row_for(mut k, sh, m, at.0, at.1, width - left, if all.contains(id) { 0 } else { all[0] }) ?? return .None
+    let row = row_for(mut k, sh, m, at.0, at.1, width - left, if all.contains(id) { 0 } else { all[0] }, told) ?? return .None
     row.from = if all == [id] { 0 } else { id }
     row.left = left
     .Some(move row)
@@ -194,8 +194,7 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     let floor = m.floor(channels)
     let shed_cut = false
     if !m.elsewhere.others.is_empty() {
-        let _ = r.shed(floor)
-        if !r.rows.is_empty() && r.rows[0].cuts_at(floor) { shed_cut = true }
+        shed_cut = r.shed(floor)
     }
     let top = m.ceiling(channels)
     let reset = false
@@ -239,17 +238,23 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     r.top = top
     let news = weave(m, missing)
     let system_news = news.any({ at => !is_retired_system(m.rooms[at.0].messages[at.1]) && is_system_groupable(m.rooms[at.0].messages[at.1]) })
-    let braids_system = !news.is_empty() && !r.rows.is_empty() && m.rooms[news[0].0].messages[news[0].1].seq < r.rows[r.rows.len() - 1].seq && r.rows.any({ row => row.is_system() })
+    let gift_news = news.any({ at => k.folds_gift(m.rooms[at.0].messages[at.1]) })
+    // Something that comes between two gifts or system lines keeps them apart.
+    let braids = !news.is_empty() && !r.rows.is_empty() && { let first = m.rooms[news[0].0].messages[news[0].1].seq; r.rows.any({ row => row.last_seq() > first && (row.is_system() || row.gift.is_some()) }) }
     let anew = reset || sifted || width != r.width || k.size != r.size || k.rev != r.rev
     let taller = height != r.height
     if !anew && missing.is_empty() && edited.is_empty() && !taller { return false }
-    // System lines came or changed, so which of them fold together may have too.
-    let refold = system_news || braids_system
+    let p = Fold { channels: channels.clone(), width, blended: true }
+    // System lines or gifts came or changed, so which of them fold together may have too.
+    let refold = system_news || gift_news || braids
     let others: Vec<(u64, i64)> = []
+    let stale: Vec<i64> = []
     for (i, seq) in edited {
-        if !is_edited_system(m.rooms[i].messages, r.rows, seq) { others.push((i, seq)) }
+        let (at, here) = place(m.rooms[i].messages, seq)
+        if here && k.folds_gift(m.rooms[i].messages[at]) { refold = true; stale.push(seq) }
+        else if !is_edited_system(m.rooms[i].messages, r.rows, seq) { others.push((i, seq)) }
         else if !anew && r.waits(m.rooms[i].messages, seq) { if !r.late.contains(seq) { r.late.push(seq) } }
-        else { refold = true }
+        else { refold = true; stale.push(seq) }
     }
     r.width = width
     r.height = height
@@ -269,7 +274,8 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     let came: u64 = 0
     let under: u64 = 0
     if anew {
-        r.rows = collect_rows(mut k, sh, m, weave(m, every), width, channels, true)
+        r.rows = collect_rows(mut k, sh, m, weave(m, every), p)
+        r.late = []
         r.renew(keep, within, odd)
     } else {
         let fresh: Vec<Row> = []
@@ -288,6 +294,7 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
             r.relist(r.find(keep), within)
         }
         let hidden: Vec<i64> = []
+        let whole = r.rows.len()
         for (i, seq) in others {
             let n = r.find(seq)
             let (at, here) = place(m.rooms[i].messages, seq)
@@ -296,10 +303,9 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
             if row.is_none() && m.rooms[i].messages[at].deleted { hidden.push(seq) } else { r.redo(n, move row) }
         }
         r.drop(hidden)
-        if refold || (!others.is_empty() && has_split_system(r.rows)) {
-            r.rows = fold_rows(mut k, sh, m, weave(m, every), width, channels, true, std.mem.replace(mut r.rows, []), r.late)
-            r.renew(keep, within, odd)
-        }
+        // What stood on both sides of a message that went may belong together.
+        if r.rows.len() < whole { refold = true }
+        if refold { r.refold(mut k, sh, m, weave(m, every), p, stale, keep, within, odd) }
     }
     if anew || refold {
         let touched: Vec<u64> = []
@@ -307,6 +313,8 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
             let seq = m.rooms[at.0].messages[at.1].seq
             if r.row_with(seq) is .Some(n) {
                 came += 1
+                // A gift that joined others is no row of its own.
+                if r.rows[n].gift.is_some() && r.rows[n].seq != seq { continue }
                 if r.rows[n].seq > keep && (touched.is_empty() || touched[touched.len() - 1] != n) { touched.push(n) }
             }
         }
@@ -321,7 +329,7 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     }
     let moved = r.rows.len() != before_len || r.list.rows.total() != before_h
     // More hidden messages change nothing to see.
-    let changed = anew || taller || came > 0 || moved || !edited.is_empty() || r.rows.is_empty()
+    let changed = anew || refold || taller || came > 0 || moved || !edited.is_empty() || r.rows.is_empty()
     if (came > 0 || sifted || (moved && !edited.is_empty())) && r.short() && !r.past { r.follow = true }
     if !reset && (!r.follow || r.held) { r.below += under; return changed }
     r.below = 0
@@ -331,7 +339,10 @@ pub fn Rows.blend(mut r: Rows, mut k: Ink, sh: ui.Window, mut m: Model, channels
     if gone > 0 {
         // The others go no further back than the one that was trimmed.
         r.floor = m.floor(channels)
-        trim_front(mut r, mut k, sh, m, channels, r.floor, width, true, inline)
+        let left: Vec<Span> = []
+        for id in channels { if m.at(id) is .Some(i) { left.push(Span { room: i, at: place(m.rooms[i].messages, r.floor).0, end: m.rooms[i].messages.len() }) } }
+        if inline && m.at(protocol.WHISPERS) is .Some(i) { left.push(Span { room: i, at: place(m.rooms[i].messages, r.floor).0, end: m.rooms[i].messages.len() }) }
+        r.trim_front(mut k, sh, m, weave(m, left), p, r.floor)
     }
     let _ = r.list.scroll_to(BOTTOM)
     changed
