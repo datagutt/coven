@@ -396,3 +396,368 @@ test "deleting a visible gift strikes it through right away while reading" {
         assert r.rows[2].seq == 12 && r.rows[2].doc.text.contains("cleo gifted 2 Tier 1 subs to Dorthe, Erik.")
     }
 }
+
+fn yt_gift(seq: i64, to: str, sent_ms: i64) -> protocol.Message {
+    protocol.Message { seq, kind: .Notice, user_id: "UC$to", login: to.clone(), name: to.clone(), notice: "$to received a gift membership by @zork", sent_ms, facts: .Some(protocol.Facts { what: "subgift" }) }
+}
+
+/// A bomb of `count` from `seq` on, for user1, user2 and so on.
+fn gift_bomb(seq: i64, count: i64) -> Vec<protocol.Message> {
+    let out = [mystery_gift(seq, "cleo", count.to_u64(), 60000)]
+    for n in 1..count + 1 { out.push(sub_gift(seq + n, "cleo", "user$n", 60000 + n * 10)) }
+    out
+}
+
+/// Each row's message and words, how tall it is and the gifts in it.
+fn gift_rows(r: Rows) -> str { std.text.join(["${x.seq} ${x.deleted} ${x.h} ${x.doc.text} ${if x.gift is .Some(g) { "${g.seqs} ${g.more}" } else { "" }}" for x in r.rows], "\n") }
+
+fn choose_gifts(mut a: App, sh: ui.Window, show: Named) needs { ui.WindowHost, std.sys.Clock, std.os.Libc } { a.on_display(.Gifts { show }); let _ = a.arrange(sh, 500.0, 300.0) }
+
+test "each choice for many gifts shows at once, and the line below opens the rest" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let msgs: Vec<protocol.Message> = [said(1, "ada", "hello")]
+        msgs.append_move(gift_bomb(2, 12))
+        let a = sys_app(move msgs)
+        let _ = a.arrange(sh, 500.0, 300.0)
+        for (show, more, last) in [(Named.Five, 7u64, "user5"), (.Ten, 2, "user10"), (.All, 0, "user12"), (.Bare, 12, "")] {
+            choose_gifts(mut a, sh, show)
+            assert [x.seq for x in a.panes[0].rows.rows] == [1, 2]
+            let row = a.panes[0].rows.rows[1]
+            assert row.gift is .Some(g) && g.more == more && g.bare == (show is .Bare) && g.seqs.len() == 13
+            assert if last.is_empty() { !row.doc.text.contains("\nTo ") } else { row.doc.text.ends_with(last) }
+            if more == 0 { continue }
+            let shut = row.h
+            for open in [true, false] {
+                a.on_display(.ToggleGift { channel: 1, seqs: [n for n in 2..15i64] })
+                let _ = a.arrange(sh, 500.0, 300.0)
+                assert a.panes[0].rows.rows[1].doc.text.ends_with("user12") == open && (a.panes[0].rows.rows[1].h > shut) == open
+            }
+        }
+        choose_gifts(mut a, sh, .Each)
+        assert a.panes[0].rows.rows.len() == 14 && !a.panes[0].rows.rows.any({ x => x.gift.is_some() })
+        assert a.panes[0].rows.rows[13].doc.text.contains("cleo gifted a Tier 1 sub to user12!") && a.save_prefs
+        // One that comes now has a line too.
+        a.m.hear(.Messages { channel: 1, rev: 100, fresh: false, messages: [sub_gift(20, "cleo", "late", 60500)] })
+        let _ = a.arrange(sh, 500.0, 300.0)
+        assert a.panes[0].rows.rows.len() == 15
+        // What was stored before these choices were there.
+        let old: Option<Display> = try std.json.decode<Display>("{\"wheel\": 2.0, \"alike\": \"Dim\"}")
+        assert old is .Some(d) && d.gifts is .Five && d.fold_notices && d.wheel == 2.0
+    }
+}
+
+test "gifts that come in any order and any parts give the rows of a chat made anew, with every name once" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        for round in 0..24u64 {
+            let seed = round * 7919 + 13
+            let a = if round % 2 == 0 { sys_app(move [said(1, "ada", "1")]) } else { merged() }
+            a.prefs.display.gifts = [Named.All, .Five, .Bare][round % 3]
+            let two_channels = round % 2 == 1
+            let seq: i64 = 1000
+            let names: Vec<str> = []
+            let past: Vec<protocol.Message> = []
+            let _ = a.arrange(sh, 500.0, 300.0)
+            for step in 0..12u64 {
+                let parts: Vec<Vec<protocol.Message>> = [[], []]
+                for _ in 0..1 + step % 5 {
+                    seed = (seed * 1103515245 + 12345) % 2147483648
+                    let pick = seed / 65536
+                    let ms = 60000 + seq * 100
+                    let who = if pick / 16 % 2 == 0 { "ada" } else { "cleo" }
+                    let tier = if pick / 32 % 3 == 0 { "Tier 3" } else { "Tier 1" }
+                    let x = match pick % 8 {
+                        0 => mystery_gift(seq, who, 1 + pick / 64 % 5, ms, who)
+                        1 => said(seq, "bo", "chat $seq")
+                        2 => sys_gap(seq, 1, 1000)
+                        3 => protocol.Message { user_id: "274598607", login: "ananonymousgifter", name: "AnAnonymousGifter", notice: "An anonymous user gifted a Tier 1 sub to n$seq!", ..sub_gift(seq, "x", "x", ms) }
+                        _ => sub_gift(seq, who, "n$seq", ms, who, tier)
+                    }
+                    if gift_kind(x) is .SubGift { names.push("n$seq") }
+                    if two_channels && pick / 128 % 2 == 1 { parts[1].push(move x) } else { past.push(x.clone()); parts[0].push(move x) }
+                    seq += 1
+                }
+                // Now and then one is deleted, and one of the channels is late.
+                if step % 4 == 3 && past.len() > 2 { let gone = past[past.len() / 2].clone(); if gone.kind is .Notice && !gone.deleted { gone.deleted = true; parts[0].push(move gone) } }
+                a.m.hear(.Messages { channel: 1, rev: 5000, fresh: false, messages: parts[0].clone() })
+                if two_channels { if step % 3 == 0 { let _ = a.arrange(sh, 500.0, 300.0) }; a.m.hear(.Messages { channel: 2, rev: 5000, fresh: false, messages: parts[1].clone() }) }
+                let _ = a.arrange(sh, 500.0, 300.0)
+                let now = gift_rows(a.panes[0].rows)
+                a.ink.rev += 1
+                let _ = a.arrange(sh, 500.0, 300.0)
+                assert now == gift_rows(a.panes[0].rows)
+            }
+            // Copying gives the whole of a row, so there every name must be, once.
+            let all = std.text.join([if x.gift is .Some(g) { g.text.clone() } else { x.doc.text.clone() } for x in a.panes[0].rows.rows], "\n")
+            for n in names {
+                let count: u64 = 0
+                let at: u64 = 0
+                while std.text.find_sub_in(all, at, all.len(), n) is .Some(i) { count += 1; at = i + 1 }
+                assert count == 1
+            }
+        }
+    }
+}
+
+test "older messages and a reconnect in the middle of a bomb neither lose nor repeat a name" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let bomb = gift_bomb(100, 9)
+        let a = sys_app(move [x.clone() for x in bomb.slice(6, 8)])
+        a.prefs.display.gifts = .All
+        a.m.rooms[0].more = true
+        let _ = a.arrange(sh, 500.0, 300.0)
+        assert a.panes[0].rows.rows[0].doc.text.ends_with("cleo gifted 2 Tier 1 subs to user6, user7.")
+        a.m.hear(.Older { channel: 1, messages: [x.clone() for x in bomb.slice(3, 6)], more: true })
+        let _ = a.arrange(sh, 500.0, 300.0)
+        assert a.panes[0].rows.rows.len() == 1 && a.panes[0].rows.rows[0].doc.text.ends_with("to user3, user4, user5, user6, user7.")
+        a.m.hear(.Older { channel: 1, messages: [x.clone() for x in bomb.slice(0, 3)], more: false })
+        let _ = a.arrange(sh, 500.0, 300.0)
+        let whole = "To user1, user2, user3, user4, user5, user6, user7"
+        assert a.panes[0].rows.rows.len() == 1 && a.panes[0].rows.rows[0].seq == 100 && a.panes[0].rows.rows[0].doc.text.ends_with(whole)
+        // After a reconnect the server sends what was missed, here with two that are here already.
+        a.m.hear(.Messages { channel: 1, rev: 110, fresh: false, messages: [x.clone() for x in bomb.slice(6, 10)] })
+        let _ = a.arrange(sh, 500.0, 300.0)
+        assert a.panes[0].rows.rows.len() == 1 && a.panes[0].rows.rows[0].doc.text.ends_with("$whole, user8, user9")
+        a.m.hear(.Messages { channel: 1, rev: 110, fresh: true, messages: bomb.clone() })
+        let _ = a.arrange(sh, 500.0, 300.0)
+        assert a.panes[0].rows.rows.len() == 1 && a.panes[0].rows.rows[0].doc.text.ends_with("$whole, user8, user9")
+    }
+}
+
+test "two bombs of different tiers from one person keep their own names" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        let third = mystery_gift(11, "ada", 2, 1010)
+        third.notice = "ada is gifting 2 Tier 3 Subs to Acie's community!"
+        m.hear(.Messages { channel: 1, rev: 20, fresh: true, messages: [
+            mystery_gift(10, "ada", 2, 1000), third
+            sub_gift(12, "ada", "Three", 1020, "42", "Tier 3"), sub_gift(13, "ada", "One", 1030), sub_gift(14, "ada", "Uno", 1040), sub_gift(15, "ada", "Tres", 1050, "42", "Tier 3")
+        ] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 300.0) && [x.seq for x in r.rows] == [10, 11]
+        assert r.rows[0].doc.text.ends_with("To One, Uno") && r.rows[1].doc.text.ends_with("To Three, Tres")
+        assert gift_count("Ada is gifting 1,000 Tier 1 Subs to x's community!") == 1000 && gift_count("ada: Gifted 50 Channel memberships") == 50 && gift_count("Ada gave subs") == 0
+    }
+}
+
+test "a gift to the user has its own row even when the rest of the bomb is highlighted" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        m.hear(.Accounts { accounts: [protocol.Account { id: 1, platform: "twitch", login: "me7", name: "Me7" }] })
+        // The channel is called what the user is, so the header has their name too.
+        let head = mystery_gift(10, "ada", 3, 1000)
+        head.notice = "ada is gifting 3 Tier 1 Subs to Me7's community!"
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        m.hear(.Messages { channel: 1, rev: 20, fresh: true, messages: [head, sub_gift(11, "ada", "One", 1010), sub_gift(12, "ada", "Me7", 1020), sub_gift(13, "ada", "Two", 1030)] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 300.0) && [x.seq for x in r.rows] == [10, 12]
+        assert r.rows[0].mention && r.rows[0].doc.text.ends_with("To One, Two") && r.rows[1].mention && r.rows[1].doc.text.contains("sub to Me7!")
+    }
+}
+
+test "gifts that say more than who got them don't fold without a header" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let m = joined()
+        let k = Ink { size: 13.5 }
+        let r = Rows {}
+        let months = [protocol.Message { notice: "ada gifted 3 months of Tier 1 to $to!", ..sub_gift(seq, "ada", to, seq * 100) } for (seq, to) in [(10i64, "A"), (11, "B")]]
+        m.hear(.Messages { channel: 1, rev: 20, fresh: true, messages: [
+            months[0].clone(), months[1].clone(), sub_gift(12, "ada", "C", 1200), sub_gift(13, "ada", "D", 1300, "42", "Tier 2")
+            sub_gift(14, "ada", "E", 1400, "42", "Tier 2"), sub_gift(15, "ada", "F", 1500, "42", "Tier 2", " This is their first Gift Sub in the channel!")
+        ] })
+        assert r.sync(mut k, sh, mut m, 1, 500.0, 300.0) && [x.seq for x in r.rows] == [10, 11, 12, 13]
+        assert r.rows[0].doc.text.contains("3 months") && r.rows[3].doc.text.ends_with("ada gifted 3 Tier 2 subs to D, E, F.")
+    }
+}
+
+test "YouTube's gifts without a header are memberships, and the row is about nobody alone" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = sys_app(move [yt_gift(1, "kaia", 1000), yt_gift(2, "fay", 1100), yt_gift(3, "liv", 1200), yt_gift(4, "noor", 1300)])
+        a.m.rooms[0].info.platform = "youtube"
+        a.m.hear(.Notes { fresh: true, notes: [protocol.Note { platform: "youtube", user_id: "UCliv", text: "friend" }] })
+        let _ = a.arrange(sh, 500.0, 300.0)
+        assert [x.seq for x in a.panes[0].rows.rows] == [1, 3, 4]
+        let row = a.panes[0].rows.rows[0]
+        assert row.doc.text.ends_with("zork gifted 2 memberships to kaia, fay.") && row.user_id.is_empty()
+        assert [c.label.clone() for c in a.choices(Menu { channel: 1, seq: 1, x: 0.0, y: 0.0 })] == ["Copy message"]
+        assert a.panes[0].rows.rows[1].doc.text.contains("friend") && [c.label.clone() for c in a.choices(Menu { channel: 1, seq: 3, x: 0.0, y: 0.0 })].contains("Copy name")
+    }
+}
+
+test "copying folded gifts gives every name, and nicknames show in the list" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = sys_app(gift_bomb(1, 7))
+        a.m.hear(.Nicknames { nicknames: [protocol.Nickname { name: "user2", shown: "Second" }] })
+        let _ = a.arrange(sh, 500.0, 300.0)
+        assert a.panes[0].rows.rows[0].doc.text.ends_with("To user1, Second, user3, user4, user5")
+        let all = "To user1, Second, user3, user4, user5, user6, user7"
+        assert a.choices(Menu { channel: 1, seq: 1, x: 0.0, y: 0.0 }).any({ c => c.msg is .Some(m) && m is .Copy { text } && text.ends_with(all) && !text.contains("\n") })
+        a.copy_line = .Some((1, 1))
+        a.tend_copy()
+        assert a.copy.contains("cleo: cleo is gifting 7 Tier 1 Subs") && a.copy.ends_with(all)
+    }
+}
+
+test "gifts move nothing under the pointer, alone and in a merged split" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        for both in [false, true] {
+            let a = if both { merged() } else { sys_app(move [said(s, "ada", "line $s") for s in 1..320i64]) }
+            let bomb = gift_bomb(320, 9)
+            a.m.hear(.Messages { channel: 1, rev: 400, fresh: false, messages: [bomb[0].clone(), said(321, "bo", "wow")] })
+            let _ = a.arrange(sh, 500.0, 300.0)
+            a.pointed = 1
+            let _ = a.arrange(sh, 500.0, 300.0)
+            let was = sys_y(a, 321)
+            assert a.panes[0].rows.held && was > 0.0
+            let news: Vec<protocol.Message> = []
+            for n in 1..10u64 { let x = bomb[n].clone(); x.seq = 321 + n.to_i64(); news.push(move x) }
+            for x in news { a.m.hear(.Messages { channel: 1, rev: 400, fresh: false, messages: [x.clone()] }); let _ = a.arrange(sh, 500.0, 300.0) }
+            assert sys_y(a, 321) == was && a.panes[0].rows.late == [320] && a.panes[0].rows.row_with(330).is_none()
+            // Something else comes in the meantime.
+            a.m.hear(.Messages { channel: 1, rev: 400, fresh: false, messages: [sys_gap(331, 1, 1000), said(332, "bo", "more")] })
+            let _ = a.arrange(sh, 500.0, 300.0)
+            assert sys_y(a, 321) == was
+            a.held_until = 0
+            let _ = a.arrange(sh, 500.0, 300.0)
+            let _ = a.arrange(sh, 500.0, 300.0)
+            let r = a.panes[0].rows
+            assert r.late.is_empty() && r.at_end() && r.row_with(330) is .Some(n) && r.rows[n].seq == 320 && r.rows[n].doc.text.ends_with("To user1, user2, user3, user4, user5")
+        }
+    }
+}
+
+test "an activity feed folds gifts too, and its types and filters go for each of them" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let a = activity_app()
+        a.m.open_activity([1], .Tab)
+        arranged(mut a, sh)
+        a.m.hear(.Messages { channel: 1, rev: 500, fresh: false, messages: [follow_msg(9, "Zed"), said(9, "x", "chat")] })
+        for x in gift_bomb(10, 8) { a.m.hear(.Messages { channel: 1, rev: 500, fresh: false, messages: [x.clone()] }); arranged(mut a, sh) }
+        assert pane_seqs(a, 0) == [9, 10] && a.panes[0].rows.rows[1].gift is .Some(g) && g.more == 3 && g.seqs.len() == 9
+        let now = gift_rows(a.panes[0].rows)
+        a.ink.rev += 1
+        arranged(mut a, sh)
+        assert now == gift_rows(a.panes[0].rows)
+        // It opens from the feed.
+        a.on_display(.ToggleGift { channel: a.panes[0].frame.channel, seqs: [n for n in 10..19i64] })
+        arranged(mut a, sh)
+        assert a.panes[0].rows.rows[1].doc.text.ends_with("user8")
+        a.on_display(.ToggleGift { channel: a.panes[0].frame.channel, seqs: [n for n in 10..19i64] })
+        arranged(mut a, sh)
+        assert a.panes[0].rows.rows[1].doc.text.ends_with("user5")
+        a.m.hear(.Messages { channel: 1, rev: 500, fresh: false, messages: [cheer_msg(20, "Bo", 100, "hi")] })
+        arranged(mut a, sh)
+        a.m.hear(.Messages { channel: 1, rev: 500, fresh: false, messages: [sub_gift(21, "dora", "A", 200000), sub_gift(22, "dora", "B", 200010)] })
+        arranged(mut a, sh)
+        assert pane_seqs(a, 0) == [9, 10, 20, 21]
+        assert a.panes[0].rows.rows[3].doc.text.ends_with("dora gifted 2 Tier 1 subs to A, B.")
+        a.m.toggle_activity_kind(a.panes[0].frame.channel, .Sub)
+        arranged(mut a, sh)
+        assert pane_seqs(a, 0) == [9, 20]
+        a.m.toggle_activity_kind(a.panes[0].frame.channel, .Sub)
+        // A phrase the user ignores leaves only that gift out.
+        assert a.m.put_ignore(.None, .Some(protocol.Ignore { text: "user3" }))
+        arranged(mut a, sh)
+        assert pane_seqs(a, 0) == [9, 10, 20, 21] && a.panes[0].rows.rows[1].gift is .Some(g) && g.seqs.len() == 8 && !g.text.contains("user3")
+        choose_gifts(mut a, sh, .Each)
+        arranged(mut a, sh)
+        assert pane_seqs(a, 0).len() == 12
+    }
+}
+
+test "gifts in an activity feed wait while somebody reads there" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let a = activity_app()
+        a.m.open_activity([1], .Tab)
+        arranged(mut a, sh)
+        let bomb = gift_bomb(100, 8)
+        let events: Vec<protocol.Message> = [follow_msg(n, "f$n") for n in 1..100i64]
+        events.push(bomb[0].clone())
+        for n in 110..114i64 { events.push(follow_msg(n, "f$n")) }
+        a.m.hear(.Messages { channel: 1, rev: 500, fresh: false, messages: events })
+        arranged(mut a, sh)
+        a.panes[0].rows.scroll(-10.0)
+        assert !a.panes[0].rows.follow
+        let was = sys_y(a, 110)
+        a.m.hear(.Messages { channel: 1, rev: 500, fresh: false, messages: [protocol.Message { seq: 120 + n.to_i64(), ..bomb[n].clone() } for n in 1..9u64] })
+        arranged(mut a, sh)
+        assert sys_y(a, 110) == was && a.panes[0].rows.late == [100] && a.panes[0].rows.below == 0
+        a.panes[0].rows.latest()
+        arranged(mut a, sh)
+        assert a.panes[0].rows.late.is_empty() && a.panes[0].rows.row_with(128) is .Some(n) && a.panes[0].rows.rows[n].seq == 100
+    }
+}
+
+test "the line that shows more names is tall enough for a finger, and speaks the user's language" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        assert fold_height(App { finger: true }.sized(dark()).shape) >= 40.0 && fold_height(App {}.sized(dark()).shape) < 30.0
+        let a = sys_app(move [sub_gift(1, "ada", "A", 1000), sub_gift(2, "ada", "B", 1010)])
+        a.choose_speech(.Norwegian)
+        let _ = a.arrange(sh, 500.0, 300.0)
+        assert a.panes[0].rows.rows[0].doc.text.ends_with("ada ga 2 subs på nivå 1 i gave til A, B.")
+    }
+}
+
+test "whatever comes while somebody reads, nothing in sight moves, and afterwards all of it is there" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        for round in 0..16u64 {
+            let seed = round * 104729 + 5
+            let a = sys_app(move [said(s, "ada", "line $s") for s in 1..60i64])
+            a.prefs.display.gifts = [Named.Five, .All, .Bare][round % 3]
+            let _ = a.arrange(sh, 500.0, 300.0)
+            let seq: i64 = 100
+            for step in 0..14u64 {
+                let come: Vec<protocol.Message> = []
+                for _ in 0..1 + step % 4 {
+                    seed = (seed * 1103515245 + 12345) % 2147483648
+                    let pick = seed / 65536
+                    let who = if pick / 16 % 2 == 0 { "ada" } else { "cleo" }
+                    come.push(match pick % 6 { 0 => mystery_gift(seq, who, 2 + pick / 64 % 7, 60000 + seq, who), 1 | 2 => said(seq, "bo", "chat $seq"), _ => sub_gift(seq, who, "n$seq", 60000 + seq, who) })
+                    seq += 1
+                }
+                // From the sixth on the user has scrolled up a little.
+                if step == 6 { a.panes[0].rows.scroll(-30.0) }
+                let seen: Vec<(i64, f32)> = []
+                let r = a.panes[0].rows
+                if step >= 6 { for i in r.list.anchor.row..r.rows.len() - 1 { let y = sys_y(a, r.rows[i].seq); if y < 300.0 { seen.push((r.rows[i].seq, y)) } } }
+                a.m.hear(.Messages { channel: 1, rev: 5000, fresh: false, messages: come })
+                let _ = a.arrange(sh, 500.0, 300.0)
+                if step >= 6 { for (s, y) in seen { assert sys_y(a, s) == y } }
+            }
+            assert !a.panes[0].rows.follow
+            a.panes[0].rows.latest()
+            for _ in 0..3u64 { let _ = a.arrange(sh, 500.0, 300.0) }
+            let now = gift_rows(a.panes[0].rows)
+            assert a.panes[0].rows.late.is_empty()
+            a.ink.rev += 1
+            let _ = a.arrange(sh, 500.0, 300.0)
+            assert now == gift_rows(a.panes[0].rows)
+        }
+    }
+}
