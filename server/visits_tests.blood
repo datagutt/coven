@@ -95,6 +95,27 @@ test "what somebody keeps stays, and only what a visit brought is erased" {
     }
 }
 
+test "what a visit leaves of a channel's activity is erased with its messages" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        h.ask(0, .Add { platform: "twitch", name: "own" }, 1000)?
+        for name in ["one", "own"] {
+            if name == "one" { watching_now(mut h, 0, name, 1000)? }
+            h.hear(.In { platform: "twitch", name: name.clone(), id: name.clone() }, 1000)?
+            h.hear(lines(["@id=s$name;user-id=2;display-name=B;msg-id=resub;system-msg=B;tmi-sent-ts=2000 :tmi.twitch.tv USERNOTICE #$name :yay"]), 2000)?
+            let follow = protocol.Message { seq: 0, kind: .Notice, user_id: "3", notice: "C followed.", sent_ms: 2000, facts: .Some(protocol.Facts { what: "follow" }) }
+            h.tell_some(sql"SELECT id FROM channels WHERE name = $name".scalar<i64>()?, FOR_FOLLOWS, "f", follow)?
+        }
+        assert sql"SELECT count(*) FROM activity".scalar<i64>()? == 4
+        watching_now(mut h, 0, "", 3000)?
+        h.tend_visits(100000)?
+        h.tend_visits(100000 + VISIT_REST_MS)?
+        assert sql.column<i64>(sql"SELECT channel_id FROM activity")? == [1, 1]
+    }
+}
+
 test "YouTube says which channel a video is of" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?

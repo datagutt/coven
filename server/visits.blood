@@ -93,7 +93,7 @@ fn Hub.end_visits(mut h: Hub, user: i64, channels: Vec<i64>, now_ms: i64) needs 
 /// What `Hub.join` tells about a new channel.
 fn Hub.tell_visits(mut h: Hub, user: i64) needs { sql.Db } fails { sql.Error } {
     h.tell_user(user, .Channels { channels: channels_of(user, h.live, h.off)? })
-    for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user { h.show_air(i, user)? } }
+    for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == user { h.show_air(i, user)?; h.show_charities(i, user)? } }
     if h.key_users().contains(user) { h.tell_accounts(user)? }
 }
 
@@ -127,11 +127,14 @@ fn erase_visit(channel: i64) -> bool needs { sql.Db } fails { sql.Error } {
     let from = sql"SELECT visit_from FROM channels WHERE id = $channel".scalar<i64>()?
     let some = sql.column<i64>(sql"SELECT seq FROM messages WHERE channel_id = $channel AND seq > $from ORDER BY seq LIMIT ${STEP.to_i64()}")?
     sql.tx_write() { mut tx: sql.Tx => for seq in some { let _ = tx.exec(sql"DELETE FROM messages WHERE seq = $seq")?; let _ = tx.exec(sql"DELETE FROM answers WHERE seq = $seq")?; let _ = tx.exec(sql"DELETE FROM acts WHERE seq = $seq")? } }?
-    if some.len() == STEP { return false }
+    // What only some may see has no message.
+    let acts = sql"DELETE FROM activity WHERE seq IN (SELECT seq FROM activity WHERE channel_id = $channel AND seq > $from LIMIT ${STEP.to_i64()})".exec()?
+    if some.len() == STEP || acts == STEP.to_i64() { return false }
     if sql"SELECT seq FROM messages WHERE channel_id = $channel LIMIT 1".scalar_opt<i64>()?.is_some() { let _ = sql"UPDATE channels SET visit_from = NULL WHERE id = $channel".exec()?; return true }
     // Nothing else is known of it. An app may still have it by its number, so the highest is kept,
     // without its name, or the next new channel would get that number.
     let _ = sql"DELETE FROM follows WHERE channel_id = $channel".exec()?
+    let _ = sql"DELETE FROM activity WHERE channel_id = $channel".exec()?
     let _ = sql"UPDATE channels SET visit_from = NULL, platform = '', name = ${"$channel"} WHERE id = $channel".exec()?
     let _ = sql"DELETE FROM channels WHERE platform = '' AND id < (SELECT max(id) FROM channels)".exec()?
     true
