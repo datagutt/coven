@@ -1,5 +1,9 @@
 namespace coven_server
 
+fn charity_body(kind: str, event: str) -> Overheard {
+    .Event { account: 1, kind: kind.clone(), body: "{\"metadata\":{\"message_id\":\"m\",\"message_type\":\"notification\",\"subscription_type\":\"$kind\",\"subscription_version\":\"1\",\"message_timestamp\":\"2026-04-01T12:00:00Z\"},\"payload\":{\"subscription\":{\"id\":\"s\"},\"event\":{$event}}}" }
+}
+
 fn follow_body(account: i64, user_id: str, login: str, name: str, at: str) -> Overheard {
     .Event { account, kind: FOLLOW_EVENT, body: "{\"metadata\":{\"message_id\":\"f\",\"message_type\":\"notification\",\"subscription_type\":\"channel.follow\",\"subscription_version\":\"2\",\"message_timestamp\":\"$at\"},\"payload\":{\"subscription\":{\"id\":\"s\"},\"event\":{\"broadcaster_user_id\":\"22484632\",\"broadcaster_user_login\":\"forsen\",\"broadcaster_user_name\":\"Forsen\",\"user_id\":\"$user_id\",\"user_login\":\"$login\",\"user_name\":\"$name\",\"followed_at\":\"$at\"}}}" }
 }
@@ -19,6 +23,103 @@ fn broadcaster_hub(scopes: Vec<str>) -> Hub needs { sql.Db, std.sys.Random } fai
     h.overheard(.Ready { account: 1, session: "s1", kept: false }, 12000)?
     h.tend(12000)?
     h
+}
+
+test "broadcaster subscribes to charity and redemptions, and charity progress reaches every viewer" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = broadcaster_hub([CHARITY_SCOPE, REWARDS])?
+        // Expect 1 Helix Charity fetch + 4 charity EventSub subscriptions + 1 redemption subscription.
+        let subs: Vec<(str, str)> = []
+        let fetched = false
+        for e in h.errands {
+            match e.task {
+                .Charity { room } => { assert room == "22484632"; fetched = true }
+                .Subscribe { kind, version, room, .. } => { assert room == "22484632"; subs.push((kind.clone(), version.clone())) }
+                _ => {}
+            }
+        }
+        assert fetched
+        for kind in CHARITY_EVENTS { assert subs.contains((kind.clone(), "1")) }
+        assert subs.contains((REDEMPTION_EVENT, "1"))
+
+        // Complete the initial Helix charity fetch with an active campaign.
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        let camp = protocol.Charity { id: "camp1", name: "Alveus Sanctuary", description: "Wildlife education", website: "https://alveussanctuary.org", current: 10000, target: 100000, decimals: 2, currency: "USD" }
+        let k = h.errands.find_index({ e => e.task is .Charity { .. } }) ?? 999
+        let ce = h.errands[k].clone()
+        h.errands = [h.errands[i].clone() for i in 0..h.errands.len() if i != k]
+        h.ran(Ran { errand: move ce, answer: .Charity { charity: .Some(camp) } }, 12500)?
+        // Both broadcaster and regular viewer Zork receive the active charity campaign.
+        let t0 = heard(mut h, 0)
+        let t1 = heard(mut h, 1)
+        assert t0.len() == 1 && t0[0].contains("\"Charity\"") && t0[0].contains("Alveus Sanctuary") && t1 == t0
+
+        // Progress updates broadcast to everyone.
+        h.overheard(charity_body(CHARITY_PROGRESS, "\"id\":\"camp1\",\"broadcaster_user_id\":\"22484632\",\"charity_name\":\"Alveus Sanctuary\",\"charity_description\":\"Wildlife education\",\"charity_website\":\"https://alveussanctuary.org\",\"current_amount\":{\"value\":35000,\"decimal_places\":2,\"currency\":\"USD\"},\"target_amount\":{\"value\":100000,\"decimal_places\":2,\"currency\":\"USD\"}"), 13000)?
+        let p0 = heard(mut h, 0)
+        let p1 = heard(mut h, 1)
+        assert p0.len() == 1 && p0[0].contains("\"current\":35000") && p1 == p0
+
+        // Late-joining viewer immediately gets the active campaign upon adding the channel.
+        joined(mut h, "late", 14000)?
+        h.ask(2, .Add { platform: "twitch", name: "forsen" }, 14000)?
+        assert heard(mut h, 2).any({ s => s.contains("\"Charity\"") && s.contains("\"current\":35000") })
+
+        // Campaign stop clears the banner and records an ending notice without charity_amount.
+        h.overheard(charity_body(CHARITY_STOP, "\"id\":\"camp1\",\"broadcaster_user_id\":\"22484632\",\"charity_name\":\"Alveus Sanctuary\",\"current_amount\":{\"value\":100000,\"decimal_places\":2,\"currency\":\"USD\"},\"target_amount\":{\"value\":100000,\"decimal_places\":2,\"currency\":\"USD\"}"), 15000)?
+        let s0 = heard(mut h, 0)
+        assert s0.any({ s => s == "{\"Charity\":{\"channel\":1,\"charity\":null}}" })
+        assert s0.any({ s => s.contains("ended at $1,000.00 of $1,000.00.") && s.contains("\"charity_amount\":0") })
+        assert h.charity.now.is_empty()
+
+        // Logging the broadcaster out clears an active campaign banner so viewers don't see frozen progress.
+        h.overheard(charity_body(CHARITY_START, "\"id\":\"camp2\",\"broadcaster_user_id\":\"22484632\",\"broadcaster_user_name\":\"Forsen\",\"charity_name\":\"Alveus Sanctuary\",\"current_amount\":{\"value\":5000,\"decimal_places\":2,\"currency\":\"USD\"},\"target_amount\":{\"value\":100000,\"decimal_places\":2,\"currency\":\"USD\"}"), 16000)?
+        assert h.charity.now.lookup(1).is_some()
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(0, .Logout { account: 1 }, 17000)?
+        h.tend(18000)?
+        assert h.charity.now.is_empty()
+        assert heard(mut h, 1).contains("{\"Charity\":{\"channel\":1,\"charity\":null}}")
+    }
+}
+
+test "charity donations deduplicate EventSub vs IRC without blocking repeat donations" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = broadcaster_hub([CHARITY_SCOPE])?
+        h.errands = []
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+
+        let d1 = charity_body(CHARITY_DONATE, "\"id\":\"don-1\",\"campaign_id\":\"camp1\",\"broadcaster_user_id\":\"22484632\",\"user_id\":\"9\",\"user_login\":\"spam\",\"user_name\":\"Spam\",\"charity_name\":\"Alveus Sanctuary\",\"amount\":{\"value\":2500,\"decimal_places\":2,\"currency\":\"USD\"}")
+        // Same EventSub id twice -> recorded once.
+        h.overheard(d1, 20000)?
+        h.overheard(d1, 20001)?
+        let out = heard(mut h, 0)
+        assert out.len() == 1 && out[0].contains("Spam donated $25.00 to Alveus Sanctuary.") && out[0].contains("\"charity_amount\":2500")
+
+        // Matching IRC USERNOTICE charitydonation shortly after -> deduplicated.
+        h.hear(lines(["@id=irc-1;user-id=9;display-name=Spam;msg-id=charitydonation;msg-param-donation-amount=2500;msg-param-exponent=2;msg-param-donation-currency=USD;msg-param-charity-name=Alveus\\sSanctuary;system-msg=Spam\\sdonated\\s$25.00\\sto\\sAlveus\\sSanctuary.;tmi-sent-ts=1775044802000 :tmi.twitch.tv USERNOTICE #forsen"]), 21000)?
+        assert heard(mut h, 0).is_empty()
+
+        // Second donation with a DIFFERENT EventSub id from the same donor & same amount -> NOT deduplicated!
+        let d2 = charity_body(CHARITY_DONATE, "\"id\":\"don-2\",\"campaign_id\":\"camp1\",\"broadcaster_user_id\":\"22484632\",\"user_id\":\"9\",\"user_login\":\"spam\",\"user_name\":\"Spam\",\"charity_name\":\"Alveus Sanctuary\",\"amount\":{\"value\":2500,\"decimal_places\":2,\"currency\":\"USD\"}")
+        h.overheard(d2, 22000)?
+        assert heard(mut h, 0).len() == 1
+
+        // Reverse order: IRC arrives first, then matching EventSub donation -> EventSub duplicate skipped.
+        h.hear(lines(["@id=irc-2;user-id=55;display-name=Ada;msg-id=charitydonation;msg-param-donation-amount=5000;msg-param-exponent=2;msg-param-donation-currency=USD;msg-param-charity-name=Alveus\\sSanctuary;system-msg=Ada\\sdonated\\s$50.00\\sto\\sAlveus\\sSanctuary.;tmi-sent-ts=1775044800000 :tmi.twitch.tv USERNOTICE #forsen"]), 25000)?
+        assert heard(mut h, 0).len() == 1
+        let d3 = charity_body(CHARITY_DONATE, "\"id\":\"don-3\",\"campaign_id\":\"camp1\",\"broadcaster_user_id\":\"22484632\",\"user_id\":\"55\",\"user_login\":\"ada\",\"user_name\":\"Ada\",\"charity_name\":\"Alveus Sanctuary\",\"amount\":{\"value\":5000,\"decimal_places\":2,\"currency\":\"USD\"}")
+        h.overheard(d3, 25500)?
+        assert heard(mut h, 0).is_empty()
+
+        // Gap-filling via recent-messages (`store_earlier`) also skips IRC charity copies already stored by EventSub.
+        let irc_dup = protocol.Message { seq: 0, kind: .Notice, user_id: "9", login: "spam", name: "Spam", notice: "Spam donated $25.00 to Alveus Sanctuary.", sent_ms: 1775044802000 }
+        let tags = "msg-id=charitydonation;msg-param-donation-amount=2500;msg-param-exponent=2;msg-param-donation-currency=USD;msg-param-charity-name=Alveus\\sSanctuary"
+        let (gap_ev, _) = store_earlier(Gap { id: 1, channel: 1, name: "forsen", born: 26000, after: 0, first: 500, note: 0, words: "" }, Sorted { said: [("irc-gap-1", tags, irc_dup)] })?
+        assert gap_ev.is_empty()
+    }
 }
 
 test "Twitch follows stay private to moderators, deduplicate, and work for cards and bans" {
@@ -76,7 +177,6 @@ test "non-text channel point redemptions are recorded, while text redemptions wa
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
         let h = broadcaster_hub([REWARDS])?
-        assert h.errands.any({ e => e.task is .Subscribe { kind, version, room, .. } && kind == REDEMPTION_EVENT && version == "1" && room == "22484632" })
         h.errands = []
         for at in 0..2u64 { let _ = heard(mut h, at) }
 
@@ -147,26 +247,34 @@ test "activity index queries by channel, signals backfill in progress, backfills
 test "refused EventSub subscriptions back off longer than transient errors" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
-        let h = broadcaster_hub([REWARDS])?
-        let k = h.errands.find_index({ e => e.task is .Subscribe { kind, .. } && kind == REDEMPTION_EVENT }) ?? 999
+        let h = broadcaster_hub([CHARITY_SCOPE])?
+        // Refuse the first charity subscription (e.g. non-affiliate broadcaster).
+        let k = h.errands.find_index({ e => e.task is .Subscribe { kind, .. } && kind == CHARITY_DONATE }) ?? 999
         let e = h.errands[k].clone()
         h.errands = []
         h.ran(Ran { errand: move e, answer: .Refused { why: "403" } }, 12000)?
+        // Not retried after RESUBSCRIBE_MS (1 min), only after REFUSED_SUB_MS (1 hour).
         h.tend(12000 + RESUBSCRIBE_MS + 1000)?
-        assert !h.errands.any({ x => x.task is .Subscribe { kind, .. } && kind == REDEMPTION_EVENT })
+        assert !h.errands.any({ x => x.task is .Subscribe { kind, .. } && kind == CHARITY_DONATE })
         h.tend(12000 + REFUSED_SUB_MS + 1000)?
-        assert h.errands.any({ x => x.task is .Subscribe { kind, .. } && kind == REDEMPTION_EVENT })
+        assert h.errands.any({ x => x.task is .Subscribe { kind, .. } && kind == CHARITY_DONATE })
     }
 }
 
-test "broadcaster-only EventSub subscriptions omit moderator_user_id" {
+test "broadcaster-only EventSub subscriptions omit moderator_user_id and Helix fetches campaigns" {
     provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
-        let sub_red = Task.Subscribe { kind: REDEMPTION_EVENT, version: "1", room: "22", session: "s1" }
-        let (sent_r, ans_r) = try_task(sub_red, ["202 {}"])?
-        assert ans_r is .Fine && sent_r[0].ends_with("{\"type\":\"channel.channel_points_custom_reward_redemption.add\",\"version\":\"1\",\"condition\":{\"broadcaster_user_id\":\"22\"},\"transport\":{\"method\":\"websocket\",\"session_id\":\"s1\"}}")
+        let sub_charity = Task.Subscribe { kind: CHARITY_DONATE, version: "1", room: "22", session: "s1" }
+        let (sent_c, ans_c) = try_task(sub_charity, ["202 {}"])?
+        assert ans_c is .Fine && sent_c[0].ends_with("{\"type\":\"channel.charity_campaign.donate\",\"version\":\"1\",\"condition\":{\"broadcaster_user_id\":\"22\"},\"transport\":{\"method\":\"websocket\",\"session_id\":\"s1\"}}")
 
         let sub_follow = Task.Subscribe { kind: FOLLOW_EVENT, version: "2", room: "22", session: "s1" }
         let (sent_f, ans_f) = try_task(sub_follow, ["202 {}"])?
         assert ans_f is .Fine && sent_f[0].ends_with("{\"type\":\"channel.follow\",\"version\":\"2\",\"condition\":{\"broadcaster_user_id\":\"22\",\"moderator_user_id\":\"7\"},\"transport\":{\"method\":\"websocket\",\"session_id\":\"s1\"}}")
+
+        let camp_json = "200 {\"data\":[{\"id\":\"c1\",\"broadcaster_id\":\"22\",\"charity_name\":\"Alveus\",\"charity_description\":\"Animals\",\"charity_website\":\"https://alveussanctuary.org\",\"current_amount\":{\"value\":5000,\"decimal_places\":2,\"currency\":\"USD\"},\"target_amount\":{\"value\":25000,\"decimal_places\":2,\"currency\":\"USD\"}}]}"
+        let (asked, a) = try_task(.Charity { room: "22" }, [camp_json])?
+        assert asked[0].starts_with("GET /helix/charity/campaigns?broadcaster_id=22 HTTP/1.1\r\n")
+        assert a is .Charity { charity } && charity == .Some(protocol.Charity { id: "c1", name: "Alveus", description: "Animals", website: "https://alveussanctuary.org", current: 5000, target: 25000, decimals: 2, currency: "USD" })
+        assert try_task(.Charity { room: "22" }, ["404 {}"])?.1 is .Charity { charity: c_none } && c_none.is_none()
     }
 }

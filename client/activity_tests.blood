@@ -1,0 +1,66 @@
+namespace coven
+
+test "charity campaign bar updates live, expands, dismisses per campaign, and clears on stop" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let a = talking()
+        a.screen = .Chat
+        arranged(mut a, sh)
+        let chat_h = a.panes[0].rows.height
+        assert a.charity_h(1) == 0.0
+
+        let camp = protocol.Charity { id: "c1", name: "Alveus Sanctuary", description: "Support animal ambassadors and wildlife education.", website: "https://alveussanctuary.org", current: 25000, target: 100000, decimals: 2, currency: "USD" }
+        a.m.hear(.Charity { channel: 1, charity: .Some(camp.clone()) })
+        arranged(mut a, sh)
+        let bar_h = CHARITY_H + CHARITY_BAR_H + 1.0
+        assert a.charity_h(1) == bar_h && a.panes[0].rows.height == chat_h - bar_h
+
+        // Progress updates refresh the stored campaign without breaking layout.
+        a.m.hear(.Charity { channel: 1, charity: .Some(protocol.Charity { current: 75000, ..camp.clone() }) })
+        arranged(mut a, sh)
+        assert a.m.charities.lookup(1) is .Some(now) && now.percent() == 75
+
+        // Expanding shows description and website and grows the bar.
+        a.on_charity(.Fold { channel: 1 })
+        arranged(mut a, sh)
+        assert a.charity_h(1) > bar_h
+
+        // Dismissing hides the bar, saves prefs, and offers a restore menu entry.
+        a.on_charity(.Close { channel: 1 })
+        arranged(mut a, sh)
+        assert a.charity_h(1) == 0.0 && a.save_prefs
+        let menu_lines: Vec<MenuLine> = []
+        a.closed_charity_choice(1, mut menu_lines)
+        assert menu_lines.len() == 1 && menu_lines[0].label.contains("Alveus Sanctuary")
+
+        // Bringing it back works, and a new campaign shows automatically.
+        a.on_charity(.Show { channel: 1 })
+        arranged(mut a, sh)
+        assert a.charity_h(1) > 0.0
+        a.on_charity(.Close { channel: 1 })
+        arranged(mut a, sh)
+        assert a.charity_h(1) == 0.0
+        a.m.hear(.Charity { channel: 1, charity: .Some(protocol.Charity { id: "c2", ..camp.clone() }) })
+        arranged(mut a, sh)
+        assert a.charity_h(1) > 0.0
+
+        // Campaign stop removes the bar completely.
+        a.m.hear(.Charity { channel: 1, charity: .None })
+        arranged(mut a, sh)
+        assert a.charity_h(1) == 0.0
+
+        // Pointer held over the split delays a new charity bar until released.
+        a.on_charity(.Fold { channel: 1 })
+        a.charity_board.pressed = 0
+        a.pointed = 1
+        a.m.hear(.Charity { channel: 1, charity: .Some(protocol.Charity { id: "c3", target: 0, ..camp.clone() }) })
+        arranged(mut a, sh)
+        assert a.charity_h(1) == 0.0
+        a.held = 0
+        a.held_until = 0
+        arranged(mut a, sh)
+        // Without a goal, no meter bar is drawn.
+        assert a.charity_h(1) == CHARITY_H + 1.0
+    }
+}

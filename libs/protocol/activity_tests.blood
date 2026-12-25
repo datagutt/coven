@@ -1,9 +1,35 @@
 namespace protocol
 
+test "money formatting and charity campaign progress" {
+    assert format_money(10050, 2, "USD") == "$100.50"
+    assert format_money(1234567, 2, "usd") == "$12,345.67"
+    assert format_money(5, 2, "USD") == "$0.05"
+    assert format_money(0, 2, "USD") == "$0.00"
+    assert format_money(-250, 2, "USD") == "-$2.50"
+    assert format_money(5000, 2, "EUR") == "€50.00"
+    assert format_money(999, 2, "GBP") == "£9.99"
+    assert format_money(1500, 0, "JPY") == "¥1,500"
+    assert format_money(10000, 2, "CAD") == "100.00 CAD"
+    assert format_money(1250, 3, "") == "1.250"
+
+    let c = Charity { id: "c1", name: "Alveus Sanctuary", current: 425000, target: 1000000, decimals: 2, currency: "USD" }
+    assert c.progress() == "$4,250.00 / $10,000.00" && c.percent() == 42
+    let over = Charity { current: 1500000, ..c.clone() }
+    assert over.percent() == 100
+    let open_goal = Charity { target: 0, ..c.clone() }
+    assert open_goal.progress() == "$4,250.00 raised" && open_goal.percent() == 0
+    let empty = Charity { current: 0, ..c.clone() }
+    assert empty.percent() == 0
+}
+
 test "activity kinds and highlight sorting cover every platform event" {
     for what in ["sub", "resub", "subgift", "submysterygift", "giftpaidupgrade", "anongiftpaidupgrade", "primepaidupgrade", "standardpayforward", "communitypayforward"] {
         let f = Facts { what: what.clone() }
         assert f.activity() == .Some(.Sub) && f.sort() == .Some(.Sub)
+    }
+    for what in ["charitydonation", "charitystart", "charitystop"] {
+        let f = Facts { what: what.clone() }
+        assert f.activity() == .Some(.Charity) && f.sort() == .Some(.Charity)
     }
     assert Facts { bits: 100 }.activity() == .Some(.Cheer) && Facts { bits: 100 }.sort() == .Some(.Cheer)
     assert Facts { what: "superchat" }.activity() == .Some(.Cheer) && Facts { what: "superchat" }.sort() == .Some(.Cheer)
@@ -18,19 +44,26 @@ test "activity kinds and highlight sorting cover every platform event" {
     assert Facts { what: "announcement" }.activity() is .None
     assert Facts {}.activity() is .None && Facts {}.sort() is .None
     assert Message { seq: 1, kind: .Chat, sent_ms: 0 }.activity() is .None
-    assert grouped(0) == "0" && grouped(999) == "999" && grouped(1234567) == "1,234,567"
 }
 
-test "activity wire types round-trip" {
+test "activity and charity wire types round-trip and stay compatible with older data" {
     let req = Request.Activity { id: 4, channel: 1, before: 99 }
     assert std.json.decode<Request>(std.json.encode(req))? == req
 
-    let msg = Message {
-        seq: 12, kind: .Notice, user_id: "7", login: "ada", name: "Ada", notice: "Ada followed.", sent_ms: 5000
-        facts: .Some(Facts { what: "follow" })
-    }
-    let ev1 = Event.Activity { id: 4, hits: [Hit { channel: 1, message: msg.clone() }], before: 12, indexing: true }
+    let charity = Charity { id: "camp-1", name: "Alveus", description: "Animal sanctuary", website: "https://alveussanctuary.org", current: 50000, target: 100000, decimals: 2, currency: "USD" }
+    let ev1 = Event.Charity { channel: 1, charity: .Some(charity) }
     assert std.json.decode<Event>(std.json.encode(ev1))? == ev1
-    let ev2 = Event.ActivityItem { channel: 1, message: msg }
+    let ev2 = Event.Charity { channel: 1, charity: .None }
     assert std.json.decode<Event>(std.json.encode(ev2))? == ev2
+
+    let msg = Message {
+        seq: 12, kind: .Notice, user_id: "7", login: "ada", name: "Ada", notice: "Ada donated $25.00 to Alveus.", sent_ms: 5000
+        facts: .Some(Facts { what: "charitydonation", charity_amount: 2500, charity_decimals: 2, charity_currency: "USD", charity_name: "Alveus" })
+    }
+    let ev3 = Event.Activity { id: 4, hits: [Hit { channel: 1, message: msg.clone() }], before: 12, indexing: true }
+    assert std.json.decode<Event>(std.json.encode(ev3))? == ev3
+    let ev4 = Event.ActivityItem { channel: 1, message: msg.clone() }
+    assert std.json.decode<Event>(std.json.encode(ev4))? == ev4
+
+    assert std.json.decode<Facts>("{\"what\":\"sub\"}")? == Facts { what: "sub" }
 }

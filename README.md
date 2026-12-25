@@ -78,7 +78,7 @@ A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merge
 
 ## Filters
 
-A filter says which messages a split shows, such as only those from mods. Make one in Settings, under *Filters for splits*, by clicking what you want or by writing it; the app says what is wrong and how many messages would pass. Then right-click a split's title, or click *Filter* there, or the funnel in a narrow split, to put it on. With several, a message must pass them all. The language is Chatterino's, so filters made for it work here. *Help* beside the form lists what they can ask for, with examples.
+A filter says which messages a split shows, such as only those from mods. Make one in Settings, under *Filters for splits*, by clicking what you want or by writing it; the app says what is wrong and how many messages would pass. Then right-click a split's title, or click *Filter* there, or the funnel in a narrow split, to put it on. With several, a message must pass them all. The language is Chatterino's, so filters made for it work here, along with `flags.charity_message`, `charity.amount`, `charity.currency`, `charity.name`, `flags.follow`, `flags.raid` and `flags.activity`. *Help* beside the form lists what they can ask for, with examples.
 
 ## Tabs and splits
 
@@ -130,7 +130,9 @@ Coven says in the chat who was timed out or banned and for how long, and whose m
 
 When you come back to a chat, a line shows where you stopped reading. The scrollbar has marks for that, and for highlights, mentions and subs. Settings, *Between the messages* under *Chat*, turns each of these off.
 
-If you logged in to Twitch before Coven could do this, log in once more to see who did what and why, and the names of rewards.
+If you logged in to Twitch before Coven could do this, log in once more to see who did what and why, the names of rewards, and charity campaigns and donations.
+
+When a channel runs a Twitch charity campaign and its owner is logged in on your server, a bar above the chat shows what has been raised and the goal. *More* opens the description and link, and the cross closes it for you alone. Donations appear in chat. Non-text channel point redemptions also appear when the channel's owner is logged in here.
 
 ## Hide, replace and rename
 
