@@ -1173,7 +1173,7 @@ What it costs, in a release build, in a chat of 2,899 lines and in 5 merged chan
 
 The server takes 0.35 ms to store a gap line that folds an earlier one, and 0.05 ms for a message.
 
-**A chat that is lost while the server restarts can have too short a time.** After a restart the server counts from when it last ran, and not from when it lost the chat. This was read in the code and not tried.
+**A chat that was lost before the server restarted keeps its time.** The server stores when it lost each chat, so the line counts from then and not from when the server last ran. A test loses one of two chats, starts the server twice and gets both back: one line says 2 hours and the other 1.
 
 Not covered: a real Twitch and the real recent-messages.robotty.de; a finger on a real phone, where the app was only built; how much memory the server needs with 20 busy channels.
 

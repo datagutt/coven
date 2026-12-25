@@ -97,6 +97,31 @@ test "lost chat is said in the history, after a dropped connection and after a r
     }
 }
 
+test "a chat that is lost while the server restarts keeps the time it was lost" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        for name in ["forsen", "nymn"] {
+            h.ask(0, .Add { platform: "twitch", name: name.clone() }, 1000)?
+            h.hear(.In { platform: "twitch", name: name.clone(), id: "" }, 1000)?
+        }
+        h.hear(.Lost { platform: "twitch", name: "forsen", why: "test" }, 10000)?
+        // It runs on for an hour, and is started twice before Twitch is back.
+        mark_alive(3610000)?
+        let second = Hub.new()?
+        mark_alive(3620000)?
+        assert second.lost.lookup(1) == .Some(10000) && second.lost.lookup(2) == .Some(3610000)
+        let third = Hub.new()?
+        for name in ["forsen", "nymn"] { third.hear(.In { platform: "twitch", name: name.clone(), id: "" }, 7210000)? }
+        assert page(1, 99)?.0[0].notice.contains("for 2 h")
+        assert page(2, 99)?.0[0].notice.contains("for 1 h")
+        // Back is back: the next restart counts from when the server last ran.
+        mark_alive(7300000)?
+        assert Hub.new()?.lost.lookup(1) == .Some(7300000)
+    }
+}
+
 test "strangers get nothing, guesses are limited and a removed device is out at once" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
         let _ = sql.migrate(migrations())?
