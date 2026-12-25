@@ -25,9 +25,15 @@ The first time, macOS and Windows warn that they don't know who made Coven, beca
 Everything Coven keeps for you moves along: channels, messages, themes and logins.
 
 1. In Coven, open Settings, **This computer**, and press **Stop**. Don't start it there again afterwards, or Twitch ends your login.
-2. Copy `coven.db`, and `coven.db-wal` if it is there, from `~/Library/Application Support/Coven/server` (on Linux `~/.local/share/coven/server`, on Windows `%LOCALAPPDATA%\Coven\server`) to where the new server keeps its database. The file has your logins in it, so don't send it to anybody.
+2. Copy `coven.db`, and `coven.db-wal` if it is there, from `~/Library/Application Support/Coven/server` (on Linux `~/.local/share/coven/server`, on Windows `%LOCALAPPDATA%\Coven\server`) to where the new server keeps its database. Take both, because the newest is in the second one. They have your logins in them, so don't send them to anybody. With Docker, put them in the folder of `compose.yaml` on the new server and run this there, before you start it for the first time:
+
+    docker compose create coven
+    docker compose cp coven.db coven:/data/
+    docker compose cp coven.db-wal coven:/data/
+    docker compose run --rm --no-deps --user root --entrypoint chown coven -R coven /data
+
 3. Put `id = "g701dutqpfzcz6zgwutqsdlvzxs36h"` under `[twitch]` in the new server's `coven.toml`, without a secret. That is Coven's own Twitch app, which your login was made with. With another app you only have to log in again.
-4. Start the new server, and run `coven-server invite NAME` there with the name that Settings, *Devices and invites* shows. It prints a link.
+4. Start the new server, and run `coven-server invite NAME` there (with Docker `docker compose exec coven coven-server invite NAME`) with the name that Settings, *Devices and invites* shows. It prints a link.
 5. In Coven, sign out under *Devices and invites* and paste the link.
 
 ## Run a server and the app yourself, on one Mac
@@ -296,7 +302,27 @@ Plugins are small JavaScript files that your server runs for you: they add notes
 
 ## Hosting
 
-To host it for other devices, use `compose.yaml`, which puts Caddy in front for HTTPS.
+On a server of your own Coven is always on, and your phone and other computers reach it from anywhere. A small one is enough: 1 shared processor, 256 MB of memory for Coven and 10 GB of disk. You need a name for it, such as `chat.example.com`, with an A record that points to the server's address, and [Docker](https://docs.docker.com/engine/install/) on the server. Ports 80 and 443 have to be open.
+
+```sh
+git clone https://github.com/datagutt/coven && cd coven
+cp config/coven.example.toml config/coven.toml   # change what you like, such as the Twitch app
+echo COVEN_HOST=chat.example.com > .env
+docker compose up -d
+docker compose logs coven                        # shows the first invite link
+```
+
+`compose.yaml` starts the image of the latest release, with Caddy in front, which gets a certificate for HTTPS by itself. To bring your messages and logins along from another computer, see [Moving to a server that is always on](#moving-to-a-server-that-is-always-on).
+
+To update, run `git pull && docker compose pull && docker compose up -d`. App and server often need the same version, so update both. Before you do, take a copy of the database: it holds everything, logins too, and an older Coven can't read it afterwards. This stops the server, copies its folder to `backup`, and starts it again:
+
+```sh
+docker compose stop coven && docker compose cp coven:/data backup && docker compose start coven
+```
+
+`coven.db` and `coven.db-wal` in there belong together. The newest of everything is in the second one, so `coven.db` alone can be nearly empty.
+
+To run the code you have instead of a release, use `docker compose up -d --build`. That takes more memory than a small server has.
 
 Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app against a pretend Twitch, Kick and YouTube, without a window, and takes pictures of it.
 

@@ -1,6 +1,6 @@
 # Coven in more languages
 
-A plan, made on 25 December 2026. Step 1 is built the same day, and the owner has yet to see it.
+A plan, made on 25 December 2026. Step 1 is built.
 
 The owner wants the app in Norwegian and English first. This is about Coven's own words: buttons, settings, errors, the server's pages. Translating what people write in chat is there already and stays a setting of its own, since someone can use Coven in English and still want French chat in Norwegian.
 
@@ -76,7 +76,7 @@ As built:
 - A few fixed texts that the server sends to that page are already translated in the app, by their English. Those with names in them stay English until step 3.
 - On Windows the app asks for the language of Windows' own words. What translating chat goes by there is how dates are written, which is often Norwegian where Windows is in English.
 
-*Good enough when:* the owner has seen that page in Norwegian and likes how it sounds. That is still to come.
+*Good enough when:* the owner has seen that page in Norwegian and likes how it sounds. They do.
 
 ### 2. The rest of the app
 
@@ -104,8 +104,9 @@ By the owner. They are everywhere, so they came before the rest:
 | tab | fane |
 | ban, unban | utestenge, slippe inn igjen |
 | timeout, mod, raid, emote, streamer, sub | the same |
+| highlight, plugin, prediction | utheving, tillegg, spådom |
 
-And these, which are only proposals: highlight is "utheving", badge is "merke", whisper is "hvisking".
+And these, which are only proposals: badge is "merke", whisper is "hvisking".
 
 The tone is as in English: short, "du", no "vennligst".
 
