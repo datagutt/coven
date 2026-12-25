@@ -461,9 +461,9 @@ test "gifts that come in any order and any parts give the rows of a chat made an
             let names: Vec<str> = []
             let past: Vec<protocol.Message> = []
             let _ = a.arrange(sh, 500.0, 300.0)
-            for step in 0..12u64 {
+            for step in 0..20u64 {
                 let parts: Vec<Vec<protocol.Message>> = [[], []]
-                for _ in 0..1 + step % 5 {
+                for _ in 0..1 + step % 3 {
                     seed = (seed * 1103515245 + 12345) % 2147483648
                     let pick = seed / 65536
                     let ms = 60000 + seq * 100
@@ -498,6 +498,28 @@ test "gifts that come in any order and any parts give the rows of a chat made an
                 while std.text.find_sub_in(all, at, all.len(), n) is .Some(i) { count += 1; at = i + 1 }
                 assert count == 1
             }
+        }
+    }
+}
+
+test "a line of Coven's own after folded gifts doesn't bring the gifts a second time" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        for folds in [true, false] {
+            let a = sys_app(move gift_bomb(100, 9))
+            a.prefs.display.fold_notices = folds
+            let _ = a.arrange(sh, 500.0, 300.0)
+            a.m.hear(.Messages { channel: 1, rev: 200, fresh: false, messages: [sys_emotes(120, "ada added an emote.")] })
+            let _ = a.arrange(sh, 500.0, 300.0)
+            assert a.panes[0].rows.rows.len() == 2 && a.panes[0].rows.rows[0].seq == 100 && a.panes[0].rows.rows[1].seq == 120
+            // A chat message has the last row, but one of the gifts came after it.
+            let late = sys_app(move [mystery_gift(100, "cleo", 3, 60000), sub_gift(101, "cleo", "Uno", 60100), said(102, "bo", "wow"), sub_gift(103, "cleo", "Dos", 60200)])
+            late.prefs.display.fold_notices = folds
+            let _ = late.arrange(sh, 500.0, 300.0)
+            late.m.hear(.Messages { channel: 1, rev: 200, fresh: false, messages: [sys_emotes(120, "ada added an emote.")] })
+            let _ = late.arrange(sh, 500.0, 300.0)
+            assert [x.seq for x in late.panes[0].rows.rows] == [100i64, 102, 120]
         }
     }
 }
@@ -738,14 +760,14 @@ test "whatever comes while somebody reads, nothing in sight moves, and afterward
                     seed = (seed * 1103515245 + 12345) % 2147483648
                     let pick = seed / 65536
                     let who = if pick / 16 % 2 == 0 { "ada" } else { "cleo" }
-                    come.push(match pick % 6 { 0 => mystery_gift(seq, who, 2 + pick / 64 % 7, 60000 + seq, who), 1 | 2 => said(seq, "bo", "chat $seq"), _ => sub_gift(seq, who, "n$seq", 60000 + seq, who) })
+                    come.push(match pick % 7 { 6 => sys_emotes(seq, "cleo added the emote e$seq."), 0 => mystery_gift(seq, who, 2 + pick / 64 % 7, 60000 + seq, who), 1 | 2 => said(seq, "bo", "chat $seq"), _ => sub_gift(seq, who, "n$seq", 60000 + seq, who) })
                     seq += 1
                 }
                 // From the sixth on the user has scrolled up a little.
                 if step == 6 { a.panes[0].rows.scroll(-30.0) }
                 let seen: Vec<(i64, f32)> = []
                 let r = a.panes[0].rows
-                if step >= 6 { for i in r.list.anchor.row..r.rows.len() - 1 { let y = sys_y(a, r.rows[i].seq); if y < 300.0 { seen.push((r.rows[i].seq, y)) } } }
+                if step >= 6 { for i in r.list.anchor.row..r.rows.len() - 1 { let y = sys_y(a, r.rows[i].seq); if y < 300.0 && !r.rows[i].is_system() { seen.push((r.rows[i].seq, y)) } } }
                 a.m.hear(.Messages { channel: 1, rev: 5000, fresh: false, messages: come })
                 let _ = a.arrange(sh, 500.0, 300.0)
                 if step >= 6 { for (s, y) in seen { assert sys_y(a, s) == y } }
