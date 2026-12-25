@@ -101,10 +101,12 @@ fn fold_system(tx: sql.Tx, channel: i64, mut rev: i64, tags: str, m: protocol.Me
     let incoming = system_kind_of(tags)
     if incoming is .None || (incoming is .Gap && !gap_foldable(tags)) { return (tags.clone(), m.clone()) }
     let trail = tx.query_as<TrailRow>(sql"SELECT seq, kind, tags, deleted FROM messages WHERE channel_id = $channel ORDER BY seq DESC LIMIT $SYSTEM_SCAN")?
+    // What was said during a visit is erased after it, so a line from before that stays out of it.
+    let from = tx.scalar_opt<i64>(sql"SELECT coalesce(visit_from, 0) FROM channels WHERE id = $channel")? ?? 0
     let hits: Vec<TrailRow> = []
     for row in trail {
         // Real messages and lines about moderators end the silent stretch.
-        if row.kind < 3 || row.tags.starts_with(ACT_TAG) { break }
+        if row.seq <= from || row.kind < 3 || row.tags.starts_with(ACT_TAG) { break }
         if row.deleted { continue }
         if system_kind_of(row.tags) != incoming { continue }
         if incoming is .Gap && !gap_foldable(row.tags) { continue }

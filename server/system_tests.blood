@@ -159,3 +159,36 @@ test "a folded gap marks its replacement partial when the first fetch arrives, a
         assert gaps2[0].facts is .Some(f) && f.filled && f.times == 2
     }
 }
+
+test "a visit doesn't take along the line about a gap from before it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let h = Hub.new()?
+        joined(mut h, "kaia", 1000)?
+        h.ask(0, .Add { platform: "twitch", name: "one" }, 1000)?
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 5000, 2000) }], 2000)?
+        h.ask(0, .Remove { channel: 1 }, 3000)?
+        watching_now(mut h, 0, "one", 4000)?
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 2000, 5000) }], 5000)?
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 3000, 6000) }], 6000)?
+        assert [m.notice[0..m.notice.find(".")? + 1].clone() for m in page(1, std.i64.MAX)?.0] == ["The server wasn't getting this chat from Twitch for 5 s.", "The server wasn't getting this chat from Twitch 2 times (5 s in all)."]
+        watching_now(mut h, 0, "", 7000)?
+        h.tend_visits(100000)?
+        h.tend_visits(100000 + VISIT_REST_MS)?
+        assert page(1, std.i64.MAX)?.0.len() == 1 && page(1, std.i64.MAX)?.0[0].notice.contains("for 5 s")
+    }
+}
+
+test "an app that was away hears what was retired, and from too far behind it starts afresh without it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.MemoryWith(.{ migrations: migrations() }) } {
+        let _ = record([Incoming { channel: 1, what: said_by("7", "m1", "before", NOW) }], NOW)?
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 2000, NOW + 10000) }], NOW + 10000)?
+        // It leaves here. Two more gaps come, of which it never sees the first.
+        let left = sql"SELECT rev FROM counter".scalar<i64>()?
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 3000, NOW + 20000) }], NOW + 20000)?
+        let _ = record([Incoming { channel: 1, what: gap_message("twitch", 4000, NOW + 30000) }], NOW + 30000)?
+        let _ = record([Incoming { channel: 1, what: said_by("7", "m2", "after", NOW + 40000) }], NOW + 40000)?
+        assert catch_up(1, left)? is .Messages { messages, fresh, .. } && !fresh && [m.deleted for m in messages] == [true, true, false, false] && messages[2].facts == .Some(protocol.Facts { what: "gap", times: 3, span_ms: 9000 }) && messages[0].seq < messages[1].seq && messages[1].seq < messages[2].seq && messages[2].seq < messages[3].seq
+        let _ = record([Incoming { channel: 1, what: said_by("7", "x$i", "word", NOW + 50000) } for i in 0..protocol.CATCH_UP + 1], NOW + 50000)?
+        assert catch_up(1, left)? is .Messages { messages: page_of, fresh: anew, .. } && anew && !page_of.any({ m => m.deleted })
+    }
+}
