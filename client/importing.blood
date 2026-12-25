@@ -123,7 +123,12 @@ fn Import.read_files(mut m: Import) needs { std.sys.Fs } {
             .Ok(b) => match f { "window-layout.json" => m.brought.take_layout(b.view_of()), "settings.json" => m.brought.take_settings(b.view_of()), "user-data.json" => m.brought.take_people(b.view_of()), _ => m.brought.take_commands(b.view_of()) }
             .Err(_) => false
         }
-        if !good { m.problems.push("$f could not be read, so ${match f { "window-layout.json" => "tabs", "settings.json" => "highlights, ignored phrases, nicknames, filters, badges, buttons, keys, display settings and what you set for streams", "user-data.json" => "notes about people", _ => "commands" }} stay behind.") }
+        if !good { m.problems.push(match f {
+            "window-layout.json" => words.mark("window-layout.json could not be read, so tabs stay behind.")
+            "settings.json" => words.mark("settings.json could not be read, so highlights, ignored phrases, nicknames, filters, badges, buttons, keys, display settings and what you set for streams stay behind.")
+            "user-data.json" => words.mark("user-data.json could not be read, so notes about people stay behind.")
+            _ => words.mark("commands.json could not be read, so commands stay behind.")
+        }) }
     }
 }
 
@@ -137,8 +142,8 @@ fn App.took_old(mut a: App, path: str) -> bool {
     if !ours && (!a.import.picking || name.ends_with(".js")) { return false }
     a.import.picking = false
     if ours { a.import.dir = whole[0..whole.len() - name.len() - 1].clone(); a.import.chosen = true; a.import.read = false; a.m.failed = "" }
-    else if path == "?" { a.m.failed = "Your desktop has no dialog for choosing a file." }
-    else { a.m.failed = "Choose ${OLD_FILES[0]}, ${OLD_FILES[1]} or ${OLD_FILES[2]} from Chatterino's Settings folder." }
+    else if path == "?" { a.m.failed = words.mark("Your desktop has no dialog for choosing a file.") }
+    else { a.m.failed = words.mark("Choose window-layout.json, settings.json or commands.json from Chatterino's Settings folder.") }
     true
 }
 
@@ -182,9 +187,9 @@ fn App.on_import(mut a: App, what: Importing) {
         .Pick => a.import.pick = true
         .Start => {
             if a.import.run.is_some() { return }
-            if !a.m.online { a.m.failed = "Nothing can be added while the server is out of reach."; return }
+            if !a.m.online { a.m.failed = words.mark("Nothing can be added while the server is out of reach."); return }
             let want = a.import.brought.without(a.import.off)
-            if want.is_empty() { a.m.failed = "Turn on something to import first."; return }
+            if want.is_empty() { a.m.failed = words.mark("Turn on something to import first."); return }
             a.take_sounds(mut want)
             let run = ImportRun { want, before: [t.id for t in a.m.whole()] }
             a.take_choices(mut run)
@@ -241,7 +246,7 @@ fn ImportRun.step(mut r: ImportRun, mut m: Model, now: u64) -> bool {
     while r.tab < r.want.tabs.len() {
         if r.missing(m) is .Some(x) {
             // They come with a login, and nobody can add them.
-            if x.name == OLD_WHISPERS { r.refused.push((x, "Log in to Twitch first, and import again.")); continue }
+            if x.name == OLD_WHISPERS { r.refused.push((x, words.mark("Log in to Twitch first, and import again."))); continue }
             if r.silent >= 3 { r.refused.push((x, "")); continue }
             r.tell(mut m)
             m.failed = ""
@@ -340,7 +345,7 @@ fn ImportRun.place(mut r: ImportRun, mut m: Model) {
     }
     left.push(protocol.Tab { id, ..next })
     if std.json.encode(protocol.Request.Arrange { tabs: left.clone() }).len() > MOST_BYTES {
-        r.late.leave(.Tabs, "tab", "that there was no more room for", std.text.join([x.name.clone() for x in old_channels(want.columns) if m.named(x).is_some()], " "))
+        r.late.leave(.Tabs, words.mark("Tabs that there was no more room for"), std.text.join([x.name.clone() for x in old_channels(want.columns) if m.named(x).is_some()], " "))
         return
     }
     m.arrange(left)
@@ -381,7 +386,7 @@ fn ImportRun.send_filters(mut r: ImportRun, mut m: Model) {
         for f in next.list { if f.text == x.text && f.name == x.name { same = .Some(f.id) } }
         if same is .Some(here) { r.filters.push((x.id.clone(), here)); continue }
         next.list.push(protocol.Filter { id, name: x.name.clone(), text: x.text.clone() })
-        if !next.wrong().is_empty() { let _ = try next.list.pop(); r.late.leave(.Filters, "filter", "that there was no more room for", old_name(x.name)); continue }
+        if !next.wrong().is_empty() { let _ = try next.list.pop(); r.late.leave(.Filters, words.mark("Filters that there was no more room for"), old_name(x.name)); continue }
         r.filters.push((x.id.clone(), id))
         r.new.push(id)
         id += 1
@@ -409,7 +414,7 @@ fn ImportRun.send_ignores(mut r: ImportRun, mut m: Model) {
     for x in r.want.ignores {
         if next.phrases.contains(x) { continue }
         bytes += std.json.encode(x).len() + 1
-        if next.phrases.len() >= protocol.MAX_IGNORES || bytes > protocol.MAX_LIST { r.late.leave(.Ignores, "ignored phrase", "that there was no more room for", x.text); continue }
+        if next.phrases.len() >= protocol.MAX_IGNORES || bytes > protocol.MAX_LIST { r.late.leave(.Ignores, words.mark("Ignored phrases that there was no more room for"), x.text); continue }
         next.phrases.push(x.clone())
         r.ignores.push(x.clone())
     }
@@ -424,9 +429,9 @@ fn ImportRun.send_nicknames(mut r: ImportRun, mut m: Model) {
     for x in r.want.nicknames {
         let same: Option<str> = .None
         for y in next { if y.pattern == x.pattern && std.text.lower(y.name) == std.text.lower(x.name) { same = .Some(y.shown.clone()) } }
-        if same is .Some(shown) { if shown != x.shown { r.late.leave(.Nicknames, "nickname", "for a name that you call something else in Coven", x.name) }; continue }
+        if same is .Some(shown) { if shown != x.shown { r.late.leave(.Nicknames, words.mark("Nicknames for a name that you call something else in Coven"), x.name) }; continue }
         bytes += std.json.encode(x).len() + 1
-        if next.len() >= protocol.MAX_NICKNAMES || bytes > protocol.MAX_LIST { r.late.leave(.Nicknames, "nickname", "that there was no more room for", x.name); continue }
+        if next.len() >= protocol.MAX_NICKNAMES || bytes > protocol.MAX_LIST { r.late.leave(.Nicknames, words.mark("Nicknames that there was no more room for"), x.name); continue }
         next.push(x.clone())
         r.nicknames.push(x.clone())
     }
@@ -439,9 +444,9 @@ fn ImportRun.send_commands(mut r: ImportRun, mut m: Model) {
     for x in r.want.commands {
         let same: Option<str> = .None
         for y in next { if y.name == x.name { same = .Some(y.text.clone()) } }
-        if same is .Some(text) { if text != x.text { r.late.leave(.Commands, "command", "with a name that you use for another in Coven", "/${x.name}") }; continue }
+        if same is .Some(text) { if text != x.text { r.late.leave(.Commands, words.mark("Commands with a name that you use for another in Coven"), "/${x.name}") }; continue }
         bytes += std.json.encode(x).len() + 1
-        if next.len() >= protocol.MAX_OWN || bytes > MOST_BYTES { r.late.leave(.Commands, "command", NO_ROOM, "/${x.name}"); continue }
+        if next.len() >= protocol.MAX_OWN || bytes > MOST_BYTES { r.late.leave(.Commands, no_command_room(), "/${x.name}"); continue }
         next.push(x.clone())
         r.commands.push(x.clone())
     }
@@ -460,7 +465,7 @@ fn ImportRun.send_buttons(mut r: ImportRun, mut m: Model) {
     let next = m.modding.clone()
     for x in r.want.buttons {
         if next.buttons.any({ y => same_button(x, y) }) { continue }
-        if next.buttons.len() >= protocol.MAX_BUTTONS { r.late.leave(.Buttons, "button", NO_BUTTON, old_name(x.text)); continue }
+        if next.buttons.len() >= protocol.MAX_BUTTONS { r.late.leave(.Buttons, no_button(), old_name(x.text)); continue }
         next.buttons.push(x.clone())
         r.buttons.push(x.clone())
     }
@@ -497,47 +502,47 @@ fn App.finish_import(mut a: App, move r: ImportRun) {
     for id in r.made { if a.m.any_tab(id).is_some() { tabs += 1 } }
     let channels: u64 = 0
     for x in r.added { if a.m.named(x).is_some() { channels += 1 } }
-    if tabs > 0 { came.push(many(tabs, "tab")) }
+    if tabs > 0 { came.push(a.count(tabs, "1 tab", "{n} tabs")) }
     let (windows, room) = a.take_old_windows(r)
-    if windows > 0 { came.push(many(windows, "window")) }
-    if !room { stayed.push("Coven can't have so many windows. The tabs of the others are in this one.") }
-    if channels > 0 { came.push(many(channels, "channel")) }
+    if windows > 0 { came.push(a.count(windows, "1 window", "{n} windows")) }
+    if !room { stayed.push(a.t("Coven can't have so many windows. The tabs of the others are in this one.")) }
+    if channels > 0 { came.push(a.count(channels, "1 channel", "{n} channels")) }
     // When the server didn't take them, it sent the old ones.
     let marks = [x.clone() for x in r.rules if a.m.rules.contains(x)].len()
     let hides = [x.clone() for x in r.ignores if a.m.ignores.phrases.contains(x)].len()
     let nicks = [x.clone() for x in r.nicknames if a.m.nicknames.contains(x)].len()
     let commands = [x.clone() for x in r.commands if a.m.own.contains(x)].len()
-    if marks > 0 { came.push(many(marks, "highlight")) }
-    if hides > 0 { came.push(many(hides, "ignored phrase")) }
-    if r.people { came.push("what happens to people you blocked") }
-    if nicks > 0 { came.push(many(nicks, "nickname")) }
+    if marks > 0 { came.push(a.count(marks, "1 highlight", "{n} highlights")) }
+    if hides > 0 { came.push(a.count(hides, "1 ignored phrase", "{n} ignored phrases")) }
+    if r.people { came.push(a.t("what happens to people you blocked")) }
+    if nicks > 0 { came.push(a.count(nicks, "1 nickname", "{n} nicknames")) }
     let filters = [f.id for f in a.m.filters.kept.list if r.new.contains(f.id)].len()
-    if filters > 0 { came.push(many(filters, "filter")) }
-    if commands > 0 { came.push(many(commands, "command")) }
+    if filters > 0 { came.push(a.count(filters, "1 filter", "{n} filters")) }
+    if commands > 0 { came.push(a.count(commands, "1 command", "{n} commands")) }
     if r.sent && !r.want.streams.is_empty() {
-        came.push("what you set for streams")
-        for name in a.take_old_streams(r.want.streams) { r.late.leave(.Streams, "live notification", NOT_HERE, name) }
+        came.push(a.t("what you set for streams"))
+        for name in a.take_old_streams(r.want.streams) { r.late.leave(.Streams, words.mark("Live notifications for channels that you don't have in Coven"), name) }
     }
-    if r.keys > 0 { came.push(many(r.keys, "key")) }
-    if r.looks { came.push("how chat looks") }
+    if r.keys > 0 { came.push(a.count(r.keys, "1 key", "{n} keys")) }
+    if r.looks { came.push(a.t("how chat looks")) }
     let notes = [n.user_id.clone() for n in r.notes if a.m.note_about(n.platform, n.user_id) == n.text].len()
-    if notes > 0 { came.push(many(notes, "note")) }
-    if r.sent && a.take_plates(r.want.plates) { came.push("which badges are shown") }
+    if notes > 0 { came.push(a.count(notes, "1 note", "{n} notes")) }
+    if r.sent && a.take_plates(r.want.plates) { came.push(a.t("which badges are shown")) }
     let buttons = [x.clone() for x in r.buttons if a.m.modding.buttons.contains(x)].len()
-    if buttons > 0 { came.push(many(buttons, "button")) }
-    if !r.times.is_empty() && a.m.modding.times == r.times { came.push("your lengths for a timeout") }
-    if !r.done { stayed.push("You stopped it before the end. Import again to go on.") }
+    if buttons > 0 { came.push(a.count(buttons, "1 button", "{n} buttons")) }
+    if !r.times.is_empty() && a.m.modding.times == r.times { came.push(a.t("your lengths for a timeout")) }
+    if !r.done { stayed.push(a.t("You stopped it before the end. Import again to go on.")) }
     let quiet: Vec<str> = []
     for (x, why) in r.refused {
         if a.m.named(x).is_some() { continue }
-        if why.is_empty() { quiet.push(x.name.clone()) } else { stayed.push("${x.name}: $why") }
+        if why.is_empty() { quiet.push(x.name.clone()) } else { stayed.push("${if x.name == OLD_WHISPERS { a.t("Whispers") } else { x.name.clone() }}: ${a.known(why)}") }
     }
-    if !quiet.is_empty() { stayed.push("Channels that the server didn't answer about: ${quiet.len()} (${some_of(quiet)})") }
-    if r.sent && !a.m.failed.is_empty() { stayed.push(a.m.failed.clone()); a.m.failed = "" }
-    for l in r.late.lines() { stayed.push(l.clone()) }
-    for l in r.want.lines() { stayed.push(l.clone()) }
+    if !quiet.is_empty() { stayed.push(a.fill("Channels that the server didn't answer about: {n} ({names})", [("n", .Count(quiet.len())), ("names", .Text(some_of(quiet, a.words)))])) }
+    if r.sent && !a.m.failed.is_empty() { stayed.push(a.why(a.m.failed)); a.m.failed = "" }
+    for l in r.late.lines(a.words) { stayed.push(l.clone()) }
+    for l in r.want.lines(a.words) { stayed.push(l.clone()) }
     if r.sent { a.take_quiet(r.want) }
-    a.import.came = if !came.is_empty() { "New in Coven: ${listed(came)}." } else if stayed.is_empty() || r.done { "There was nothing new to add. What Coven can have from Chatterino is here already." } else { "Nothing was added." }
+    a.import.came = if !came.is_empty() { a.fill("New in Coven: {things}.", [("things", .Text(a.words.listed(came)))]) } else if stayed.is_empty() || r.done { a.t("There was nothing new to add. What Coven can have from Chatterino is here already.") } else { a.t("Nothing was added.") }
     a.import.stayed = move stayed
     a.import.run = .None
     a.import.seen = false
@@ -547,26 +552,25 @@ fn App.finish_import(mut a: App, move r: ImportRun) {
 
 // ---- In words
 
-/// Such as `1 tab` and `2 tabs`.
-fn many(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
-
 /// The first few names, and how many more there are.
-fn some_of(names: Vec<str>) -> str {
+fn some_of(names: Vec<str>, tongue: words.Words = words.english()) -> str {
     let shown: Vec<str> = []
     // One more name takes no more room than saying that there is one.
     let most = if names.len() <= 9 { 9 } else { 8 }
     for x in names { if shown.len() < most && !x.is_empty() && !shown.contains(x) { shown.push(x.clone()) } }
     if shown.is_empty() { return "" }
-    if names.len() > most { shown.push("${names.len() - shown.len()} more") }
-    listed(shown)
+    if names.len() > most { shown.push(tongue.fill("{n} more", [("n", .Count(names.len() - shown.len()))])) }
+    tongue.listed(shown)
 }
 
 /// What stays behind and why, a line for each reason.
-fn Brought.lines(b: Brought) -> Vec<str> {
+fn Brought.lines(b: Brought, tongue: words.Words = words.english()) -> Vec<str> {
     let out: Vec<str> = []
     for x in b.behind {
-        let names = some_of(x.names)
-        out.push("${std.text.upper(x.what[0..1])}${x.what[1..x.what.len()]}s ${x.why}: ${x.names.len()}${if names.is_empty() { "" } else { " ($names)" }}")
+        // One of the settings goes by a name in words. All others are what the user wrote.
+        let names = some_of(if x.from == .Display { [tongue.known(n) for n in x.names] } else { x.names.clone() }, tongue)
+        let why = tongue.known(x.why).replace("{what}", x.what)
+        out.push("$why: ${tongue.number(x.names.len())}${if names.is_empty() { "" } else { " ($names)" }}")
     }
     out
 }
@@ -578,19 +582,19 @@ fn Brought.loses_filters(b: Brought) -> bool {
 }
 
 /// What comes over in another way than it was.
-fn Brought.notes(b: Brought) -> Vec<str> {
+fn Brought.notes(b: Brought, tongue: words.Words = words.english()) -> Vec<str> {
     let out: Vec<str> = []
-    if !b.tabs.is_empty() && b.loses_filters() { out.push("Splits show more messages in Coven where a filter stays behind.") }
-    if !b.sounds.is_empty() { out.push("Sound files stay on this ${computer()}, so your other devices play the usual sound.") }
-    if !b.keys.is_empty() { out.push("Keys stay on this ${computer()}, and go before what Coven uses them for.") }
-    if !b.look.is_empty() { out.push("How messages look becomes part of your theme.") }
+    if !b.tabs.is_empty() && b.loses_filters() { out.push(tongue.t("Splits show more messages in Coven where a filter stays behind.")) }
+    if !b.sounds.is_empty() { out.push(if on_mac() { tongue.t("Sound files stay on this Mac, so your other devices play the usual sound.") } else { tongue.t("Sound files stay on this computer, so your other devices play the usual sound.") }) }
+    if !b.keys.is_empty() { out.push(if on_mac() { tongue.t("Keys stay on this Mac, and go before what Coven uses them for.") } else { tongue.t("Keys stay on this computer, and go before what Coven uses them for.") }) }
+    if !b.look.is_empty() { out.push(tongue.t("How messages look becomes part of your theme.")) }
     let blind: Vec<str> = []
     for f in b.filters { if !unknown_in(f.text).is_empty() { blind.push(f.name.clone()) } }
-    if !blind.is_empty() { out.push("Filters that ask for something Coven can't know may work differently here: ${some_of(blind)}.") }
-    for c in b.commands { if !c.menu && (c.text.contains("{user}") || c.text.contains("{message}")) { out.push("For commands about a message, press Reply on it first, or put them in its menu under Commands."); break } }
+    if !blind.is_empty() { out.push(tongue.fill("Filters that ask for something Coven can't know may work differently here: {names}.", [("names", .Text(some_of(blind, tongue)))])) }
+    for c in b.commands { if !c.menu && (c.text.contains("{user}") || c.text.contains("{message}")) { out.push(tongue.t("For commands about a message, press Reply on it first, or put them in its menu under Commands.")); break } }
     // Chatterino has a server of its own look at links, so nobody there gave their address away.
-    if b.previews { out.push("Link previews stay off, because in Coven your own server looks at the page and is seen there. You can turn them on in Settings, under Chat.") }
-    if b.by_hand && !b.highlights.is_empty() { out.push("Coven follows every thread you write in. Press Unfollow in one you don't want to hear from.") }
+    if b.previews { out.push(tongue.t("Link previews stay off, because in Coven your own server looks at the page and is seen there. You can turn them on in Settings, under Chat.")) }
+    if b.by_hand && !b.highlights.is_empty() { out.push(tongue.t("Coven follows every thread you write in. Press Unfollow in one you don't want to hear from.")) }
     out
 }
 
@@ -599,54 +603,57 @@ fn Brought.notes(b: Brought) -> Vec<str> {
 fn draw_import(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let m = a.import
-    say(mut v, "title", IMPORT, 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "why", "Adds your tabs, highlights, ignored phrases, nicknames, filters, commands, moderation buttons and notes about people to Coven, for all your devices. Your keys, how chat looks and what you set for streams come to this one. What you have in Coven stays, and Chatterino is left as it is.", 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "title", a.known(IMPORT), 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "why", a.t("Adds your tabs, highlights, ignored phrases, nicknames, filters, commands, moderation buttons and notes about people to Coven, for all your devices. Your keys, how chat looks and what you set for streams come to this one. What you have in Coven stays, and Chatterino is left as it is."), 13.0, ui.FACE_REGULAR, l.muted)
     if a.lacks_twitch() { v.row("logins", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        say(mut v, "say", "Logins don't move. Log in to Twitch again in Coven.", 13.0, ui.FACE_REGULAR, l.text)
-        chip(a, mut v, "accounts", ACCOUNTS, l.text, paging(.Open { page: ACCOUNTS }))
+        say(mut v, "say", a.t("Logins don't move. Log in to Twitch again in Coven."), 13.0, ui.FACE_REGULAR, l.text)
+        chip(a, mut v, "accounts", a.known(ACCOUNTS), l.text, paging(.Open { page: ACCOUNTS }))
     } }
     if m.run is .Some(r) { draw_import_run(a, mut v, r); return }
     if !m.came.is_empty() {
         say(mut v, "came", m.came, 13.0, ui.FACE_SEMIBOLD, l.text)
-        draw_stays(a, mut v, "What stayed behind", m.stayed)
-        v.row("buttons", ui.Box {}) { mut v => button(a, mut v, "again", "Look again", false, importing(.Again)) }
+        draw_stays(a, mut v, a.t("What stayed behind"), m.stayed)
+        v.row("buttons", ui.Box {}) { mut v => button(a, mut v, "again", a.t("Look again"), false, importing(.Again)) }
         return
     }
     if m.dir.is_empty() {
-        say(mut v, "none", "Chatterino's files aren't where they usually are on this ${computer()}. If you have them somewhere else, choose ${OLD_FILES[0]}, ${OLD_FILES[1]} or ${OLD_FILES[2]} in Chatterino's Settings folder. Coven then reads them all.", 13.0, ui.FACE_REGULAR, l.text)
-        v.row("buttons", ui.Box {}) { mut v => button(a, mut v, "pick", "Choose a file", true, importing(.Pick)) }
+        say(mut v, "none", if on_mac() { a.t("Chatterino's files aren't where they usually are on this Mac. If you have them somewhere else, choose window-layout.json, settings.json or commands.json in Chatterino's Settings folder. Coven then reads them all.") } else { a.t("Chatterino's files aren't where they usually are on this computer. If you have them somewhere else, choose window-layout.json, settings.json or commands.json in Chatterino's Settings folder. Coven then reads them all.") }, 13.0, ui.FACE_REGULAR, l.text)
+        v.row("buttons", ui.Box {}) { mut v => button(a, mut v, "pick", a.t("Choose a file"), true, importing(.Pick)) }
         return
     }
-    say(mut v, "found", "Found Chatterino in ${m.dir}", 12.0, ui.FACE_REGULAR, l.muted)
-    for i in 0..m.problems.len() { v.row_at("problem", i, ui.Box {}) { mut v => say(mut v, "say", m.problems[i], 13.0, ui.FACE_REGULAR, l.warn) } }
+    say(mut v, "found", a.fill("Found Chatterino in {folder}", [("folder", .Text(m.dir.clone()))]), 12.0, ui.FACE_REGULAR, l.muted)
+    for i in 0..m.problems.len() { v.row_at("problem", i, ui.Box {}) { mut v => say(mut v, "say", a.known(m.problems[i]), 13.0, ui.FACE_REGULAR, l.warn) } }
     let b = m.brought
     let channels = [x.name.clone() for x in b.channels() if x.name != OLD_WHISPERS && !x.platform.is_empty()]
     let marks = [x.clone() for x in b.highlights if !is_as_ever(x)]
-    if b.is_empty() { say(mut v, "empty", "There is nothing in these files that Coven can take over.", 13.0, ui.FACE_REGULAR, l.text) }
-    draw_bring(a, mut v, .Tabs, b.tabs.len(), "${many(b.tabs.len(), "tab")}${if b.windows.is_empty() { "" } else { " in ${b.windows.len() + 1} windows," }} with ${many(channels.len(), "channel")}", some_of(channels))
-    draw_bring(a, mut v, .Highlights, marks.len(), many(marks.len(), "highlight"), some_of([light_name(x) for x in marks]))
-    let people = if b.people is .Some((hidden, spare)) { if !hidden { "People you blocked on Twitch are shown" } else if spare is .Owner { "People you blocked on Twitch are shown in your own channel" } else { "People you blocked on Twitch are shown where you are a moderator" } } else { "" }
-    draw_bring(a, mut v, .Ignores, b.ignores.len() + (if people.is_empty() { 0 } else { 1 }), if b.ignores.is_empty() { people } else { many(b.ignores.len(), "ignored phrase") }, if b.ignores.is_empty() { "" } else { "${some_of([x.text.clone() for x in b.ignores])}${if people.is_empty() { "" } else { ". $people" }}" })
-    draw_bring(a, mut v, .Nicknames, b.nicknames.len(), many(b.nicknames.len(), "nickname"), some_of([x.name.clone() for x in b.nicknames]))
-    draw_bring(a, mut v, .Filters, b.filters.len(), many(b.filters.len(), "filter"), some_of([x.name.clone() for x in b.filters]))
-    draw_bring(a, mut v, .Commands, b.commands.len(), many(b.commands.len(), "command"), some_of(["/${x.name}" for x in b.commands]))
-    let (n, streams, names) = b.streams.words()
+    if b.is_empty() { say(mut v, "empty", a.t("There is nothing in these files that Coven can take over."), 13.0, ui.FACE_REGULAR, l.text) }
+    let with: Vec<(str, words.Value)> = [("tabs", .Text(a.count(b.tabs.len(), "1 tab", "{n} tabs"))), ("windows", .Text(a.count(b.windows.len() + 1, "1 window", "{n} windows"))), ("channels", .Text(a.count(channels.len(), "1 channel", "{n} channels")))]
+    draw_bring(a, mut v, .Tabs, b.tabs.len(), if b.windows.is_empty() { a.fill("{tabs} with {channels}", with) } else { a.fill("{tabs} in {windows}, with {channels}", with) }, some_of(channels, a.words))
+    draw_bring(a, mut v, .Highlights, marks.len(), a.count(marks.len(), "1 highlight", "{n} highlights"), some_of([light_name(x, a.words) for x in marks], a.words))
+    let people = if b.people is .Some((hidden, spare)) { if !hidden { a.t("People you blocked on Twitch are shown") } else if spare is .Owner { a.t("People you blocked on Twitch are shown in your own channel") } else { a.t("People you blocked on Twitch are shown where you are a moderator") } } else { "" }
+    draw_bring(a, mut v, .Ignores, b.ignores.len() + (if people.is_empty() { 0 } else { 1 }), if b.ignores.is_empty() { people } else { a.count(b.ignores.len(), "1 ignored phrase", "{n} ignored phrases") }, if b.ignores.is_empty() { "" } else { "${some_of([x.text.clone() for x in b.ignores], a.words)}${if people.is_empty() { "" } else { ". $people" }}" })
+    draw_bring(a, mut v, .Nicknames, b.nicknames.len(), a.count(b.nicknames.len(), "1 nickname", "{n} nicknames"), some_of([x.name.clone() for x in b.nicknames], a.words))
+    draw_bring(a, mut v, .Filters, b.filters.len(), a.count(b.filters.len(), "1 filter", "{n} filters"), some_of([x.name.clone() for x in b.filters], a.words))
+    draw_bring(a, mut v, .Commands, b.commands.len(), a.count(b.commands.len(), "1 command", "{n} commands"), some_of(["/${x.name}" for x in b.commands], a.words))
+    let (n, streams, names) = b.streams.words(a.words)
     draw_bring(a, mut v, .Streams, n, streams, names)
-    draw_bring(a, mut v, .Keys, b.keys.len(), many(b.keys.len(), "key"), some_of([if chord_of(x.key) is .Some(c) { c.shown(key_system()) } else { "" } for x in b.keys]))
-    let looks = b.shown_names()
-    draw_bring(a, mut v, .Display, looks.len(), "How chat looks", some_of(looks))
-    draw_bring(a, mut v, .Notes, b.notes.len(), "${many(b.notes.len(), "note")} about people", some_of([old_name(x.text) for x in b.notes]))
-    if b.plates is .Some(p) { draw_bring(a, mut v, .Badges, 1, "Badges you turned off, on this ${computer()} only", p.words()) }
-    let times = "${many(b.times.len(), "timeout length")}"
-    draw_bring(a, mut v, .Buttons, b.buttons.len() + b.times.len(), if b.buttons.is_empty() { times } else { "${many(b.buttons.len(), "moderation button")}${if b.times.is_empty() { "" } else { " and $times" }}" }, some_of([x.text.clone() for x in b.buttons]))
+    draw_bring(a, mut v, .Keys, b.keys.len(), a.count(b.keys.len(), "1 key", "{n} keys"), some_of([if chord_of(x.key) is .Some(c) { c.shown(key_system()) } else { "" } for x in b.keys], a.words))
+    let looks = b.shown_names(a.words)
+    draw_bring(a, mut v, .Display, looks.len(), a.t("How chat looks"), some_of(looks, a.words))
+    draw_bring(a, mut v, .Notes, b.notes.len(), a.count(b.notes.len(), "1 note about people", "{n} notes about people"), some_of([old_name(x.text) for x in b.notes], a.words))
+    if b.plates is .Some(p) { draw_bring(a, mut v, .Badges, 1, if on_mac() { a.t("Badges you turned off, on this Mac only") } else { a.t("Badges you turned off, on this computer only") }, p.words(a.words)) }
+    let presses: Vec<str> = []
+    if !b.buttons.is_empty() { presses.push(a.count(b.buttons.len(), "1 moderation button", "{n} moderation buttons")) }
+    if !b.times.is_empty() { presses.push(a.count(b.times.len(), "1 timeout length", "{n} timeout lengths")) }
+    draw_bring(a, mut v, .Buttons, b.buttons.len() + b.times.len(), a.words.listed(presses), some_of([x.text.clone() for x in b.buttons], a.words))
     v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-        if !b.is_empty() { button(a, mut v, "start", "Import", true, importing(.Start)) }
-        button(a, mut v, "pick", "Choose another file", false, importing(.Pick))
+        if !b.is_empty() { button(a, mut v, "start", a.t("Import"), true, importing(.Start)) }
+        button(a, mut v, "pick", a.t("Choose another file"), false, importing(.Pick))
     }
     let want = b.without(m.off)
-    let notes = want.notes()
+    let notes = want.notes(a.words)
     if !notes.is_empty() { say(mut v, "notes", std.text.join(notes, " "), 12.0, ui.FACE_REGULAR, l.muted) }
-    draw_stays(a, mut v, "What stays behind", want.lines())
+    draw_stays(a, mut v, a.t("What stays behind"), want.lines(a.words))
 }
 
 /// One kind of thing with its switch.
@@ -670,10 +677,10 @@ fn draw_import_run(a: App, mut v: ui.View<Msg>, r: ImportRun) {
     let all = r.want.channels()
     let at: u64 = r.refused.len()
     for x in all { if a.m.named(x).is_some() { at += 1 } }
-    let text = if !a.m.online { "Waiting for the server…" } else if at < all.len() { "Adding channel ${at + 1} of ${all.len()}…" } else { "Adding the rest…" }
+    let text = if !a.m.online { a.t("Waiting for the server…") } else if at < all.len() { a.fill("Adding channel {n} of {all}…", [("n", .Count(at + 1)), ("all", .Count(all.len()))]) } else { a.t("Adding the rest…") }
     v.row("run", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         say(mut v, "say", text, 13.0, ui.FACE_REGULAR, a.look.text)
-        chip(a, mut v, "stop", "Stop", a.look.text, importing(.Stop))
+        chip(a, mut v, "stop", a.t("Stop"), a.look.text, importing(.Stop))
     }
 }
 

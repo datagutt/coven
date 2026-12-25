@@ -10,8 +10,6 @@ const OLD_COLOR: str = "#7f7f3f49"
 /// The sound Chatterino usually plays, by its own name for it. It has three more.
 const OLD_PING: str = "001-ping2"
 
-const TOO_MANY: str = "over the ${protocol.MAX_RULES} rules Coven has room for"
-
 /// Chatterino's own highlights: their name in the new list, Coven's for them, and how they are as long as
 /// nobody changes them: shown in mentions, with an alert, with a sound, and the colour.
 const OLD_OWN: Vec<(str, protocol.Special, bool, bool, bool, str)> = [
@@ -64,13 +62,13 @@ fn Brought.new_highlight(mut b: Brought, mut all: Vec<protocol.Rule>, x: std.jso
         "" => {
             let id = old_text(x, "id")
             for (name, what, _, _, _, _) in OLD_OWN { if name == id { b.add_own(mut all, what, mark); return } }
-            if id == "lowtrustuser" && ((mark.on ?? true) == false || (mark.alert ?? false) || !(mark.sound ?? "").is_empty()) { b.leave(.Highlights, "highlight", "for chatters Twitch finds suspicious, whom Coven doesn't mark", "") }
+            if id == "lowtrustuser" && ((mark.on ?? true) == false || (mark.alert ?? false) || !(mark.sound ?? "").is_empty()) { b.leave(.Highlights, words.mark("Highlights for chatters Twitch finds suspicious, whom Coven doesn't mark"), "") }
         }
         "message" => b.highlight(mut all, protocol.Rule { text: old_text(x, "pattern"), exact: old_flag(x, "caseSensitive", false) }, old_flag(x, "regex", false), mark)
         "user" => b.highlight(mut all, protocol.Rule { text: old_text(x, "username"), chatter: true }, false, mark)
         "badge" => b.highlight(mut all, protocol.Rule { text: old_text(x, "badgeName"), badge: true }, false, mark)
-        "filter" => b.leave(.Highlights, "highlight", "with a filter, which Coven's don't have", old_name(old_text(x, "name")))
-        _ => b.leave(.Highlights, "highlight", "of a kind that Coven doesn't have", old_name(old_text(x, "name")))
+        "filter" => b.leave(.Highlights, words.mark("Highlights with a filter, which Coven's don't have"), old_name(old_text(x, "name")))
+        _ => b.leave(.Highlights, words.mark("Highlights of a kind that Coven doesn't have"), old_name(old_text(x, "name")))
     }
 }
 
@@ -85,11 +83,11 @@ fn Brought.highlight(mut b: Brought, mut all: Vec<protocol.Rule>, r: protocol.Ru
         r.text = "$OLD_START${finder.literal(text)}$OLD_END"
         r.how = .Regex
     }
-    let why = if has_control(text) { "with characters that can't be written" }
-        else if r.text.char_count() > protocol.MAX_RULE { TOO_LONG }
-        else if r.how == .Regex && finder.Finder.of(r.text, .Regex, r.exact).is_err() { "with a pattern that doesn't work in Coven" }
+    let why = if has_control(text) { words.mark("Highlights with characters that can't be written") }
+        else if r.text.char_count() > protocol.MAX_RULE { words.numbered("Highlights with more than {n} characters, which is as long as Coven's can be", protocol.MAX_RULE) }
+        else if r.how == .Regex && finder.Finder.of(r.text, .Regex, r.exact).is_err() { words.mark("Highlights with a pattern that doesn't work in Coven") }
         else { "" }
-    if !why.is_empty() { b.leave(.Highlights, "highlight", why, old_name(text)); return }
+    if !why.is_empty() { b.leave(.Highlights, why, old_name(text)); return }
     if !r.never {
         r.on = mark.on ?? true
         r.mention = mark.mention ?? true
@@ -134,7 +132,7 @@ fn Brought.sound_from(mut b: Brought, old: str, notify: bool, name: str) -> prot
     if old.is_empty() { return if notify { .None } else { .Auto } }
     let usual: protocol.Sound = if notify { .Auto } else { .Usual }
     if old.starts_with("file:") { return .File { name: keep_sound(mut b.sounds, path_from(old)) } }
-    if old.contains("://") { b.leave(.Highlights, "sound", "from the web, for which Coven plays the usual one", name) }
+    if old.contains("://") { b.leave(.Highlights, words.mark("Sounds from the web, for which Coven plays the usual one"), name) }
     usual
 }
 
@@ -208,9 +206,9 @@ fn Brought.take_muted(mut b: Brought, c: std.json.Cursor) {
 fn is_as_ever(r: protocol.Rule) -> bool { r.special is .Some(what) && r == protocol.special_rule(what) }
 
 /// What a highlight looks for, in a list of names.
-fn light_name(r: protocol.Rule) -> str {
-    if r.special is .Some(what) { return std.text.split(std.text.split(special_said(what), ":")[0], ",")[0].clone() }
-    if r.badge { for (key, label) in BADGES { if key == r.text { return label.clone() } } }
+fn light_name(r: protocol.Rule, tongue: words.Words = words.english()) -> str {
+    if r.special is .Some(what) { return tongue.known(match what { .First => words.mark("First messages"), .Sub => words.mark("Subs"), .Thread => words.mark("Answers to you"), .Suspicious => words.mark("Messages from suspicious users"), .Notice => words.mark("Other notices"), _ => special_said(what) }) }
+    if r.badge { for (key, label) in BADGES { if key == r.text { return tongue.known(label) } } }
     old_words(r) ?? r.text
 }
 
@@ -245,7 +243,7 @@ fn add_lights(mut m: Model, want: Vec<protocol.Rule>, mut late: Brought) -> Vec<
         if there || x.special.is_some() { continue }
         let at = if fresh { next.len() } else { new_place(next) }
         next.insert(at, x.clone()) ?? ()
-        if protocol.wrong_rules(next).is_empty() { came.push(x.clone()) } else { let _ = try next.remove(at); late.leave(.Highlights, "highlight", TOO_MANY, light_name(x)) }
+        if protocol.wrong_rules(next).is_empty() { came.push(x.clone()) } else { let _ = try next.remove(at); late.leave(.Highlights, words.numbered("Highlights over the {n} rules Coven has room for", protocol.MAX_RULES), light_name(x)) }
     }
     if came.is_empty() { return came }
     m.rules = protocol.own_rules(if fresh { protocol.whole_rules(next) } else { next })
