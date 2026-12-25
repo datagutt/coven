@@ -16,7 +16,7 @@ WORDS = ROOT / "libs/words"
 # These have the language itself, not texts.
 RULES = {"words.blood", "english.blood", "made_up.blood"}
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
-CALL = re.compile(r"(?:\ba\.(t|fill|count)|\bwords\.(mark|numbered))\($")
+CALL = re.compile(r"(?:\b(?:a|tongue)\.(t|fill|count)|\bwords\.(mark|numbered))\($")
 # A limit with a name, as in "There can be $MAX_RULES rules.", which `known` finds as "There can be {n} rules.".
 LIMITED = re.compile(r'"([^"$\\]*)\$(?:[A-Z][A-Z0-9_]*\b|\{(?:\w+\.)*[A-Z][A-Z0-9_]*\})([^"$\\]*)"')
 

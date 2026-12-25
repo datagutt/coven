@@ -69,7 +69,7 @@ fn App.on_ignore(mut a: App, what: Ignoring) {
         .Spare { spare } => { let _ = a.m.put_ignores(protocol.Ignores { spare, ..a.m.ignores.clone() }) }
         .People => a.ignoring.people = !a.ignoring.people
         .Block { account, user_id, login, on } => {
-            if !a.m.online { a.m.failed = "Nothing was done: the server is out of reach."; return }
+            if !a.m.online { a.m.failed = a.t("Nothing was done: the server is out of reach."); return }
             if on && a.ignoring.sure != user_id { a.ignoring.sure = user_id.clone(); return }
             a.ignoring.sure = ""
             a.m.ask(.Block { account, user_id: user_id.clone(), login: login.clone(), on })
@@ -117,11 +117,20 @@ fn draw_card_choices(a: App, mut v: ui.View<Msg>, p: Person) {
 
 /// A phrase in words.
 fn App.ignore_said(a: App, p: protocol.Ignore) -> str {
-    let place = if p.channel == 0 { "" } else if a.m.at(p.channel) is .Some(i) { " in ${a.m.rooms[i].info.name}" } else { " in a channel you no longer have" }
-    let exact = if p.exact { ", with exactly these capitals" } else { "" }
-    if p.chatter { return "Hide messages from ${if p.how is .Regex { "names that fit ${p.text}" } else { p.text }}$exact$place" }
-    let what = match p.how { .Word => "\"${p.text}\"", .Within => "\"${p.text}\", also inside words", .Regex => "the pattern ${p.text}" }
-    "${if p.hide { "Hide messages with $what" } else if p.with.is_empty() { "Cut out $what" } else { "Put \"${p.with}\" for $what" }}$exact$place"
+    let text: words.Value = .Text(p.text.clone())
+    let what = if p.chatter { if p.how is .Regex { a.fill("Hide messages from names that fit {pattern}", [("pattern", text)]) } else { a.fill("Hide messages from {name}", [("name", text)]) } }
+        else if p.hide { match p.how { .Word => a.fill("Hide messages with \"{text}\"", [("text", text)]), .Within => a.fill("Hide messages with \"{text}\", also inside words", [("text", text)]), .Regex => a.fill("Hide messages with the pattern {pattern}", [("pattern", text)]) } }
+        else if p.with.is_empty() { match p.how { .Word => a.fill("Cut out \"{text}\"", [("text", text)]), .Within => a.fill("Cut out \"{text}\", also inside words", [("text", text)]), .Regex => a.fill("Cut out the pattern {pattern}", [("pattern", text)]) } }
+        else {
+            let with: words.Value = .Text(p.with.clone())
+            match p.how { .Word => a.fill("Put \"{with}\" for \"{text}\"", [("text", text), ("with", with)]), .Within => a.fill("Put \"{with}\" for \"{text}\", also inside words", [("text", text), ("with", with)]), .Regex => a.fill("Put \"{with}\" for the pattern {pattern}", [("pattern", text), ("with", with)]) }
+        }
+    if p.channel == 0 { return if p.exact { a.fill("{what}, with exactly these capitals", [("what", .Text(what))]) } else { what } }
+    if a.m.at(p.channel) is .Some(i) {
+        let channel: words.Value = .Text(a.m.rooms[i].info.name.clone())
+        return if p.exact { a.fill("{what}, with exactly these capitals in {channel}", [("what", .Text(what)), ("channel", channel)]) } else { a.fill("{what} in {channel}", [("what", .Text(what)), ("channel", channel)]) }
+    }
+    if p.exact { a.fill("{what}, with exactly these capitals in a channel you no longer have", [("what", .Text(what))]) } else { a.fill("{what} in a channel you no longer have", [("what", .Text(what))]) }
 }
 
 /// A text field of one of these pages.
@@ -164,16 +173,14 @@ fn draw_one_of(a: App, mut v: ui.View<Msg>, key: str, room: f32, all: Vec<(str, 
 fn draw_ignores(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let editing: Option<protocol.Ignore> = if a.ignoring.form is .Some(f) { f.old.clone() } else { .None }
-    say(mut v, "title", "Ignored words and chatters", 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "why", "Hides messages, or changes what they say. Only you notice, on all your devices, and a search still finds everything.", 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "title", a.t("Ignored words and chatters"), 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "why", a.t("Hides messages, or changes what they say. Only you notice, on all your devices, and a search still finds everything."), 13.0, ui.FACE_REGULAR, l.muted)
     // The one being edited may have been removed on another device.
     let gone = if editing is .Some(p) { !a.m.ignores.phrases.contains(p) } else { false }
     if a.ignoring.form.is_some() && (editing.is_none() || gone) { draw_ignore_form(a, mut v) }
     else {
-        v.row("quick", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            entry(a, mut v, "word", "Hide messages with this word", a.ignoring.word, ignoring(.Add)) { move text => ignoring(.Word { text }) }
-            button(a, mut v, "add", "Hide", true, ignoring(.Add))
-            button(a, mut v, "more", "More…", false, ignoring(.Edit { form: .Some(IgnoreForm { it: protocol.Ignore { text: a.ignoring.word.clone() } }) }))
+        field_with_buttons(a, mut v, "quick", [row_button("add", a.t("Hide"), ignoring(.Add), true), row_button("more", a.t("More…"), ignoring(.Edit { form: .Some(IgnoreForm { it: protocol.Ignore { text: a.ignoring.word.clone() } }) }))]) { mut v =>
+            entry(a, mut v, "word", a.t("Hide messages with this word"), a.ignoring.word, ignoring(.Add)) { move text => ignoring(.Word { text }) }
         }
     }
     for i in 0..a.m.ignores.phrases.len() {
@@ -181,15 +188,15 @@ fn draw_ignores(a: App, mut v: ui.View<Msg>) {
         if editing == .Some(p.clone()) { draw_ignore_form(a, mut v); continue }
         v.row_at("phrase", i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
             let wrong = a.m.veil.wrong(p.text)
-            say(mut v, "what", if wrong.is_empty() { a.ignore_said(p) } else { "${a.ignore_said(p)}. $wrong" }, 13.0, ui.FACE_REGULAR, if wrong.is_empty() { l.text } else { l.warn })
-            if one_above(a.m.ignores, i).is_some() { icon_chip(a, mut v, "up", "Move up", .ArrowUp, ignoring(.Up { n: i })) }
-            icon_chip(a, mut v, "edit", "Edit", .Edit, ignoring(.Edit { form: .Some(IgnoreForm { it: p.clone(), old: .Some(p.clone()) }) }))
-            icon_chip(a, mut v, "remove", "Remove", .Trash, ignoring(.Put { old: .Some(p.clone()), new: .None }), true)
+            say(mut v, "what", if wrong.is_empty() { a.ignore_said(p) } else { "${a.ignore_said(p)}. ${a.why(wrong)}" }, 13.0, ui.FACE_REGULAR, if wrong.is_empty() { l.text } else { l.warn })
+            if one_above(a.m.ignores, i).is_some() { icon_chip(a, mut v, "up", a.t("Move up"), .ArrowUp, ignoring(.Up { n: i })) }
+            icon_chip(a, mut v, "edit", a.t("Edit"), .Edit, ignoring(.Edit { form: .Some(IgnoreForm { it: p.clone(), old: .Some(p.clone()) }) }))
+            icon_chip(a, mut v, "remove", a.t("Remove"), .Trash, ignoring(.Put { old: .Some(p.clone()), new: .None }), true)
         }
     }
     let changing: u64 = 0
     for p in a.m.ignores.phrases { if changes(p) { changing += 1 } }
-    if changing > 1 { say(mut v, "order", "Those that change messages do so in this order, each what the last one left.", 12.0, ui.FACE_REGULAR, l.muted) }
+    if changing > 1 { say(mut v, "order", a.t("Those that change messages do so in this order, each what the last one left."), 12.0, ui.FACE_REGULAR, l.muted) }
 }
 
 /// The form with something else in it.
@@ -204,26 +211,26 @@ fn draw_ignore_form(a: App, mut v: ui.View<Msg>) {
     let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
     v.col("ignore_form", ui.Box { gap: 10.0, style: card }) { mut v =>
         draw_one_of(a, mut v, "what", room, [
-            ("A word or phrase", !p.chatter && p.how is .Word, f.with(protocol.Ignore { how: .Word, chatter: false, ..p.clone() }))
-            ("Part of a word", !p.chatter && p.how is .Within, f.with(protocol.Ignore { how: .Within, chatter: false, ..p.clone() }))
-            ("A pattern", !p.chatter && regex, f.with(protocol.Ignore { how: .Regex, chatter: false, ..p.clone() }))
-            ("A chatter", p.chatter && !regex, f.with(protocol.Ignore { how: .Word, chatter: true, ..p.clone() }))
-            ("Chatters by pattern", p.chatter && regex, f.with(protocol.Ignore { how: .Regex, chatter: true, ..p.clone() }))
+            (a.t("A word or phrase"), !p.chatter && p.how is .Word, f.with(protocol.Ignore { how: .Word, chatter: false, ..p.clone() }))
+            (a.t("Part of a word"), !p.chatter && p.how is .Within, f.with(protocol.Ignore { how: .Within, chatter: false, ..p.clone() }))
+            (a.t("A pattern"), !p.chatter && regex, f.with(protocol.Ignore { how: .Regex, chatter: false, ..p.clone() }))
+            (a.t("A chatter"), p.chatter && !regex, f.with(protocol.Ignore { how: .Word, chatter: true, ..p.clone() }))
+            (a.t("Chatters by pattern"), p.chatter && regex, f.with(protocol.Ignore { how: .Regex, chatter: true, ..p.clone() }))
         ])
-        entry(a, mut v, "text", if regex { "The pattern (regex)" } else if p.chatter { "Their name" } else { "What to look for" }, p.text, ignoring(.Save)) { move text => ignoring(.Text { text }) }
-        draw_check(a, mut v, p.text, regex, p.exact, if regex { "Such as ^!\\w+ for messages that start with a command." } else if p.chatter { "Their whole name, as others see it or as in their address." } else if p.how is .Within { "Found anywhere, also in the middle of a word." } else { "Found where it stands as a word of its own." })
-        draw_one_of(a, mut v, "case", room, [("In any case", !p.exact, f.with(protocol.Ignore { exact: false, ..p.clone() })), ("Exactly these capitals", p.exact, f.with(protocol.Ignore { exact: true, ..p.clone() }))])
+        entry(a, mut v, "text", if regex { a.t("The pattern (regex)") } else if p.chatter { a.t("Their name") } else { a.t("What to look for") }, p.text, ignoring(.Save)) { move text => ignoring(.Text { text }) }
+        draw_check(a, mut v, p.text, regex, p.exact, if regex { a.t("Such as ^!\\w+ for messages that start with a command.") } else if p.chatter { a.t("Their whole name, as others see it or as in their address.") } else if p.how is .Within { a.t("Found anywhere, also in the middle of a word.") } else { a.t("Found where it stands as a word of its own.") })
+        draw_one_of(a, mut v, "case", room, [(a.t("In any case"), !p.exact, f.with(protocol.Ignore { exact: false, ..p.clone() })), (a.t("Exactly these capitals"), p.exact, f.with(protocol.Ignore { exact: true, ..p.clone() }))])
         if !p.chatter {
-            draw_one_of(a, mut v, "does", room, [("Hide the message", p.hide, f.with(protocol.Ignore { hide: true, ..p.clone() })), ("Cut it out, or put something else", !p.hide, f.with(protocol.Ignore { hide: false, ..p.clone() }))])
-            if !p.hide { entry(a, mut v, "with", if regex { "What to put there. \\1 is what the first ( ) found" } else { "What to put there. Leave it empty to cut it out" }, p.with, ignoring(.Save)) { move text => ignoring(.With { text }) } }
+            draw_one_of(a, mut v, "does", room, [(a.t("Hide the message"), p.hide, f.with(protocol.Ignore { hide: true, ..p.clone() })), (a.t("Cut it out, or put something else"), !p.hide, f.with(protocol.Ignore { hide: false, ..p.clone() }))])
+            if !p.hide { entry(a, mut v, "with", if regex { a.t("What to put there. \\1 is what the first ( ) found") } else { a.t("What to put there. Leave it empty to cut it out") }, p.with, ignoring(.Save)) { move text => ignoring(.With { text }) } }
         }
-        let places: Vec<(str, bool, Msg)> = [("In every channel", p.channel == 0, f.with(protocol.Ignore { channel: 0, ..p.clone() }))]
+        let places: Vec<(str, bool, Msg)> = [(a.t("In every channel"), p.channel == 0, f.with(protocol.Ignore { channel: 0, ..p.clone() }))]
         for x in a.m.rooms { places.push((x.info.name.clone(), p.channel == x.info.id, f.with(protocol.Ignore { channel: x.info.id, ..p.clone() }))) }
-        if p.channel != 0 && a.m.at(p.channel).is_none() { places.push(("A channel you no longer have", true, f.with(p.clone()))) }
+        if p.channel != 0 && a.m.at(p.channel).is_none() { places.push((a.t("A channel you no longer have"), true, f.with(p.clone()))) }
         draw_one_of(a, mut v, "where", room, places)
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-            button(a, mut v, "save", if f.old.is_some() { "Save" } else { "Add" }, true, ignoring(.Save))
-            button(a, mut v, "cancel", "Cancel", false, ignoring(.Edit { form: .None }))
+            button(a, mut v, "save", if f.old.is_some() { a.t("Save") } else { a.t("Add") }, true, ignoring(.Save))
+            button(a, mut v, "cancel", a.t("Cancel"), false, ignoring(.Edit { form: .None }))
         }
     }
 }
@@ -231,33 +238,33 @@ fn draw_ignore_form(a: App, mut v: ui.View<Msg>) {
 /// A line under a field: why the pattern in it doesn't work or, while it does, `hint`.
 fn draw_check(a: App, mut v: ui.View<Msg>, text: str, regex: bool, exact: bool, hint: str) {
     let why = if !regex || text.is_empty() { "" } else if finder.Finder.of(text, .Regex, exact) is .Err(why) { why.clone() } else { "" }
-    say(mut v, "hint", if why.is_empty() { hint } else { why }, 12.0, ui.FACE_REGULAR, if why.is_empty() { a.look.muted } else { a.look.warn })
+    say(mut v, "hint", if why.is_empty() { hint } else { a.why(why) }, 12.0, ui.FACE_REGULAR, if why.is_empty() { a.look.muted } else { a.look.warn })
 }
 
 /// The part of the settings about people blocked on Twitch.
 fn draw_blocked(a: App, mut v: ui.View<Msg>) {
     let l = a.look
-    say(mut v, "title", "People you blocked on Twitch", 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "title", a.t("People you blocked on Twitch"), 15.0, ui.FACE_SEMIBOLD, l.text)
     let logins: u64 = 0
     let old = false
     for c in a.m.accounts { if c.platform == "twitch" { logins += 1; if c.missing.contains("your block list") { old = true } } }
-    switch(a, mut v, "hide", "Hide their messages", a.m.ignores.blocked, ignoring(.Blocked))
+    switch(a, mut v, "hide", a.t("Hide their messages"), a.m.ignores.blocked, ignoring(.Blocked))
     if a.m.ignores.blocked {
-        say(mut v, "but", "Show them all the same:", 13.0, ui.FACE_REGULAR, l.text)
+        say(mut v, "but", a.t("Show them all the same:"), 13.0, ui.FACE_REGULAR, l.text)
         let spare = a.m.ignores.spare
-        draw_one_of(a, mut v, "spare", a.room(), [("Nowhere", spare is .Nowhere, ignoring(.Spare { spare: .Nowhere })), ("Where I am a moderator", spare is .Moderator, ignoring(.Spare { spare: .Moderator })), ("In my own channel", spare is .Owner, ignoring(.Spare { spare: .Owner }))])
+        draw_one_of(a, mut v, "spare", a.room(), [(a.t("Nowhere"), spare is .Nowhere, ignoring(.Spare { spare: .Nowhere })), (a.t("Where I am a moderator"), spare is .Moderator, ignoring(.Spare { spare: .Moderator })), (a.t("In my own channel"), spare is .Owner, ignoring(.Spare { spare: .Owner }))])
     }
     if logins == 0 || old {
         v.row("login", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            say(mut v, "say", if old { "Log in to Twitch again, so that Coven may read whom you have blocked." } else { "Log in to Twitch, and whom you have blocked there is hidden here." }, 13.0, ui.FACE_REGULAR, if old { l.warn } else { l.muted })
-            chip(a, mut v, "accounts", ACCOUNTS, l.text, paging(.Open { page: ACCOUNTS }))
+            say(mut v, "say", if old { a.t("Log in to Twitch again, so that Coven may read whom you have blocked.") } else { a.t("Log in to Twitch, and whom you have blocked there is hidden here.") }, 13.0, ui.FACE_REGULAR, if old { l.warn } else { l.muted })
+            chip(a, mut v, "accounts", a.known(ACCOUNTS), l.text, paging(.Open { page: ACCOUNTS }))
         }
         if logins == 0 { return }
     }
-    if a.m.blocks.is_empty() { if !old { say(mut v, "none", "You have blocked nobody. A chatter's card has a button for it.", 13.0, ui.FACE_REGULAR, l.muted) }; return }
+    if a.m.blocks.is_empty() { if !old { say(mut v, "none", a.t("You have blocked nobody. A chatter's card has a button for it."), 13.0, ui.FACE_REGULAR, l.muted) }; return }
     v.row("people", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        say(mut v, "say", if a.m.blocks.len() == 1 { "1 person" } else { "${a.m.blocks.len()} people" }, 13.0, ui.FACE_REGULAR, l.muted)
-        chip(a, mut v, "show", if a.ignoring.people { "Hide the list" } else { "Show the list" }, l.text, ignoring(.People))
+        say(mut v, "say", a.count(a.m.blocks.len(), "1 person", "{n} people"), 13.0, ui.FACE_REGULAR, l.muted)
+        chip(a, mut v, "show", if a.ignoring.people { a.t("Hide the list") } else { a.t("Show the list") }, l.text, ignoring(.People))
     }
     if !a.ignoring.people { return }
     let all: Vec<(str, u64)> = [(std.text.lower(a.m.blocks[i].name), i) for i in 0..a.m.blocks.len()]
@@ -266,8 +273,8 @@ fn draw_blocked(a: App, mut v: ui.View<Msg>) {
         let b = a.m.blocks[i]
         v.row_at("blocked", i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
             say(mut v, "name", if std.text.lower(b.name) == b.login { b.name.clone() } else { "${b.name} (${b.login})" }, 13.0, ui.FACE_REGULAR, l.text)
-            if logins > 1 { for c in a.m.accounts { if c.id == b.account { v.text("by", "by ${c.name}", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) })) } } }
-            chip(a, mut v, "unblock", "Unblock", l.text, ignoring(.Block { account: b.account, user_id: b.user_id.clone(), login: b.login.clone(), on: false }))
+            if logins > 1 { for c in a.m.accounts { if c.id == b.account { v.text("by", a.fill("by {name}", [("name", .Text(c.name.clone()))]), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) })) } } }
+            chip(a, mut v, "unblock", a.t("Unblock"), l.text, ignoring(.Block { account: b.account, user_id: b.user_id.clone(), login: b.login.clone(), on: false }))
         }
     }
 }

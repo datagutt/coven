@@ -50,27 +50,27 @@ const TRY_NS: u64 = 40000000
 
 /// The colours to choose from, besides any other that is typed.
 const TINTS: Vec<(str, str)> = [("Red", "#e0405a"), ("Orange", "#ff8a1f"), ("Yellow", "#e9d200"), ("Green", "#3fae5a"), ("Teal", "#1c9e9d"), ("Blue", "#2f7dff"), ("Purple", "#9b5cff"), ("Pink", "#ff66c4")]
-const STRENGTHS: Vec<(str, str)> = [("Faint", "30"), ("Medium", "60"), ("Strong", "a0")]
+const STRENGTHS: Vec<(str, str)> = [(words.mark("Faint"), "30"), (words.mark("Medium"), "60"), (words.mark("Strong"), "a0")]
 
 /// Twitch's badges that Chatterino offers too. Kick and YouTube have some by the same names.
-const BADGES: Vec<(str, str)> = [("broadcaster", "Broadcaster"), ("moderator", "Moderator"), ("lead_moderator", "Lead moderator"), ("vip", "VIP"), ("subscriber", "Subscriber"), ("founder", "Founder"), ("partner", "Verified"), ("staff", "Staff"), ("admin", "Admin"), ("predictions/blue-1,predictions/blue-2", "Predicted blue"), ("predictions/pink-2,predictions/pink-1", "Predicted pink")]
+const BADGES: Vec<(str, str)> = [("broadcaster", words.mark("Broadcaster")), ("moderator", words.mark("Moderator")), ("lead_moderator", words.mark("Lead moderator")), ("vip", words.mark("VIP")), ("subscriber", words.mark("Subscriber")), ("founder", words.mark("Founder")), ("partner", words.mark("Verified")), ("staff", words.mark("Staff")), ("admin", words.mark("Admin")), ("predictions/blue-1,predictions/blue-2", words.mark("Predicted blue")), ("predictions/pink-2,predictions/pink-1", words.mark("Predicted pink"))]
 
 fn lighting(move what: Lighting) -> Msg { .Lights { what: move what } }
 
 fn special_said(what: protocol.Special) -> str {
     match what {
-        .First => "First messages: the first someone ever wrote in a channel"
-        .Streak => "Watch streaks"
-        .Sub => "Subs, renewed and gifted ones too"
-        .Whisper => "Whispers"
-        .Name => "Your name"
-        .Own => "What you write"
-        .Thread => "Answers to you, and threads you take part in"
-        .Announcement => "Announcements"
-        .Reward => "Highlighted messages and others paid for with channel points"
-        .AutoMod => "Messages AutoMod holds back"
-        .Suspicious => "Messages from suspicious users, in channels you moderate"
-        .Notice => "Other notices, such as raids"
+        .First => words.mark("First messages: the first someone ever wrote in a channel")
+        .Streak => words.mark("Watch streaks")
+        .Sub => words.mark("Subs, renewed and gifted ones too")
+        .Whisper => words.mark("Whispers")
+        .Name => words.mark("Your name")
+        .Own => words.mark("What you write")
+        .Thread => words.mark("Answers to you, and threads you take part in")
+        .Announcement => words.mark("Announcements")
+        .Reward => words.mark("Highlighted messages and others paid for with channel points")
+        .AutoMod => words.mark("Messages AutoMod holds back")
+        .Suspicious => words.mark("Messages from suspicious users, in channels you moderate")
+        .Notice => words.mark("Other notices, such as raids")
     }
 }
 
@@ -103,7 +103,7 @@ fn App.on_lights(mut a: App, what: Lighting) {
     match what {
         .Type { text } => a.lights.typed = text.clone()
         .Add => {
-            if a.lights.typed.trim().is_empty() { a.m.failed = "Type a word or phrase first."; return }
+            if a.lights.typed.trim().is_empty() { a.m.failed = a.t("Type a word or phrase first."); return }
             if a.m.put_light(.None, .Some(protocol.Rule { text: a.lights.typed.trim().clone() }), .None) { a.lights.typed = "" }
         }
         .Edit { rule } => {
@@ -126,7 +126,7 @@ fn App.on_lights(mut a: App, what: Lighting) {
             if r.chatter && r.text.trim().starts_with("@") { r.text = r.text.trim()[1..r.text.trim().len()].clone() }
             // Spaces at the ends of a pattern may be meant.
             if r.how != .Regex { r.text = r.text.trim().clone() }
-            if !r.color.is_empty() && r.color != "none" && tint_of(r.color) == 0 { a.m.failed = "A colour is written like #ff8800."; return }
+            if !r.color.is_empty() && r.color != "none" && tint_of(r.color) == 0 { a.m.failed = a.t("A colour is written like #ff8800."); return }
             if a.m.put_light(old, .Some(move r), .Some(place)) { a.lights.form = .None }
         }
         .Put { old, new } => { let _ = a.m.put_light(old, new) }
@@ -176,8 +176,8 @@ fn App.tend_lights(mut a: App) -> bool needs { std.sys.Clock } {
     a.lights.one = ""
     if r.special.is_some() || r.text.trim().is_empty() { return true }
     if !r.badge { match finder.Finder.of(r.text, r.how, r.exact) {
-        .Ok(p) => if is_pattern(r) && a.m.is_heavy(p, r.text) { a.lights.wrong = "This pattern takes too long, so it would slow Coven down."; return true }
-        .Err(why) => { a.lights.wrong = why; return true }
+        .Ok(p) => if is_pattern(r) && a.m.is_heavy(p, r.text) { a.lights.wrong = a.t("This pattern takes too long, so it would slow Coven down."); return true }
+        .Err(why) => { a.lights.wrong = a.why(why); return true }
     } }
     // It is alone, so what is marked is what it fits.
     let s = Sieve.of([protocol.Rule { on: x.special.is_none(), ..x.clone() } for x in protocol.whole_rules([r.clone()])], [])
@@ -205,39 +205,43 @@ fn App.tend_lights(mut a: App) -> bool needs { std.sys.Clock } {
 /// A highlight in words.
 fn App.light_said(a: App, r: protocol.Rule) -> str {
     let badge = r.text.clone()
-    for (key, label) in BADGES { if key == r.text { badge = label.clone() } }
-    let what = if r.special is .Some(s) { special_said(s) } else if r.badge { "Chatters with the badge $badge" } else if r.chatter { if r.how == .Word { "Messages from ${r.text}" } else { "Messages from names like ${r.text}" } } else { match r.how { .Word => "\"${r.text}\"", .Within => "\"${r.text}\", also inside words", .Regex => if old_words(r) is .Some(words) { "\"$words\" with spaces around it" } else { "The pattern ${r.text}" } } }
-    let place = if r.channel == 0 { "" } else if a.m.at(r.channel) is .Some(i) { " in ${a.m.rooms[i].info.name}" } else { " in a channel you no longer have" }
-    if r.never { return "$what$place" }
+    for (key, label) in BADGES { if key == r.text { badge = a.known(label) } }
+    let what = if r.special is .Some(s) { a.known(special_said(s)) }
+        else if r.badge { a.fill("Chatters with the badge {badge}", [("badge", .Text(badge))]) }
+        else if r.chatter { if r.how == .Word { a.fill("Messages from {name}", [("name", .Text(r.text.clone()))]) } else { a.fill("Messages from names like {pattern}", [("pattern", .Text(r.text.clone()))]) } }
+        else if r.how == .Word { a.fill("\"{text}\"", [("text", .Text(r.text.clone()))]) }
+        else if r.how == .Within { a.fill("\"{text}\", also inside words", [("text", .Text(r.text.clone()))]) }
+        else if old_words(r) is .Some(words) { a.fill("\"{text}\" with spaces around it", [("text", .Text(words))]) }
+        else { a.fill("The pattern {pattern}", [("pattern", .Text(r.text.clone()))]) }
+    let there = if r.channel == 0 { what } else if a.m.at(r.channel) is .Some(i) { a.fill("{what} in {channel}", [("what", .Text(what)), ("channel", .Text(a.m.rooms[i].info.name.clone()))]) } else { a.fill("{what} in a channel you no longer have", [("what", .Text(what))]) }
+    if r.never { return there }
     let also: Vec<str> = []
-    if r.notify { also.push("tells you") }
-    match r.sound { .Auto => {}, .None => if r.notify { also.push("no sound") }, .Usual => also.push("has a sound"), .File { name } => also.push(name.clone()) }
-    if also.is_empty() { "$what$place" } else { "$what$place (${std.text.join(also, ", ")})" }
+    if r.notify { also.push(a.t("tells you")) }
+    match r.sound { .Auto => {}, .None => if r.notify { also.push(a.t("no sound")) }, .Usual => also.push(a.t("has a sound")), .File { name } => also.push(name.clone()) }
+    if also.is_empty() { there } else { "$there (${std.text.join(also, ", ")})" }
 }
 
 /// The part of the settings about highlights.
 fn draw_highlights(a: App, mut v: ui.View<Msg>) {
     let l = a.look
-    say(mut v, "title", "Highlights", 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "why", "Messages that stand out, and those you are told about. They are yours alone, on all your devices.", 13.0, ui.FACE_REGULAR, l.muted)
-    v.row("quick", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        light_field(a, mut v, "typed", "Highlight a word or phrase", a.lights.typed, .Add) { move text => lighting(.Type { text }) }
-        button(a, mut v, "add", "Add", !a.lights.typed.trim().is_empty(), lighting(.Add))
-        chip(a, mut v, "more", "More", l.text, lighting(.New))
+    say(mut v, "title", a.t("Highlights"), 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "why", a.t("Messages that stand out, and those you are told about. They are yours alone, on all your devices."), 13.0, ui.FACE_REGULAR, l.muted)
+    field_with_buttons(a, mut v, "quick", [row_button("add", a.t("Add"), lighting(.Add), !a.lights.typed.trim().is_empty()), small_button("more", a.t("More"), lighting(.New))]) { mut v =>
+        light_field(a, mut v, "typed", a.t("Highlight a word or phrase"), a.lights.typed, .Add) { move text => lighting(.Type { text }) }
     }
     let old: Option<protocol.Rule> = if a.lights.form is .Some(f) { f.old.clone() } else { .None }
     // The one being edited may have been changed on another device.
     let all = a.m.lights()
     let there = old is .Some(o) && all.contains(o)
     if a.lights.form.is_some() && !there { draw_light_form(a, mut v, all.len()) }
-    say(mut v, "order", "When several fit a message, the highest gives it the colour, and the highest with a sound gives it that.", 12.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "order", a.t("When several fit a message, the highest gives it the colour, and the highest with a sound gives it that."), 12.0, ui.FACE_REGULAR, l.muted)
     let never: u64 = 0
     for i in 0..all.len() {
         if all[i].never { never += 1; continue }
         if old == .Some(all[i].clone()) { draw_light_form(a, mut v, all.len()) } else { draw_light(a, mut v, i, all[i]) }
     }
     if never == 0 { return }
-    say(mut v, "never", "Never highlighted", 13.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "never", a.t("Never highlighted"), 13.0, ui.FACE_SEMIBOLD, l.text)
     for i in 0..all.len() { if all[i].never { if old == .Some(all[i].clone()) { draw_light_form(a, mut v, all.len()) } else { draw_light(a, mut v, i, all[i]) } } }
 }
 
@@ -246,8 +250,8 @@ fn draw_light(a: App, mut v: ui.View<Msg>, i: u64, r: protocol.Rule) {
     v.row_at("light", i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
         if !r.never { draw_swatch(a, mut v, r) }
         say(mut v, "what", a.light_said(r), 13.0, ui.FACE_REGULAR, if r.on { l.text } else { l.muted })
-        chip(a, mut v, "on", if r.on { "On" } else { "Off" }, if r.on { l.text } else { l.muted }, lighting(.Turn { rule: r.clone() }))
-        icon_chip(a, mut v, "edit", "Edit", .Edit, lighting(.Edit { rule: .Some(r.clone()) }))
+        chip(a, mut v, "on", if r.on { a.t("On") } else { a.t("Off") }, if r.on { l.text } else { l.muted }, lighting(.Turn { rule: r.clone() }))
+        icon_chip(a, mut v, "edit", a.t("Edit"), .Edit, lighting(.Edit { rule: .Some(r.clone()) }))
     }
 }
 
@@ -296,20 +300,18 @@ fn draw_light_form(a: App, mut v: ui.View<Msg>, count: u64) {
     let inset: f32 = 28.0
     let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
     v.col("light_form", ui.Box { gap: 10.0, style: card }) { mut v =>
-        if r.special is .Some(what) { say(mut v, "special", special_said(what), 13.0, ui.FACE_SEMIBOLD, l.text) } else { draw_light_words(a, mut v, f, inset) }
+        if r.special is .Some(what) { say(mut v, "special", a.known(special_said(what)), 13.0, ui.FACE_SEMIBOLD, l.text) } else { draw_light_words(a, mut v, f, inset) }
         // The library doesn't wrap rows, so `draw_options` does.
         if !(r.special is .Some(.AutoMod) || r.special is .Some(.Whisper)) {
-            let names: Vec<(i64, str)> = [(0, "In every channel")]
+            let names: Vec<(i64, str)> = [(0, a.t("In every channel"))]
             for x in a.m.rooms { if x.info.id > 0 { names.push((x.info.id, x.info.name.clone())) } }
-            if r.channel != 0 && a.m.at(r.channel).is_none() { names.push((r.channel, "A channel you no longer have")) }
+            if r.channel != 0 && a.m.at(r.channel).is_none() { names.push((r.channel, a.t("A channel you no longer have"))) }
             draw_options(a, mut v, "where", [n.clone() for (_, n) in names], index_of([id for (id, _) in names], r.channel), inset) { n => change(protocol.Rule { channel: names[n].0, ..r.clone() }) }
         }
         if !r.never { draw_light_effects(a, mut v, f, count, inset) }
-        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-            button(a, mut v, "save", if f.old.is_some() { "Save" } else { "Add" }, true, lighting(.Save))
-            button(a, mut v, "cancel", "Cancel", false, lighting(.Edit { rule: .None }))
-            if f.old.is_some() { button(a, mut v, "remove", if r.special.is_some() { "As it was" } else { "Remove" }, false, lighting(.Remove)) }
-        }
+        let last: Vec<RowButton> = [row_button("save", if f.old.is_some() { a.t("Save") } else { a.t("Add") }, lighting(.Save), true), row_button("cancel", a.t("Cancel"), lighting(.Edit { rule: .None }))]
+        if f.old.is_some() { last.push(row_button("remove", if r.special.is_some() { a.t("As it was") } else { a.t("Remove") }, lighting(.Remove))) }
+        draw_button_rows(a, mut v, "buttons", last, inset)
     }
 }
 
@@ -317,27 +319,27 @@ fn draw_light_form(a: App, mut v: ui.View<Msg>, count: u64) {
 fn draw_light_words(a: App, mut v: ui.View<Msg>, f: LightForm, inset: f32) {
     let l = a.look
     let r = f.rule
-    draw_options(a, mut v, "by", ["A word or phrase", "A chatter", "A badge"], if r.badge { 2 } else if r.chatter { 1 } else { 0 }, inset) { n =>
+    draw_options(a, mut v, "by", [a.t("A word or phrase"), a.t("A chatter"), a.t("A badge")], if r.badge { 2 } else if r.chatter { 1 } else { 0 }, inset) { n =>
         change(protocol.Rule { chatter: n == 1, badge: n == 2, never: r.never && n == 1, how: if n == 2 || (n == 1 && r.how == .Within) { .Word } else { r.how }, text: if (n == 2) != r.badge { "" } else { r.text.clone() }, ..r.clone() })
     }
-    if r.badge { draw_options(a, mut v, "badges", [name.clone() for (_, name) in BADGES], index_of([key.clone() for (key, _) in BADGES], r.text), inset) { n => change(protocol.Rule { text: BADGES[n].0.clone(), ..r.clone() }) } }
-    light_field(a, mut v, "text", if r.badge { "Or its name on Twitch, such as subscriber/12" } else if r.how == .Regex { "The pattern, such as (cake|pie)s?" } else if r.chatter { "Their name" } else { "The word or phrase" }, r.text, .Save) { move text => lighting(.Text { text }) }
+    if r.badge { draw_options(a, mut v, "badges", [a.known(name) for (_, name) in BADGES], index_of([key.clone() for (key, _) in BADGES], r.text), inset) { n => change(protocol.Rule { text: BADGES[n].0.clone(), ..r.clone() }) } }
+    light_field(a, mut v, "text", if r.badge { a.t("Or its name on Twitch, such as subscriber/12") } else if r.how == .Regex { a.t("The pattern, such as (cake|pie)s?") } else if r.chatter { a.t("Their name") } else { a.t("The word or phrase") }, r.text, .Save) { move text => lighting(.Text { text }) }
     // Always there, so that nothing moves while typing. What doesn't fit is cut.
     let wrong = !a.lights.wrong.is_empty() && !r.text.is_empty()
-    let found = if wrong { a.lights.wrong.clone() } else if r.text.trim().is_empty() || a.lights.among == 0 { "" } else if a.lights.found == 0 { "It fits none of the last ${a.lights.among} messages in the open tab." } else { "It fits ${a.lights.found} of the last ${a.lights.among} messages in the open tab, such as ${short(a.lights.one, 60)}" }
+    let found = if wrong { a.lights.wrong.clone() } else if r.text.trim().is_empty() || a.lights.among == 0 { "" } else if a.lights.found == 0 { a.fill("It fits none of the last {n} messages in the open tab.", [("n", .Count(a.lights.among))]) } else { a.fill("It fits {found} of the last {n} messages in the open tab, such as {one}", [("found", .Count(a.lights.found)), ("n", .Count(a.lights.among)), ("one", .Text(short(a.lights.one, 60)))]) }
     let tall: f32 = if a.room() < 420.0 { 34.0 } else { 18.0 }
     v.row("found", ui.Box { h: .Fixed(tall), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         v.text_box("say", found, .Fill, .Fixed(tall), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(if wrong { l.warn } else { l.muted }) }))
     }
-    if r.chatter { draw_options(a, mut v, "how", ["This name", "A pattern (regex)"], if r.how == .Regex { 1 } else { 0 }, inset) { n => change(protocol.Rule { how: if n == 1 { .Regex } else { .Word }, ..r.clone() }) } }
-    else if !r.badge { draw_options(a, mut v, "how", ["Whole words", "Inside words too", "A pattern (regex)"], index_of(HOWS, r.how), inset) { n => change(protocol.Rule { how: HOWS[n], ..r.clone() }) } }
-    if !r.badge && !(r.chatter && r.how == .Word) { draw_options(a, mut v, "case", ["In any case", "With these capitals"], if r.exact { 1 } else { 0 }, inset) { n => change(protocol.Rule { exact: n == 1, ..r.clone() }) } }
-    if r.chatter { draw_options(a, mut v, "never", ["Highlight them", "Never highlight them"], if r.never { 1 } else { 0 }, inset) { n => change(protocol.Rule { never: n == 1, ..r.clone() }) } }
+    if r.chatter { draw_options(a, mut v, "how", [a.t("This name"), a.t("A pattern (regex)")], if r.how == .Regex { 1 } else { 0 }, inset) { n => change(protocol.Rule { how: if n == 1 { .Regex } else { .Word }, ..r.clone() }) } }
+    else if !r.badge { draw_options(a, mut v, "how", [a.t("Whole words"), a.t("Inside words too"), a.t("A pattern (regex)")], index_of(HOWS, r.how), inset) { n => change(protocol.Rule { how: HOWS[n], ..r.clone() }) } }
+    if !r.badge && !(r.chatter && r.how == .Word) { draw_options(a, mut v, "case", [a.t("In any case"), a.t("With these capitals")], if r.exact { 1 } else { 0 }, inset) { n => change(protocol.Rule { exact: n == 1, ..r.clone() }) } }
+    if r.chatter { draw_options(a, mut v, "never", [a.t("Highlight them"), a.t("Never highlight them")], if r.never { 1 } else { 0 }, inset) { n => change(protocol.Rule { never: n == 1, ..r.clone() }) } }
     if !r.badge {
         v.row("try", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            light_field(a, mut v, "sample", if r.chatter { "Try it on a name" } else { "Try it on a text" }, f.sample, .Save) { move text => lighting(.Sample { text }) }
+            light_field(a, mut v, "sample", if r.chatter { a.t("Try it on a name") } else { a.t("Try it on a text") }, f.sample, .Save) { move text => lighting(.Sample { text }) }
             // Its place is kept, so that the field stays as wide while typing.
-            v.text_box("fits", if f.sample.is_empty() || r.text.is_empty() { "" } else if a.lights.fits { "Fits" } else { "Doesn't fit" }, .Fixed(72.0 * a.widen), .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if a.lights.fits { l.text } else { l.muted }) }))
+            v.text_box("fits", if f.sample.is_empty() || r.text.is_empty() { "" } else if a.lights.fits { a.t("Fits") } else { a.t("Doesn't fit") }, .Fixed(72.0 * a.widen), .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if a.lights.fits { l.text } else { l.muted }) }))
         }
     }
 }
@@ -348,8 +350,8 @@ fn draw_light_effects(a: App, mut v: ui.View<Msg>, f: LightForm, count: u64, ins
     let r = f.rule
     let hex = if r.color.starts_with("#") && tint_of(r.color) != 0 { r.color[0..7].clone() } else { "" }
     let part = if r.color.len() == 9 { r.color[7..9].clone() } else { "60" }
-    label(a, mut v, "color_label", "Colour")
-    draw_options(a, mut v, "color", ["The theme's", "None"], if r.color.is_empty() { 0 } else if r.color == "none" { 1 } else { 2 }, inset) { n => change(protocol.Rule { color: if n == 0 { "" } else { "none" }, ..r.clone() }) }
+    label(a, mut v, "color_label", a.t("Colour"))
+    draw_options(a, mut v, "color", [a.t("The theme's"), a.t("None#colour")], if r.color.is_empty() { 0 } else if r.color == "none" { 1 } else { 2 }, inset) { n => change(protocol.Rule { color: if n == 0 { "" } else { "none" }, ..r.clone() }) }
     v.row("tints", ui.Box { gap: 6.0, align: .Center }) { mut v =>
         for (name, color) in TINTS {
             let st = v.style(ui.Style { bg: .Some(l.tinted(tint_of("$color$part"))), radius: 3.0, border_w: 2.0, border: .Some(if color == hex { l.accent } else { l.side }) })
@@ -357,25 +359,25 @@ fn draw_light_effects(a: App, mut v: ui.View<Msg>, f: LightForm, count: u64, ins
         }
         light_field(a, mut v, "typed_color", "#ff8800", if r.color.starts_with("#") { r.color } else { "" }, .Save) { move text => lighting(.Color { text }) }
     }
-    if !hex.is_empty() { draw_options(a, mut v, "strength", [name.clone() for (name, _) in STRENGTHS], index_of([p.clone() for (_, p) in STRENGTHS], part), inset) { n => change(protocol.Rule { color: "$hex${STRENGTHS[n].1}", ..r.clone() }) } }
-    if r.special is .Some(.Announcement) { draw_options(a, mut v, "over", ["Keep colours that announcements come with", "Always use this one"], if r.over { 1 } else { 0 }, inset) { n => change(protocol.Rule { over: n == 1, ..r.clone() }) } }
-    draw_options(a, mut v, "notify", ["Notify me", "Don't notify me"], if r.notify { 0 } else { 1 }, inset) { n => change(protocol.Rule { notify: n == 0, ..r.clone() }) }
-    if !(r.special is .Some(.AutoMod)) { draw_options(a, mut v, "mention", ["Show in mentions", "Not in mentions"], if r.mention { 0 } else { 1 }, inset) { n => change(protocol.Rule { mention: n == 0, ..r.clone() }) } }
-    label(a, mut v, "sound_label", "Sound")
+    if !hex.is_empty() { draw_options(a, mut v, "strength", [a.known(name) for (name, _) in STRENGTHS], index_of([p.clone() for (_, p) in STRENGTHS], part), inset) { n => change(protocol.Rule { color: "$hex${STRENGTHS[n].1}", ..r.clone() }) } }
+    if r.special is .Some(.Announcement) { draw_options(a, mut v, "over", [a.t("Keep colours that announcements come with"), a.t("Always use this one")], if r.over { 1 } else { 0 }, inset) { n => change(protocol.Rule { over: n == 1, ..r.clone() }) } }
+    draw_options(a, mut v, "notify", [a.t("Notify me"), a.t("Don't notify me")], if r.notify { 0 } else { 1 }, inset) { n => change(protocol.Rule { notify: n == 0, ..r.clone() }) }
+    if !(r.special is .Some(.AutoMod)) { draw_options(a, mut v, "mention", [a.t("Show in mentions"), a.t("Not in mentions")], if r.mention { 0 } else { 1 }, inset) { n => change(protocol.Rule { mention: n == 0, ..r.clone() }) } }
+    label(a, mut v, "sound_label", a.t("Sound"))
     // `Auto` is the usual one for those that notify, and shown as what it comes to.
     let now: protocol.Sound = match r.sound { .Auto => if r.notify { .Usual } else { .None }, _ => r.sound.clone() }
-    let all: Vec<(protocol.Sound, str)> = [(protocol.Sound.None, "None"), (protocol.Sound.Usual, "Usual")]
+    let all: Vec<(protocol.Sound, str)> = [(protocol.Sound.None, a.t("None#sound")), (protocol.Sound.Usual, a.t("Usual#sound"))]
     for s in a.prefs.sounds { all.push((protocol.Sound.File { name: s.name.clone() }, short(s.name, 24))) }
     if now is .File { name } && a.prefs.sound_file(name).is_none() { all.push((now.clone(), short(a.sound_name(now), 50))) }
     draw_options(a, mut v, "sound", [name.clone() for (_, name) in all], index_of([s.clone() for (s, _) in all], now), inset) { n => change(protocol.Rule { sound: all[n].0.clone(), ..r.clone() }) }
     v.row("sound_more", ui.Box { gap: 6.0 }) { mut v =>
-        chip(a, mut v, "choose", "Choose a file", l.text, sounding(.Choose { rule: true }))
-        if !(now is .None) { icon_chip(a, mut v, "play", "Play sound", .Play, sounding(.Play { sound: now.clone() })) }
+        chip(a, mut v, "choose", a.t("Choose a file"), l.text, sounding(.Choose { rule: true }))
+        if !(now is .None) { icon_chip(a, mut v, "play", a.t("Play sound"), .Play, sounding(.Play { sound: now.clone() })) }
         v.space()
     }
     v.row("place", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        label(a, mut v, "label", "Place in the list: ${f.place + 1} of ${if f.old.is_some() { count } else { count + 1 }}")
-        icon_chip(a, mut v, "up", "Move up", .ArrowUp, lighting(.Move { by: -1 }))
-        icon_chip(a, mut v, "down", "Move down", .ArrowDown, lighting(.Move { by: 1 }))
+        label(a, mut v, "label", a.fill("Place in the list: {n} of {all}", [("n", .Count(f.place + 1)), ("all", .Count(if f.old.is_some() { count } else { count + 1 }))]))
+        icon_chip(a, mut v, "up", a.t("Move up"), .ArrowUp, lighting(.Move { by: -1 }))
+        icon_chip(a, mut v, "down", a.t("Move down"), .ArrowDown, lighting(.Move { by: 1 }))
     }
 }

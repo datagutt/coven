@@ -56,14 +56,14 @@ fn App.on_filters(mut a: App, what: Filtering) {
         .Part { text } => if a.filtering is .Some(f) { let next = with_part(f.filter.text, text); a.write_filter(next) }
         .Help => if a.filtering is .Some(f) { a.filtering = .Some(FilterForm { help: !f.help, ..f.clone() }) }
         .Save => if a.filtering is .Some(f) {
-            if f.trouble.is_some() { a.m.failed = "This filter has a mistake. ${if f.trouble is .Some(t) { t.why.clone() } else { "" }}"; return }
+            if f.trouble.is_some() { a.m.failed = a.fill("This filter has a mistake. {why}", [("why", .Text(if f.trouble is .Some(t) { a.known(t.why) } else { "" }))]); return }
             let next = protocol.Filter { id: if f.filter.id == 0 { a.m.next_filter() } else { f.filter.id }, name: f.filter.name.trim().clone(), text: f.filter.text.trim().clone() }
-            if next.name.is_empty() { a.m.failed = "Give the filter a name."; return }
+            if next.name.is_empty() { a.m.failed = a.t("Give the filter a name."); return }
             if a.m.put_filter(next) { a.filtering = .None }
         }
         .Remove { id } => { let _ = a.m.put_filter(protocol.Filter { id, name: "", text: "" }, true) }
         .Own => {
-            if !a.m.online { a.m.failed = "This can't be changed while the server is out of reach."; return }
+            if !a.m.online { a.m.failed = a.t("This can't be changed while the server is out of reach."); return }
             let next = a.m.filters.kept.clone()
             next.own = !next.own
             a.m.take_filters(next)
@@ -101,7 +101,7 @@ fn App.tend_filters(mut a: App) -> bool needs { std.sys.Clock } {
     if !form.untried { return tried }
     form.untried = false
     if filter.Filter.of(form.filter.text) is .Ok(f) {
-        if f.heavy() { form.trouble = .Some(filter.Trouble { why: "A pattern in it takes too long. Make it simpler.", from: 0, to: form.filter.text.len() }) }
+        if f.heavy() { form.trouble = .Some(filter.Trouble { why: words.mark("A pattern in it takes too long. Make it simpler."), from: 0, to: form.filter.text.len() }) }
         else { let (passed, all) = a.m.try_filter(f, a.m.mates(a.m.current)); form.passed = passed; form.all = all }
     }
     a.filtering = .Some(move form)
@@ -146,38 +146,38 @@ fn quoted(word: str) -> str { "\"${word.trim().replace("\\", "").replace("\"", "
 /// What can be added with a click: a name for it, and the part.
 fn filter_parts() -> Vec<(str, str)> {
     [
-        ("Mods and the streamer", "(author.badges contains \"moderator\" || author.badges contains \"broadcaster\")")
-        ("Subscribers", "author.subbed")
-        ("Your highlights", "flags.highlighted")
-        ("With a link", filter.HAS_LINK)
-        ("First messages", "flags.first_message")
-        ("Subs and gifts", "flags.sub_message")
-        ("With bits or Kicks", "flags.cheer_message")
-        ("No notices", "!flags.system_message")
+        (words.mark("Mods and the streamer"), "(author.badges contains \"moderator\" || author.badges contains \"broadcaster\")")
+        (words.mark("Subscribers"), "author.subbed")
+        (words.mark("Your highlights"), "flags.highlighted")
+        (words.mark("With a link"), filter.HAS_LINK)
+        (words.mark("First messages"), "flags.first_message")
+        (words.mark("Subs and gifts"), "flags.sub_message")
+        (words.mark("With bits or Kicks"), "flags.cheer_message")
+        (words.mark("No notices"), "!flags.system_message")
     ]
 }
 
 fn word_parts(word: str) -> Vec<(str, str)> {
     let w = quoted(word)
     [
-        ("Says it", "message.content contains $w")
-        ("Doesn't say it", "!(message.content contains $w)")
-        ("From them", "author.name == $w")
-        ("Not from them", "author.name != $w")
+        (words.mark("Says it"), "message.content contains $w")
+        (words.mark("Doesn't say it"), "!(message.content contains $w)")
+        (words.mark("From them"), "author.name == $w")
+        (words.mark("Not from them"), "author.name != $w")
     ]
 }
 
 /// What a filter can look like, for the help.
 fn filter_examples() -> Vec<(str, str)> {
     [
-        ("Questions", "message.content endswith \"?\"")
-        ("Long messages, or from a VIP", "message.length > 100 || author.badges contains \"vip\"")
-        ("From some people", "{\"alice\", \"bob\"} contains author.name")
-        ("No commands", "!(message.content startswith \"!\")")
-        ("A word in capitals, by a pattern", "message.content match r\"\\b[A-Z]{4,}\\b\"")
-        ("Subscribed for a year", "author.subbed && author.sub_length >= 12")
-        ("The command !song, by what a pattern finds", "(message.content match {r\"^!(\\w+)\", 1}) == \"song\"")
-        ("Only Kick, in merged channels", "channel.platform == \"kick\"")
+        (words.mark("Questions"), "message.content endswith \"?\"")
+        (words.mark("Long messages, or from a VIP"), "message.length > 100 || author.badges contains \"vip\"")
+        (words.mark("From some people"), "{\"alice\", \"bob\"} contains author.name")
+        (words.mark("No commands"), "!(message.content startswith \"!\")")
+        (words.mark("A word in capitals, by a pattern"), "message.content match r\"\\b[A-Z]{4,}\\b\"")
+        (words.mark("Subscribed for a year"), "author.subbed && author.sub_length >= 12")
+        (words.mark("The command !song, by what a pattern finds"), "(message.content match {r\"^!(\\w+)\", 1}) == \"song\"")
+        (words.mark("Only Kick, in merged channels"), "channel.platform == \"kick\"")
     ]
 }
 
@@ -215,8 +215,8 @@ fn draw_wrapped(a: App, mut v: ui.View<Msg>, key: str, room: f32, all: Vec<(str,
 /// The part of the settings about filters.
 fn draw_filters(a: App, mut v: ui.View<Msg>) {
     let l = a.look
-    say(mut v, "title", FILTERS, 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "why", "A filter says which messages a split shows, such as only those from mods. Make one here, then right-click a split's title to put it on. Other splits and alerts stay as they are.", 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "title", a.known(FILTERS), 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "why", a.t("A filter says which messages a split shows, such as only those from mods. Make one here, then right-click a split's title to put it on. Other splits and alerts stay as they are."), 13.0, ui.FACE_REGULAR, l.muted)
     let editing: i64 = if a.filtering is .Some(f) { f.filter.id } else { -1 }
     let shown = false
     for f in a.m.filters.kept.list {
@@ -225,15 +225,16 @@ fn draw_filters(a: App, mut v: ui.View<Msg>) {
         let slow = false
         for r in a.m.filters.ready { if r.id == f.id && r.filter.is_none() { bad = true; slow = r.slow } }
         v.row_at("filter", f.id.to_u64(), ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            say(mut v, "what", "${f.name}: ${short(f.text, 120)}${if slow { " (a pattern takes too long, so it shows nothing)" } else if bad { " (has a mistake, so it shows nothing)" } else { "" }}", 13.0, ui.FACE_REGULAR, if bad { l.warn } else { l.text })
-            icon_chip(a, mut v, "edit", "Edit", .Edit, filtering(.Open { id: f.id }))
-            icon_chip(a, mut v, "remove", "Remove", .Trash, filtering(.Remove { id: f.id }), true)
+            let said = "${f.name}: ${short(f.text, 120)}"
+            say(mut v, "what", if slow { a.fill("{filter} (a pattern takes too long, so it shows nothing)", [("filter", .Text(said))]) } else if bad { a.fill("{filter} (has a mistake, so it shows nothing)", [("filter", .Text(said))]) } else { said }, 13.0, ui.FACE_REGULAR, if bad { l.warn } else { l.text })
+            icon_chip(a, mut v, "edit", a.t("Edit"), .Edit, filtering(.Open { id: f.id }))
+            icon_chip(a, mut v, "remove", a.t("Remove"), .Trash, filtering(.Remove { id: f.id }), true)
         }
     }
     // The one being edited may have been removed on another device.
     if editing >= 0 && !shown { draw_filter_form(a, mut v) }
-    if editing < 0 { v.row("add_row", ui.Box {}) { mut v => button(a, mut v, "add", "Make a filter", a.m.filters.kept.list.is_empty(), filtering(.Open { id: 0 })) } }
-    if !a.m.filters.kept.list.is_empty() { switch(a, mut v, "own", "Always show your own messages", a.m.filters.kept.own, filtering(.Own)) }
+    if editing < 0 { v.row("add_row", ui.Box {}) { mut v => button(a, mut v, "add", a.t("Make a filter"), a.m.filters.kept.list.is_empty(), filtering(.Open { id: 0 })) } }
+    if !a.m.filters.kept.list.is_empty() { switch(a, mut v, "own", a.t("Always show your own messages"), a.m.filters.kept.own, filtering(.Own)) }
 }
 
 fn filter_field(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, face: u8, send: |move str| -> Msg) {
@@ -253,28 +254,24 @@ fn draw_filter_form(a: App, mut v: ui.View<Msg>) {
     let room = a.room() - 28.0
     let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
     v.col("filter_form", ui.Box { gap: 10.0, style: card }) { mut v =>
-        filter_field(a, mut v, "name", "Name, such as Mods", f.filter.name, ui.FACE_REGULAR) { move text => filtering(.Name { text }) }
-        say(mut v, "only", "Show only:", 12.0, ui.FACE_REGULAR, l.muted)
-        draw_wrapped(a, mut v, "parts", room, [(name.clone(), has_part(text, part), filtering(.Part { text: part.clone() })) for (name, part) in filter_parts()])
-        filter_field(a, mut v, "word", "Or a word, or somebody's name", f.word, ui.FACE_REGULAR) { move text => filtering(.Word { text }) }
-        if !f.word.trim().is_empty() { draw_wrapped(a, mut v, "words", room, [(name.clone(), has_part(text, part), filtering(.Part { text: part.clone() })) for (name, part) in word_parts(f.word)]) }
-        say(mut v, "all", "The filter. All parts joined with && must be true:", 12.0, ui.FACE_REGULAR, l.muted)
-        filter_field(a, mut v, "text", "Choose something above, or write it yourself", text, ui.FACE_MONO) { move text => filtering(.Text { text }) }
+        filter_field(a, mut v, "name", a.t("Name, such as Mods"), f.filter.name, ui.FACE_REGULAR) { move text => filtering(.Name { text }) }
+        say(mut v, "only", a.t("Show only:"), 12.0, ui.FACE_REGULAR, l.muted)
+        draw_wrapped(a, mut v, "parts", room, [(a.known(name), has_part(text, part), filtering(.Part { text: part.clone() })) for (name, part) in filter_parts()])
+        filter_field(a, mut v, "word", a.t("Or a word, or somebody's name"), f.word, ui.FACE_REGULAR) { move text => filtering(.Word { text }) }
+        if !f.word.trim().is_empty() { draw_wrapped(a, mut v, "words", room, [(a.known(name), has_part(text, part), filtering(.Part { text: part.clone() })) for (name, part) in word_parts(f.word)]) }
+        say(mut v, "all", a.t("The filter. All parts joined with && must be true:"), 12.0, ui.FACE_REGULAR, l.muted)
+        filter_field(a, mut v, "text", a.t("Choose something above, or write it yourself"), text, ui.FACE_MONO) { move text => filtering(.Text { text }) }
         // Always as tall as one line, so that little moves while writing.
         if f.trouble is .Some(t) {
-            say(mut v, "said", if text.trim().is_empty() { "Nothing is chosen yet." } else { t.why }, 13.0, ui.FACE_REGULAR, if text.trim().is_empty() { l.muted } else { l.warn })
+            say(mut v, "said", if text.trim().is_empty() { a.t("Nothing is chosen yet.") } else { a.known(t.why) }, 13.0, ui.FACE_REGULAR, if text.trim().is_empty() { l.muted } else { l.warn })
             if !text.trim().is_empty() { draw_mistake(a, mut v, text, t) }
         } else {
             let names = [a.m.rooms[a.m.at(id) ?? 0].info.name.clone() for id in a.m.mates(a.m.current) if a.m.at(id).is_some()]
-            say(mut v, "said", if names.is_empty() || f.all == 0 { "This works. There are no messages here to try it on." } else { "Shows ${f.passed} of the last ${many(f.all, "message")} in ${listed(names)}." }, 13.0, ui.FACE_REGULAR, l.text)
+            say(mut v, "said", if names.is_empty() || f.all == 0 { a.t("This works. There are no messages here to try it on.") } else { a.count(f.all, "Shows {passed} of the last {n} message in {channels}.", "Shows {passed} of the last {n} messages in {channels}.", [("passed", .Count(f.passed)), ("channels", .Text(a.words.listed(names)))]) }, 13.0, ui.FACE_REGULAR, l.text)
         }
         let blind = unknown_in(text)
-        if !blind.is_empty() { say(mut v, "blind", "Coven can't know ${listed(blind)}, so that is never true or always empty.", 12.0, ui.FACE_REGULAR, l.warn) }
-        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-            button(a, mut v, "save", if f.filter.id == 0 { "Add" } else { "Save" }, true, filtering(.Save))
-            button(a, mut v, "cancel", "Cancel", false, filtering(.Shut))
-            button(a, mut v, "help", if f.help { "Hide help" } else { "Help" }, false, filtering(.Help))
-        }
+        if !blind.is_empty() { say(mut v, "blind", a.fill("Coven can't know {things}, so that is never true or always empty.", [("things", .Text(a.words.listed(blind)))]), 12.0, ui.FACE_REGULAR, l.warn) }
+        draw_button_rows(a, mut v, "buttons", [row_button("save", if f.filter.id == 0 { a.t("Add") } else { a.t("Save") }, filtering(.Save), true), row_button("cancel", a.t("Cancel"), filtering(.Shut)), row_button("help", if f.help { a.t("Hide help") } else { a.t("Help") }, filtering(.Help))], 28.0)
         if f.help { draw_filter_help(a, mut v, text, room) }
     }
 }
@@ -309,16 +306,16 @@ fn help_line(a: App, mut v: ui.View<Msg>, n: u64, code: str, what: str, text: st
 fn draw_filter_help(a: App, mut v: ui.View<Msg>, text: str, room: f32) {
     let l = a.look
     v.col("help_text", ui.Box { gap: 10.0 }) { mut v =>
-        say(mut v, "how", "&& means and, || means or, and ! means not. Compare with ==, !=, <, >, <= and >=. Texts are in quotes and compare with contains, startswith and endswith, where capitals don't matter. After match comes a pattern (regex) such as r\"^gg\", or ri\"^gg\" when capitals don't matter. A list is written {\"a\", \"b\"}. These are Chatterino's filters, so those you find for it work here too.", 12.0, ui.FACE_REGULAR, l.muted)
-        say(mut v, "examples", "Examples. Click one to use it:", 12.0, ui.FACE_SEMIBOLD, l.text)
+        say(mut v, "how", a.t("&& means and, || means or, and ! means not. Compare with ==, !=, <, >, <= and >=. Texts are in quotes and compare with contains, startswith and endswith, where capitals don't matter. After match comes a pattern (regex) such as r\"^gg\", or ri\"^gg\" when capitals don't matter. A list is written {\"a\", \"b\"}. These are Chatterino's filters, so those you find for it work here too."), 12.0, ui.FACE_REGULAR, l.muted)
+        say(mut v, "examples", a.t("Examples. Click one to use it:"), 12.0, ui.FACE_SEMIBOLD, l.text)
         v.col("example", ui.Box { gap: 2.0 }) { mut v =>
             let all = filter_examples()
-            for n in 0..all.len() { help_line(a, mut v, n, all[n].1, all[n].0, all[n].1) }
+            for n in 0..all.len() { help_line(a, mut v, n, all[n].1, a.known(all[n].0), all[n].1) }
         }
-        say(mut v, "names", "What a filter can ask for. Click one to add it:", 12.0, ui.FACE_SEMIBOLD, l.text)
+        say(mut v, "names", a.t("What a filter can ask for. Click one to add it:"), 12.0, ui.FACE_SEMIBOLD, l.text)
         v.col("known", ui.Box { gap: 2.0 }) { mut v =>
             let all = [k.clone() for k in filter.names() if !k.never]
-            for n in 0..all.len() { help_line(a, mut v, n, all[n].word, all[n].what, if text.trim().is_empty() { all[n].word.clone() } else { "${text.trim()} ${all[n].word}" }) }
+            for n in 0..all.len() { help_line(a, mut v, n, all[n].word, a.known(all[n].what), if text.trim().is_empty() { all[n].word.clone() } else { "${text.trim()} ${all[n].word}" }) }
         }
     }
 }

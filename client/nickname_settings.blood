@@ -56,8 +56,8 @@ fn App.on_nick(mut a: App, what: Nicking) {
 fn draw_nicknames(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let f = a.nicking
-    say(mut v, "title", NICKNAMES, 15.0, ui.FACE_SEMIBOLD, l.text)
-    say(mut v, "why", "Another name for a chatter, wherever Coven shows theirs. Only you see it. When you mention them, their real name is written.", 13.0, ui.FACE_REGULAR, l.muted)
+    say(mut v, "title", a.known(NICKNAMES), 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "why", a.t("Another name for a chatter, wherever Coven shows theirs. Only you see it. When you mention them, their real name is written."), 13.0, ui.FACE_REGULAR, l.muted)
     // The one being edited may have been removed on another device.
     let inside = if f.old is .Some(n) { a.m.nicknames.contains(n) } else { false }
     if !inside { draw_nick_form(a, mut v) }
@@ -67,14 +67,15 @@ fn draw_nicknames(a: App, mut v: ui.View<Msg>) {
         if f.old == .Some(n.clone()) { draw_nick_form(a, mut v); continue }
         v.row_at("nick", i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
             let wrong = a.m.veil.wrong(n.name)
-            let what = "${if n.pattern { "Names that fit ${n.name}" } else { n.name.clone() }}${if n.exact { ", with exactly these capitals," } else { "" }} → ${n.shown}"
-            say(mut v, "what", if wrong.is_empty() { what } else { "$what. $wrong" }, 13.0, ui.FACE_REGULAR, if wrong.is_empty() { l.text } else { l.warn })
-            if patterns && i > 0 { icon_chip(a, mut v, "up", "Move up", .ArrowUp, nicking(.Up { n: i })) }
-            icon_chip(a, mut v, "edit", "Edit", .Edit, nicking(.Edit { form: NickForm { it: n.clone(), old: .Some(n.clone()), more: n.pattern || n.exact } }))
-            icon_chip(a, mut v, "remove", "Remove", .Trash, nicking(.Remove { old: n.clone() }), true)
+            let with: Vec<(str, words.Value)> = [("name", .Text(n.name.clone())), ("shown", .Text(n.shown.clone()))]
+            let what = if n.pattern && n.exact { a.fill("Names that fit {name}, with exactly these capitals, → {shown}", with) } else if n.pattern { a.fill("Names that fit {name} → {shown}", with) } else if n.exact { a.fill("{name}, with exactly these capitals, → {shown}", with) } else { "${n.name} → ${n.shown}" }
+            say(mut v, "what", if wrong.is_empty() { what } else { "$what. ${a.why(wrong)}" }, 13.0, ui.FACE_REGULAR, if wrong.is_empty() { l.text } else { l.warn })
+            if patterns && i > 0 { icon_chip(a, mut v, "up", a.t("Move up"), .ArrowUp, nicking(.Up { n: i })) }
+            icon_chip(a, mut v, "edit", a.t("Edit"), .Edit, nicking(.Edit { form: NickForm { it: n.clone(), old: .Some(n.clone()), more: n.pattern || n.exact } }))
+            icon_chip(a, mut v, "remove", a.t("Remove"), .Trash, nicking(.Remove { old: n.clone() }), true)
         }
     }
-    if patterns && a.m.nicknames.len() > 1 { say(mut v, "order", "The first that fits a name counts.", 12.0, ui.FACE_REGULAR, l.muted) }
+    if patterns && a.m.nicknames.len() > 1 { say(mut v, "order", a.t("The first that fits a name counts."), 12.0, ui.FACE_REGULAR, l.muted) }
 }
 
 /// The form with something else in it.
@@ -87,17 +88,16 @@ fn draw_nick_form(a: App, mut v: ui.View<Msg>) {
     let room = a.room() - 28.0
     let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
     v.col("nick_form", ui.Box { gap: 10.0, style: card }) { mut v =>
-        entry(a, mut v, "name", if n.pattern { "The pattern (regex)" } else { "Their name" }, n.name, nicking(.Save)) { move text => nicking(.Name { text }) }
+        entry(a, mut v, "name", if n.pattern { a.t("The pattern (regex)") } else { a.t("Their name") }, n.name, nicking(.Save)) { move text => nicking(.Name { text }) }
         if f.more {
-            draw_check(a, mut v, n.name, n.pattern, n.exact, if n.pattern { "Only the part of a name that it finds is replaced." } else { "Their whole name, as others see it or as in their address." })
-            draw_one_of(a, mut v, "how", room, [("A name", !n.pattern, f.with(protocol.Nickname { pattern: false, ..n.clone() })), ("A pattern", n.pattern, f.with(protocol.Nickname { pattern: true, ..n.clone() }))])
-            draw_one_of(a, mut v, "case", room, [("In any case", !n.exact, f.with(protocol.Nickname { exact: false, ..n.clone() })), ("Exactly these capitals", n.exact, f.with(protocol.Nickname { exact: true, ..n.clone() }))])
+            draw_check(a, mut v, n.name, n.pattern, n.exact, if n.pattern { a.t("Only the part of a name that it finds is replaced.") } else { a.t("Their whole name, as others see it or as in their address.") })
+            draw_one_of(a, mut v, "how", room, [(a.t("A name"), !n.pattern, f.with(protocol.Nickname { pattern: false, ..n.clone() })), (a.t("A pattern"), n.pattern, f.with(protocol.Nickname { pattern: true, ..n.clone() }))])
+            draw_one_of(a, mut v, "case", room, [(a.t("In any case"), !n.exact, f.with(protocol.Nickname { exact: false, ..n.clone() })), (a.t("Exactly these capitals"), n.exact, f.with(protocol.Nickname { exact: true, ..n.clone() }))])
         }
-        entry(a, mut v, "shown", if n.pattern { "What to put there. \\1 is what the first ( ) found" } else { "What you call them" }, n.shown, nicking(.Save)) { move text => nicking(.Shown { text }) }
-        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-            button(a, mut v, "save", if f.old.is_some() { "Save" } else { "Add" }, true, nicking(.Save))
-            if !f.more { button(a, mut v, "more", "More…", false, f.with(n.clone())) }
-            if f.old.is_some() || !n.name.is_empty() || !n.shown.is_empty() { button(a, mut v, "cancel", "Cancel", false, nicking(.Edit { form: NickForm {} })) }
-        }
+        entry(a, mut v, "shown", if n.pattern { a.t("What to put there. \\1 is what the first ( ) found") } else { a.t("What you call them") }, n.shown, nicking(.Save)) { move text => nicking(.Shown { text }) }
+        let last: Vec<RowButton> = [row_button("save", if f.old.is_some() { a.t("Save") } else { a.t("Add") }, nicking(.Save), true)]
+        if !f.more { last.push(row_button("more", a.t("More…"), f.with(n.clone()))) }
+        if f.old.is_some() || !n.name.is_empty() || !n.shown.is_empty() { last.push(row_button("cancel", a.t("Cancel"), nicking(.Edit { form: NickForm {} }))) }
+        draw_button_rows(a, mut v, "buttons", last, 28.0)
     }
 }
