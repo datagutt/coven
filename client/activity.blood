@@ -95,14 +95,14 @@ fn Model.activity_came(mut m: Model, i: u64, x: protocol.Message) {
     if !m.shows_activity_for(m.rooms[i].info.id) { let _ = m.rooms[i].activity.trim() }
 }
 
-/// Takes a private/non-chat activity event from the server (such as a Twitch follow).
+/// Takes what isn't in the chat, such as a Twitch follow. It stays out of Mentions, as the server doesn't
+/// look for it there and it would be gone the next time.
 fn Model.take_activity_item(mut m: Model, channel: i64, x: protocol.Message) {
     let i = m.at(channel) ?? return
     m.rooms[i].activity.put(x)
     if !m.shows_activity_for(channel) { let _ = m.rooms[i].activity.trim() }
     let v = m.judge(i, x)
     if v.hidden { return }
-    if m.belongs(i, x, v) { m.mentioned(i, x) }
     if (v.notify || v.sound != 0) && !x.deleted {
         let y = m.wording(i, x)
         m.alerts.push(Alert { channel, seq: x.seq, title: "${m.called(x.login, x.name)} in ${m.rooms[i].info.name}", text: if y.text.is_empty() { x.notice.clone() } else { y.text.clone() }, show: v.notify, sound: m.sieve.sound(v) })
@@ -407,7 +407,7 @@ fn weave_activity(m: Model, sources: Vec<i64>, floor: i64) -> Vec<(u64, u64)> {
 fn activity_row(mut k: Ink, sh: ui.Window, m: Model, i: u64, n: u64, width: f32, off: Vec<protocol.ActivityKind>, all_channels: bool, many: bool) -> Option<Row> needs { ui.WindowHost, std.sys.Clock } {
     let x = m.rooms[i].activity.items[n]
     let kind = x.activity() ?? return .None
-    if off.contains(kind) { return .None }
+    if off.contains(kind) || (k.coy && x.alone()) { return .None }
     let id = m.rooms[i].info.id
     let left = if !all_channels && many { gutter(k.size) } else { 0.0 }
     let from = if all_channels && many { titled(m.rooms[i].info) } else { "" }
@@ -670,6 +670,7 @@ fn App.empty_activity(a: App, id: i64, sources: Vec<i64>, split: protocol.Split)
         }
     }
     if waiting { return "Looking for activity…" }
+    if any_items && a.hidden(.Held) && split.activity_off.is_empty() && a.m.strained(id).is_empty() { return "Follows, and what else isn't in the chat, are hidden while you stream." }
     if any_items && (!split.activity_off.is_empty() || !a.m.strained(id).is_empty()) {
         return "None of the activity here matches this split's choices.${if more { " Scroll up to look further back." } else { "" }}"
     }
