@@ -8,6 +8,8 @@
 // /try/mod?what=timeout&who=ada&seconds=600&why=... has another moderator act in `modded` (or ban, delete, clear, with
 // `first=1` before chat says so, and what=delete with id=MESSAGE).
 // /try/whisper?who=ada&text=... has somebody whisper to the user.
+// /try/follow?who=ada has somebody follow `home()`.
+// /try/redemption?who=ada&title=Hydrate&cost=500 sends a non-text channel point redemption.
 import crypto from 'crypto';
 export function eventsub({ port, home, find, users, say, allowed }) {
   const socks = new Map(), held = new Map(), ends = new Map(); let n = 0;
@@ -44,6 +46,8 @@ export function eventsub({ port, home, find, users, say, allowed }) {
     answer(p, P, body, out) {
       if (p === '/try/hold') { hold(P.get('user') || 'ada', P.get('text') || 'something rude', P.get('why') || 'swearing'); return out(200, {}), true; }
       if (p === '/try/whisper') { whisper(users[P.get('who') || 'ada'], P.get('text') || 'hello'); return out(200, {}), true; }
+      if (p === '/try/follow') { const u = users[P.get('who') || 'ada'] ?? { id: String(9000 + ++n), login: P.get('who') || 'ada', display_name: P.get('who') || 'Ada' }; tell('channel.follow', { broadcaster_user_id: '2000', broadcaster_user_login: home(), broadcaster_user_name: home(), user_id: u.id, user_login: u.login, user_name: u.display_name, followed_at: new Date().toISOString() }); return out(200, {}), true; }
+      if (p === '/try/redemption') { const u = users[P.get('who') || 'ada'] ?? { id: String(9000 + ++n), login: P.get('who') || 'ada', display_name: P.get('who') || 'Ada' }, title = P.get('title') || 'Hydrate', cost = +(P.get('cost') || 500); tell('channel.channel_points_custom_reward_redemption.add', { id: crypto.randomUUID(), broadcaster_user_id: '2000', user_id: u.id, user_login: u.login, user_name: u.display_name, user_input: '', reward: { id: 'rw-1', title, cost }, redeemed_at: new Date().toISOString() }); return out(200, {}), true; }
       if (p === '/try/flood') { for (let i = 0; i < +(P.get('n') || 60); i++) hold(['ada', 'bertil', 'cleo'][i % 3], `flood ${i} ` + 'spam '.repeat(i % 40), 'swearing'); return out(200, {}), true; }
       if (p === '/try/decide') { const e = held.values().next().value; if (e) decide(e, 'denied', users.bertil); return out(200, {}), true; }
       if (p === '/try/expire') { held.clear(); return out(200, {}), true; }

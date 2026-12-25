@@ -1,0 +1,200 @@
+/// Activity index, Twitch follows, and non-text channel point redemptions.
+///
+/// Public activity (subs, cheers, rewards, raids and watch streaks) lives in `messages` and is also
+/// listed in `activity` so opening or scrolling an activity feed never scans regular chat. Follows
+/// on Twitch live only in `activity` with `private = 1`, take their `seq` from the shared counter,
+/// and are only shown to users who moderate that channel.
+namespace coven_server
+
+const READ_FOLLOWERS: str = "moderator:read:followers"
+const FOLLOW_EVENT: str = "channel.follow"
+const REDEMPTION_EVENT: str = "channel.channel_points_custom_reward_redemption.add"
+
+const ACTIVITY_TABLES: str = """
+CREATE TABLE activity(
+  seq INTEGER PRIMARY KEY,
+  channel_id INTEGER NOT NULL,
+  sent_ms INTEGER NOT NULL,
+  private INTEGER NOT NULL DEFAULT 0,
+  platform_id TEXT,
+  message TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX activity_platform_id ON activity(channel_id, platform_id);
+CREATE INDEX activity_channel ON activity(channel_id, seq);
+CREATE TABLE activity_indexed(low INTEGER NOT NULL);
+INSERT INTO activity_indexed SELECT CASE WHEN rev = 0 THEN 0 ELSE rev + 1 END FROM counter;
+"""
+
+@derive(sql.Row) struct ActivityRow { seq: i64, channel_id: i64, private: bool, message: str }
+@derive(sql.Row) struct OldActivity { seq: i64, channel_id: i64, sent_ms: i64, tags: str }
+
+/// Lists a message that was just stored in `messages` if it is an activity event.
+fn list_activity(tx: sql.Tx, seq: i64, channel: i64, facts: Option<protocol.Facts>, m: protocol.Message) needs { sql.Db } fails { sql.Error } {
+    if facts is .Some(f) && f.activity().is_some() {
+        let _ = tx.exec(sql"INSERT INTO activity(seq, channel_id, sent_ms, private, platform_id, message) VALUES($seq, $channel, ${m.sent_ms}, 0, NULL, '') ON CONFLICT(seq) DO NOTHING")?
+    }
+}
+
+/// Lists activity among older messages stored before migration 21; false when none are left.
+fn list_old_activity() -> bool needs { sql.Db } fails { sql.Error } {
+    let low = sql"SELECT low FROM activity_indexed".scalar<i64>()?
+    if low == 0 { return false }
+    let some = sql"SELECT seq, channel_id, sent_ms, tags FROM messages WHERE seq < $low ORDER BY seq DESC LIMIT $ADD".query_as<OldActivity>()?
+    let next = if some.len().to_i64() < ADD { 0 } else { some[some.len() - 1].seq }
+    sql.tx_write() { mut tx: sql.Tx =>
+        for a in some {
+            if facts_of(a.tags) is .Some(f) && f.activity().is_some() {
+                let _ = tx.exec(sql"INSERT INTO activity(seq, channel_id, sent_ms, private, platform_id, message) VALUES(${a.seq}, ${a.channel_id}, ${a.sent_ms}, 0, NULL, '') ON CONFLICT(seq) DO NOTHING")?
+            }
+        }
+        let _ = tx.exec(sql"UPDATE activity_indexed SET low = $next")?
+    }?
+    next != 0
+}
+
+/// Does a little of `list_old_activity` now and then. Returns how many nanoseconds the hub may sleep.
+pub fn Hub.tend_activity(mut h: Hub, now_ms: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    if h.activity_indexed { return 1000000000 }
+    if now_ms - h.activity_ms >= ADD_EVERY_MS {
+        h.activity_ms = now_ms
+        h.activity_indexed = !list_old_activity()?
+    }
+    ADD_EVERY_MS.to_u64() * 1000000
+}
+
+/// Erases private activity rows older than `before`, as `expire` does with messages and whispers.
+fn expire_activity(before: i64) needs { sql.Db } fails { sql.Error } {
+    let seqs = sql.column<i64>(sql"SELECT seq FROM activity WHERE private = 1 AND sent_ms < $before")?
+    if seqs.is_empty() { return }
+    sql.tx_write() { mut tx: sql.Tx => for seq in seqs { let _ = tx.exec(sql"DELETE FROM activity WHERE seq = $seq")? } }?
+}
+
+/// The colour someone's name last had in `channel`, or "".
+fn channel_color(channel: i64, user_id: str) -> str needs { sql.Db } fails { sql.Error } {
+    if user_id.is_empty() { return "" }
+    sql"SELECT color FROM messages WHERE channel_id = $channel AND user_id = $user_id AND color <> '' ORDER BY seq DESC LIMIT 1".scalar_opt<str>()? ?? ""
+}
+
+/// Stores a private (mod-only) activity item; none when `platform_id` was already stored.
+fn keep_private_activity(channel: i64, platform_id: str, m: protocol.Message) -> Option<protocol.Message> needs { sql.Db } fails { sql.Error } {
+    let text = std.json.encode(m)
+    let id: Option<str> = if platform_id.is_empty() { .None } else { .Some(platform_id.clone()) }
+    sql.tx_write() { mut tx: sql.Tx =>
+        let seq = tx.scalar<i64>(sql"SELECT rev FROM counter")? + 1
+        let n = tx.exec(sql"INSERT INTO activity(seq, channel_id, sent_ms, private, platform_id, message) VALUES($seq, $channel, ${m.sent_ms}, 1, $id, $text) ON CONFLICT(channel_id, platform_id) DO NOTHING")?
+        if n > 0 { let _ = tx.exec(sql"UPDATE counter SET rev = $seq")? }
+        if n > 0 { let stored = m.clone(); stored.seq = seq; Option<protocol.Message>.Some(move stored) } else { Option<protocol.Message>.None }
+    }?
+}
+
+fn activity_of(r: ActivityRow) -> Option<protocol.Message> needs { sql.Db } fails { sql.Error } {
+    if r.private {
+        let m: Option<protocol.Message> = try std.json.decode<protocol.Message>(r.message)
+        let x = m ?? return .None
+        x.seq = r.seq
+        return .Some(move x)
+    }
+    let s = sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = ${r.seq}".query_opt<Stored>()? ?? return .None
+    .Some(to_message(s))
+}
+
+/// A recent follower in `channel` who may never have written in chat.
+fn follower_of(channel: i64, user_id: str) -> Option<protocol.Message> needs { sql.Db } fails { sql.Error } {
+    if user_id.is_empty() { return .None }
+    let rows = sql"SELECT seq, channel_id, private, message FROM activity WHERE channel_id = $channel AND private = 1 ORDER BY seq DESC LIMIT 200".query_as<ActivityRow>()?
+    for r in rows {
+        let m: Option<protocol.Message> = try std.json.decode<protocol.Message>(r.message)
+        if m is .Some(x) && x.user_id == user_id { return .Some(x) }
+    }
+    .None
+}
+
+/// Answers `Request.Activity` with up to `protocol.HITS` activity events for one channel, newest first.
+fn Hub.ask_activity(mut h: Hub, at: u64, user: i64, id: u64, channel: i64, before: i64) needs { sql.Db } fails { sql.Error } {
+    if channel <= 0 || !has_channel(user, channel)? { h.seats[at].out.push(.Activity { id, hits: [], before: 0 }); return }
+    let can_follow = h.decides(user, channel, READ_FOLLOWERS)?
+    let cutoff = if before == 0 { std.i64.MAX } else { before }
+    let limit = protocol.HITS.to_i64() + 1
+    // Single-channel equality lets SQLite use the `activity_channel` index instead of scanning.
+    let rows = if can_follow {
+        sql"SELECT seq, channel_id, private, message FROM activity WHERE channel_id = $channel AND seq < $cutoff ORDER BY seq DESC LIMIT $limit".query_as<ActivityRow>()?
+    } else {
+        sql"SELECT seq, channel_id, private, message FROM activity WHERE channel_id = $channel AND private = 0 AND seq < $cutoff ORDER BY seq DESC LIMIT $limit".query_as<ActivityRow>()?
+    }
+    let more = rows.len() > protocol.HITS
+    if more { rows = rows.slice(0, protocol.HITS) }
+    let next = if more && !rows.is_empty() { rows[rows.len() - 1].seq } else { 0 }
+    let indexing = next == 0 && !h.activity_indexed && sql"SELECT low FROM activity_indexed".scalar<i64>()? > 0
+    let hits: Vec<protocol.Hit> = []
+    for r in rows { if activity_of(r)? is .Some(m) { hits.push(protocol.Hit { channel: r.channel_id, message: m }) } }
+    h.seats[at].out.push(.Activity { id, hits, before: next, indexing })
+}
+
+// ---- Twitch Follows (channel.follow v2)
+
+@derive(std.Json) struct FollowEvent { broadcaster_user_id: str, user_id: str = "", user_login: str = "", user_name: str = "", followed_at: str = "" }
+@derive(std.Json) struct FollowPayload { event: FollowEvent }
+@derive(std.Json) struct FollowMeta { message_timestamp: str = "" }
+@derive(std.Json) struct FollowMessage { metadata: FollowMeta = FollowMeta {}, payload: FollowPayload }
+
+fn Hub.twitch_channel(h: Hub, room: str) -> i64 {
+    for r in h.listed { if r.platform == "twitch" && r.id == room { return r.channel } }
+    0
+}
+
+fn Hub.hear_follow(mut h: Hub, body: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let .Ok(b) = (try std.json.decode<FollowMessage>(body)) else { return }
+    let e = b.payload.event.clone()
+    let channel = h.twitch_channel(e.broadcaster_user_id)
+    if channel == 0 || e.user_id.is_empty() { return }
+    let who = if e.user_name.is_empty() { e.user_login.clone() } else { e.user_name.clone() }
+    if who.is_empty() { return }
+    let at = millis_of(if e.followed_at.is_empty() { b.metadata.message_timestamp } else { e.followed_at })
+    let sent_ms = if at > 0 { at } else { now_ms }
+    let m = protocol.Message {
+        seq: 0, kind: .Notice, user_id: e.user_id.clone(), login: e.user_login.clone(), name: who.clone()
+        color: channel_color(channel, e.user_id)?, notice: "$who followed.", sent_ms
+        facts: .Some(protocol.Facts { what: "follow" })
+    }
+    let key = "follow:${e.user_id}:${if e.followed_at.is_empty() { "$sent_ms" } else { e.followed_at }}"
+    if keep_private_activity(channel, key, m)? is .Some(stored) {
+        h.tell_deciders(channel, .ActivityItem { channel, message: stored }, READ_FOLLOWERS)?
+    }
+}
+
+/// Records one notice into `messages` + `activity` and broadcasts it to viewers and plugins.
+fn Hub.record_notice(mut h: Hub, channel: i64, platform_id: str, tags: str, m: protocol.Message, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    for e in record([Incoming { channel, what: .Said { platform_id: platform_id.clone(), tags: tags.clone(), message: m.clone() } }], now_ms)? {
+        if e is .Messages { channel: ch, messages, .. } { h.tell_channel(ch, e); h.offer(ch, messages, now_ms) }
+    }
+}
+
+// ---- Non-text Twitch Channel Point Redemptions
+
+@derive(std.Json) struct RedemptionReward { id: str = "", title: str = "", cost: u64 = 0 }
+@derive(std.Json) struct RedemptionEvent {
+    id: str = "", broadcaster_user_id: str = "", user_id: str = "", user_login: str = "", user_name: str = ""
+    user_input: str = "", reward: RedemptionReward = RedemptionReward {}, redeemed_at: str = ""
+}
+@derive(std.Json) struct RedemptionPayload { event: RedemptionEvent }
+@derive(std.Json) struct RedemptionMessage { metadata: FollowMeta = FollowMeta {}, payload: RedemptionPayload }
+
+fn Hub.hear_redemption(mut h: Hub, body: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let .Ok(b) = (try std.json.decode<RedemptionMessage>(body)) else { return }
+    let e = b.payload.event.clone()
+    // Redemptions with user input already arrive over IRC with emotes and badges.
+    if !e.user_input.is_empty() || e.id.is_empty() || e.reward.title.is_empty() { return }
+    let channel = h.twitch_channel(e.broadcaster_user_id)
+    if channel == 0 { return }
+    let who = if !e.user_name.is_empty() { e.user_name.clone() } else { e.user_login.clone() }
+    if who.is_empty() { return }
+    let at = millis_of(if e.redeemed_at.is_empty() { b.metadata.message_timestamp } else { e.redeemed_at })
+    let sent_ms = if at > 0 { at } else { now_ms }
+    let cost = if e.reward.cost > 0 { " (${protocol.grouped(e.reward.cost)} points)" } else { "" }
+    let notice = "$who redeemed ${e.reward.title}$cost."
+    let clean_title = e.reward.title.replace(";", ",").replace("\n", " ").replace("\r", " ")
+    let clean_id = e.reward.id.replace(";", "").replace("\n", "")
+    let tags = "custom-reward-id=${if clean_id.is_empty() { clean_title.clone() } else { clean_id }};reward-title=$clean_title"
+    let m = protocol.Message { seq: 0, kind: .Notice, user_id: e.user_id.clone(), login: e.user_login.clone(), name: who, color: channel_color(channel, e.user_id)?, notice, sent_ms }
+    h.record_notice(channel, "reward:${e.id}", tags, m, now_ms)?
+}
