@@ -412,3 +412,40 @@ test "a line to press is tall enough for a finger on a phone" {
     let a = App { finger: true }
     assert system_line_h(a.sized(dark()).shape) >= 40.0 && system_line_h(App {}.sized(dark()).shape) < 30.0
 }
+
+fn sys_last(a: App) -> Vec<i64> { [r.seq for r in a.panes[0].rows.rows if r.seq >= 320] }
+
+test "with folding off every line of Coven's own is by itself, and still counts for nothing" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(500.0, 300.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        for both in [false, true] {
+            let a = if both { merged() } else { sys_app(move [said(s, "ada", "$s") for s in 200..319i64]) }
+            let lines: Vec<protocol.Message> = [sys_gap(320, 1, 2000), sys_retired(321), sys_air(322, "one is live."), sys_air(323, "one is no longer live."), sys_emotes(324, "7TV added Pog"), sys_emotes(325, "7TV added LUL"), said(326, "bo", "x")]
+            a.m.hear(.Messages { channel: 1, rev: 400, fresh: false, messages: lines })
+            let _ = a.arrange(sh, 500.0, 300.0)
+            assert sys_last(a) == [325, 326]
+            a.on_display(.Notices)
+            assert a.save_prefs && a.arrange(sh, 500.0, 300.0) && sys_last(a) == [320, 322, 323, 324, 325, 326]
+            for r in a.panes[0].rows.rows { if r.seq >= 320 && r.seq < 326 { assert r.is_single() && r.is_system() && r.doc.text.contains(":") } }
+            assert a.panes[0].rows.rows.any({ r => r.doc.text.ends_with("The server wasn't getting this chat from Twitch for 2 s. Messages sent then are missing.") })
+            // The user reads further up. Only the message counts as new.
+            a.panes[0].rows.scroll(-200.0)
+            a.m.hear(.Messages { channel: 1, rev: 400, fresh: false, messages: [sys_gap(330, 1, 2000), said(331, "bo", "y"), sys_emotes(332, "7TV added Sadge")] })
+            let _ = a.arrange(sh, 500.0, 300.0)
+            assert a.panes[0].rows.news_below() == 1 && a.panes[0].rows.rows.len() >= 9
+            // One that changes says so, and one that is retired goes.
+            a.panes[0].rows.latest()
+            a.m.hear(.Messages { channel: 1, rev: 400, fresh: false, messages: [sys_gap(330, 2, 5000), sys_retired(324)] })
+            let _ = a.arrange(sh, 500.0, 300.0)
+            assert sys_last(a) == [320, 322, 323, 325, 326, 330, 331, 332] && a.panes[0].rows.rows.any({ r => r.seq == 330 && r.doc.text.contains("2 times") })
+            let now = sys_rows(a)
+            a.ink.rev += 1
+            let _ = a.arrange(sh, 500.0, 300.0)
+            assert now == sys_rows(a)
+            a.on_display(.Notices)
+            let _ = a.arrange(sh, 500.0, 300.0)
+            assert sys_last(a) == [325, 326, 330, 331, 332]
+        }
+    }
+}
