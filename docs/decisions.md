@@ -25,6 +25,7 @@ Settled on 23 and 24 December 2026.
 | The server's target, for one person or a small group with about 20 channels: 1 shared CPU, 256 MB and 10 GB of disk, using under 64 MB and 5% of a core in normal use | The smallest cheap VPS should do. Agreed with the owner. |
 | TikTok waits for now | Decided by the owner, and again after a [second try](tests.md#tiktok-live-chat-reading-not-possible-for-a-plain-client-so-not-built) as Chrome. TikTok tells neither us nor Moltorino the number of a room, and the other ways need a company that sees which channels are read. |
 | `/spam` and `/pyramid` are built | Asked for by the owner. Whether they are fine in a chat is up to its moderators and the user. |
+| On a weak signal: first send less, then send the same over Wi-Fi and mobile data at once, and UDP only if that isn't enough. The [plan](weak-signal.md) | Asked for by the owner, for streamers who are out and about, and the order agreed with them. |
 | The domain is coven.im | Picked and bought by the owner. The Mac app's id is `im.coven.desktop` to match. |
 | The host's settings are in a file, `coven.toml` | Asked for by the owner: a file is nicer than environment variables, which still work and win. |
 | The name, the cat, the icon and the emotes are not under MIT, but under [a licence of their own](../brand/LICENSE) | Asked for by the owner: a published fork must rebrand. |
