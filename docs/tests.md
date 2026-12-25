@@ -1022,3 +1022,26 @@ Run on 25 December 2026 on an M3 Pro with `tools/try`. No window was opened, and
 - Beside the version before it, with three channels and no such split, the app used 68.7 and 85.4 million instructions a second, and 67.8 and 84.6 before. The server used 4.1 and 4.0, and 4.0 before.
 
 Not covered: Firefox itself; Edge, Brave, Vivaldi, Opera and Arc; a Chrome that isn't for testing; the extension on the real Twitch, Kick and YouTube; Windows, where the program is found through the registry, and Linux; the Windows installer; the stores.
+
+## Windows of their own: passed in pictures on a Mac, and with real windows on Linux
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`, at 1000x720, 420x500, 329x720 and 340x400, mostly in Dark and in part in Light. No window was opened on the Mac: `tools/try/window.m` stands in for what the system says about them. The unchanged app ran in a Debian 13 container on arm64, with Xvfb and openbox, and with sway and labwc without a screen. The Twitch and Kick were the made-up ones.
+
+- A tab and a split got a window with ⌘N and by dragging. Dragged from one window to another, a split landed where the coloured area was. The last tab closed took its window along, and closing the window gave its tabs back at their places, with a line that says so.
+- In the second window worked: the message box and suggestions, menus, the user card, finding, the emote picker, the switcher, also to a tab in the other window, adding a channel, the cards that hovering shows, dragging the line between two splits, and the text size, which changed in both. Settings opened in the main one.
+- After quitting and starting again, the windows had their tabs, sizes and places, and the main one was in front. With their screen gone the system chose the place. While the server was away both windows said so and nothing could be moved, and both went on when it was back. Signing out closed the second window.
+- Notifications came for chats in a window that was covered, minimised or behind another app, and not for one beside the window in front.
+- Chatterino's `popup` window came over as a window of its size, once.
+- On X11 a made-up pointer dragged splits between real windows and out onto the desktop, and places were the same to the pixel after a restart. Hovering a badge in the second window showed its card, which went when the pointer left. On sway keys went to the window in front, and both came back with their sizes. Where Wayland's desktop draws no title bar, which was made up by a changed line in the app, maximising, restoring and closing the second window left the first alone.
+- `tools/try/native.m` passed: two windows on the Mac are told apart, and one isn't put on a screen that is gone. The three files for Windows compiled with mingw without a warning. The tests passed on the Mac and in the container.
+
+What it costs in the test build, with waits as long as in the real one (`set slow`), over 4 seconds each, in million instructions a second. A name with moving colours was in the chats.
+
+| | One window | Two, both seen | The second covered | The second minimised |
+|---|---|---|---|---|
+| Nothing happens, nothing moves | 17 | 24 | 18 | 15 |
+| Names move | 28 | 62 | 19 | 16 |
+
+On X11, drawn in software with messages coming in, two windows took 22% of a core, with one minimised 18%, and with both 0.5%.
+
+Not covered: a real window on a Mac, and so its places on several screens, full screen, Spaces, dragging between windows there, see-through and staying on top; the app on Windows, beyond compiling; dragging on Wayland; several screens with different scales; how long the graphics card works.

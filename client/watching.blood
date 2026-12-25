@@ -3,7 +3,7 @@
 ///
 /// In the tabs as the server keeps them it is `protocol.WATCHING`. Here it has the number of the channel it
 /// shows, with `Split.watching`, so everything treats it as that channel's split. What changes tabs first
-/// makes them `plain`, as the server has them, and then has the split `follow` again.
+/// makes them `plain`, as the server has them, and then has the split `follow` again: those of all windows.
 ///
 /// The channel is the user's own or, when they don't have it, a visit (server/visits.blood).
 namespace coven
@@ -18,6 +18,9 @@ pub struct Watch {
     /// What the server was asked for last, such as `twitch forsen`, and when.
     asked: str = ""
     asked_ns: u64 = 0
+    /// What it shows and what it showed before that, for the windows that haven't seen the change.
+    now: i64 = protocol.WATCHING
+    before: i64 = protocol.WATCHING
     /// The tabs are as the server has them, and what was on screen before.
     plain: bool = false
     on: Vec<i64> = []
@@ -35,9 +38,6 @@ fn plain_channels(t: protocol.Tab) -> Vec<i64> {
 
 fn plain_tabs(tabs: Vec<protocol.Tab>) -> Vec<protocol.Tab> { [if leaves(t.columns).any({ s => s.watching }) { with_leaves(t, [.Some(plain_leaf(s)) for s in leaves(t.columns)]) ?? t.clone() } else { t.clone() } for t in tabs] }
 
-/// What is sent never says which channel the split shows here.
-fn plain_request(move r: protocol.Request) -> protocol.Request { match move r { .Arrange { tabs } => .Arrange { tabs: plain_tabs(tabs) }, other => other } }
-
 fn follows_in(t: protocol.Tab, id: i64) -> bool { leaves(t.columns).any({ s => s.watching && s.channel == id }) }
 
 /// What a tab's split that shows `id` is called on the server.
@@ -50,6 +50,7 @@ fn Model.plain(mut m: Model, tab: i64, ids: Vec<i64>) -> Vec<i64> {
     m.current = m.slot(m.tab, m.current)
     m.zoom = m.slot(m.tab, m.zoom)
     m.tabs = plain_tabs(m.tabs)
+    m.elsewhere.tabs = plain_tabs(m.elsewhere.tabs)
     out
 }
 
@@ -65,20 +66,41 @@ fn Model.visits(m: Model, channel: i64) -> bool { m.rooms.any({ r => r.info.id =
 /// Gives the split its channel, in every tab where that isn't in another split.
 fn Model.follow(mut m: Model) {
     let to = m.watched()
+    let now = if to == 0 { protocol.WATCHING } else { to }
+    if now != m.watch.now {
+        m.watch.before = m.watch.now
+        m.watch.now = now
+        // It may come on the screen of another window now, which has no rows of it.
+        for n in 0..m.elsewhere.others.len() { m.elsewhere.others[n].news.insert(now, Change { reset: true }) }
+    }
     if to != 0 {
         for i in 0..m.tabs.len() {
-            let here = channels_in(m.tabs[i])
-            if !here.contains(protocol.WATCHING) || here.contains(to) { continue }
-            let next = with_leaves(m.tabs[i], [.Some(if s.channel == protocol.WATCHING { protocol.Split { channel: to, watching: true, ..s.clone() } } else { s.clone() }) for s in leaves(m.tabs[i].columns)])
-            if next is .Some(t) { m.tabs[i] = t }
+            let t = following(m.tabs[i], to) ?? continue
+            m.tabs[i] = t
             if m.tabs[i].id != m.tab { continue }
             if m.current == protocol.WATCHING { m.current = to }
             if m.zoom == protocol.WATCHING { m.zoom = to }
         }
+        for i in 0..m.elsewhere.tabs.len() { if following(m.elsewhere.tabs[i], to) is .Some(t) { m.elsewhere.tabs[i] = t } }
     }
     let before = std.mem.replace(mut m.watch.on, [])
     m.watch.plain = false
-    for id in m.shown() { if !before.contains(id) && m.at(id) is .Some(i) { m.rooms[i].change = Change { reset: true } } }
+    for id in m.shown() { if !before.contains(id) && m.at(id) is .Some(i) { m.renew(i) } }
+}
+
+/// The tab with `to` in the split that follows, or none when it has no such split or `to` in another one.
+fn following(t: protocol.Tab, to: i64) -> Option<protocol.Tab> {
+    let here = channels_in(t)
+    if !here.contains(protocol.WATCHING) || here.contains(to) { return .None }
+    with_leaves(t, [.Some(if s.channel == protocol.WATCHING { protocol.Split { channel: to, watching: true, ..s.clone() } } else { s.clone() }) for s in leaves(t.columns)])
+}
+
+/// Has the window that is at hand now, but wasn't when the split got another channel, stay in that split.
+fn Model.catch_watched(mut m: Model) {
+    let to = m.watched()
+    if to == 0 || !follows_in(m.tab_now(), to) { return }
+    if m.current == m.watch.before && !m.shows(m.current) { m.current = to }
+    if m.zoom == m.watch.before && !m.shows(m.zoom) { m.zoom = to }
 }
 
 /// Has the split show another channel.
@@ -102,7 +124,7 @@ fn Model.move_shown(mut m: Model, from: i64, channel: i64, goal: Goal) {
     m.follow()
 }
 
-fn Model.follows(m: Model) -> bool { m.tabs.any({ t => plain_channels(t).contains(protocol.WATCHING) }) }
+fn Model.follows(m: Model) -> bool { m.tabs.any({ t => plain_channels(t).contains(protocol.WATCHING) }) || m.elsewhere.tabs.any({ t => plain_channels(t).contains(protocol.WATCHING) }) }
 
 /// Asks the server for the channel in front, while there is a split for it.
 fn Model.tend_watch(mut m: Model, seen: Option<InFront>, now: u64) {

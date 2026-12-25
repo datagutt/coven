@@ -1,0 +1,623 @@
+/// Windows of their own for tabs and splits. There is one app, with one connection and one model, and the
+/// main window's loop in main.blood drives it. What a window has for itself is in `App` and `Model` while
+/// that window is at hand, and in its `View` otherwise. The main window is at hand unless said otherwise.
+namespace coven
+
+/// How many there can be beside the main window. The UI library has 16 in all.
+const OWN_MOST: i64 = 12
+const OWN_LEAST_W: f32 = 240.0
+const OWN_LEAST_H: f32 = 180.0
+/// How often is looked where the windows are.
+const PLACES_NS: u64 = 1000000000
+const UNSEEN_NS: u64 = 1000000000
+/// So far outside a window, what is dragged gets one of its own.
+const OUT: f32 = 24.0
+
+/// Where a window is, as the system counts, and how large in points.
+@derive(std.Json, std.Eq, std.Show, Copy) pub struct Berth { x: i64 = 0, y: i64 = 0, w: f32 = 0.0, h: f32 = 0.0, known: bool = false }
+
+/// What this device remembers of a window: the ids of its tabs, and the one on screen.
+@derive(std.Json, std.Eq, std.Show) pub struct OwnWindow { id: i64, tabs: Vec<i64> = [], tab: i64 = 0, at: Berth = Berth {} }
+
+/// A window to open. With `drop` it comes where the pointer is.
+@derive(Copy) pub struct Birth { id: i64, w: f32, h: f32, drop: bool }
+
+/// What the user sees of the window at hand: it is in front, or beside that one; and it isn't minimised.
+@derive(Copy) pub struct Here { seen: bool = true, open: bool = true }
+
+/// What a window has for itself, by the names it has in `App`.
+struct View {
+    here: Here = Here { seen: false }
+    panes: Vec<Pane> = [], talk: Pane = Pane { frame: Frame { channel: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    mouse_x: f32 = -1.0, mouse_y: f32 = -1.0
+    grips: Vec<Grip> = [], strip: Vec<Vec<i64>> = [], strip_w: Vec<Vec<f32>> = [], cut: Vec<i64> = []
+    side: f32 = 0.0, bars: f32 = 0.0, lid: bool = false, left: f32 = 0.0, top: f32 = 0.0, wide: f32 = 0.0, tall: f32 = 0.0, window_w: f32 = 0.0, window_h: f32 = 0.0
+    adding: Option<Place> = .None, add: str = "", screen: Screen = .Chat
+    to_box: i64 = 0, in_box: i64 = 0, drop_marked: bool = false, ime_on: bool = false
+    tabbing: Option<Tabbing> = .None, picker: Picker = Picker {}, suggest: Suggesting = Suggesting {}
+    pointed: i64 = 0, held: i64 = 0, held_until: u64 = 0, over: i64 = 0, typing: bool = false
+    card_dy: f32 = 0.0, card_turning: bool = false, strip_y: f32 = 0.0, strip_most: u64 = 0, strip_tab: i64 = 0
+    done_until: u64 = 0, done_said: str = "", told: Told = Told {}, carding: Carding = Carding {}, lines: Vec<Line> = []
+    menu: Option<Menu> = .None, hover: Hover = Hover {}, moving: Option<Moving> = .None, naming: Option<Naming> = .None, slide: Slide = Slide {}
+    stopped: Vec<i64> = [], strips: Vec<Strip> = [], on_strip: i64 = 0, pinned: Vec<PinBars> = []
+    full: bool = false, title: f32 = 0.0, frame_act: Option<FrameAct> = .None, switcher: Option<Switcher> = .None, on_top: bool = false
+    tip: Option<Tip> = .None, says: Map<i64, (str, f32)> = Map.new()
+    due_ms: u64 = NEVER, ticked_ms: u64 = 0
+    // From here on it is `Model` that has them.
+    tab: i64 = 0, current: i64 = 0, zoom: i64 = 0, failed: str = "", done: str = "", fresh: Vec<i64> = []
+    open: Opened = Opened {}
+}
+
+/// What is open in a window and waits for answers from the server.
+struct Opened { person: Option<Person> = .None, person_new: bool = false, panel: Option<Panel> = .None, more: More = More {}, find: Find = Find {}, talk: Talk = Talk {} }
+
+fn Opened.trade(mut o: Opened, mut m: Model) {
+    std.mem.swap(mut m.person, mut o.person)
+    std.mem.swap(mut m.person_new, mut o.person_new)
+    std.mem.swap(mut m.panel, mut o.panel)
+    std.mem.swap(mut m.more, mut o.more)
+    std.mem.swap(mut m.find, mut o.find)
+    std.mem.swap(mut m.talk, mut o.talk)
+}
+
+fn Opened.is_empty(o: Opened) -> bool { o.person.is_none() && o.panel.is_none() && o.find.at == 0 && o.talk.channel == 0 }
+
+/// Puts these in the place of what is at hand, and that here.
+fn View.trade(mut v: View, mut a: App) {
+    std.mem.swap(mut a.here, mut v.here)
+    std.mem.swap(mut a.panes, mut v.panes)
+    std.mem.swap(mut a.talk, mut v.talk)
+    std.mem.swap(mut a.mouse_x, mut v.mouse_x)
+    std.mem.swap(mut a.mouse_y, mut v.mouse_y)
+    std.mem.swap(mut a.grips, mut v.grips)
+    std.mem.swap(mut a.strip, mut v.strip)
+    std.mem.swap(mut a.strip_w, mut v.strip_w)
+    std.mem.swap(mut a.cut, mut v.cut)
+    std.mem.swap(mut a.side, mut v.side)
+    std.mem.swap(mut a.bars, mut v.bars)
+    std.mem.swap(mut a.lid, mut v.lid)
+    std.mem.swap(mut a.left, mut v.left)
+    std.mem.swap(mut a.top, mut v.top)
+    std.mem.swap(mut a.wide, mut v.wide)
+    std.mem.swap(mut a.tall, mut v.tall)
+    std.mem.swap(mut a.window_w, mut v.window_w)
+    std.mem.swap(mut a.window_h, mut v.window_h)
+    std.mem.swap(mut a.adding, mut v.adding)
+    std.mem.swap(mut a.add, mut v.add)
+    std.mem.swap(mut a.screen, mut v.screen)
+    std.mem.swap(mut a.to_box, mut v.to_box)
+    std.mem.swap(mut a.in_box, mut v.in_box)
+    std.mem.swap(mut a.drop_marked, mut v.drop_marked)
+    std.mem.swap(mut a.ime_on, mut v.ime_on)
+    std.mem.swap(mut a.tabbing, mut v.tabbing)
+    std.mem.swap(mut a.picker, mut v.picker)
+    std.mem.swap(mut a.suggest, mut v.suggest)
+    std.mem.swap(mut a.pointed, mut v.pointed)
+    std.mem.swap(mut a.held, mut v.held)
+    std.mem.swap(mut a.held_until, mut v.held_until)
+    std.mem.swap(mut a.over, mut v.over)
+    std.mem.swap(mut a.typing, mut v.typing)
+    std.mem.swap(mut a.card_dy, mut v.card_dy)
+    std.mem.swap(mut a.card_turning, mut v.card_turning)
+    std.mem.swap(mut a.strip_y, mut v.strip_y)
+    std.mem.swap(mut a.strip_most, mut v.strip_most)
+    std.mem.swap(mut a.strip_tab, mut v.strip_tab)
+    std.mem.swap(mut a.done_until, mut v.done_until)
+    std.mem.swap(mut a.done_said, mut v.done_said)
+    std.mem.swap(mut a.told, mut v.told)
+    std.mem.swap(mut a.carding, mut v.carding)
+    std.mem.swap(mut a.lines, mut v.lines)
+    std.mem.swap(mut a.menu, mut v.menu)
+    std.mem.swap(mut a.hover, mut v.hover)
+    std.mem.swap(mut a.moving, mut v.moving)
+    std.mem.swap(mut a.naming, mut v.naming)
+    std.mem.swap(mut a.slide, mut v.slide)
+    std.mem.swap(mut a.stops.seen, mut v.stopped)
+    std.mem.swap(mut a.strips, mut v.strips)
+    std.mem.swap(mut a.on_strip, mut v.on_strip)
+    std.mem.swap(mut a.board.splits, mut v.pinned)
+    std.mem.swap(mut a.full, mut v.full)
+    std.mem.swap(mut a.title, mut v.title)
+    std.mem.swap(mut a.frame_act, mut v.frame_act)
+    std.mem.swap(mut a.switcher, mut v.switcher)
+    std.mem.swap(mut a.on_top, mut v.on_top)
+    std.mem.swap(mut a.air.tip, mut v.tip)
+    std.mem.swap(mut a.air.says, mut v.says)
+    std.mem.swap(mut a.gallery.due_ms, mut v.due_ms)
+    std.mem.swap(mut a.gallery.ticked_ms, mut v.ticked_ms)
+    std.mem.swap(mut a.m.tab, mut v.tab)
+    std.mem.swap(mut a.m.current, mut v.current)
+    std.mem.swap(mut a.m.zoom, mut v.zoom)
+    std.mem.swap(mut a.m.failed, mut v.failed)
+    std.mem.swap(mut a.m.done, mut v.done)
+    std.mem.swap(mut a.m.elsewhere.fresh, mut v.fresh)
+    v.open.trade(mut a.m)
+}
+
+/// Makes the window `id` the one at hand, whose view is in `v`, where the one that was goes.
+fn App.hand_over(mut a: App, id: i64, mut v: View) {
+    let holds: Vec<i64> = []
+    for p in a.panes { if !p.rows.follow || p.rows.held { holds.append_move(p.all()) } }
+    let left = Abroad { window: a.m.elsewhere.at, shows: if a.screen is .Chat { a.m.shown() } else { [] }, holds: move holds, seen: a.here.seen, open: a.here.open, news: std.mem.replace(mut a.m.elsewhere.news, Map.new()) }
+    let others: Vec<Abroad> = []
+    for o in move std.mem.replace(mut a.m.elsewhere.others, []) { if o.window == id { a.m.elsewhere.news = move o.news } else { others.push(move o) } }
+    others.push(move left)
+    a.m.elsewhere.others = move others
+    v.trade(mut a)
+    a.m.turn_to(id)
+    a.gallery.slot = id.to_u64()
+    a.m.catch_watched()
+    if tab_at(a.m.tabs, a.m.tab).is_none() || !a.m.shows(a.m.current) { a.m.settle() }
+}
+
+/// Whether this is the main window, which alone has Settings, logins and what else there is once.
+fn App.is_main(a: App) -> bool { a.m.elsewhere.at == MAIN }
+
+// ---- The windows
+
+struct Own {
+    id: i64
+    sh: ui.Window
+    w: ui.Scene<Msg>
+    view: View = View {}
+    looking: bool = false
+    covered: bool = false
+    shown: bool = true
+    drawn: bool = false
+    drawn_ns: u64 = 0
+    /// When it last did anything.
+    turned_ns: u64 = 0
+    seen_ns: u64 = 0
+    /// Something happened that it may show, and when it wants to look again even without.
+    woken: bool = true
+    due_ns: u64 = 0
+    /// The user closed it.
+    closing: bool = false
+    /// The look it was given last, and the title.
+    rev: u64 = std.u64.MAX
+    title: str = ""
+    watch: Option<ui.FdWake> = .None
+}
+
+pub struct Others {
+    all: Vec<Own> = []
+    ev: Vec<ui.engine.HostEvent> = []
+    places_ns: u64 = 0
+    last: Vec<OwnWindow> = []
+    last_main: Berth = Berth {}
+}
+
+/// Reads which tabs are in which window, before the server says what tabs there are.
+fn Model.take_windows(mut m: Model, all: Vec<OwnWindow>) {
+    for x in all {
+        if x.id <= MAIN || x.id > OWN_MOST || m.elsewhere.windows.contains(x.id) { continue }
+        m.elsewhere.windows.push(x.id)
+        for t in x.tabs { m.elsewhere.give(t, x.id) }
+    }
+}
+
+/// A window no tab is in, or none when there are as many as can be.
+fn Elsewhere.free_window(e: Elsewhere) -> Option<i64> {
+    for id in 1..OWN_MOST + 1 { if !e.windows.contains(id) { return .Some(id) } }
+    .None
+}
+
+/// Moves a tab, or the split in it that goes by `channel`, to a window of its own.
+fn App.set_apart(mut a: App, tab: i64, channel: i64, drop: bool = false) {
+    let i = tab_at(a.m.tabs, tab) ?? return
+    if !a.m.stays(tab, channel) { return }
+    if !a.m.online { a.m.failed = "Tabs can't be moved while the server is out of reach."; return }
+    let id = a.m.elsewhere.free_window() ?? { a.m.failed = "Coven can't have more windows than these."; return }
+    // The chat stays as large as it is.
+    let (w, h) = (a.window_w, a.window_h)
+    if channel != 0 && leaves(a.m.tabs[i].columns).len() > 1 && a.pane(channel) is .Some(n) { w = a.panes[n].frame.w; h = a.panes[n].frame.h + STRIP }
+    a.m.elsewhere.windows.push(id)
+    a.m.send_split(tab, channel, id)
+    a.m.elsewhere.births.push(Birth { id, w: std.f32.max(w, OWN_LEAST_W), h: std.f32.max(h, OWN_LEAST_H), drop })
+}
+
+/// Opens those that this device had when it was last here.
+fn Others.bring_back(mut o: Others, mut a: App) needs { NativeWindow, NativeDesktop, ui.WindowHost } {
+    if a.account.is_none() { a.prefs.windows = []; return }
+    a.m.take_windows(a.prefs.windows)
+    for x in a.prefs.windows.clone() {
+        if !a.m.elsewhere.windows.contains(x.id) { continue }
+        o.open(mut a, Birth { id: x.id, w: if x.at.w > 0.0 { x.at.w } else { OWN_LEAST_W * 1.5 }, h: if x.at.h > 0.0 { x.at.h } else { HEIGHT }, drop: false }, x.at, x.tab)
+    }
+    // The main one is in front, as after any start.
+    if !o.all.is_empty() { NativeWindow.at(MAIN); NativeWindow.forward() }
+}
+
+fn Others.open(mut o: Others, mut a: App, b: Birth, at: Berth, tab: i64) needs { NativeWindow, NativeDesktop, ui.WindowHost } {
+    let sh = ui.Window.open(b.w, b.h, "Coven", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { tabbed: true, start_hidden: true })
+    if !sh.is_open() {
+        a.m.elsewhere.windows.retain { id => id != b.id }
+        a.m.merge_back(b.id)
+        a.m.failed = "Another window could not be opened."
+        return
+    }
+    let _ = sh.set_min_size(OWN_LEAST_W, OWN_LEAST_H)
+    if std.os.target() is .Linux { let _ = sh.set_ui_scale(NativeDesktop.scale().to_u64()) }
+    NativeWindow.start(b.id, sh.host_handle())
+    if b.drop { NativeWindow.to_pointer() } else if at.known { let _ = NativeWindow.put(at.x, at.y) }
+    sh.set_visible(true)
+    let x = Own { id: b.id, sh: move sh, w: ui.Scene.open<Msg>(4096, b.w, b.h) }
+    x.view.tab = tab
+    x.view.window_w = b.w
+    x.view.window_h = b.h
+    // The server tells several searches apart by their numbers.
+    x.view.open.find.id = b.id.to_u64() * 1000000000
+    o.all.push(move x)
+}
+
+fn Others.close_all(mut o: Others) needs { ui.WindowHost } { for n in 0..o.all.len() { if o.all[n].watch is .Some(w) { let own = w; own.close() }; o.all[n].sh.close() } }
+
+/// Closes a window, whose tabs go back to the main one.
+fn Others.close(mut o: Others, mut a: App, n: u64, main: ui.Window) needs { NativeWindow, ui.WindowHost } {
+    let .Ok(x) = (try o.all.remove(n)) else { return }
+    let had = a.m.elsewhere.tabs.any({ t => a.m.elsewhere.owner(t.id) == x.id })
+    if x.watch is .Some(w) { let own = w; own.close() }
+    x.sh.close()
+    NativeWindow.stop(x.id)
+    a.gallery.forget_window(x.id.to_u64())
+    a.m.elsewhere.windows.retain { id => id != x.id }
+    a.m.elsewhere.others = [y.clone() for y in a.m.elsewhere.others if y.window != x.id]
+    if a.m.elsewhere.asker == x.id { a.m.elsewhere.asker = MAIN }
+    a.m.merge_back(x.id)
+    if had { a.m.done = "The tabs of the window you closed are in this one now." }
+    let _ = main.post_event(0, 0, 0, 0)
+}
+
+/// Waits for something to happen in the windows, `wait` milliseconds at most, or lets the main one do that
+/// and says how long it may. Whoever has the keyboard waits, as a window is drawn while it is resized only
+/// then. On Linux the main one hears of the others.
+fn Others.poll(mut o: Others, mut a: App, main: ui.Window, wait: u64) -> u64 needs { NativeWindow, ui.WindowHost, std.sys.Clock } {
+    if o.all.is_empty() { return wait }
+    let now = std.sys.Clock.now()
+    let left = wait
+    for x in o.all { let at = x.next_ns(a); left = std.num.min<u64>(left, if now >= at { 0 } else { (at - now) / 1000000 + 1 }) }
+    let waits: Option<u64> = .None
+    for n in 0..o.all.len() {
+        if !(std.os.target() is .Linux) && o.all[n].looking { waits = .Some(n); continue }
+        if o.all[n].poll(mut a, mut o.ev, 0) { left = 0 }
+        if std.os.target() is .Linux {
+            if o.all[n].watch.is_none() { NativeWindow.at(o.all[n].id); let fd = NativeWindow.fd(); if fd >= 0 { o.all[n].watch = main.watch_fd(fd) } }
+            if o.all[n].watch is .Some(w) { let _ = w.rearm() }
+        }
+    }
+    let n = waits ?? return left
+    let _ = o.all[n].poll(mut a, mut o.ev, left)
+    0
+}
+
+/// Takes what the user did in the window; false when that was nothing.
+fn Own.poll(mut x: Own, mut a: App, mut ev: Vec<ui.engine.HostEvent>, wait: u64) -> bool needs { ui.WindowHost } {
+    let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    ev.clear()
+    for _ in 0..32u64 { ev.push(none) }
+    a.hand_over(x.id, mut x.view)
+    let open = {
+        let into = ev.view_of_mut()
+        x.sh.poll_inputs_with(wait, mut into, mut x.w, mut a, ui.OutlineText {}, draw, on)
+    }
+    if !open { x.closing = true }
+    // There is one page with settings, in the main window.
+    let settings = a.screen is .Settings
+    if settings { a.screen = .Chat }
+    a.hand_over(MAIN, mut x.view)
+    if settings { a.screen = .Settings; a.m.elsewhere.going = .Some((MAIN, 0, 0)) }
+    let some = !open
+    for e in ev {
+        if e.kind != 0 { some = true }
+        if e.kind == ui.engine.EV_FOCUS { x.looking = true } else if e.kind == ui.engine.EV_BLUR { x.looking = false }
+    }
+    if some { x.woken = true }
+    some
+}
+
+/// Whether the user is in Coven, `main` saying that the main window has the keyboard.
+fn Others.front(o: Others, main: bool) -> bool { main || o.all.any({ x => x.looking }) }
+
+/// Whether the user sees a window. On a Mac it is enough that another one of ours is in front and this one
+/// isn't covered. Elsewhere nobody says whether it is, so only the one in front counts.
+fn Others.sees(o: Others, main: bool, looking: bool, covered: bool, shown: bool) -> bool { shown && !covered && (looking || (on_mac() && o.front(main))) }
+
+/// Whether they see any of them.
+fn Others.seen(o: Others) -> bool { o.all.any({ x => x.view.here.seen }) }
+
+/// Has every window hear the news that may be for it. True when something in the main one changed.
+fn Others.hear(mut o: Others, mut a: App, move n: FromNet) -> bool {
+    if o.all.is_empty() { return a.hear(move n) }
+    let changed = false
+    let to = if n is .Heard { event } { o.hearer(a, event) } else { MAIN }
+    let k: Option<u64> = o.all.find_index({ x => x.id == to })
+    if k is .Some(i) { a.hand_over(to, mut o.all[i].view); changed = a.hear(n.clone()); a.hand_over(MAIN, mut o.all[i].view) } else { changed = a.hear(n.clone()) }
+    for i in 0..o.all.len() {
+        if n is .Heard { event } {
+            if o.all[i].id != to && !o.all[i].view.open.is_empty() {
+                o.all[i].view.open.trade(mut a.m)
+                a.m.overhear(event)
+                o.all[i].view.open.trade(mut a.m)
+            }
+            if !changed && event is .Messages { channel, .. } && !a.m.shown_in(o.all[i].id, channel) { continue }
+        } else if n is .Lost { .. } {
+            o.all[i].view.open.trade(mut a.m)
+            a.m.lost_open()
+            o.all[i].view.open.trade(mut a.m)
+        }
+        o.all[i].woken = true
+        if changed { o.all[i].w.invalidate() }
+    }
+    changed
+}
+
+/// The window that an answer is for, unless it is for all.
+fn Others.hearer(o: Others, a: App, e: protocol.Event) -> i64 {
+    let front = MAIN
+    for x in o.all { if x.looking { front = x.id } }
+    match e {
+        .Channels { .. } => a.m.elsewhere.asker
+        // Whoever asked did so in the window in front. An import waits for its answers in the main one.
+        .Failed { .. } | .Done { .. } => if a.import.run.is_some() { MAIN } else { front }
+        .Completions { .. } | .Unsent { .. } => front
+        .Answered { channel, .. } => { if a.m.shows(channel) { return MAIN }; for w in a.m.elsewhere.others { if w.shows.contains(channel) { return w.window } }; front }
+        _ => MAIN
+    }
+}
+
+fn Model.shown_in(m: Model, window: i64, id: i64) -> bool { m.elsewhere.others.any({ o => o.window == window && o.shows.contains(id) }) }
+
+/// Keeps what is open in another window up to date, once the model has heard `e`.
+fn Model.overhear(mut m: Model, e: protocol.Event) {
+    match e {
+        .Messages { channel, messages, .. } => for x in messages { m.said(channel, x); m.talked(channel, x) }
+        .Cleared { channel, user_id, since_ms, until_ms, .. } => {
+            m.talk.clear(channel, user_id, since_ms, until_ms)
+            let p = match m.person { .Some(p) if p.channel == channel => p.user_id.clone(), _ => return }
+            let i = m.at(channel) ?? return
+            for x in [x.clone() for x in m.rooms[i].messages if x.user_id == p && x.deleted] { m.said(channel, x) }
+        }
+        .Hits { .. } | .Thread { .. } | .Card { .. } | .Profile { .. } | .Found { .. } | .Extra { .. } => m.hear(e.clone())
+        .Welcome { .. } => m.renew_talk()
+        .OnAir { .. } | .Paints { .. } | .Read { .. } | .About { .. } => {}
+        _ => m.talk.stale = true
+    }
+}
+
+/// Goes where the user wants in another window than the one they were in, and brings that to the front.
+fn Others.go(mut o: Others, mut a: App) needs { NativeWindow, ui.WindowHost } {
+    let (to, tab, channel) = std.mem.replace(mut a.m.elsewhere.going, .None) ?? return
+    if o.all.find_index({ x => x.id == to }) is .Some(n) {
+        a.hand_over(to, mut o.all[n].view)
+        a.go_there(tab, channel)
+        a.hand_over(MAIN, mut o.all[n].view)
+        o.all[n].woken = true
+        o.all[n].w.invalidate()
+    } else if tab != 0 { a.screen = .Chat; a.go_there(tab, channel) }
+    NativeWindow.at(to)
+    NativeWindow.forward()
+}
+
+fn App.go_there(mut a: App, tab: i64, channel: i64) {
+    if tab_at(a.m.tabs, tab).is_none() { return }
+    if a.m.shows(channel) { a.m.choose(channel) } else { a.m.go(tab, channel) }
+    if a.speaks() { a.to_box = a.m.current }
+}
+
+/// Everything else the other windows need in a round of the loop: opens and closes them, arranges each and
+/// draws it. True when something changed in the main one.
+fn Others.turn(mut o: Others, mut a: App, main: ui.Window, looking: bool) -> bool needs { NativeWindow, NativeLook, NativeDesktop, NativeTranslate, NativeSpell, ui.WindowHost, std.sys.Clock } {
+    let changed = std.mem.replace(mut a.m.elsewhere.redraw, false)
+    o.drag(mut a)
+    for b in std.mem.replace(mut a.m.elsewhere.births, []) { o.open(mut a, b, Berth {}, 0); changed = true }
+    if a.m.elsewhere.going.is_some() { o.go(mut a); changed = true }
+    let n: u64 = 0
+    while n < o.all.len() {
+        let id = o.all[n].id
+        let empty = a.m.online && !a.m.elsewhere.tabs.any({ t => a.m.elsewhere.owner(t.id) == id })
+        if o.all[n].closing || empty || a.account.is_none() { o.close(mut a, n, main); changed = true; continue }
+        n += 1
+    }
+    for n in 0..o.all.len() {
+        let front = o.front(looking)
+        let x = o.all[n].looking || (on_mac() && front)
+        o.all[n].turn(mut a, x, front)
+    }
+    if o.all.is_empty() && !a.m.elsewhere.news.is_empty() { a.m.hand_out() }
+    NativeWindow.at(MAIN)
+    changed
+}
+
+fn Own.turn(mut x: Own, mut a: App, sees: bool, front: bool) needs { NativeWindow, NativeLook, NativeDesktop, NativeTranslate, NativeSpell, ui.WindowHost, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    NativeWindow.at(x.id)
+    let was = (x.shown, x.covered)
+    x.covered = x.drawn && NativeWindow.visible() == 0
+    x.shown = !x.drawn || NativeWindow.open() != 0
+    let dressed = x.rev == a.ink.rev
+    if !dressed || a.m.news_for(x.id) { x.woken = true }
+    // What the user sees of it is to be known at once.
+    if was == (x.shown, x.covered) && now < x.next_ns(a) { return }
+    x.woken = false
+    x.turned_ns = now
+    a.hand_over(x.id, mut x.view)
+    a.here = Here { seen: sees && x.shown && !x.covered, open: x.shown && !x.covered }
+    let changed = false
+    if !dressed { x.rev = a.ink.rev; a.dress(mut x.sh); changed = true }
+    if (NativeWindow.full() != 0) != a.full { a.full = !a.full; changed = true }
+    let vp = x.w.vp()
+    if a.act_frame(x.sh) { x.closing = true }
+    if a.ask_desktop(vp.w, vp.h) { changed = true }
+    if a.tend(mut x.w) { changed = true }
+    if a.tend_top(mut x.sh) { changed = true }
+    a.note_stops(a.here.seen)
+    if a.arrange(x.sh, vp.w, vp.h) { changed = true }
+    if x.shown && a.interpret(x.sh) { changed = true }
+    if a.spell() { changed = true }
+    let look_now = a.here.seen && now - x.seen_ns > SEEN_EVERY_NS
+    if look_now { x.seen_ns = now }
+    a.attend(look_now)
+    let moved = false
+    if x.shown { a.gallery.show(mut x.sh, a.pictures(), now / 1000000, mut changed, mut moved, a.prefs.display.still(front)) }
+    let title = if tab_at(a.m.tabs, a.m.tab) is .Some(t) { "${short(a.title(a.m.tabs[t]), 60)} – Coven" } else { "Coven" }
+    if title != x.title { let _ = x.sh.set_title(title); x.title = title }
+    if changed { x.w.invalidate() }
+    if x.shown {
+        x.drawn = true
+        x.drawn_ns = now
+        let kind = x.w.step_host_with(a, mut x.sh, draw)
+        if a.to_the_box(mut x.w) { x.w.invalidate() }
+        a.describe_boxes(mut x.sh, x.w)
+        if !(kind is ui.engine.FrameKind.Idle) || moved { x.show(kind) }
+        a.place_ime(mut x.sh, x.w)
+    }
+    x.due_ns = now + 1000000 * x.patience(a, now)
+    a.hand_over(MAIN, mut x.view)
+}
+
+fn Own.show(mut x: Own, kind: ui.engine.FrameKind) needs { ui.WindowHost } {
+    let _ = x.sh.present(mut x.w, if kind is ui.engine.FrameKind.Idle { .Paint } else { kind }, x.w.wants_frame())
+}
+
+/// When the window is to look again. One that nobody sees catches up once a second. A covered one may be
+/// what viewers see, so it goes on as the main one does unless Coven knows that nothing records.
+fn Own.next_ns(x: Own, a: App) -> u64 {
+    let at = if x.woken { x.turned_ns } else { x.due_ns }
+    if x.shown && !x.covered { return at }
+    let alone = !x.shown || (a.prefs.streamer.when is .Auto && !a.streamer.runs)
+    std.num.max<u64>(at, x.turned_ns + if alone { UNSEEN_NS } else { COVERED_NS })
+}
+
+/// In how many milliseconds the window, which is at hand, needs to look again when nothing happens.
+fn Own.patience(x: Own, a: App, now: u64) -> u64 {
+    if !x.shown { return 1000 }
+    if x.w.wants_frame() { return 0 }
+    if a.slide.counting() || a.picker.moving || a.hover.waiting() { return TICK_MS }
+    std.num.clamp<u64>(a.gallery.due_ms - std.num.min<u64>(now / 1000000, a.gallery.due_ms), TICK_MS, 1000)
+}
+
+/// Whether something came for a window that it hasn't looked at.
+fn Model.news_for(m: Model, window: i64) -> bool {
+    for o in m.elsewhere.others {
+        if o.window != window { continue }
+        if !o.news.is_empty() || (o.shows.contains(protocol.MENTIONS) && !m.feed.change.is_empty()) { return true }
+        for id in o.shows { if m.at(id) is .Some(i) && !m.rooms[i].change.is_empty() { return true } }
+    }
+    false
+}
+
+/// Gives a window the fonts and colours that the main one has by now.
+fn App.dress(mut a: App, mut sh: ui.Window) needs { ui.WindowHost } {
+    for i in 0..a.faces.used.len() { for w in 0..4u8 { let _ = sh.font((16 + 4 * i).to_u8() + w, a.faces.used[i], w) } }
+    let _ = sh.set_theme(if light_of(a.look.bg) > 0.18 { .Light } else { .Dark })
+    a.glaze(mut sh)
+    a.outdate()
+}
+
+/// Has what was made with old colours and sizes made anew.
+fn App.outdate(mut a: App) {
+    a.m.person_new = a.m.person.is_some()
+    a.m.find.changed = true
+    a.m.talk.stale = true
+    for i in 0..a.strips.len() { a.strips[i].width = 0.0 }
+}
+
+// ---- Dragging from one to another
+
+/// Follows what is dragged out of a window: over another one it shows where it would go there, and let go it
+/// goes there, or gets a window of its own.
+fn Others.drag(mut o: Others, mut a: App) needs { NativeWindow, ui.WindowHost } {
+    let dropped = std.mem.replace(mut a.m.elsewhere.dropped, .None)
+    let from: Option<(i64, Moving)> = match dropped { .Some(d) => .Some(d), .None => o.outside(a) }
+    // What the pointer left, or who it came from has let go.
+    let (over, x, y) = if from is .Some(_) { under() } else { (-1i64, 0.0f32, 0.0f32) }
+    for n in 0..o.all.len() { if o.all[n].view.moving is .Some(m) && m.guest && over != o.all[n].id { o.all[n].view.moving = .None; o.all[n].woken = true; o.all[n].w.invalidate() } }
+    if a.moving is .Some(m) && m.guest && over != MAIN { a.moving = .None; a.m.elsewhere.redraw = true }
+    let (source, m) = from ?? return
+    if over == source { return }
+    // Its own window has nothing to say then.
+    if over >= 0 {
+        let quiet = Moving { goal: .Nowhere, ..m }
+        if a.moving is .Some(k) && !k.guest && !(k.goal is .Nowhere) { a.moving = .Some(quiet); a.m.elsewhere.redraw = true }
+        for i in 0..o.all.len() { if o.all[i].view.moving is .Some(k) && !k.guest && !(k.goal is .Nowhere) { o.all[i].view.moving = .Some(quiet); o.all[i].woken = true; o.all[i].w.invalidate() } }
+    }
+    let last = dropped.is_some()
+    if over < 0 {
+        // Nothing of ours is there.
+        if !last || !(m.goal is .Window) { return }
+        if o.all.find_index({ x => x.id == source }) is .Some(n) { a.hand_over(source, mut o.all[n].view); a.set_apart(m.tab, m.channel, true); a.hand_over(MAIN, mut o.all[n].view) } else { a.set_apart(m.tab, m.channel, true) }
+        return
+    }
+    if o.all.find_index({ x => x.id == over }) is .Some(n) {
+        a.hand_over(over, mut o.all[n].view)
+        a.host(m, x, y, last)
+        a.hand_over(MAIN, mut o.all[n].view)
+        o.all[n].woken = true
+        o.all[n].w.invalidate()
+    } else { a.host(m, x, y, last); a.m.elsewhere.redraw = true }
+    if last { a.m.elsewhere.going = .Some((over, 0, 0)) }
+}
+
+/// What is dragged and has left its window, if anything is.
+fn Others.outside(o: Others, a: App) -> Option<(i64, Moving)> {
+    if a.moving is .Some(m) && m.off && !m.guest && a.is_out(m) { return .Some((MAIN, m)) }
+    for x in o.all { if x.view.moving is .Some(m) && m.off && !m.guest && (m.x < 0.0 || m.y < 0.0 || m.x >= x.view.window_w || m.y >= x.view.window_h) { return .Some((x.id, m)) } }
+    .None
+}
+
+fn App.is_out(a: App, m: Moving) -> bool { m.x < 0.0 || m.y < 0.0 || m.x >= a.window_w || m.y >= a.window_h }
+
+/// Our window under the pointer, or -1, and where in it as parts of its size.
+fn under() -> (i64, f32, f32) needs { NativeWindow } {
+    let at = std.buf.filled<i32>(2, 0)
+    let n = { let into: [i32] = std.buf.slice_mut(mut at, 0, 2); NativeWindow.under(mut into) }
+    (n, at[0].to_f32() / 10000.0, at[1].to_f32() / 10000.0)
+}
+
+/// Shows where something from another window would go in the one at hand, or puts it there.
+fn App.host(mut a: App, from: Moving, x: f32, y: f32, last: bool) {
+    let m = Moving { x: x * a.window_w, y: y * a.window_h, guest: true, goal: .Nowhere, ..from }
+    m.goal = a.goal(m)
+    if !last { a.moving = .Some(m); return }
+    a.moving = .None
+    if !(m.goal is .Nowhere) { a.m.bring_split(m.tab, m.channel, m.goal) }
+    if a.speaks() { a.to_box = a.m.current }
+}
+
+// ---- What this device remembers
+
+/// Notes where the windows are and which tabs they have, once they stay there. With `now` it doesn't wait.
+fn Others.remember(mut o: Others, mut a: App, w: ui.Scene<Msg>, now: bool = false) needs { NativeWindow, std.sys.Clock } {
+    let ns = std.sys.Clock.now()
+    if !now && ns - o.places_ns < PLACES_NS { return }
+    o.places_ns = ns
+    let vp = w.vp()
+    let main = berth(MAIN, vp.w, vp.h, a.prefs.window)
+    let all: Vec<OwnWindow> = []
+    for x in o.all {
+        let old = Berth {}
+        for p in a.prefs.windows { if p.id == x.id { old = p.at } }
+        let own = x.w.vp()
+        let tabs = [t for t in a.m.elsewhere.owners.keys() if a.m.elsewhere.owner(t) == x.id && (!a.m.online || a.m.any_tab(t).is_some())]
+        tabs.sort()
+        all.push(OwnWindow { id: x.id, tabs, tab: x.view.tab, at: berth(x.id, own.w, own.h, old) })
+    }
+    NativeWindow.at(MAIN)
+    if (now || (all == o.last && main == o.last_main)) && (all != a.prefs.windows || main != a.prefs.window) {
+        a.prefs.windows = all.clone()
+        a.prefs.window = main
+        a.save_prefs = true
+    }
+    o.last = move all
+    o.last_main = main
+}
+
+/// Where a window is, or where it was while nobody can say or it fills the screen.
+fn berth(id: i64, w: f32, h: f32, old: Berth) -> Berth needs { NativeWindow } {
+    NativeWindow.at(id)
+    if NativeWindow.full() != 0 || NativeWindow.open() == 0 { return old }
+    let at = std.buf.filled<i32>(2, 0)
+    let known = { let into: [i32] = std.buf.slice_mut(mut at, 0, 2); NativeWindow.place(mut into) }
+    if known == 2 { return old }
+    Berth { x: at[0].to_i64(), y: at[1].to_i64(), w, h, known: known == 1 }
+}

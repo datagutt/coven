@@ -1,0 +1,53 @@
+namespace coven
+
+fn with_four() -> App { let a = App { m: four(), window_w: 900.0, window_h: 700.0 }; a.m.online = true; a }
+
+test "the menu and the keys give a split or a tab a window of its own" {
+    let a = with_four()
+    lay(mut a, .Window { tab: 1, channel: 2 })
+    assert drawn(a.m.tabs) == "1:1|3 2:4" && a.m.elsewhere.births.len() == 1 && a.m.elsewhere.births[0].id == 1 && a.m.elsewhere.windows == [1]
+    lay(mut a, .Window { tab: 2, channel: 0 })
+    assert drawn(a.m.tabs) == "1:1|3" && a.m.elsewhere.births[1].id == 2 && a.m.elsewhere.births[1].w == 900.0
+    // What is all that a window has stays.
+    lay(mut a, .Window { tab: 1, channel: 0 })
+    assert drawn(a.m.tabs) == "1:1|3" && a.m.elsewhere.births.len() == 2 && a.m.failed.is_empty()
+}
+
+test "without the server, or with too many windows, nothing moves" {
+    let a = with_four()
+    a.m.online = false
+    lay(mut a, .Window { tab: 1, channel: 2 })
+    assert a.m.failed.contains("out of reach") && a.m.elsewhere.births.is_empty()
+    a.m.online = true
+    a.m.failed = ""
+    a.m.elsewhere.windows = [id for id in 1..OWN_MOST + 1]
+    lay(mut a, .Window { tab: 1, channel: 2 })
+    assert a.m.failed == "Coven can't have more windows than these." && drawn(a.m.tabs) == "1:1|2/3 2:4"
+}
+
+test "a window has a pointer, a tab and a search of its own" {
+    let a = with_four()
+    a.m.send_split(2, 0, 1)
+    a.mouse_x = 5.0
+    a.m.find.typed = "here"
+    let v = View {}
+    a.hand_over(1, mut v)
+    assert !a.is_main() && a.mouse_x == -1.0 && a.m.tab == 2 && a.m.current == 4 && a.m.find.typed.is_empty()
+    a.mouse_x = 7.0
+    a.hand_over(MAIN, mut v)
+    assert a.is_main() && a.mouse_x == 5.0 && a.m.tab == 1 && a.m.find.typed == "here" && v.mouse_x == 7.0
+}
+
+test "far enough outside the window, what is dragged gets a window" {
+    let a = with_four()
+    let at = Moving { tab: 1, channel: 2, off: true }
+    assert a.goal(Moving { x: -OUT - 1.0, y: 300.0, ..at }) is .Window && a.goal(Moving { x: -2.0, y: 300.0, ..at }) is .Nowhere
+    assert a.goal(Moving { x: 400.0, y: 700.0 + OUT + 1.0, ..at }) is .Window
+}
+
+test "what was stored before there were such windows is read" {
+    let old = (try std.json.decode<Prefs>("{}"))
+    assert old is .Ok(p) && p.windows.is_empty() && !p.window.known
+    let w = OwnWindow { id: 3, tabs: [1, 2], tab: 2, at: Berth { x: -40, y: 7, w: 300.0, h: 400.0, known: true } }
+    assert (try std.json.decode<OwnWindow>(std.json.encode(w))) is .Ok(back) && back == w
+}

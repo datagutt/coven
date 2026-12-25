@@ -19,6 +19,8 @@ const TABS_BUTTON: f32 = 46.0
 const TITLE_LEAST: f32 = 180.0
 /// The gear is small, but as easy to hit as a word.
 const GEAR: f32 = 46.0
+/// All that a window of its own has at the end of its tabs is the plus.
+const PLUS_ROOM: f32 = 40.0
 /// With less room the form for adding a channel takes more lines.
 const ADD_NARROW: f32 = 400.0
 
@@ -31,7 +33,7 @@ fn App.tabs_at(a: App) -> Option<Side> { if a.prefs.hide_tabs && !a.m.tabs.is_em
 /// The tabs stand under each other.
 fn App.upright(a: App) -> bool { a.prefs.tabs == .Left || a.prefs.tabs == .Right }
 
-fn App.asks_login(a: App) -> bool { a.m.online && (a.m.accounts.is_empty() || a.must_log_in()) }
+fn App.asks_login(a: App) -> bool { a.is_main() && a.m.online && (a.m.accounts.is_empty() || a.must_log_in()) }
 
 /// The window's own buttons lie over the tabs at the left, too.
 fn App.side_head(a: App) -> f32 { if a.prefs.tabs == .Left && a.lights() > 0.0 { STRIP } else { 0.0 } }
@@ -42,10 +44,10 @@ fn App.side_foot(a: App) -> f32 { STRIP + (if a.asks_login() { TAB_ROW } else { 
 fn App.lay_tabs(mut a: App, sh: ui.Window, w: f32, h: f32) needs { ui.WindowHost } {
     let at = a.tabs_at()
     let upright = a.upright()
-    let envelope = (if a.whispers() { ENVELOPE } else { 0.0 }) + a.sign_room()
+    let envelope = if a.is_main() { (if a.whispers() { ENVELOPE } else { 0.0 }) + a.sign_room() } else { 0.0 }
     let least = SIDE_LEAST * a.widen + envelope
     let most = if upright { std.f32.max(least, std.f32.min(SIDE_MOST, std.f32.round(w * SIDE_PART))) } else { w - BAR }
-    let first_line = w - (if a.prefs.tabs == .Top { a.lights() } else { 0.0 }) - STRIP_ENDS * a.widen - envelope - (if a.must_log_in() { 40.0 * a.widen } else { 0.0 })
+    let first_line = w - (if a.prefs.tabs == .Top { a.lights() } else { 0.0 }) - (if a.is_main() { STRIP_ENDS } else { PLUS_ROOM }) * a.widen - envelope - (if a.is_main() && a.must_log_in() { 40.0 * a.widen } else { 0.0 })
     a.strip = [[]]
     a.strip_w = [[]]
     a.cut = []
@@ -69,7 +71,7 @@ fn App.lay_tabs(mut a: App, sh: ui.Window, w: f32, h: f32) needs { ui.WindowHost
     a.left = if at == .Some(.Left) { a.side } else { 0.0 }
     a.wide = std.num.max<f32>(w - a.side, 1.0)
     a.lid = false
-    let corner = a.over_chats() + (if at.is_none() { TABS_BUTTON * a.widen + GEAR + a.sign_room() } else { 0.0 })
+    let corner = a.over_chats() + (if at.is_none() { TABS_BUTTON * a.widen + a.gear_room() } else { 0.0 })
     if corner > 0.0 && tab_at(a.m.tabs, a.m.tab).is_some() {
         a.lid = a.frames_now(a.wide, 1.0).0[0].w < corner + TITLE_LEAST * a.widen
     }
@@ -94,7 +96,7 @@ fn App.under_lights(a: App) -> str {
 /// How much `what` keeps free at its left: for the window's buttons, and for ours while the tabs are hidden.
 fn App.corner(a: App, what: str) -> f32 {
     let ours = a.tabs_at().is_none() && what == (if a.lid { "lid" } else { "head" })
-    (if a.under_lights() == what { a.over_chats() } else { 0.0 }) + (if ours { TABS_BUTTON * a.widen + GEAR + a.sign_room() } else { 0.0 })
+    (if a.under_lights() == what { a.over_chats() } else { 0.0 }) + (if ours { TABS_BUTTON * a.widen + a.gear_room() } else { 0.0 })
 }
 
 /// How wide the title of the `i`th split is without that.
@@ -148,14 +150,19 @@ fn draw_tab(a: App, mut v: ui.View<Msg>, id: i64, wide: bool) {
 }
 
 fn draw_login_button(a: App, mut v: ui.View<Msg>) {
+    if !a.is_main() { return }
     if a.m.accounts.is_empty() && a.m.online { small(a, mut v, "login", "Log in", false, 12.0, paging(.Open { page: ACCOUNTS })) }
     if a.m.online && a.must_log_in() { small(a, mut v, "again", "Log in again", true, 12.0, paging(.Open { page: ACCOUNTS })) }
 }
 
 fn draw_add_button(a: App, mut v: ui.View<Msg>) { small(a, mut v, "plus", "+", a.adding.is_some(), 17.0, if a.adding.is_some() { .StopAdding } else { .StartAdding { place: .Tab } }) }
 
+/// How wide the gear and what is beside it are. A window of its own has neither.
+fn App.gear_room(a: App) -> f32 { if a.is_main() { GEAR + a.sign_room() } else { 0.0 } }
+
 /// Opens Settings. The word is still there for screen readers, under the drawing and without a colour.
 fn draw_gear(a: App, mut v: ui.View<Msg>) {
+    if !a.is_main() { return }
     draw_streaming(a, mut v)
     let l = a.look
     v.stack("gear", ui.Box { w: .Fixed(GEAR), h: .Fill }) { mut v =>

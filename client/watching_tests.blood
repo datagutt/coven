@@ -151,3 +151,56 @@ test "a tab is named after the split, not after what it shows" {
     visiting(mut a.m, 8, "eight")
     assert a.typed.lookup(8).is_none() && a.typed.lookup(7) == .Some("half a")
 }
+
+test "the split follows in a window of its own too, whichever is at hand" {
+    let m = watcher()
+    m.send_split(3, protocol.WATCHING, 1)
+    assert drawn(m.tabs) == "1:1 2:2 3:1" && drawn(m.elsewhere.tabs) == "4:-5" && m.follows()
+    let a = App { m: move m }
+    let v = View {}
+    a.hand_over(1, mut v)
+    assert a.m.current == protocol.WATCHING
+    a.hand_over(MAIN, mut v)
+    visiting(mut a.m, 7, "seven")
+    assert drawn(a.m.elsewhere.tabs) == "4:7" && drawn(a.m.tabs) == "1:1 2:2 3:1"
+    // It has the new channel from its beginning, and the user stays in that split.
+    a.hand_over(1, mut v)
+    a.m.hand_out()
+    assert a.m.current == 7 && a.m.rooms[2].change.reset
+    // As the rows do once they have it.
+    a.m.rooms[2].change = Change {}
+    a.hand_over(MAIN, mut v)
+    a.hand_over(1, mut v)
+    a.m.hand_out()
+    assert a.m.rooms[2].change.is_empty()
+    a.hand_over(MAIN, mut v)
+    visiting(mut a.m, 8, "eight")
+    a.hand_over(1, mut v)
+    a.m.hand_out()
+    assert a.m.current == 8 && a.m.rooms[2].change.reset && drawn(a.m.tabs) == "4:8"
+    // The server hears of all tabs, and never what that split shows.
+    a.m.sized()
+    assert sent_tabs(a.m) == "1:1 2:2 3:1 4:-5"
+    a.hand_over(MAIN, mut v)
+    a.m.bring_split(4, 8, .Beside { channel: a.m.current, edge: .Right })
+    assert drawn(a.m.elsewhere.tabs) == "" && sent_tabs(a.m).contains("|-5") && drawn(a.m.tabs).contains("|8")
+}
+
+test "beside others in its window, the split that follows stays the one the user is in" {
+    let m = watcher()
+    m.send_tab(3, 1)
+    let a = App { m: move m }
+    let v = View {}
+    visiting(mut a.m, 7, "seven")
+    a.hand_over(1, mut v)
+    a.m.choose(7)
+    a.hand_over(MAIN, mut v)
+    visiting(mut a.m, 8, "eight")
+    a.hand_over(1, mut v)
+    assert drawn(a.m.tabs) == "3:1|8" && a.m.current == 8
+    a.m.choose(1)
+    a.hand_over(MAIN, mut v)
+    visiting(mut a.m, 9, "nine")
+    a.hand_over(1, mut v)
+    assert drawn(a.m.tabs) == "3:1|9" && a.m.current == 1
+}
