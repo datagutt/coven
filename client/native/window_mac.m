@@ -12,6 +12,8 @@ enum { WINDOWS = 16 };
 static NSWindow *windows[WINDOWS];
 static NSArray *watched[WINDOWS];
 static atomic_bool visible[WINDOWS], open_now[WINDOWS], full[WINDOWS];
+// The last press of the mouse button in each, which macOS wants to see to move it.
+static NSEvent *last_down[WINDOWS];
 // The one the app asks about.
 static int64_t at = 0;
 
@@ -37,12 +39,23 @@ void coven_window_stop(int64_t n) {
     for (id token in watched[n]) [NSNotificationCenter.defaultCenter removeObserver:token];
     watched[n] = nil;
     windows[n] = nil;
+    last_down[n] = nil;
 }
 
 void coven_window_follow(int64_t n, NSWindow *w) {
     coven_window_stop(n);
     windows[n] = w;
     atomic_store(&full[n], false);
+    // Else macOS moves the window when a tab or the title of a split at its top is dragged. Where nothing
+    // is, the app calls coven_window_act.
+    w.movable = NO;
+    static id presses = nil;
+    if (presses == nil) {
+        presses = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
+            for (int64_t i = 0; i < WINDOWS; i++) if (windows[i] != nil && e.window == windows[i]) last_down[i] = e;
+            return e;
+        }];
+    }
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     watched[n] = @[
         [center addObserverForName:NSWindowDidChangeOcclusionStateNotification object:w queue:nil usingBlock:^(NSNotification *note) { (void)note; look(n); }],
@@ -71,6 +84,30 @@ uint32_t coven_window_full(void) { return windows[at] != nil && atomic_load(&ful
 
 // Every window's events end the wait of any.
 int32_t coven_window_fd(void) { return -1; }
+
+// What a title bar does, for the numbers of `FrameAct` in linux.blood.
+void coven_window_act(uint32_t what) {
+    enum { MOVE, MINIMISE, RESIZE };
+    NSWindow *w = windows[at];
+    if (w == nil) return;
+    @autoreleasepool {
+        if (what == MOVE) {
+            NSEvent *down = last_down[at];
+            last_down[at] = nil;
+            if (down == nil || (NSEvent.pressedMouseButtons & 1) == 0) return;
+            w.movable = YES;
+            [w performWindowDragWithEvent:down];
+            w.movable = NO;
+        } else if (what == MINIMISE) {
+            [w miniaturize:nil];
+        } else if (what == RESIZE) {
+            // What the user chose for a double click in the system's settings.
+            NSString *chosen = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+            if ([chosen isEqualToString:@"Minimize"]) [w miniaturize:nil];
+            else if (![chosen isEqualToString:@"None"]) [w zoom:nil];
+        }
+    }
+}
 
 static void raise_it(NSWindow *w) {
     if (w == nil) return;

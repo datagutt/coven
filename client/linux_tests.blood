@@ -17,3 +17,44 @@ test "emoji in the message box are pictures between its emotes, but not inside t
     assert all[1].key == "k" && all[0].w == 18.0
     assert with_emoji([], "plain", 18.0).is_empty()
 }
+
+test "empty top chrome drags or zooms a Mac window, and cmd or opt drag works on tabs and titles" {
+    let start = ui.DragEvent { kind: .Start, x: 10.0, y: 10.0, start_x: 10.0, start_y: 10.0, dx: 0.0, dy: 0.0, rect: ui.Rect.zero() }
+    let short = ui.DragEvent { kind: .Move, x: 12.0, y: 10.0, start_x: 10.0, start_y: 10.0, dx: 2.0, dy: 0.0, rect: ui.Rect.zero() }
+    let moved = ui.DragEvent { kind: .Move, x: 15.0, y: 10.0, start_x: 10.0, start_y: 10.0, dx: 5.0, dy: 0.0, rect: ui.Rect.zero() }
+    assert window_drag_msg(start).is_none() && window_drag_msg(short).is_none()
+    assert window_drag_msg(moved) is .Some(Msg.Frame { act: .Move })
+
+    let dbl = ui.InputEvent { kind: .Down { button: .Left, clicks: 2 }, x: 5.0, y: 5.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 0 }
+    let wheel_ev = ui.InputEvent { kind: .Wheel { dx: 0.0, dy: 12.0, precise: false }, x: 5.0, y: 5.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 0 }
+    assert window_bar_input(dbl, false) is .Send(Msg.Frame { act: .Resize })
+    assert window_bar_input(wheel_ev, true) is .Send(Msg.WheelTabs { dy }) && dy == 12.0
+    assert window_bar_input(wheel_ev, false) is .Pass
+
+    let plain = ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: 5.0, y: 5.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 0 }
+    let opt = ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: 5.0, y: 5.0, rect: ui.Rect.zero(), mods: ui.Mods { opt: true }, time_ns: 0 }
+    let cmd = ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: 5.0, y: 5.0, rect: ui.Rect.zero(), mods: ui.Mods { cmd: true }, time_ns: 0 }
+    let right_opt = ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: 5.0, y: 5.0, rect: ui.Rect.zero(), mods: ui.Mods { ctrl: true, opt: true }, time_ns: 0 }
+    assert on_tab_on(1, plain, true) is .Pass && on_title_on(1, plain, true) is .Pass
+    assert on_tab_on(1, opt, true) is .Send(Msg.Frame { act: .Move }) && on_tab_on(1, cmd, true) is .Send(Msg.Frame { act: .Move })
+    assert on_title_on(1, opt, true) is .Send(Msg.Frame { act: .Move }) && on_title_on(1, cmd, true) is .Send(Msg.Frame { act: .Move })
+    assert on_tab_on(1, opt, false) is .Pass && on_title_on(1, cmd, false) is .Pass
+    assert on_tab_on(1, right_opt, true) is .Send(Msg.OpenMenu { .. }) && on_title_on(1, right_opt, true) is .Send(Msg.OpenMenu { .. })
+
+    // Only the top-right split reserves 30 px at its right on a Mac when tabs aren't at the top.
+    let a = App { m: four(), wide: 800.0, prefs: Prefs { tabs: .Left } }
+    a.panes = [
+        Pane { frame: Frame { channel: 1, x: 0.0, y: 0.0, w: 400.0, h: 600.0 } }
+        Pane { frame: Frame { channel: 2, x: 404.0, y: 0.0, w: 396.0, h: 300.0 } }
+        Pane { frame: Frame { channel: 3, x: 404.0, y: 304.0, w: 396.0, h: 296.0 } }
+    ]
+    assert a.head_drag_on(0, true) == 0.0 && a.head_drag_on(1, true) == MAC_HEAD_DRAG && a.head_drag_on(2, true) == 0.0
+    assert a.head_drag_on(1, false) == 0.0
+    a.full = true
+    assert a.head_drag_on(1, true) == 0.0
+    a.full = false
+    a.prefs.tabs = .Top
+    assert a.head_drag_on(1, true) == 0.0
+    a.prefs.hide_tabs = true
+    assert a.head_drag_on(1, true) == MAC_HEAD_DRAG
+}

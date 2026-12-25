@@ -24,6 +24,7 @@ uint32_t coven_window_visible(void) { @autoreleasepool { return !is_set(own(@"hi
 uint32_t coven_window_open(void) { @autoreleasepool { return !is_set(own(@"gone")); } }
 uint32_t coven_window_full(void) { @autoreleasepool { return is_set(own(@"full")); } }
 int32_t coven_window_fd(void) { return -1; }
+void coven_window_act(uint32_t what) { fprintf(stderr, "window %lld does %u\n", at, what); }
 
 uint32_t coven_window_place(int32_t *out, uint64_t len) {
     @autoreleasepool {

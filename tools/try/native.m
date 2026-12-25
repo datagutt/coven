@@ -82,6 +82,7 @@ int main(void) { @autoreleasepool {
     w.shown = NSWindowOcclusionStateVisible;
     coven_window_follow(0, w);
     settle();
+    CHECK(!w.movable);
     CHECK(coven_window_visible() == 1 && coven_window_full() == 0);
     NSNotificationCenter *posts = NSNotificationCenter.defaultCenter;
     w.shown = 0; [posts postNotificationName:NSWindowDidChangeOcclusionStateNotification object:w];
@@ -100,6 +101,9 @@ int main(void) { @autoreleasepool {
     Pane *two = [[Pane alloc] initWithContentRect:NSMakeRect(-9000, -9000, 300, 200) styleMask:style backing:NSBackingStoreBuffered defer:YES];
     two.shown = NSWindowOcclusionStateVisible;
     coven_window_follow(1, two); coven_window_at(1);
+    CHECK(!two.movable);
+    coven_window_act(0);  // Nobody holds the mouse button, so it stays.
+    CHECK(!two.movable);
     two.shown = 0; [posts postNotificationName:NSWindowDidChangeOcclusionStateNotification object:two];
     [posts postNotificationName:NSWindowDidEnterFullScreenNotification object:two];
     CHECK(coven_window_visible() == 0 && coven_window_full() == 1);

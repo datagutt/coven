@@ -23,6 +23,10 @@ const GEAR: f32 = 46.0
 const PLUS_ROOM: f32 = 40.0
 /// With less room the form for adding a channel takes more lines.
 const ADD_NARROW: f32 = 400.0
+/// Empty room kept on the first line of top tabs on a Mac so the window always has a place to drag.
+const MAC_DRAG_ROOM: f32 = 36.0
+/// Room kept at the right of the top-right split's header on a Mac when tabs aren't at the top.
+const MAC_HEAD_DRAG: f32 = 30.0
 
 /// Before tabs could be at the left there was a list of channels, and whoever had it open has them there now.
 fn moved_in(move p: Prefs) -> Prefs { if p.channels { p.channels = false; p.tabs = .Left }; p }
@@ -47,7 +51,8 @@ fn App.lay_tabs(mut a: App, sh: ui.Window, w: f32, h: f32) needs { ui.WindowHost
     let envelope = if a.is_main() { (if a.whispers() { ENVELOPE } else { 0.0 }) + a.sign_room() } else { 0.0 }
     let least = SIDE_LEAST * a.widen + envelope
     let most = if upright { std.f32.max(least, std.f32.min(SIDE_MOST, std.f32.round(w * SIDE_PART))) } else { w - BAR }
-    let first_line = w - (if a.prefs.tabs == .Top { a.lights() } else { 0.0 }) - (if a.is_main() { STRIP_ENDS } else { PLUS_ROOM }) * a.widen - envelope - (if a.is_main() && a.must_log_in() { 40.0 * a.widen } else { 0.0 })
+    let drag = if on_mac() && a.prefs.tabs == .Top && !a.full && w >= 420.0 { MAC_DRAG_ROOM } else { 0.0 }
+    let first_line = w - (if a.prefs.tabs == .Top { a.lights() } else { 0.0 }) - drag - (if a.is_main() { STRIP_ENDS } else { PLUS_ROOM }) * a.widen - envelope - (if a.is_main() && a.must_log_in() { 40.0 * a.widen } else { 0.0 })
     a.strip = [[]]
     a.strip_w = [[]]
     a.cut = []
@@ -99,12 +104,44 @@ fn App.corner(a: App, what: str) -> f32 {
     (if a.under_lights() == what { a.over_chats() } else { 0.0 }) + (if ours { TABS_BUTTON * a.widen + a.gear_room() } else { 0.0 })
 }
 
+/// Room reserved at the right of the `i`th split's title for dragging the window on a Mac.
+fn App.head_drag(a: App, i: u64) -> f32 { a.head_drag_on(i, on_mac()) }
+
+fn App.head_drag_on(a: App, i: u64, mac: bool) -> f32 {
+    if !mac || a.full || a.tabs_at() == .Some(.Top) || i >= a.panes.len() { return 0.0 }
+    let f = a.panes[i].frame
+    if f.y == 0.0 && f.x + f.w >= a.wide - 1.0 && f.w >= 140.0 { MAC_HEAD_DRAG } else { 0.0 }
+}
+
 /// How wide the title of the `i`th split is without that.
-fn App.title_room(a: App, i: u64) -> f32 { a.panes[i].frame.w - (if i == 0 { a.corner("head") } else { 0.0 }) }
+fn App.title_room(a: App, i: u64) -> f32 {
+    let drag = a.head_drag(i)
+    a.panes[i].frame.w - (if i == 0 { a.corner("head") } else { 0.0 }) - (if drag > 0.0 { drag + 8.0 } else { 0.0 })
+}
+
+fn draw_head_drag(a: App, mut v: ui.View<Msg>, drag: f32) {
+    if drag <= 0.0 { return }
+    let l = a.look
+    let st = v.style(ui.Style { bg: .Some(l.sheet(l.bar)) })
+    v.row("window_drag", ui.Box { w: .Fixed(drag), h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+        let dot = v.style(ui.Style { bg: .Some(l.muted.with_alpha(0.35)), corners: .Circle })
+        v.row("grip", ui.Box { w: .Hug, h: .Hug, gap: 3.0 }) { mut v =>
+            for c in 0..2u64 {
+                v.col_ix(c, ui.Box { w: .Hug, h: .Hug, gap: 3.0 }) { mut v =>
+                    for r in 0..3u64 { v.rect("d$r", ui.Box { w: .Fixed(2.0), h: .Fixed(2.0), style: dot }) }
+                }
+            }
+        }
+    }
+    mac_title_drag(mut v)
+}
 
 fn draw_corner(a: App, mut v: ui.View<Msg>, what: str) {
     let lights = if a.under_lights() == what { a.over_chats() } else { 0.0 }
-    if lights > 0.0 { v.spacer("lights", .Fixed(lights), .Fixed(1.0)) }
+    if lights > 0.0 {
+        v.row("lights", ui.Box { w: .Fixed(lights), h: .Fill }) { mut v => }
+        mac_title_drag(mut v)
+    }
     if !a.tabs_at().is_none() || what != (if a.lid { "lid" } else { "head" }) { return }
     // Its words are brighter when there is something to read elsewhere.
     let news = a.new_whispers()
@@ -118,7 +155,11 @@ fn draw_corner(a: App, mut v: ui.View<Msg>, what: str) {
 /// A bar for the corner, where the first split is too narrow to have it in its title.
 fn draw_lid(a: App, mut v: ui.View<Msg>) {
     if !a.lid { return }
-    v.row("lid", ui.Box { h: .Fixed(STRIP), align: .Center, pad: ui.Insets.xy(PAD_X, 0.0), style: v.style(ui.Style { bg: .Some(a.look.sheet(a.look.bar)) }) }) { mut v => draw_corner(a, mut v, "lid") }
+    v.row("lid", ui.Box { h: .Fixed(STRIP), align: .Center, pad: ui.Insets.xy(PAD_X, 0.0), style: v.style(ui.Style { bg: .Some(a.look.sheet(a.look.bar)) }) }) { mut v =>
+        draw_corner(a, mut v, "lid")
+        v.row("fill", ui.Box { w: .Fill, h: .Fill }) { mut v => }
+        mac_title_drag(mut v)
+    }
 }
 
 // ---- Drawing
@@ -185,7 +226,10 @@ fn draw_gear(a: App, mut v: ui.View<Msg>) {
 fn draw_side(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     v.col("side", ui.Box { w: .Fixed(a.side), h: .Fill, style: v.style(ui.Style { bg: .Some(l.sheet(l.bar)), clip_children: true }) }) { mut v =>
-        if a.side_head() > 0.0 { v.spacer("lights", .Fixed(1.0), .Fixed(a.side_head())) }
+        if a.side_head() > 0.0 {
+            v.row("lights", ui.Box { w: .Fill, h: .Fixed(a.side_head()) }) { mut v => }
+            mac_title_drag(mut v)
+        }
         v.stack("tabs", ui.Box { h: .Fill }) { mut v =>
             v.col("rows", ui.Box { h: .Fill }) { mut v => for n in 0..a.strip.len() { if a.strip_shows(n) { for id in a.strip[n] { draw_tab(a, mut v, id, true) } } } }
             // In the margin beside the dots.
