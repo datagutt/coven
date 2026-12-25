@@ -300,6 +300,10 @@ To host it for other devices, use `compose.yaml`, which puts Caddy in front for 
 
 Run the tests with `blood test`. `tools/try/try.sh` runs the server and the app against a pretend Twitch, Kick and YouTube, without a window, and takes pictures of it.
 
+### Coven's own words
+
+A text that users see is written in English, inside a call that looks for its translation: `a.t("Log out")`, `a.fill("Open {site}", [("site", .Text(site))])` or `a.count(n, "1 message", "{n} messages")`. Write whole sentences, not pieces. The Norwegian is in `libs/words/norwegian.blood`. You don't have to know any: `tools/words.py` lists what has no translation, and only fails for translations that nothing uses or whose `{names}` are wrong. So far the first page of Settings is translated; [the plan](docs/languages.md) has the rest.
+
 ## Read more
 
 - [What we're building](docs/spec.md)

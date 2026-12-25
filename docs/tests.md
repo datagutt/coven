@@ -1055,3 +1055,21 @@ Run on 25 December 2026, after pull request #1 by pjeweb, who tried it in a real
 - `tools/try/native.m` passed: macOS doesn't move either of two windows by itself, and they stay when nobody holds the mouse button.
 
 Not covered: moving a second window by its bar in a real window, tiling, and several screens.
+
+## Coven in Norwegian, the first page of Settings: passed in the scripted app
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x720, in Dark. The Twitch, Kick and YouTube were the made-up ones. This is step 1 of [languages.md](languages.md).
+
+- With the computer set to Norwegian (`set norsk`) the page, the list of pages and the search were in Norwegian, and with it set to English they were in English. *Norsk* chosen by hand changed everything at once, and was still chosen after a restart.
+- A second window showed that the server was gone. It changed its language together with the first.
+- Seen in Norwegian and in the made-up language: no login, logging in to Twitch with its code, one login, the question about more mod tools, the form for a Google app, the list of pages in a narrow window, and streamer mode's covers. Two things were cut off and got more room: the longest name in the list of pages, which is now 232 points wide instead of 200, and *Log in as …* in a narrow window, which now has a line for itself.
+- "mørkt" found the themes and "log out" the accounts, both in the Norwegian app.
+- A test draws the page in the made-up language in 32 states, wide and narrow, and fails for any text that isn't in it. Another finds every page by its Norwegian and by its English name.
+- `tools/words.py` was given a missing translation, one that nothing uses, one with another `{name}` and a call without a plain text. It told of the first, failed for it only with `--release`, and failed for the others.
+
+What it means for the next steps:
+
+- **A page goes by its English name in the code**, and only what is shown is translated. The same will do for other names that are compared.
+- **The search draws every setting twice** when the app isn't in English, once in each language. Nobody measured what that costs.
+
+Not covered: a real window; the computer's own language, which is made up in the scripted app; the app on Linux; Windows, where the new lines that ask for the language weren't even compiled here, so GitHub's check is the first to do that; the pages other than the first, which are in English.
