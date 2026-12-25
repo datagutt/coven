@@ -1,0 +1,96 @@
+/// `/spam` and `/pyramid`: several messages in a row, slow enough for Twitch and never behind the user's back.
+namespace coven
+
+/// The most messages one command sends, and so how wide a pyramid may be.
+const MOST_IN_A_ROW: u64 = 20
+const WIDEST: u64 = 10
+/// Twitch allows an account 20 messages in 30 seconds, and one a second in a chat.
+const PACE_NS: u64 = 1700000000
+/// A computer that slept, or an app that stood still, doesn't go on where it was.
+const LATE_NS: u64 = 10 * SECOND_NS
+
+/// Messages on their way. Only one row goes at a time.
+pub struct InARow {
+    channel: i64
+    account: i64
+    texts: Vec<str>
+    sent: u64 = 0
+    next: u64
+    /// The newest message in the chat when it began.
+    from: i64
+}
+
+/// What `/spam 5 text` or `/pyramid 3 text` says, one message each, or why it can't.
+fn in_a_row(name: str, text: str, most: u64) -> Result<Vec<str>, str> {
+    let rest = after_first(text)
+    let count = std.text.split(rest, " ")[0].clone()
+    let what = after_first(rest)
+    let pyramid = name == "pyramid"
+    let how = if pyramid { "Write it like this: /pyramid 3 Kappa" } else { "Write it like this: /spam 5 text" }
+    let n: Option<u64> = try std.text.parse_u64(count)
+    let n = n ?? return .Err(how)
+    if what.is_empty() { return .Err(how) }
+    if n < 2 || n > (if pyramid { WIDEST } else { MOST_IN_A_ROW }) { return .Err(if pyramid { "A pyramid is 2 to $WIDEST wide." } else { "It can be said 2 to $MOST_IN_A_ROW times." }) }
+    if what.starts_with("/") && (pyramid || !what.starts_with("/me ")) { return .Err("Only messages can be sent in a row, not commands.") }
+    let out: Vec<str> = []
+    if pyramid { for i in 1..2 * n { out.push(std.text.join([what.clone() for _ in 0..(if i <= n { i } else { 2 * n - i })], " ")) } }
+    else { for _ in 0..n { out.push(what.clone()) } }
+    for t in out { if protocol.counted(t).char_count() > most { return .Err(if pyramid { "The widest line would be longer than $most characters." } else { "A message can have $most characters." }) } }
+    .Ok(out)
+}
+
+/// Begins a row; why not, or "". The first message goes at once.
+fn App.begin_row(mut a: App, channel: i64, name: str, text: str) -> str {
+    let i = a.m.at(channel) ?? return "This is no chat."
+    let platform = a.m.rooms[i].info.platform.clone()
+    if platform == "youtube" { return "/$name only works on Twitch and Kick." }
+    if a.row.is_some() { return "Messages are still being sent. Press Esc to stop them." }
+    let who = a.speaker(channel) ?? return "Log in to write here."
+    if !a.m.online { return "The server is out of reach." }
+    let texts = match in_a_row(name, text, protocol.max_text(platform)) { .Ok(t) => t, .Err(why) => return why }
+    // The chat's moderators asked for the opposite.
+    if a.m.modes.lookup(channel) is .Some(m) && !a.exempt(channel) && (m.slow > 0 || m.unique) { return if m.slow > 0 { "This chat is in slow mode, so /$name doesn't work here." } else { "This chat allows no repeated messages, so /$name doesn't work here." } }
+    a.row = .Some(InARow { channel, account: a.m.accounts[who].id, texts, next: a.now, from: a.m.rooms[i].info.newest })
+    let _ = a.tend_row()
+    ""
+}
+
+/// Stops the row; false when there is none.
+fn App.end_row(mut a: App, why: str = "") -> bool {
+    let r = std.mem.replace(mut a.row, .None) ?? return false
+    a.m.done = "Stopped after ${r.sent} of ${r.texts.len()} messages.${if why.is_empty() { "" } else { " $why" }}"
+    true
+}
+
+/// Why the row can't go on, or "".
+fn App.row_stops(a: App, r: InARow) -> str {
+    if !a.m.online { return "The server is out of reach." }
+    let i = a.m.at(r.channel) ?? return "The chat was closed."
+    let who = a.speaker(r.channel) ?? return "You are logged out."
+    if a.m.accounts[who].id != r.account { return "You chose another account." }
+    if a.m.silences.any({ s => s.channel == r.channel && s.account == r.account }) { return "You can't write here now." }
+    if a.m.modes.lookup(r.channel) is .Some(m) && !a.exempt(r.channel) && (m.slow > 0 || m.unique) { return "The chat's moderators slowed it down." }
+    let n = a.m.rooms[i].messages.len()
+    while n > 0 && a.m.rooms[i].messages[n - 1].seq > r.from {
+        n -= 1
+        let x = a.m.rooms[i].messages[n]
+        if x.deleted && x.login == a.m.accounts[who].login { return "A message of yours was deleted." }
+    }
+    ""
+}
+
+/// Sends the next of the row when it is time.
+fn App.tend_row(mut a: App) -> bool {
+    let r = a.row ?? return false
+    let why = a.row_stops(r)
+    if !why.is_empty() { return a.end_row(why) }
+    if a.now < r.next { return false }
+    if a.now - r.next > LATE_NS { return a.end_row("Coven stood still for a while.") }
+    let who = a.speaker(r.channel) ?? return false
+    a.send_text(r.channel, who, r.texts[r.sent], 0)
+    let sent = r.sent + 1
+    let all = r.texts.len()
+    a.m.done = if sent == all { "Sent all $all messages." } else { "Sent $sent of $all messages. Press Esc to stop." }
+    a.row = if sent == all { .None } else { .Some(InARow { sent, next: a.now + PACE_NS, ..r }) }
+    true
+}

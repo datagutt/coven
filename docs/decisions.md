@@ -23,7 +23,8 @@ Settled on 23 and 24 December 2026.
 | Plugins are JavaScript files that run in a sandbox on the server, with [PsychoScript](https://github.com/anomalyco/psychoscript) | They work on every device, get only the rights the user gives them and never see a login. PsychoScript has a version in Blood under the MIT licence; its 199 core tests pass with Blood 0.0.21. |
 | The app keeps drawing while its window is covered, at most 15 times a second | Streamers capture it with OBS. It stops only while minimised or hidden. |
 | The server's target, for one person or a small group with about 20 channels: 1 shared CPU, 256 MB and 10 GB of disk, using under 64 MB and 5% of a core in normal use | The smallest cheap VPS should do. Agreed with the owner. |
-| TikTok waits for now | Decided by the owner. TikTok refuses a plain client, and the other ways need a company that sees which channels are read. |
+| TikTok waits for now | Decided by the owner, and again after a [second try](tests.md#tiktok-live-chat-reading-not-possible-for-a-plain-client-so-not-built) as Chrome. TikTok tells neither us nor Moltorino the number of a room, and the other ways need a company that sees which channels are read. |
+| `/spam` and `/pyramid` are built | Asked for by the owner. Whether they are fine in a chat is up to its moderators and the user. |
 | The domain is coven.im | Picked and bought by the owner. The Mac app's id is `im.coven.desktop` to match. |
 | The host's settings are in a file, `coven.toml` | Asked for by the owner: a file is nicer than environment variables, which still work and win. |
 | The name, the cat, the icon and the emotes are not under MIT, but under [a licence of their own](../brand/LICENSE) | Asked for by the owner: a published fork must rebrand. |

@@ -1,0 +1,85 @@
+namespace coven
+
+/// What is sent in a tenth of a second at a time until `seconds` have passed.
+fn sent_by(mut a: App, seconds: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    a.m.out = []
+    for _ in 0..seconds * 10 {
+        a.now += SECOND_NS / 10
+        let _ = a.tend_row()
+        for r in std.mem.replace(mut a.m.out, []) { if r is .Send { text, .. } { out.push(text.clone()) } }
+    }
+    out
+}
+
+fn begins(mut a: App, text: str) -> bool { a.now += 60 * SECOND_NS; a.row = .None; tries(mut a, text); a.row.is_some() }
+
+test "a pyramid goes up and down, one message at a time" {
+    let a = talking()
+    assert begins(mut a, "/pyramid 3 Kappa") && a.m.out == [.Send { channel: 1, account: 2, text: "Kappa", reply: 0 }] && !a.typed.contains(1)
+    assert sent_by(mut a, 1).is_empty()
+    assert sent_by(mut a, 20) == ["Kappa Kappa", "Kappa Kappa Kappa", "Kappa Kappa", "Kappa"] && a.row.is_none() && a.m.done == "Sent all 5 messages."
+}
+
+test "the same message in a row differs unseen, and stays within what Twitch allows" {
+    let a = talking()
+    assert begins(mut a, "/spam 20 hi there")
+    let rest = sent_by(mut a, 29)
+    assert rest.len() < 19 && rest[0] == "hi there$UNSEEN" && rest[1] == "hi there"
+    assert rest.len() + sent_by(mut a, 30).len() == 19 && a.row.is_none()
+}
+
+test "what can't be sent in a row stays in the box" {
+    let a = talking()
+    for bad in ["/spam", "/spam hi", "/spam 5", "/spam 1 hi", "/spam 21 hi", "/spam -3 hi", "/spam 3 /ban ada", "/pyramid 11 Kappa", "/pyramid 3 /me x", "/pyramid 10 ${"x".repeat(60)}"] {
+        assert !begins(mut a, bad) && a.m.out.is_empty() && !a.m.failed.is_empty() && a.typed.lookup(1) == .Some(bad.clone())
+    }
+    assert begins(mut a, "/spam 2 /me waves")
+    tries(mut a, "/spam 2 more")
+    assert a.m.failed.contains("Esc") && a.m.out.is_empty()
+}
+
+test "a row stops at once" {
+    let a = talking()
+    // By Esc, by a message of the user's own, and when the server is gone.
+    assert begins(mut a, "/spam 9 hi")
+    let _ = on(mut a, .Latest { channel: 0 }, ui.Cmds.new<Msg>())
+    assert a.row.is_none() && a.m.done == "Stopped after 1 of 9 messages." && sent_by(mut a, 9).is_empty()
+    assert begins(mut a, "/spam 9 hi")
+    tries(mut a, "enough")
+    assert a.row.is_none() && a.m.out.len() == 1
+    assert begins(mut a, "/spam 9 hi")
+    a.m.online = false
+    assert sent_by(mut a, 9).is_empty() && a.row.is_none()
+    a.m.online = true
+    // When Twitch refuses one, and then the box says why and stays empty.
+    assert begins(mut a, "/spam 9 hi")
+    a.m.hear(.Unsent { channel: 1, text: "hi", reply: 0, why: "Too fast." })
+    a.take_back()
+    assert a.row.is_none() && !a.typed.contains(1) && a.note(1) == "Not sent. Too fast."
+    // When a moderator deletes one or times the user out.
+    assert begins(mut a, "/spam 9 hi")
+    let mine = said(90, "me", "hi")
+    mine.login = a.m.accounts[a.speaker(1) ?? 0].login.clone()
+    mine.deleted = true
+    a.m.hear(.Messages { channel: 1, rev: 90, fresh: true, messages: [mine] })
+    assert sent_by(mut a, 9).is_empty() && a.m.done.contains("deleted")
+    assert begins(mut a, "/spam 9 hi")
+    a.m.hear(.Silenced { channel: 1, account: 2, seconds: .Some(60) })
+    assert sent_by(mut a, 9).is_empty() && a.row.is_none()
+}
+
+test "a computer that slept doesn't go on with a row" {
+    let a = talking()
+    assert begins(mut a, "/spam 9 hi")
+    a.now += 60 * SECOND_NS
+    assert sent_by(mut a, 9).is_empty() && a.row.is_none()
+}
+
+test "slow mode holds for rows too, but not for moderators" {
+    let a = talking()
+    a.m.hear(.Modes { channel: 1, modes: modes(5, .None) })
+    assert !begins(mut a, "/spam 3 hi") && a.m.failed.contains("slow mode")
+    a.next_account()
+    assert begins(mut a, "/spam 3 hi")
+}

@@ -350,7 +350,13 @@ Tried on 24 December 2026 from a Mac, without an account, with the User-Agent `c
 - So we learned neither who is live nor the number of a room, and without that number there is no chat to ask for.
 - TikTok-Live-Connector and TikTokLive, the two best known libraries, don't get chat from TikTok alone either. Their code gets the start of every chat from Euler Stream, a company that signs requests and so learns which channels are read.
 
-Not covered: asking TikTok's chat address itself without a signature, other networks and countries, and whether a client that calls itself a browser gets further, which we don't do.
+Tried again on 25 December 2026 from the same Mac, this time as Chrome, the way [Moltorino](https://github.com/EEVA-inc/Moltorino) reads TikTok, with a dozen requests in all.
+
+- TikTok gave a guest cookie without an account, and with only that its chat address opened and answered for a made-up room number. So reading needs no signature, but the number of the room.
+- The address that turns a name into that number still answered 403, with Chrome's own headers and with its way of opening a connection (curl-impersonate, Chrome 154). The page still answered "Please wait...".
+- The owner found TikTok broken in Moltorino too, so it was dropped for now.
+
+Not covered: chat from a real room, and other networks and countries.
 
 ## 7TV paints and badges: passed against a made-up 7TV, and read-only against the real one
 
@@ -962,3 +968,14 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, after the parts above wer
 | App, of a core | 9.3% | 10.7% |
 
 Not covered: real accounts, and what 7TV does with being told.
+
+## `/spam` and `/pyramid`: passed, against a made-up Twitch
+
+Run on 25 December 2026 with `tools/try`. No window was opened.
+
+- `/pyramid 3 Kappa` sent its five lines in order. `/spam 20 hello there` in a chat where the user is no moderator sent one about every two seconds, every other one with the character nobody sees. Esc stopped it after 5, and nothing came later.
+- When Twitch refused one, no more were sent, the box said why and stayed empty.
+- `/spam 30 x` stayed in the box and said how many are allowed.
+- Tests: the pace, and the stops for a message of the user's own, a lost server, a deleted message, a timeout, slow mode and a computer that slept.
+
+Not covered: the real Twitch and Kick. The made-up Twitch refuses a repeated message from moderators too, which Twitch is said not to do.

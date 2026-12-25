@@ -232,6 +232,10 @@ On Twitch, moderators can watch or restrict somebody, from the message's menu, t
 
 There are also `/clip [30s] [TITLE]`, `/delete`, `/banid ID`, `/copy TEXT`, `/openurl ADDRESS`, `/cancelpoll`, `/lockprediction`, `/completeprediction NUMBER` and `/cancelprediction`. What ends a poll or a prediction asks first. Suspicious users, `/clip` and `/chatters` need a new login if you logged in before Coven had them; everything else works as before.
 
+### Several messages in a row
+
+`/spam 5 TEXT` says something up to 20 times on Twitch or Kick, and `/pyramid 3 EMOTE` builds a pyramid up to 10 wide. Coven sends one every two seconds or so, which Twitch allows. Esc stops it, and so does a message of your own there. It also stops when one is refused or deleted, or when you are timed out. In a chat with slow mode or without repeated messages both work only for moderators. Many chats don't like either: whether it is fine there is up to you and their moderators.
+
 ### Whispers
 
 Whispers are Twitch's private messages. `/w NAME TEXT` in any Twitch chat sends one, `/r TEXT` answers the last one you got, and the user card has a button for it. The envelope beside the tabs opens all of them, and has a dot when there are new ones. Click a name there to answer. To have them beside a chat, add the channel `/whispers`. Under Settings you can have them shown in every Twitch chat too, and turn off their notifications.

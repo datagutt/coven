@@ -80,16 +80,22 @@ fn App.say(mut a: App, channel: i64, keep: bool = false) {
     if protocol.counted(text.trim()).char_count() > most { let n = a.hand(channel); a.writings[n].why = "${protocol.platform_name(a.m.platform(channel))} allows $most characters."; return }
     let reply = if to != 0 { to } else if a.quotes.lookup(channel) is .Some(q) { q.seq } else { 0 }
     a.m.failed = ""
+    // Whoever writes themselves is done with `/spam`, and Twitch would refuse one of the two.
+    if a.row is .Some(r) && r.channel == channel { let _ = a.end_row() }
+    a.send_text(channel, who, text, reply, !whispers)
+    a.done(channel, typed, keep)
+    let _ = a.quotes.remove(channel)
+    a.newest(channel)
+}
+
+/// Sends one message, as somebody's last unless slow mode doesn't `count` it, as with whispers.
+fn App.send_text(mut a: App, channel: i64, who: u64, text: str, reply: i64, count: bool = true) {
     let sent = a.varied(channel, text)
     a.m.ask(.Send { channel, account: a.m.accounts[who].id, text: sent.clone(), reply })
     let n = a.hand(channel)
     let before = a.writings[n].last
     a.writings[n].prior = Said { text: before.text.clone(), account: before.account, at: before.at }
-    // Slow mode doesn't count whispers.
-    if !whispers { a.writings[n].last = Said { text: sent.trim().clone(), account: a.m.accounts[who].id, at: a.now } }
-    a.done(channel, typed, keep)
-    let _ = a.quotes.remove(channel)
-    a.newest(channel)
+    if count { a.writings[n].last = Said { text: sent.trim().clone(), account: a.m.accounts[who].id, at: a.now } }
 }
 
 fn App.quote(mut a: App, channel: i64, seq: i64) {
@@ -105,6 +111,8 @@ fn App.take_back(mut a: App) {
         let n = a.hand(u.channel)
         a.writings[n].why = u.why.clone()
         a.writings[n].last = std.mem.replace(mut a.writings[n].prior, Said {})
+        // The arrow up has the command.
+        if a.row is .Some(r) && r.channel == u.channel { let _ = a.end_row(); continue }
         if !(a.typed.lookup(u.channel) ?? "").is_empty() || !(a.typed.lookup(a.aim(u.channel)) ?? "").is_empty() { continue }
         a.aim_at(u.channel)
         a.typed.insert(u.channel, without_mark(u.text))
@@ -142,6 +150,7 @@ fn App.wait(mut a: App) -> bool needs { std.sys.Clock } {
     a.now = now
     a.m.wait_out(now)
     let changed = a.tend_slide(now)
+    if a.tend_row() { changed = true }
     if a.pane(a.on_strip).is_none() { a.on_strip = 0 }
     if a.pointed != 0 {
         a.held = a.pointed

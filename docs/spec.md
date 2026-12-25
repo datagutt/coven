@@ -32,7 +32,6 @@ Linux, Windows and web clients follow the Mac app. An IRC gateway may come later
 ## Undecided
 
 - The details of the look. The mockups have a side monitor page in the chosen direction.
-- `/spam` and `/pyramid`. Emote spam is normal in many Twitch chats and some allow small pyramids, so each chat's mods and the user decide what is acceptable, not Coven. Still open: whether to build them and with what limits.
 
 ## Rules
 
