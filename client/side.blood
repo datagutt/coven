@@ -14,7 +14,7 @@ const SIDE_LEAST: f32 = 104.0
 const SIDE_MOST: f32 = 240.0
 const SIDE_PART: f32 = 0.4
 /// The button that is there while the tabs are hidden.
-const TABS_BUTTON: f32 = 46.0
+const TABS_BUTTON: f32 = 30.0
 /// What a split's title needs beside the corner, with a short name, "joining" or "Mod" and its other buttons.
 const TITLE_LEAST: f32 = 180.0
 /// The gear is small, but as easy to hit as a word.
@@ -76,7 +76,7 @@ fn App.lay_tabs(mut a: App, sh: ui.Window, w: f32, h: f32) needs { ui.WindowHost
     a.left = if at == .Some(.Left) { a.side } else { 0.0 }
     a.wide = std.num.max<f32>(w - a.side, 1.0)
     a.lid = false
-    let corner = a.over_chats() + (if at.is_none() { TABS_BUTTON * a.widen + a.gear_room() } else { 0.0 })
+    let corner = a.over_chats() + (if at.is_none() { TABS_BUTTON + a.gear_room() } else { 0.0 })
     if corner > 0.0 && tab_at(a.m.tabs, a.m.tab).is_some() {
         a.lid = a.frames_now(a.wide, 1.0).0[0].w < corner + TITLE_LEAST * a.widen
     }
@@ -101,7 +101,7 @@ fn App.under_lights(a: App) -> str {
 /// How much `what` keeps free at its left: for the window's buttons, and for ours while the tabs are hidden.
 fn App.corner(a: App, what: str) -> f32 {
     let ours = a.tabs_at().is_none() && what == (if a.lid { "lid" } else { "head" })
-    (if a.under_lights() == what { a.over_chats() } else { 0.0 }) + (if ours { TABS_BUTTON * a.widen + a.gear_room() } else { 0.0 })
+    (if a.under_lights() == what { a.over_chats() } else { 0.0 }) + (if ours { TABS_BUTTON + a.gear_room() } else { 0.0 })
 }
 
 /// Room reserved at the right of the `i`th split's title for dragging the window on a Mac.
@@ -143,13 +143,25 @@ fn draw_corner(a: App, mut v: ui.View<Msg>, what: str) {
         mac_title_drag(mut v)
     }
     if !a.tabs_at().is_none() || what != (if a.lid { "lid" } else { "head" }) { return }
-    // Its words are brighter when there is something to read elsewhere.
-    let news = a.new_whispers()
-    for t in a.m.tabs { if a.lit(t) != .Quiet { news = true } }
+    // Its dot lights up when there is something to read elsewhere.
+    let dot: Option<ui.Color> = if a.new_whispers() { .Some(a.look.highlight) } else { .None }
+    for t in a.m.tabs {
+        match a.lit(t) {
+            .Highlighted => dot = .Some(a.look.highlight)
+            .Unread => if dot.is_none() { dot = .Some(a.look.accent) }
+            .Quiet => {}
+        }
+    }
     v.row("ours", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
-        small(a, mut v, "tabs", "Tabs", news, 12.0, .TabsSwitch)
+        draw_tabs_button(a, mut v, dot)
         draw_gear(a, mut v)
     }
+}
+
+fn draw_tabs_button(a: App, mut v: ui.View<Msg>, dot: Option<ui.Color>) {
+    let l = a.look
+    let icon: ActionIcon = match a.prefs.tabs { .Top => .TabsTop, .Left => .TabsLeft, .Right => .TabsRight, .Bottom => .TabsBottom }
+    icon_button(mut v, "tabs", "open", if dot.is_some() { "Tabs, unread" } else { "Tabs" }, icon, .Fixed(TABS_BUTTON), .Fill, 0.0, ui.Color.clear(), l.line, if dot.is_some() { l.text } else { l.muted }, l.text, .TabsSwitch, 15.0, dot)
 }
 
 /// A bar for the corner, where the first split is too narrow to have it in its title.
@@ -196,7 +208,11 @@ fn draw_login_button(a: App, mut v: ui.View<Msg>) {
     if a.m.online && a.must_log_in() { small(a, mut v, "again", "Log in again", true, 12.0, paging(.Open { page: ACCOUNTS })) }
 }
 
-fn draw_add_button(a: App, mut v: ui.View<Msg>) { small(a, mut v, "plus", "+", a.adding.is_some(), 17.0, if a.adding.is_some() { .StopAdding } else { .StartAdding { place: .Tab } }) }
+fn draw_add_button(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let on = a.adding.is_some()
+    icon_button(mut v, "plus", "open", if on { "Close add channel" } else { "Add channel" }, .Plus, .Fixed(30.0), .Fill, 0.0, if on { l.raised } else { ui.Color.clear() }, l.line, if on { l.text } else { l.muted }, l.text, if on { .StopAdding } else { .StartAdding { place: .Tab } }, 15.0)
+}
 
 /// How wide the gear and what is beside it are. A window of its own has neither.
 fn App.gear_room(a: App) -> f32 { if a.is_main() { GEAR + a.sign_room() } else { 0.0 } }

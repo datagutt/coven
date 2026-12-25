@@ -78,7 +78,7 @@ A search finds whole words, `"a phrase"` and `from:NAME`, newest first. In merge
 
 ## Filters
 
-A filter says which messages a split shows, such as only those from mods. Make one in Settings, under *Filters for splits*, by clicking what you want or by writing it; the app says what is wrong and how many messages would pass. Then right-click a split's title, or click *Filter* there, to put it on. With several, a message must pass them all. The language is Chatterino's, so filters made for it work here. *Help* beside the form lists what they can ask for, with examples.
+A filter says which messages a split shows, such as only those from mods. Make one in Settings, under *Filters for splits*, by clicking what you want or by writing it; the app says what is wrong and how many messages would pass. Then right-click a split's title, or click *Filter* there, or the funnel in a narrow split, to put it on. With several, a message must pass them all. The language is Chatterino's, so filters made for it work here. *Help* beside the form lists what they can ask for, with examples.
 
 ## Tabs and splits
 
@@ -266,7 +266,7 @@ Moderators on Twitch have a **Mod** button at the top of a chat for chat modes, 
 
 Where you may moderate, the message under the pointer has buttons: Reply, Delete, 10 min and Ban to begin with. Under Settings, *Moderation*, you choose your own. Each has a word or a sign and does a command, such as `/timeout {user} 1h spam`, or says something. The lengths of a timeout on the user card are chosen there too. Both are on all your devices.
 
-A pinned message stands above the chat. *More* opens it, and the cross closes it for you alone; right-click the split's title to have it back. On Twitch, moderators pin and unpin from a message's menu, or with `/pin [30s to 30m, or end] [TEXT]` and `/unpin`. Twitch tells only moderators what is pinned, so Coven asks about once a minute, and only where somebody who logged in on your server is a moderator.
+A pinned message stands above the chat. The chevron opens it, and the cross closes it for you alone; right-click the split's title to have it back. On Twitch, moderators pin and unpin from a message's menu, or with `/pin [30s to 30m, or end] [TEXT]` and `/unpin`. Twitch tells only moderators what is pinned, so Coven asks about once a minute, and only where somebody who logged in on your server is a moderator.
 
 On Twitch, moderators can watch or restrict somebody, from the message's menu, the user card or with `/monitor NAME` and `/restrict NAME`. Messages from watched people are marked. What restricted people write shows only to moderators, below the chat and in *AutoMod*. Twitch lets no app send it on to the chat, so *Put away* only hides it. Under *Highlights* you choose the colour and sound for them.
 

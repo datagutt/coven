@@ -23,3 +23,133 @@ test "a device that has never heard of icons keeps its other choices" {
     let p: Option<Prefs> = try std.json.decode<Prefs>("{\"size\":16,\"channels\":true}")
     assert p is .Some(kept) && kept.channels && !kept.icons
 }
+
+priv fn press_icon(mut a: App, mut w: ui.Scene<Msg>, mut sh: ui.Window, id: ui.Id) {
+    let r = w.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0 && r.h > 0.0
+    act(mut a, mut w, mut sh, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+    act(mut a, mut w, mut sh, .Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+}
+
+test "split header filter and translate icons work by click and keyboard, and stay out of narrow headers" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = talking()
+        a.screen = .Chat
+        a.m.tabs = [protocol.Tab { id: 1, columns: [one(1), one(2)] }]
+        a.m.take_filters(protocol.Filters { list: [strainer(1, "author.subbed")] })
+        a.ink.tongue.languages = [("en", "English")]
+        let sh = ui.Window.open(490.0, 480.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let w = ui.Scene.open<Msg>(4096, 490.0, 480.0)
+        let _ = a.arrange(sh, 490.0, 480.0)
+        act(mut a, mut w, mut sh, .Tick { now_ns: 1 })
+        let h1 = split_id(1).child("head")
+        // With room they are words, which work in the same way.
+        let wide = ui.Scene.open<Msg>(4096, 960.0, 480.0)
+        let _ = a.arrange(sh, 960.0, 480.0)
+        act(mut a, mut wide, mut sh, .Tick { now_ns: 1 })
+        let words = wide.rect_of(h1.child("filtered")) ?? ui.Rect.zero()
+        assert words.w > ICON_BTN_W && wide.a11y.speak(h1.child("translates").child("btn")) == "Translate, button"
+        press_icon(mut a, mut wide, mut sh, h1.child("filtered"))
+        assert a.menu is .Some(o) && o.strain
+        a.menu = .None
+        let _ = a.arrange(sh, 490.0, 480.0)
+        assert (w.rect_of(h1.child("filtered")) ?? ui.Rect.zero()).w == ICON_BTN_W
+        // Accessible names match standard button labels and keyboard Activate opens the filter menu.
+        assert w.a11y.speak(h1.child("filtered").child("btn")) == "Filter, button"
+        assert w.a11y.speak(h1.child("translates").child("btn")) == "Translate, button"
+        assert w.a11y.speak(h1.child("close").child("btn")) == "Close, button"
+        act(mut a, mut w, mut sh, .Activate { id: h1.child("filtered").child("btn") })
+        assert a.menu is .Some(o) && o.channel == 1 && o.strain
+        a.menu = .None
+        a.m.put_strain(1, [1])
+        act(mut a, mut w, mut sh, .Tick { now_ns: 2 })
+        // Active filter speaks "Filtered, button"; clicking Translate flips to "Stop translating, button".
+        press_icon(mut a, mut w, mut sh, h1.child("translates"))
+        assert a.translates(1)
+        assert w.a11y.speak(h1.child("filtered").child("btn")) == "Filtered, button"
+        assert w.a11y.speak(h1.child("translates").child("btn")) == "Stop translating, button"
+        // In a narrow split without an active filter, the inactive Filter icon stays hidden so the name and Close button fit.
+        a.m.put_strain(1, [])
+        a.prefs.icons = true
+        let wn = ui.Scene.open<Msg>(4096, 360.0, 480.0)
+        let _ = a.arrange(sh, 360.0, 480.0)
+        act(mut a, mut wn, mut sh, .Tick { now_ns: 3 })
+        let p1 = a.panes[0].frame
+        assert wn.rect_of(h1.child("filtered")).is_none()
+        let nr = wn.rect_of(h1.child("name")) ?? ui.Rect.zero()
+        let cr = wn.rect_of(h1.child("close")) ?? ui.Rect.zero()
+        assert nr.w >= 20.0 && cr.w > 0.0 && cr.x + cr.w <= a.left + p1.x + p1.w
+    }
+}
+
+test "pin, tab bar, and hidden-tabs corner icons update their labels" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = talking()
+        a.screen = .Chat
+        a.m.hear(.Pin { channel: 1, pin: .Some(protocol.Pinned { id: "p1", seq: 1, login: "mod", name: "Mod", text: "Welcome to chat!" }) })
+        a.m.rooms.push(Room { info: protocol.Channel { id: protocol.WHISPERS, platform: "twitch", name: "Whispers", live: true, read: 0, newest: 0 } })
+        let sh = ui.Window.open(800.0, 420.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let w = ui.Scene.open<Msg>(4096, 800.0, 420.0)
+        let _ = a.arrange(sh, 800.0, 420.0)
+        act(mut a, mut w, mut sh, .Tick { now_ns: 1 })
+        let pin = split_id(1).child("pin").index(1).child("top")
+        assert w.a11y.speak(pin.child("fold").child("btn")) == "Expand pinned message, button"
+        press_icon(mut a, mut w, mut sh, pin.child("fold"))
+        let _ = a.arrange(sh, 800.0, 420.0)
+        act(mut a, mut w, mut sh, .Tick { now_ns: 2 })
+        assert a.board.open.contains(1) && w.a11y.speak(pin.child("fold").child("btn")) == "Collapse pinned message, button"
+        let strip0 = ui.Id.root().child("window").child("root").child("strip").index(0)
+        assert w.a11y.speak(strip0.child("plus").child("open")) == "Add channel, button"
+        press_icon(mut a, mut w, mut sh, strip0.child("plus"))
+        assert a.adding == .Some(.Tab) && w.a11y.speak(strip0.child("plus").child("open")) == "Close add channel, button"
+        // Hidden tabs corner announces unread state when another channel or whisper has news.
+        a.adding = .None
+        a.prefs.hide_tabs = true
+        a.prefs.tabs = .Left
+        let _ = a.arrange(sh, 800.0, 420.0)
+        act(mut a, mut w, mut sh, .Tick { now_ns: 3 })
+        let tabs_btn = split_id(1).child("head").child("ours").child("tabs").child("open")
+        assert w.a11y.speak(tabs_btn) == "Tabs, button"
+        a.m.rooms[2].shown = 5
+        act(mut a, mut w, mut sh, .Tick { now_ns: 4 })
+        assert w.a11y.speak(tabs_btn) == "Tabs, unread, button"
+    }
+}
+
+test "settings row icon chips edit, remove, reorder, and play" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let s = in_settings(true)
+        s.m.take_filters(protocol.Filters { list: [strainer(1, "author.subbed"), strainer(2, "message.length > 0")] })
+        s.turn_to(FILTERS)
+        let sh = ui.Window.open(820.0, 480.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let w = ui.Scene.open<Msg>(4096, 820.0, 480.0)
+        let _ = s.arrange(sh, 820.0, 480.0)
+        act(mut s, mut w, mut sh, .Tick { now_ns: 1 })
+        let page = ui.Id.root().child("window").child("root").child("settings").child("page")
+        let f1 = page.child("at $FILTERS").child("Topic.Filters").child("filter").index(1)
+        assert w.a11y.speak(f1.child("edit").child("btn")) == "Edit, button"
+        assert w.a11y.speak(f1.child("remove").child("btn")) == "Remove, button"
+        press_icon(mut s, mut w, mut sh, f1.child("edit"))
+        assert s.filtering is .Some(f) && f.filter.id == 1
+        s.filtering = .None
+        act(mut s, mut w, mut sh, .Tick { now_ns: 2 })
+        press_icon(mut s, mut w, mut sh, f1.child("remove"))
+        assert [f.id for f in s.m.filters.kept.list] == [2]
+        // Moderation buttons page: Move up reorders rows.
+        s.turn_to(MODERATION)
+        act(mut s, mut w, mut sh, .Tick { now_ns: 3 })
+        let second_text = s.m.modding.buttons[1].text.clone()
+        let row1 = page.child("at $MODERATION").child("Topic.Buttons").child("one").index(1)
+        assert w.a11y.speak(row1.child("up").child("btn")) == "Move up, button"
+        press_icon(mut s, mut w, mut sh, row1.child("up"))
+        assert s.m.modding.buttons[0].text == second_text
+        // Notifications page exposes Play sound chip.
+        s.turn_to("Notifications")
+        act(mut s, mut w, mut sh, .Tick { now_ns: 4 })
+        let sound_row = page.child("at Notifications").child("Topic.Alerts").child("sound")
+        assert w.a11y.speak(sound_row.child("play").child("btn")) == "Play sound, button"
+    }
+}
