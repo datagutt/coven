@@ -28,6 +28,7 @@ pub linear enum ToHub {
     Recalled(Recalled)
     Aired(Vec<protocol.OnAir>)
     Learned(Learned)
+    Rendered(Rendered)
     /// A connection that finished its WebSocket handshake, and bytes that came with it.
     Socket { fd: std.os.Fd, early: std.bytes.Bytes }
     Stop
@@ -144,7 +145,7 @@ fn keep_up(mut h: Hub, mut l: Link, now: i64) -> bool needs { std.sys.Net } {
 }
 
 /// Runs until `Stop`. Hands out through `wakes` the way to wake it.
-pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, plugged: std.sync.Channel<ToSockets>, earlier: std.sync.Channel<Asked>, air: std.sync.Channel<Rooms>, abouts: std.sync.Channel<Curious>, can_log_in: bool, extras: bool, kick_page: str, google_app: Google, google_back: str, images: str, keep: Option<i64>, recent: bool)
+pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, plugged: std.sync.Channel<ToSockets>, earlier: std.sync.Channel<Asked>, air: std.sync.Channel<Rooms>, abouts: std.sync.Channel<Curious>, pleas: std.sync.Channel<Plea>, can_log_in: bool, extras: bool, kick_page: str, google_app: Google, google_back: str, images: str, keep: Option<i64>, recent: bool, translates: bool)
     needs { sql.Db, wire.NativeWire, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.os.Errno } {
     let poller = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poller)?
@@ -164,6 +165,7 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
     h.google = google_app.clone()
     h.google_back = google_back.clone()
     h.earlier = Earlier { on: recent, keep }
+    h.lingua.on = translates
     let links = Vec.new_linear<Link>()
     defer { for l in move links { let Link { fd, .. } = move l; std.sys.Net.close_quiet(move fd) } }
     let next_id: u64 = 1
@@ -186,6 +188,7 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
                     .Recalled(t) => h.recalled(move t, now)
                     .Aired(a) => h.aired(a, now)?
                     .Learned(l) => h.found_out(l)
+                    .Rendered(r) => h.rendered(r, now)
                     .Socket { fd, early } => {
                         let strangers: u64 = 0
                         for s in h.seats { if s.session.is_none() { strangers += 1 } }
@@ -220,6 +223,8 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
         h.tend_changes(now)?
         if h.earlier.ask is .Some(q) { let _ = earlier.send(q.clone()); h.earlier.ask = .None }
         for q in std.mem.replace(mut h.curious, []) { let _ = abouts.send(q.clone()) }
+        h.tend_translations(now)
+        if h.lingua.fresh && h.lingua.now is .Some(p) { h.lingua.fresh = false; let _ = pleas.send(p.clone()) }
         h.direct(plugins, letters, plugged, now)?
         let sleep = std.num.min<u64>(std.num.min<u64>(h.tend_searches(now)?, h.tend_lookouts()?), h.tend_threads(now)?)
         for e in std.mem.replace(mut h.errands, []) { let _ = if e.platform == "kick" { kick.send(e.clone()) } else if e.platform == "youtube" { google.send(h.with_google(e)) } else if e.platform == TV { extra.send(e.clone()) } else if e.prompt() { quick.send(e.clone()) } else { slow.send(e.clone()) } }

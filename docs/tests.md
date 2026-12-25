@@ -979,3 +979,30 @@ Run on 25 December 2026 with `tools/try`. No window was opened.
 - Tests: the pace, and the stops for a message of the user's own, a lost server, a deleted message, a timeout, slow mode and a computer that slept.
 
 Not covered: the real Twitch and Kick. The made-up Twitch refuses a repeated message from moderators too, which Twitch is said not to do.
+
+## Translation by the server, with LibreTranslate: passed in the scripted app on a Mac
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`, mostly at 1000x720 in Dark, with macOS's own translation turned off as on an older Mac. No window was opened. `translator.mjs` is a pretend LibreTranslate; the real one was v1.11.0 in Docker with English and Spanish.
+
+- With the real one, Spanish got an English translation under it. `@Pepe_Luis99` stayed as it was, a link was left out, and English, `gg wp` and German, which wasn't loaded, got nothing. Looked at in Light.
+- With the pretend one: *Translate* on Twitch, on Kick and in a merged split, also at 340x400; *Translate* and *Hide the translation* in the menu; another language, which did everything on the screen again. It was only sent what was on the screen.
+- With the translator down, refusing, or taking longer than 15 seconds, messages stayed as they were. Asked for by hand while it was down, the app said that it doesn't answer. It came back by itself. Messages that came meanwhile are not translated afterwards, unless asked for.
+- 10 new messages a second gave exactly 60 translations, and then none until the minute was over.
+- With macOS's own translation on, the pretend translator was sent nothing.
+- Settings without a translator say who can turn it on. With *Use this computer*, a wrong address was refused, a right one worked at once, and it and the language were there after a restart.
+- No chat text was in the logs of the server, the app or LibreTranslate, and the pretend one's key was in no log.
+- The service in `compose.yaml` starts only with its profile, answers, and has no port outside Docker.
+- Tests: turns, limits, rests, what is remembered, that only stored messages of the user's own chats are sent, and that whispers and messages changed by the user's ignores are not.
+
+| | |
+|---|---|
+| Server at 10 messages a second, translation off, then on | 1.2% and 2.8% of a core, 35 and 36 MB |
+| App, the same | 3.8% and 6.7% of a core, 43 and 45 MB |
+| LibreTranslate, two languages, one worker | 106 MB before the first message, at most 663 MB |
+| LibreTranslate as it comes, four workers | 1.4 GB after a few messages |
+| Its disk | 0.84 GB, and 0.41 GB for the languages |
+| One message, Spanish to English | 0.23 to 0.28 s, up to 2.5 s when it starts a worker again |
+
+These are one run of 22 seconds each, with the pretend translator for Coven's own numbers.
+
+Not covered: the app on real Linux and Windows, where only the few lines of C that find the computer's language were compiled, and on Linux run; a Mac that really has an older macOS; a real LibreTranslate with a key, with other languages, or on a slow computer; YouTube; two real devices or many users at once; Coven and LibreTranslate together in Docker.

@@ -15,6 +15,10 @@
 #                                 emotes.mjs says how to have thousands of emotes
 #   try.sh DIR earlier PATH       the same for the pretend recent-messages.robotty.de, which the server only
 #                                 asks after RECENT=true up; earlier.mjs lists the paths
+#   try.sh DIR translator PATH    the same for the pretend LibreTranslate; translator.mjs lists the paths. The app
+#                                 uses it instead of macOS's own after TRANSLATE=true up (or alone). TRANSLATE=http://...
+#                                 has the server use a real one, and TRANSLATE=none none at all. TRANSLATE=both
+#                                 has the server use the pretend one and leaves the app macOS's
 #   try.sh DIR chatterino [N]     makes a Chatterino with settings for the app to find, with N channels
 #   try.sh DIR tokens             says which files under DIR have one of the made-up tokens in them
 #   try.sh DIR down               stops what `up` started
@@ -50,7 +54,7 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"; dir=$(cd "$1" && pwd)
-ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); kick=$((base + 3)); tube=$((base + 4)); kick_chat=$((base + 5)); seven=$((base + 6)); web=$((base + 7)); emotes=$((base + 8)); earlier=$((base + 10)); }
+ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 2)); kick=$((base + 3)); tube=$((base + 4)); kick_chat=$((base + 5)); seven=$((base + 6)); web=$((base + 7)); emotes=$((base + 8)); earlier=$((base + 10)); translator=$((base + 11)); }
 case ${2:-} in
 build)
   [ -f "$dir/port" ] || echo $((20000 + RANDOM % 20000)) > "$dir/port"; ports
@@ -100,7 +104,10 @@ up|alone)
   EMOTES_PORT=$emotes node "$here/emotes.mjs" > emotes.log 2>&1 & echo $! >> pids
   for _ in $(seq 40); do grep -q ready emotes.log && break; sleep 0.1; done
   EARLIER_PORT=$earlier IRC_PORT=$irc node "$here/earlier.mjs" > earlier.log 2>&1 & echo $! >> pids
-  if [ "$2" = up ]; then COVEN_TWITCH_RECENT_MESSAGES=${RECENT:-} COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret COVEN_KICK_ID=kickid COVEN_KICK_SECRET=kicksecret COVEN_GOOGLE_ID=${GOOGLE-111-host.apps.googleusercontent.com} COVEN_GOOGLE_SECRET=${GOOGLE-GOCSPX-host} ./server > server.log 2>&1 & echo $! >> pids; fi
+  TRANSLATOR_PORT=$translator node "$here/translator.mjs" > translator.log 2>&1 & echo $! >> pids
+  nomac=${TRANSLATE:-}; [ "$nomac" = both ] && nomac=
+  case ${TRANSLATE:-} in true|both) lt=http://localhost:$translator;; http*) lt=$TRANSLATE;; *) lt=;; esac
+  if [ "$2" = up ]; then COVEN_TRANSLATE_URL=$lt COVEN_TWITCH_RECENT_MESSAGES=${RECENT:-} COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret COVEN_KICK_ID=kickid COVEN_KICK_SECRET=kicksecret COVEN_GOOGLE_ID=${GOOGLE-111-host.apps.googleusercontent.com} COVEN_GOOGLE_SECRET=${GOOGLE-GOCSPX-host} ./server > server.log 2>&1 & echo $! >> pids; fi
   WEB_PORT=$web node "$here/web.mjs" > web.log 2>&1 & echo $! >> pids
   TUBE_PORT=$tube node "$here/youtube.mjs" > youtube.log 2>&1 & echo $! >> pids
   if [ "$2" = up ]; then
@@ -108,7 +115,7 @@ up|alone)
   node "$here/join.mjs" "$port" "$(sed -n 's#.*/i/\([^ ]*\).*#\1#p' server.log | head -1)" ${CHANNELS:-modded other https://kick.com/kicker} || exit 1
   (umask 077; python3 -c "import json; json.dump({'host':'localhost','port':$port,'tls':False,'token':open('token').read()},open('home/account.json','w'))")
   fi
-  HOME=$dir/home/me COVEN_HOME=$dir/home ./app > app.log 2>&1 & echo $! >> pids
+  NO_MAC_TRANSLATION=$nomac HOME=$dir/home/me COVEN_HOME=$dir/home ./app > app.log 2>&1 & echo $! >> pids
   sleep 2; "$here/try.sh" "$dir" do 'size 1000 720' 1 ;;
 do)
   printf '%b' "$3" > "$dir/home/cmd.t"; mv "$dir/home/cmd.t" "$dir/home/cmd"
@@ -120,6 +127,7 @@ twitch) ports; curl -s "http://localhost:$api$3" ;;
 seven) ports; curl -s "http://localhost:$seven$3" ;;
 emotes) ports; curl -s "http://localhost:$emotes$3" ;;
 earlier) ports; curl -s "http://localhost:$earlier$3" ;;
+translator) ports; curl -s "http://localhost:$translator$3" ;;
 chatterino) node "$here/chatterino.mjs" "$dir/home/me" ${3:-} ;;
 tokens) grep -rlF made-up-token "$dir" --exclude-dir=src ;;
 down)

@@ -1,0 +1,212 @@
+namespace coven_server
+
+const EN_ES: Vec<protocol.Language> = [protocol.Language { id: "en", name: "English" }, protocol.Language { id: "es", name: "Spanish" }]
+
+/// Two users, 1 and 2, who both have channel 1, with `n` messages in Spanish in it; and a translator.
+fn abroad(n: i64) -> Hub needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let _ = sql.migrate(migrations())?
+    let h = Hub.new()?
+    h.lingua.on = true
+    joined(mut h, "kaia", 1000)?
+    joined(mut h, "zork", 1000)?
+    for at in 0..2u64 { h.ask(at, .Add { platform: "twitch", name: "forsen" }, 1000)? }
+    h.hear(lines(["@id=m$i;user-id=7;tmi-sent-ts=2000 :x!x@x PRIVMSG #forsen :@Ana esto es el mensaje $i" for i in 1..n + 1]), 2000)?
+    h.rendered(.Languages { all: EN_ES }, 2000)
+    for at in 0..2u64 { let _ = heard(mut h, at) }
+    h
+}
+
+fn asks_for(mut h: Hub, at: u64, id: i64, seq: i64, asked: bool = false, now: i64 = 2000) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    h.ask(at, .Translate { id, channel: 1, seq, to: "en", asked }, now)?
+    h.tend_translations(now)
+}
+
+fn rendered_as(mut h: Hub, came: protocol.Came, text: str = "", now: i64 = 2000) { h.rendered(.Answer { known: Translation { came, language: "Spanish", text: text.clone() } }, now); h.tend_translations(now) }
+
+/// What the translator has now, or 0.
+fn being_done(h: Hub) -> i64 { if h.lingua.now is .Some(p) { p.id } else { 0 } }
+
+/// The answers to seat `at`, as `id came`.
+fn answers_to(mut h: Hub, at: u64) -> Vec<str> {
+    let out: Vec<str> = ["$id $came" for e in h.seats[at].out if e is .Translated { id, came, .. }]
+    h.seats[at].out = []
+    out
+}
+
+test "a message is translated once, whoever asks, and only the server's own words are sent" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = abroad(2)?
+        asks_for(mut h, 0, 5, 1)?
+        asks_for(mut h, 1, 6, 1)?
+        assert h.lingua.now is .Some(p) && p.words.text == "@Ana esto es el mensaje 1" && p.words.clue == "esto es el mensaje 1" && h.lingua.waiting.len() == 1
+        rendered_as(mut h, .Done, "@Ana this is message 1")
+        assert heard(mut h, 0) == [std.json.encode(protocol.Event.Translated { id: 5, came: .Done, language: "Spanish", text: "@Ana this is message 1" })]
+        assert answers_to(mut h, 1) == ["6 Came.Done"] && being_done(h) == 0
+        // After an hour or two it is forgotten.
+        asks_for(mut h, 0, 7, 1, false, 2000 + KNOWN_MS)?
+        assert answers_to(mut h, 0) == ["7 Came.Done"]
+        asks_for(mut h, 0, 8, 1, false, 2000 + 2 * KNOWN_MS)?
+        assert being_done(h) == 8
+    }
+}
+
+test "what isn't in a chat of the user is refused, and so is a language nobody offers" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = abroad(1)?
+        h.ask(1, .Remove { channel: 1 }, 2000)?
+        let _ = answers_to(mut h, 1)
+        asks_for(mut h, 1, 1, 1)?
+        asks_for(mut h, 0, 2, 99)?
+        h.ask(0, .Translate { id: 3, channel: protocol.WHISPERS, seq: 1, to: "en", asked: true }, 2000)?
+        h.ask(0, .Translate { id: 4, channel: 1, seq: 1, to: "de", asked: true }, 2000)?
+        assert answers_to(mut h, 1) == ["1 Came.Never"] && answers_to(mut h, 0) == ["2 Came.Failed", "3 Came.Never", "4 Came.Never"] && h.lingua.waiting.is_empty()
+        h.lingua.on = false
+        asks_for(mut h, 0, 5, 1)?
+        assert answers_to(mut h, 0) == ["5 Came.Never"]
+    }
+}
+
+test "users take turns, what they asked for goes first, and the oldest is dropped" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = abroad(20)?
+        for i in 1..12i64 { asks_for(mut h, 0, i, i)? }
+        // One is being done and eight wait.
+        assert answers_to(mut h, 0) == ["2 Came.Busy", "3 Came.Busy"] && being_done(h) == 1
+        asks_for(mut h, 1, 101, 15)?
+        asks_for(mut h, 1, 102, 16, true)?
+        let order: Vec<i64> = []
+        for i in 0..5u64 { rendered_as(mut h, .Unsure); order.push(being_done(h)) }
+        assert order == [102, 4, 101, 5, 6]
+        // Whoever hung up is passed over.
+        h.seats[0].id = 77
+        rendered_as(mut h, .Unsure)
+        assert being_done(h) == 0 && h.lingua.waiting.is_empty()
+    }
+}
+
+test "nobody uses more than their share of a minute" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = abroad(3)?
+        h.lingua.minute_ms = 2000
+        h.lingua.used.insert(1, EACH_MINUTE - 1)
+        asks_for(mut h, 0, 1, 1)?
+        rendered_as(mut h, .Done, "x")
+        asks_for(mut h, 0, 2, 2)?
+        assert answers_to(mut h, 0) == ["1 Came.Done", "2 Came.Busy"]
+        asks_for(mut h, 1, 3, 2)?
+        assert being_done(h) == 3
+        rendered_as(mut h, .Same)
+        asks_for(mut h, 0, 4, 3, false, 2000 + MINUTE_MS)?
+        assert being_done(h) == 4
+    }
+}
+
+test "a translator that is down is left alone, longer each time" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = abroad(9)?
+        for i in 1..4i64 { asks_for(mut h, 0, i, i)? }
+        rendered_as(mut h, .Down)
+        assert answers_to(mut h, 0) == ["1 Came.Down", "2 Came.Down", "3 Came.Down"]
+        asks_for(mut h, 0, 4, 1, true, 2000 + REST_MS - 1)?
+        assert answers_to(mut h, 0) == ["4 Came.Down"] && being_done(h) == 0
+        asks_for(mut h, 0, 5, 1, true, 2000 + REST_MS)?
+        assert being_done(h) == 5
+        rendered_as(mut h, .Down, "", 10000)
+        assert h.lingua.rest_ms == 10000 + 2 * REST_MS
+        for _ in 0..70u64 { h.lingua.now = .Some(Plea { seat: 1, user: 1, id: 1, key: "", words: protocol.Words { text: "", clue: "" }, to: "en", asked: false }); rendered_as(mut h, .Down, "", 10000) }
+        assert h.lingua.rest_ms == 10000 + LONGEST_REST_MS
+        h.rendered(.Languages { all: EN_ES }, 10000)
+        asks_for(mut h, 0, 6, 1, false, 10000)?
+        assert being_done(h) == 6
+    }
+}
+
+test "a user's language is on all their devices" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = abroad(1)?
+        h.ask(0, .SetLanguage { id: "nb" }, 1)?
+        h.ask(0, .SetLanguage { id: "a b" }, 1)?
+        assert language_of(1)? == "nb" && language_of(2)?.is_empty() && answers_to(mut h, 0).is_empty()
+        h.ask(0, .AddDevice, 1)?
+        let code = if h.seats[0].out[0] is .Code { code, .. } { code.clone() } else { "" }
+        let at = sit(mut h, 9)
+        h.ask(at, .Claim { version: protocol.VERSION, code, user: "", device: "two" }, 1)?
+        assert h.seats[at].out.contains(.Language { id: "nb" }) && h.seats[at].out.contains(.Translator { on: true, languages: EN_ES })
+        h.ask(at, .SetLanguage { id: "es" }, 1)?
+        assert h.seats[0].out.contains(.Language { id: "es" })
+    }
+}
+
+test "which language it is" {
+    let en_es: Vec<LtGuess> = [LtGuess { language: "en", confidence: 70.0 }, LtGuess { language: "es", confidence: 29.0 }]
+    assert pick_language(en_es, "de", true) == "en" && pick_language(en_es, "de", false).is_empty()
+    // Close to the user's own it is left alone, unless they ask.
+    assert pick_language([LtGuess { language: "da", confidence: 92.0 }, LtGuess { language: "nb", confidence: 8.0 }], "nb", false) == "nb"
+    assert pick_language([LtGuess { language: "da", confidence: 92.0 }, LtGuess { language: "nb", confidence: 8.0 }], "nb", true) == "da"
+    for asked in [true, false] { assert pick_language([LtGuess { language: "en", confidence: 0.0 }], "es", asked).is_empty() && pick_language([], "es", asked).is_empty() }
+}
+
+/// Answers each of these on a connection of its own, as LibreTranslate does; returns what was asked.
+fn play_translator(listener: std.os.Fd, answers: Vec<str>) -> Vec<str> needs { std.sys.Net } fails { std.sys.IoError } {
+    let asked: Vec<str> = []
+    for a in answers {
+        let c = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move c)
+        let b = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv_upto(c, mut b, 65536)?
+        let (status, body) = cut(a, " ")
+        std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 $status X\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n$body"))?
+        asked.push(b.to_str() ?? "")
+    }
+    asked
+}
+
+/// What becomes of `text` into English when the translator answers so, and what it was asked.
+fn rendering(text: str, answers: Vec<str>) -> (Translation, Vec<str>) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?.to_u64()
+    scope {
+        let translator = fork { play_translator(listener, answers)? }
+        let b = Booth.new(Interpreter { at: protocol.Address { host: "127.0.0.1", port, tls: false, path: "/lt" }, key: "hush" })
+        b.known = [LtLanguage { code: "en", name: "English", targets: ["en", "es"] }, LtLanguage { code: "es", name: "Spanish", targets: ["en", "es"] }, LtLanguage { code: "fr", name: "French", targets: ["fr"] }]
+        let words = protocol.words_of(protocol.Message { seq: 1, kind: .Chat, text: text.clone(), sent_ms: 0 })
+        let k = b.render(Plea { seat: 1, user: 1, id: 1, key: "", words, to: "en", asked: false })
+        Booth.close(move b)
+        let asked: Vec<str> = match translator.join() { .Ok(a) => a, .Err(_) => [] }
+        (k, asked)
+    }
+}
+
+test "how LibreTranslate is asked, and that names stay as they are" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let es = r#"200 [{"confidence":100.0,"language":"es"}]"#
+        let (k, asked) = rendering("@Pepe_Luis99 eso fue monkaS \"muy\" bueno https://a.example/x", [es.clone(), r#"200 {"translatedText":["that was","\"very\"\tgood"]}"#])?
+        assert k.came is .Done && k.language == "Spanish" && k.text == "@Pepe_Luis99 that was monkaS \"very\" good"
+        assert asked[0].starts_with("POST /lt/detect ") && asked[0].ends_with(r#"{"q":"eso fue \"muy\" bueno","api_key":"hush"}"#)
+        assert asked[1].starts_with("POST /lt/translate ") && asked[1].contains("\r\nContent-Type: application/json\r\n") && asked[1].ends_with(r#"{"q":["eso fue","\"muy\" bueno"],"source":"es","target":"en","format":"text","api_key":"hush"}"#)
+        // Nothing is translated when there is no need or no way.
+        assert rendering("this is fine", [r#"200 [{"confidence":90.0,"language":"en"}]"#])?.0.came is .Same
+        assert rendering("wo ist das", [r#"200 [{"confidence":0.0,"language":"en"}]"#])?.0.came is .Unsure
+        assert rendering("c'est la vie", [r#"200 [{"confidence":99.0,"language":"fr"}]"#])?.0.came is .Never
+    }
+}
+
+test "answers that are no answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let es = r#"200 [{"confidence":100.0,"language":"es"}]"#
+        for bad in ["403 {\"error\":\"Invalid API key\"}", "429 {\"error\":\"Slowdown\"}", "200 <html>", "502 "] { assert rendering("eso fue bueno", [bad.clone()])?.0.came is .Down }
+        assert rendering("eso fue bueno", [es.clone(), "503 {}"])?.0.came is .Down && rendering("eso fue bueno", [es.clone(), "200 {}"])?.0.came is .Down
+        // About one text, so others may go on.
+        for bad in ["400 {\"error\":\"too long\"}", "500 {}", "200 {\"translatedText\":[]}"] { assert rendering("eso fue bueno", [es.clone(), bad.clone()])?.0.came is .Failed }
+        // Nobody there.
+        assert rendering("eso fue bueno", [])?.0.came is .Down
+    }
+}
+
+test "the host's translator" {
+    assert setup("").interpreter() is .Ok(.None)
+    assert setup("[translate]\nurl = \"http://localhost:5000\"\nkey = \"hush\"").interpreter() is .Ok(.Some(i)) && i.at.port == 5000 && i.key == "hush"
+    assert setup("[translate]\nurl = \"http://me:hush@localhost\"").interpreter() is .Err(why) && !why.contains("hush")
+    assert var_name("translate.url") == "COVEN_TRANSLATE_URL"
+}

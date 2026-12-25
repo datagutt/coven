@@ -1,0 +1,80 @@
+/// Translation by the server, for apps whose computer can't do it: what is asked and answered, and which of
+/// a message's words are translated. The server never gets text from an app, only which message is meant.
+namespace protocol
+
+/// `id` is such as "en", "pt-BR" and "zh-Hans".
+@derive(std.Json, std.Eq, std.Show)
+pub struct Language { id: str, name: str }
+
+/// What came of it. `Same` was in the user's language already, `Unsure` in one that can't be told, and `Never`
+/// in one that can't be translated into theirs. With `Down` the translator doesn't answer, and with `Busy`
+/// there was too much to do; those may work later.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Came { Done, Same, Unsure, Never, Failed, Down, Busy }
+
+/// Where a translator is. Only a host says that.
+@derive(std.Eq, std.Show)
+pub struct Address { host: str, port: u64, tls: bool, path: str }
+
+/// Reads `http://localhost:5000` and the like. A name, a password or a question in it is refused.
+pub fn read_address(text: str) -> Option<Address> {
+    let rest = text.trim().clone()
+    let tls = rest.starts_with("https://")
+    if !tls && !rest.starts_with("http://") { return .None }
+    let start: u64 = if tls { 8 } else { 7 }
+    rest = rest[start..rest.len()].clone()
+    let slash = rest.find("/") ?? rest.len()
+    let host = rest[0..slash].clone()
+    let path = rest[slash..rest.len()].clone()
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    let port: u64 = if tls { 443 } else { 80 }
+    if (try host.find(":")) is .Ok(at) {
+        port = std.num.parse_u64(host[at + 1..host.len()]) ?? return .None
+        host = host[0..at].clone()
+    }
+    for i in 0..path.len() { let b = path.byte(i); if !(alnum(b) || b == '/' || b == '-' || b == '_' || b == '.') { return .None } }
+    if port == 0 || port > 65535 || !valid_host(host) { return .None }
+    .Some(Address { host: move host, port, tls, path: move path })
+}
+
+/// The language without the country or script: "pt" for "pt-BR". Norwegian has two names for the same.
+pub fn language_base(id: str) -> str {
+    let base = id[0..id.find("-") ?? id.len()].clone()
+    if base == "no" { "nb" } else { base }
+}
+
+/// A message's words without emotes, emoji and links. `clue` is for finding the language: it also has
+/// no names, nor words like monkaS, which are emotes the channel doesn't have.
+pub struct Words { text: str, clue: str }
+
+fn camel(w: view str) -> bool {
+    for i in 1..w.len() { if w.byte(i) >= 'A' && w.byte(i) <= 'Z' && w.byte(i - 1) >= 'a' && w.byte(i - 1) <= 'z' { return true } }
+    false
+}
+
+/// Whether a character is a picture, or belongs to one.
+fn pictured(c: u32) -> bool { (c >= 0x1f000 && c < 0x20000) || (c >= 0x2600 && c < 0x27c0) || (c >= 0x2b00 && c < 0x2c00) || (c >= 0x2300 && c < 0x2400) || c == 0xfe0f || c == 0x200d || c == 0x20e3 || (c >= 0xe0000 && c < 0xe0080) }
+
+/// Whether a word isn't language and stays as it is: names, commands, and unknown emotes.
+pub fn stays(w: view str) -> bool { w.starts_with("@") || w.starts_with("#") || w.starts_with("!") || camel(w) }
+
+pub fn words_of(m: Message) -> Words {
+    let b = std.bytes.of_str(m.text)
+    for e in m.emotes {
+        for at in e.at {
+            // Places outside the text can only come from a broken platform.
+            if e.len == 0 || e.len > m.text.len() || at > m.text.len() - e.len || !m.text.is_char_boundary(at) || !m.text.is_char_boundary(at + e.len) { continue }
+            for i in at..at + e.len { b[i] = ' ' }
+        }
+    }
+    let text: Vec<str> = []
+    let clue: Vec<str> = []
+    for part in std.text.split(std.text.from_utf8_lossy(b), " ") {
+        let w = ""
+        for c in part.chars() { if !pictured(c) { std.text.push_char(mut w, c) } }
+        if w.trim().is_empty() || w.contains("://") || w.starts_with("www.") { continue }
+        if !stays(w) { clue.push(w.clone()) }
+        text.push(w)
+    }
+    Words { text: std.text.join(text, " "), clue: std.text.join(clue, " ") }
+}

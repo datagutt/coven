@@ -1,0 +1,113 @@
+/// Translation by the server, for Linux, Windows and Macs where macOS can't. An app never sends text, only which
+/// message it means, and asks for no more than what is on screen (App.next_up).
+namespace coven
+
+const MAC: str = "macOS"
+const SERVER: str = "The server"
+/// Answers that macOS doesn't give, as its own are in native/translate_mac.m.
+const DOWN: str = "7"
+const BUSY: str = "8"
+const REWORDED: str = "9"
+
+pub enum Fixing { Type { text: str }, Save }
+
+fn App.by_server(a: App) -> bool { a.ink.tongue.by == SERVER }
+
+/// Where `id` is in a list of languages, or else another kind of the same language.
+fn like_language(all: Vec<(str, str)>, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for i in 0..all.len() { if all[i].0 == id { return .Some(i) } }
+    for i in 0..all.len() { if protocol.language_base(all[i].0) == protocol.language_base(id) { return .Some(i) } }
+    .None
+}
+
+/// Takes what the server said of its translator, if that is new. The language of the computer goes first,
+/// which is then the one it translates into until the user chooses; without that, English.
+fn App.meet_translator(mut a: App) -> bool needs { NativeTranslate } {
+    if !a.m.translator_new { return false }
+    a.m.translator_new = false
+    let out = std.buf.filled<u8>(64, 0)
+    let n = { let into: [u8] = std.buf.slice_mut(mut out, 0, 64); NativeTranslate.own(mut into) }
+    a.use_server(std.text.from_utf8_lossy(std.buf.slice(out, 0, n)))
+    true
+}
+
+fn App.use_server(mut a: App, own: str) {
+    let (on, languages) = a.m.translator ?? return
+    let all: Vec<(str, str)> = [(l.id.clone(), l.name.clone()) for l in languages]
+    // "nb_NO.UTF-8" on Linux.
+    let id = own[0..own.find(".") ?? own.len()].clone().replace("_", "-").clone()
+    let first = like_language(all, id) ?? like_language(all, "en") ?? 0
+    if first > 0 { if (try all.remove(first)) is .Ok(l) { all.insert(0, l) ?? () } }
+    let before = a.reads()
+    a.ink.tongue.by = if on { SERVER } else { "" }
+    a.ink.tongue.languages = all
+    if a.reads() != before { a.ink.tongue.forget() }
+}
+
+/// Another device of the user chose a language, or this one did before the server could keep that.
+fn App.take_language(mut a: App, id: str) {
+    if id == a.prefs.language { return }
+    if id.is_empty() { a.m.ask(.SetLanguage { id: a.prefs.language.clone() }); return }
+    let before = a.reads()
+    a.prefs.language = id.clone()
+    a.save_prefs = true
+    if a.reads() != before { a.ink.tongue.forget() }
+}
+
+/// `x` is the message as the server has it, and `seen` as the user sees it.
+fn App.ask_server(mut a: App, id: i64, channel: i64, x: protocol.Message, seen: protocol.Message, to: str, asked: bool) {
+    // A whisper stays where it is. And the server would translate the words that the user put others in place of.
+    if x.to.is_some() || channel < 0 { a.ink.tongue.heard.push("$id\t4\t\t") }
+    else if x.text != seen.text { a.ink.tongue.heard.push("$id\t$REWORDED\t\t") }
+    else { a.m.ask(.Translate { id, channel, seq: x.seq, to: to.clone(), asked }) }
+}
+
+fn App.take_translated(mut a: App, id: i64, came: protocol.Came, language: str, text: str) {
+    let what = match came { .Done => "1", .Never => "3", .Failed => "4", .Same => "5", .Unsure => "6", .Down => DOWN, .Busy => BUSY }
+    a.ink.tongue.heard.push("$id\t$what\t$language\t$text")
+}
+
+/// The settings while nothing translates.
+fn draw_no_translation(a: App, mut v: ui.View<Msg>) {
+    let (on, _) = a.m.translator ?? return
+    let l = a.look
+    say(mut v, "translation", "Translation", 15.0, ui.FACE_SEMIBOLD, l.text)
+    say(mut v, "translation_none", if on { "The server's translator hasn't answered yet. The first time it may need some minutes to fetch its languages." }
+        else if a.is_local() { "Coven can translate messages with LibreTranslate, a free program that you run yourself. Coven's README on GitHub says how." }
+        else if a.m.host { "This server can translate messages with LibreTranslate, which you run beside it. Coven's README on GitHub says how." }
+        else { "This server doesn't translate messages. Its host can turn that on." }, 13.0, ui.FACE_REGULAR, l.muted)
+    draw_own_translator(a, mut v)
+}
+
+/// Where the translator of the server on this computer is. On others only the host's file says that.
+fn draw_own_translator(a: App, mut v: ui.View<Msg>) {
+    if !a.is_local() { return }
+    let l = a.look
+    let typed = a.local.translator ?? a.local.choice.translate
+    v.row("translator_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style {
+            pad: ui.Insets.xy(10.0, 6.0), radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("address")
+            bg: .Some(l.bg), color: .Some(if typed.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+        })
+        v.field("address", "http://localhost:5000", typed, ui.FieldSpec { style: st }) { move text => locally(.Translator { what: .Type { text } }) }
+        v.on_key(.Enter, .{}, locally(.Translator { what: .Save }))
+        if typed.trim() != a.local.choice.translate { button(a, mut v, "save", "Save", true, locally(.Translator { what: .Save })) }
+    }
+    if a.local.translator_wrong { say(mut v, "translator_wrong", "That isn't an address. It looks like http://localhost:5000", 13.0, ui.FACE_REGULAR, l.warn) }
+    say(mut v, "translator_how", "The address of your LibreTranslate. The messages you have translated are sent there. Leave it empty for none.", 13.0, ui.FACE_REGULAR, l.muted)
+}
+
+fn App.fix_translator(mut a: App, what: Fixing) {
+    match what {
+        .Type { text } => { a.local.translator = .Some(text.clone()); a.local.translator_wrong = false }
+        .Save => {
+            let typed = (a.local.translator ?? return).trim().clone()
+            if !typed.is_empty() && protocol.read_address(typed).is_none() { a.local.translator_wrong = true; return }
+            a.local.translator = .None
+            if typed == a.local.choice.translate { return }
+            a.local.choice.translate = typed
+            a.keep_local(true)
+        }
+    }
+}

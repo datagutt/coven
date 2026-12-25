@@ -1,0 +1,336 @@
+/// Translates messages for apps whose computer can't, with a LibreTranslate that the host runs beside the
+/// server (https://docs.libretranslate.com/api/). Without `translate.url` there is none, and nothing is sent.
+///
+/// An app only says which message it wants. So what goes to the translator is what the server itself read in a
+/// chat the user has: never a whisper, a line about moderation or a message AutoMod holds, and nothing an app made up.
+/// Where the translator is, only the host says. Text and the key are never logged.
+///
+/// One message is translated at a time. The users take turns, what waits longest is dropped when too much does,
+/// and a translator that fails is left alone for a while.
+namespace coven_server
+
+const LANGUAGES: str = "CREATE TABLE languages(user_id INTEGER PRIMARY KEY, id TEXT NOT NULL);"
+
+/// How many may wait: of one user, and of all.
+const EACH_WAITS: u64 = 8
+const ALL_WAIT: u64 = 40
+/// What one user and all may use in a minute. A translation takes as long as about ten looks at what language
+/// something is in, which is all that most messages need.
+const EACH_MINUTE: u64 = 600
+const ALL_MINUTE: u64 = 1800
+const TRANSLATED: u64 = 10
+const MINUTE_MS: i64 = 60000
+/// Translations are remembered until there are twice so many, or for one to two hours.
+const MAX_KNOWN: u64 = 1000
+const KNOWN_MS: i64 = 3600000
+/// The rest after a failure, which doubles up to the longest.
+const REST_MS: i64 = 5000
+const LONGEST_REST_MS: i64 = 300000
+/// How often the translator is asked for its languages, and how soon again after a failure: it may still be
+/// starting, which takes minutes the first time.
+const LEARN_NS: u64 = 3600000000000
+const LEARN_AGAIN_NS: u64 = 10000000000
+const MAX_RENDERED: u64 = 262144
+/// How sure it must be of a language, in percent, when the user didn't ask for that message, and how
+/// likely the user's own may be.
+const SURE: f64 = 90.0
+const OWN: f64 = 5.0
+
+pub struct Interpreter { at: protocol.Address, key: str }
+
+/// One message to translate, for the device in `seat`. `key` is what it is remembered by.
+pub struct Plea { seat: u64, user: i64, id: i64, key: str, words: protocol.Words, to: str, asked: bool }
+
+/// What came of one. `language` is the name of the one it was in.
+pub struct Translation { came: protocol.Came, language: str = "", text: str = "", asked: bool = false }
+
+/// The translator's task to the hub.
+pub enum Rendered { Languages { all: Vec<protocol.Language> }, Answer { known: Translation } }
+
+pub struct Lingua {
+    on: bool = false
+    languages: Vec<protocol.Language> = []
+    waiting: Vec<Plea> = []
+    /// What the translator has now, and whether its task must still be told.
+    now: Option<Plea> = .None
+    fresh: bool = false
+    /// The user whose turn was last.
+    last: i64 = 0
+    /// When `known` is full or old it becomes `older`.
+    known: Map<str, Translation> = Map.new()
+    older: Map<str, Translation> = Map.new()
+    turned_ms: i64 = 0
+    /// What each user used in this minute.
+    used: Map<i64, u64> = Map.new()
+    minute_ms: i64 = 0
+    fails: u64 = 0
+    rest_ms: i64 = 0
+}
+
+pub fn Setup.interpreter(s: Setup) -> Result<Option<Interpreter>, str> {
+    let url = s.get("translate.url", "")
+    if url.is_empty() { return .Ok(.None) }
+    let at = protocol.read_address(url) ?? return .Err("translate.url must be an address such as http://localhost:5000, without a name or password in it.")
+    .Ok(.Some(Interpreter { at, key: s.get("translate.key", "") }))
+}
+
+// ---- The hub's part
+
+fn Hub.translator_event(h: Hub) -> protocol.Event { .Translator { on: h.lingua.on, languages: h.lingua.languages.clone() } }
+
+fn language_of(user: i64) -> str needs { sql.Db } fails { sql.Error } { sql"SELECT id FROM languages WHERE user_id = $user".scalar_opt<str>()? ?? "" }
+
+fn Hub.set_language(mut h: Hub, at: u64, user: i64, id: str) needs { sql.Db } fails { sql.Error } {
+    if !made_of(id, 1, 20, { b => is_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' }) { return }
+    let _ = sql"INSERT INTO languages(user_id, id) VALUES($user, $id) ON CONFLICT(user_id) DO UPDATE SET id = excluded.id".exec()?
+    h.tell_others(at, user, .Language { id: id.clone() })
+}
+
+fn Hub.answer_plea(mut h: Hub, seat: u64, id: i64, k: Translation) { h.tell_seat(seat, .Translated { id, came: k.came, language: k.language.clone(), text: k.text.clone() }) }
+
+fn Lingua.forget_old(mut l: Lingua, now_ms: i64) {
+    if l.known.len() < MAX_KNOWN && now_ms - l.turned_ms < KNOWN_MS { return }
+    l.older = std.mem.replace(mut l.known, Map.new())
+    l.turned_ms = now_ms
+}
+
+/// What is remembered. What was only looked at in passing is looked at better when a user asks for it.
+fn Lingua.recall(mut l: Lingua, key: str, asked: bool, now_ms: i64) -> Option<Translation> {
+    l.forget_old(now_ms)
+    let found = l.known.lookup(key)
+    if found.is_none() { found = l.older.lookup(key) }
+    if found is .Some(k) && asked && !k.asked && !(k.came is .Done) { return .None }
+    found
+}
+
+/// Whether this user, or all together, used up this minute.
+fn Lingua.spent(mut l: Lingua, user: i64, now_ms: i64) -> bool {
+    if now_ms - l.minute_ms >= MINUTE_MS { l.used = Map.new(); l.minute_ms = now_ms }
+    let all: u64 = 0
+    for u in l.used.keys() { all += l.used.lookup(u) ?? 0 }
+    all >= ALL_MINUTE || (l.used.lookup(user) ?? 0) >= EACH_MINUTE
+}
+
+/// The one to drop when too many wait: the oldest, of `user` unless that is 0, but rather none that was asked for.
+fn Lingua.oldest(l: Lingua, user: i64) -> u64 {
+    let first: Option<u64> = .None
+    for i in 0..l.waiting.len() {
+        if user != 0 && l.waiting[i].user != user { continue }
+        if !l.waiting[i].asked { return i }
+        if first.is_none() { first = .Some(i) }
+    }
+    first ?? 0
+}
+
+/// Takes the next one out: from the user after the last, and of theirs first what they asked for.
+fn Lingua.next(mut l: Lingua) -> Option<Plea> {
+    let best: Option<(bool, i64, bool, u64)> = .None
+    for i in 0..l.waiting.len() {
+        let p = l.waiting[i]
+        let rank = (p.user <= l.last, p.user, !p.asked, i)
+        if best is .Some(b) && b <= rank { continue }
+        best = .Some(rank)
+    }
+    let (_, user, _, i) = best ?? return .None
+    l.last = user
+    (try l.waiting.remove(i)).ok()
+}
+
+/// Has a message translated for the device in seat `at`.
+fn Hub.translate(mut h: Hub, at: u64, user: i64, id: i64, channel: i64, seq: i64, to: str, asked: bool, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let seat = h.seats[at].id
+    if !h.lingua.on || !h.lingua.languages.any({ l => l.id == to }) || !has_channel(user, channel)? { h.answer_plea(seat, id, Translation { came: .Never }); return }
+    let stored = sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = $seq AND channel_id = $channel".query_opt<Stored>()?
+    let m = if stored is .Some(s) { to_message(s) } else { h.answer_plea(seat, id, Translation { came: .Failed }); return }
+    let words = protocol.words_of(m)
+    if m.kind is .System || words.text.is_empty() { h.answer_plea(seat, id, Translation { came: .Same }); return }
+    let key = "$to ${words.text}"
+    if h.lingua.recall(key, asked, now_ms) is .Some(k) { h.answer_plea(seat, id, k); return }
+    if now_ms < h.lingua.rest_ms { h.answer_plea(seat, id, Translation { came: .Down }); return }
+    h.lingua.waiting.push(Plea { seat, user, id, key, words, to: to.clone(), asked })
+    let own: u64 = 0
+    for p in h.lingua.waiting { if p.user == user { own += 1 } }
+    if own <= EACH_WAITS && h.lingua.waiting.len() <= ALL_WAIT { return }
+    let i = h.lingua.oldest(if own > EACH_WAITS { user } else { 0 })
+    if (try h.lingua.waiting.remove(i)) is .Ok(p) { h.answer_plea(p.seat, p.id, Translation { came: .Busy }) }
+}
+
+/// Picks what the translator does next, when it does nothing.
+fn Hub.tend_translations(mut h: Hub, now_ms: i64) {
+    while h.lingua.now.is_none() && h.lingua.next() is .Some(p) {
+        if h.seat(p.seat).is_none() { continue }
+        // The same message may have been waiting twice.
+        if h.lingua.recall(p.key, p.asked, now_ms) is .Some(k) { h.answer_plea(p.seat, p.id, k); continue }
+        if h.lingua.spent(p.user, now_ms) { h.answer_plea(p.seat, p.id, Translation { came: .Busy }); continue }
+        h.lingua.now = .Some(p.clone())
+        h.lingua.fresh = true
+    }
+}
+
+/// Takes what the translator's task says.
+pub fn Hub.rendered(mut h: Hub, r: Rendered, now_ms: i64) {
+    match r {
+        .Languages { all } => {
+            h.lingua.languages = all.clone()
+            h.lingua.fails = 0
+            h.lingua.rest_ms = 0
+            let e = h.translator_event()
+            for i in 0..h.seats.len() { if h.seats[i].session.is_some() { h.seats[i].out.push(e.clone()) } }
+        }
+        .Answer { known } => {
+            let p = (h.lingua.now ?? return).clone()
+            h.lingua.now = .None
+            if known.came is .Down {
+                h.lingua.fails += 1
+                let rest = REST_MS
+                for _ in 1..h.lingua.fails { rest = std.num.min<i64>(rest * 2, LONGEST_REST_MS) }
+                h.lingua.rest_ms = now_ms + rest
+                h.answer_plea(p.seat, p.id, known)
+                for w in std.mem.replace(mut h.lingua.waiting, []) { h.answer_plea(w.seat, w.id, known) }
+                return
+            }
+            h.lingua.fails = 0
+            h.lingua.used.insert(p.user, (h.lingua.used.lookup(p.user) ?? 0) + (if known.came is .Done { TRANSLATED } else { 1 }))
+            let k = known.clone()
+            k.asked = p.asked
+            h.lingua.forget_old(now_ms)
+            h.lingua.known.insert(p.key, k)
+            h.answer_plea(p.seat, p.id, known)
+        }
+    }
+}
+
+// ---- The translator's task
+
+@derive(std.Json) struct LtLanguage { code: str, name: str, targets: Vec<str> = [] }
+@derive(std.Json) struct LtDetect { q: str, api_key: str }
+@derive(std.Json) struct LtGuess { language: str, confidence: f64 }
+@derive(std.Json) struct LtAsk { q: Vec<str>, source: str, target: str, format: str = "text", api_key: str }
+@derive(std.Json) struct LtAnswer { translatedText: Vec<str> }
+
+linear struct Booth { with: Interpreter, site: fetch.Site, known: Vec<LtLanguage> }
+
+fn Booth.new(with: Interpreter) -> Booth { Booth { with: with.clone(), site: fetch.Site.new(with.at.host, with.at.port, with.at.tls), known: [] } }
+
+fn Booth.close(move b: Booth) needs { wire.NativeWire } { let Booth { site, .. } = move b; fetch.Site.close(move site) }
+
+fn Booth.ask(mut b: Booth, path: str, body: str) -> fetch.Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    b.site.ask("${b.with.at.path}$path", if body.is_empty() { "" } else { "Content-Type: application/json\r\n" }, body, MAX_RENDERED)?
+}
+
+/// Learns its languages, or says why not. What it writes itself isn't repeated: that could be anything.
+fn Booth.learn(mut b: Booth) -> str needs { wire.NativeWire, std.sys.Clock } {
+    let .Ok(r) = (try b.ask("/languages", "")) else { return "doesn't answer" }
+    if r.status != 200 { return "answers with ${r.status}" }
+    let all: Option<Vec<LtLanguage>> = try std.json.decode<Vec<LtLanguage>>(r.body.to_str() ?? "")
+    b.known = all ?? return "isn't a LibreTranslate"
+    if b.known.is_empty() { "has no languages" } else { "" }
+}
+
+fn Booth.name(b: Booth, id: str) -> str {
+    for l in b.known { if protocol.language_base(l.code) == protocol.language_base(id) { return tidy(l.name, 40) } }
+    id.clone()
+}
+
+/// The languages something can be translated into.
+fn Booth.offers(b: Booth) -> Vec<protocol.Language> {
+    [protocol.Language { id: l.code.clone(), name: tidy(l.name, 40) } for l in b.known if made_of(l.code, 1, 20, { c => c > ' ' && c < 127 }) && b.known.any({ o => o.code != l.code && o.targets.contains(l.code) })]
+}
+
+/// The language of a text, from what the translator thinks of it: "" when that can't be told. Asked for by the
+/// user it is the likeliest. Otherwise it has to be clear, and unlikely to be their own.
+fn pick_language(all: Vec<LtGuess>, to: str, asked: bool) -> str {
+    let best: Option<LtGuess> = .None
+    for g in all {
+        if !asked && g.confidence > OWN && protocol.language_base(g.language) == protocol.language_base(to) { return g.language.clone() }
+        if best is .Some(x) && x.confidence >= g.confidence { continue }
+        best = .Some(g.clone())
+    }
+    let b = best ?? return ""
+    // With 0 it only names English for want of anything.
+    if b.confidence <= 0.0 || (!asked && b.confidence < SURE) { "" } else { b.language }
+}
+
+/// Cuts a text into what is translated (true) and what stays as it is: the translator would write
+/// "@ Some _ one" for a name.
+fn parts_of(text: str) -> Vec<(bool, str)> {
+    let out: Vec<(bool, str)> = []
+    for w in std.text.split(text, " ") {
+        if w.is_empty() { continue }
+        let said = !protocol.stays(w)
+        if out.len() > 0 && out[out.len() - 1].0 == said { let n = out.len() - 1; out[n].1 = "${out[n].1} $w" } else { out.push((said, w.clone())) }
+    }
+    // Signs alone say nothing.
+    for i in 0..out.len() {
+        let letters = false
+        for c in out[i].1.chars() { if std.text.is_alphanumeric(std.text.Char(c)) { letters = true; break } }
+        if !letters { out[i].0 = false }
+    }
+    out
+}
+
+fn Booth.attempt(mut b: Booth, p: Plea) -> Translation needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad, std.Malformed } {
+    let clue = if p.words.clue.is_empty() { p.words.text } else { p.words.clue }
+    let r = b.ask("/detect", std.json.encode(LtDetect { q: clue.clone(), api_key: b.with.key.clone() }))?
+    if r.status != 200 { return Translation { came: .Down } }
+    let from = pick_language(std.json.decode<Vec<LtGuess>>(r.body.to_str()?)?, p.to, p.asked)
+    if from.is_empty() { return Translation { came: .Unsure } }
+    let language = b.name(from)
+    if protocol.language_base(from) == protocol.language_base(p.to) { return Translation { came: .Same, language } }
+    if !b.known.any({ l => protocol.language_base(l.code) == protocol.language_base(from) && l.targets.contains(p.to) }) { return Translation { came: .Never, language } }
+    let parts = parts_of(p.words.text)
+    let q = [text.clone() for (said, text) in parts if said]
+    if q.is_empty() { return Translation { came: .Same, language } }
+    let many = q.len()
+    let t = b.ask("/translate", std.json.encode(LtAsk { q, source: from, target: p.to.clone(), api_key: b.with.key.clone() }))?
+    // These are about this text, such as one longer than the host lets it take.
+    if t.status == 400 || t.status == 500 { return Translation { came: .Failed, language } }
+    if t.status != 200 { return Translation { came: .Down } }
+    let said = std.json.decode<LtAnswer>(t.body.to_str()?)?.translatedText
+    if said.len() != many { return Translation { came: .Failed, language } }
+    let n: u64 = 0
+    let words: Vec<str> = []
+    for (is_said, text) in parts { if is_said { words.push(tidy(said[n], 2000)); n += 1 } else { words.push(text.clone()) } }
+    Translation { came: .Done, language, text: std.text.join(words, " ") }
+}
+
+fn Booth.render(mut b: Booth, p: Plea) -> Translation needs { wire.NativeWire, std.sys.Clock } {
+    let k: Option<Translation> = try b.attempt(p)
+    k ?? Translation { came: .Down }
+}
+
+/// Runs until `asked` closes, or not at all when the host has no translator.
+pub fn interpret(with: Option<Interpreter>, asked: std.sync.Channel<Plea>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let with = with ?? return
+    let b = Booth.new(with)
+    let where = "the translator at ${with.at.host}:${with.at.port}"
+    let told: Vec<protocol.Language> = []
+    let state = "-"
+    let due: u64 = 0
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= due {
+            let why = b.learn()
+            due = now + (if why.is_empty() { LEARN_NS } else { LEARN_AGAIN_NS })
+            if why != state { log(if why.is_empty() { "$where has ${b.known.len()} languages" } else { "$where $why" }); state = why.clone() }
+            let all = b.offers()
+            if why.is_empty() && all != told {
+                told = all.clone()
+                if hub.send(.Rendered(.Languages { all })) is .Err(e) { discard(move e) }
+                wake.wake()
+            }
+        }
+        match asked.recv_timeout(due - std.num.min<u64>(std.sys.Clock.now(), due)) {
+            .Ok(p) => {
+                let known = b.render(p)
+                // It may come back with other languages.
+                if known.came is .Down { due = std.sys.Clock.now() + LEARN_AGAIN_NS; if state.is_empty() { state = "failed"; log("$where failed") } }
+                if hub.send(.Rendered(.Answer { known })) is .Err(e) { discard(move e) }
+                wake.wake()
+            }
+            .Err(.Closed) => break
+            .Err(_) => {}
+        }
+    }
+    Booth.close(move b)
+}
