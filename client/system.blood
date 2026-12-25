@@ -5,11 +5,16 @@ namespace coven
 
 /// A group of Coven's own lines folded under one divider.
 pub struct SystemGroup {
-    label: str
+    sum: SystemSum
     seqs: Vec<i64>
     /// In a merged split, the channels represented in the group; empty in a single-channel split.
     channels: Vec<i64> = []
 }
+
+/// What a group has, for its label: how often the server lost the chat, for how long and whether all
+/// of that was fetched later, how many lines are about emotes, and how many about something else.
+@derive(Copy, std.Eq, std.Show)
+pub struct SystemSum { gaps: u64 = 0, gap_ms: i64 = 0, filled: bool = true, emotes: u64 = 0, others: u64 = 0 }
 
 /// How one of Coven's own lines appears in a split.
 pub enum SystemRow {
@@ -115,34 +120,35 @@ fn system_font_size(s: Shape) -> f32 { std.f32.max(10.0, time_size(s.size) * 0.9
 /// A finger needs more room than a pointer.
 fn system_line_h(s: Shape) -> f32 { std.f32.max(std.f32.ceil(s.size * 1.15) + 6.0, if s.finger { 40.0 } else { 0.0 }) }
 
-/// Short centered label for a folded divider, built from the messages' facts.
-fn system_label(m: Model, items: Vec<SystemItem>) -> str {
-    let all_gaps = true
-    let all_emotes = true
+/// Adds up what a group has, from the messages' facts. Merged channels are often gone at the same time,
+/// so the time is that of the channel that missed the most.
+fn system_sum(m: Model, items: Vec<SystemItem>) -> SystemSum {
+    let sum = SystemSum {}
+    let gone: Map<i64, i64> = Map.new()
     for it in items {
-        if !(it.kind is .Gap) { all_gaps = false }
-        if !(it.kind is .Emotes) { all_emotes = false }
-    }
-    if all_gaps {
-        let count: u64 = 0
-        let total_ms: i64 = 0
-        let filled = true
-        for it in items {
-            let x = m.rooms[it.room].messages[it.at]
-            if x.facts is .Some(f) {
-                count += if f.times > 0 { f.times } else { 1 }
-                total_ms += std.num.max<i64>(0, f.span_ms)
-                if !f.filled { filled = false }
-            } else {
-                count += 1
-                filled = false
+        match it.kind {
+            .Gap => if m.rooms[it.room].messages[it.at].facts is .Some(f) {
+                sum.gaps += std.num.max<u64>(1, f.times)
+                let ms = (gone.lookup(it.channel) ?? 0) + std.num.max<i64>(0, f.span_ms)
+                gone.insert(it.channel, ms)
+                sum.gap_ms = std.num.max(sum.gap_ms, ms)
+                if !f.filled { sum.filled = false }
             }
+            .Emotes => sum.emotes += 1
+            _ => sum.others += 1
         }
-        let head = if count <= 1 { if filled { "Gap filled" } else { "Gap" } } else { if filled { "$count gaps filled" } else { "$count gaps" } }
-        return if total_ms > 0 { "$head · ${protocol.duration(total_ms)}" } else { head }
     }
-    if all_emotes { return "${items.len()} emote changes" }
-    "${items.len()} notices"
+    sum
+}
+
+/// The label of a folded divider. Among other lines a gap is named as long as something is missing there.
+fn App.summed(a: App, s: SystemSum) -> str {
+    let rest = s.emotes + s.others
+    if s.gaps == 0 { return if s.others == 0 { a.count(rest, "1 emote change", "{n} emote changes") } else { a.count(rest, "1 notice", "{n} notices") } }
+    if s.filled && rest > 0 { return a.count(s.gaps + rest, "1 notice", "{n} notices") }
+    let time: words.Value = .Length { seconds: ((s.gap_ms + 500) / 1000).to_u64() }
+    let gaps = if s.filled { a.count(s.gaps, "Gap filled · {time}", "{n} gaps filled · {time}", [("time", time)]) } else { a.count(s.gaps, "Gap · {time}", "{n} gaps · {time}", [("time", time)]) }
+    if rest == 0 { gaps } else { a.count(rest, "{gaps}, 1 notice", "{gaps}, {n} notices", [("gaps", .Text(gaps))]) }
 }
 
 /// Whether a non-mod system line passes the user's rules and this split's filters.
@@ -205,12 +211,11 @@ fn flush_system(mut k: Ink, sh: ui.Window, m: Model, mut pending: Vec<SystemItem
         return
     }
     let seqs = [it.seq for it in kept]
-    let label = system_label(m, kept)
     let from_channels: Vec<i64> = []
     if channels.len() > 1 {
         for it in kept { if !from_channels.contains(it.channel) { from_channels.push(it.channel) } }
     }
-    let group = SystemGroup { label: move label, seqs: move seqs, channels: move from_channels }
+    let group = SystemGroup { sum: system_sum(m, kept), seqs: move seqs, channels: move from_channels }
     let open = group.seqs.any({ s => k.expanded.contains(s) })
     if !open {
         let from = if channels.len() > 1 { kept[kept.len() - 1].channel } else { 0 }
@@ -352,7 +357,7 @@ fn draw_system_line(a: App, mut v: ui.View<Msg>, origins: Vec<Origin>, l: Look, 
         for id in group.channels {
             for o in origins { if o.id == id { draw_origin(a, mut v, "from$id", o, side) } }
         }
-        v.text("label", group.label, label)
+        v.text("label", a.summed(group.sum), label)
         draw_action_icon(mut v, "chevron", if open { .ChevronUp } else { .ChevronDown }, l.muted, 11.0)
         v.rect("right", ui.Box { h: .Fixed(1.0), style: rule })
     }

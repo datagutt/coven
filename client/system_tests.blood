@@ -45,13 +45,13 @@ test "gaps collapse into a slim grey divider from Facts and expand and collapse 
         assert a.panes[0].rows.rows.len() == 3
         let mid = a.panes[0].rows.rows[1]
         assert mid.seq == 10
-        assert mid.system is .Closed { group } && group.label == "9 gaps · 9 min" && group.seqs.len() == 9
+        assert mid.system is .Closed { group } && a.summed(group.sum) == "9 gaps · 9 min" && group.seqs.len() == 9
 
         // Clicking opens the group with a Head row followed by Body rows.
         a.on_display(.ToggleSystem { channel: 1, seqs: [2, 3, 4, 5, 6, 7, 8, 9, 10] })
         let _ = a.arrange(sh, 600.0, 400.0)
         assert a.panes[0].rows.rows.len() == 11
-        assert a.panes[0].rows.rows[1].system is .Head { group } && group.label == "9 gaps · 9 min"
+        assert a.panes[0].rows.rows[1].system is .Head { group } && a.summed(group.sum) == "9 gaps · 9 min"
         assert a.panes[0].rows.rows[2].system is .Body && a.panes[0].rows.rows[9].system is .Body
 
         // Clicking again folds them back into one divider.
@@ -82,12 +82,12 @@ test "retired rows vanish, air notices prune to the latest, moderator lines spli
         assert a.panes[0].rows.rows[0].seq == 1 && a.panes[0].rows.rows[0].system is .None
         assert a.panes[0].rows.rows[1].seq == 4 && a.panes[0].rows.rows[1].system is .Alone
         assert a.panes[0].rows.rows[2].seq == 5 && a.panes[0].rows.rows[2].system is .None
-        assert a.panes[0].rows.rows[3].system is .Closed { group } && group.label == "3 notices" && group.seqs == [6, 7, 8]
+        assert a.panes[0].rows.rows[3].system is .Closed { group } && a.summed(group.sum) == "3 notices" && group.seqs == [6, 7, 8]
 
         // Only filled gaps label as "Gap filled · ...".
         let b = sys_app(move [sys_gap(1, 1, 60000, true)])
         let _ = b.arrange(sh, 600.0, 400.0)
-        assert b.panes[0].rows.rows.len() == 1 && b.panes[0].rows.rows[0].system is .Closed { group } && group.label == "Gap filled · 1 min"
+        assert b.panes[0].rows.rows.len() == 1 && b.panes[0].rows.rows[0].system is .Closed { group } && b.summed(group.sum) == "Gap filled · 1 min"
 
         // Only retired lines leave the room empty with no_live_messages true.
         let c = sys_app(move [sys_retired(1)])
@@ -151,7 +151,7 @@ test "below stays accurate across gaps in single and merged splits, and holding 
         m.m.hear(.Messages { channel: 2, rev: 322, fresh: false, messages: [sys_gap(322, 1, 7000)] })
         assert m.arrange(sh, 500.0, 120.0) && m.panes[0].rows.news_below() == 1
         let last = m.panes[0].rows.rows[m.panes[0].rows.rows.len() - 1]
-        assert last.system is .Closed { group } && group.channels == [2] && group.label == "2 gaps · 12 s"
+        assert last.system is .Closed { group } && group.channels == [2] && m.summed(group.sum) == "2 gaps · 12 s"
     }
 }
 
@@ -217,7 +217,7 @@ test "trimming through a collapsed or expanded group rebuilds the front cleanly"
         a.m.hear(.Messages { channel: 1, rev: 3000, fresh: false, messages: [said(3000, "ada", "3000")] })
         let _ = a.arrange(sh, 600.0, 400.0)
         assert a.m.rooms[0].messages[0].seq == 1001
-        assert a.panes[0].rows.rows[0].system is .Closed { group } && group.seqs == [1001, 1002] && group.label == "2 gaps · 10 s"
+        assert a.panes[0].rows.rows[0].system is .Closed { group } && group.seqs == [1001, 1002] && a.summed(group.sum) == "2 gaps · 10 s"
 
         // Same test when the group is expanded: dropping Head promotes the first surviving gap to Head.
         let msgs2: Vec<protocol.Message> = [said(s, "ada", "$s") for s in 1..999i64]
@@ -290,7 +290,7 @@ test "loading older messages in a heavily filtered split keeps scrolled up, merg
         m.m.hear(.Messages { channel: 2, rev: 321, fresh: false, messages: [sys_gap(321, 1, 7000)] })
         assert m.arrange(sh, 500.0, 300.0)
         let div = m.panes[0].rows.rows[m.panes[0].rows.rows.len() - 1]
-        assert div.seq == 321 && div.from == 2 && div.system is .Closed { group } && group.channels == [1, 2]
+        assert div.seq == 321 && div.from == 2 && div.system is .Closed { group } && group.channels == [1, 2] && m.summed(group.sum) == "2 gaps · 7 s"
         assert !m.choices(Menu { channel: div.from, seq: div.seq, x: 0.0, y: 0.0 }).is_empty()
 
         // Deleting a hidden message between two gaps merges them into one divider.
@@ -303,11 +303,20 @@ test "loading older messages in a heavily filtered split keeps scrolled up, merg
         gone.deleted = true
         c.m.hear(.Messages { channel: 1, rev: 4, fresh: false, messages: [gone] })
         assert c.arrange(sh, 500.0, 300.0) && c.panes[0].rows.rows.len() == 1
-        assert c.panes[0].rows.rows[0].system is .Closed { group } && group.seqs == [1, 3] && group.label == "2 gaps · 10 s"
+        assert c.panes[0].rows.rows[0].system is .Closed { group } && group.seqs == [1, 3] && c.summed(group.sum) == "2 gaps · 10 s"
     }
 }
 
 test "a line to press is tall enough for a finger on a phone" {
     let a = App { finger: true }
     assert system_line_h(a.sized(dark()).shape) >= 40.0 && system_line_h(App {}.sized(dark()).shape) < 30.0
+}
+
+test "a gap among other lines is still named, and the labels are in the user's language" {
+    let a = App {}
+    let missing = SystemSum { gaps: 2, gap_ms: 90000, filled: false, emotes: 1, others: 1 }
+    assert a.summed(missing) == "2 gaps · 1 min 30 s, 2 notices" && a.summed(SystemSum { filled: true, ..missing }) == "4 notices"
+    assert a.summed(SystemSum { emotes: 3 }) == "3 emote changes" && a.summed(SystemSum { gaps: 1, gap_ms: 3600000 }) == "Gap filled · 1 h"
+    a.words = words.Words.of(.Norwegian)
+    assert a.summed(missing) == "2 hull · 1 min 30 s, 2 beskjeder" && a.summed(SystemSum { gaps: 1, gap_ms: 3600000, filled: false }) == "Hull · 1 t"
 }
