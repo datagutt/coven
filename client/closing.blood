@@ -146,3 +146,118 @@ fn App.walk(mut a: App, to: Edge) {
     }
     if best is .Some(b) { a.m.choose(b.1); if a.speaks() { a.to_box = a.m.current } }
 }
+
+// ---- Confirming close
+
+const ASK_CLOSE_W: f32 = 236.0
+const ASK_CLOSE_H: f32 = 78.0
+const ASK_CLOSE_TALL_H: f32 = 98.0
+const CLOSE_BTN_W: f32 = 25.0
+
+/// Whether no other tab shows this channel, so closing it here takes it off the user's list.
+fn Model.only_here(m: Model, tab: i64, id: i64) -> bool {
+    if id <= 0 { return false }
+    for t in m.tabs { if t.id != tab && channels_in(t).contains(id) { return false } }
+    true
+}
+
+/// The name shown for a split or channel in a confirmation prompt.
+fn App.split_label(a: App, id: i64) -> str {
+    if is_special(id) { special_name(id) } else if a.m.at(id) is .Some(r) { a.m.rooms[r].info.name.clone() } else { "" }
+}
+
+/// What the confirmation popover asks, what its action button says, and whether it removes a channel.
+fn App.close_question(a: App, channel: i64) -> (str, str, bool) {
+    let all = a.m.mates(channel)
+    let leaving = [id for id in all if a.m.only_here(a.m.tab, id)]
+    if all.len() > 1 {
+        if leaving.len() == all.len() { return ("Remove these ${all.len()} channels?", "Remove", true) }
+        if leaving.len() == 1 {
+            let name = a.split_label(leaving[0])
+            let who = if name.is_empty() { "1 channel" } else { short(name, 20) }
+            return ("Close this split and remove $who?", "Remove", true)
+        }
+        if !leaving.is_empty() { return ("Close this split and remove ${leaving.len()} channels?", "Remove", true) }
+        return ("Close this split?", "Close", false)
+    }
+    let id = if all.is_empty() { channel } else { all[0] }
+    let name = a.split_label(id)
+    let label = if name.is_empty() { "this channel" } else { short(name, 22) }
+    if !leaving.is_empty() { ("Remove $label?", "Remove", true) }
+    else if id > 0 { ("Close $label here?", "Close", false) }
+    else { ("Close $label?", "Close", false) }
+}
+
+/// The close button in a split's title bar; opens a small confirmation popover.
+fn draw_close_button(a: App, mut v: ui.View<Msg>, channel: i64) {
+    small(a, mut v, "close", "×", a.ask_close == .Some(channel), 15.0, .AskClose { channel })
+}
+
+@derive(Copy) priv enum AskTone { Cancel, Close, Remove }
+
+priv fn ask_close_button(a: App, mut v: ui.View<Msg>, key: str, label: str, tone: AskTone, move msg: Msg) {
+    let l = a.look
+    let (bg, ink, mix) = match tone {
+        .Cancel => (l.raised, l.text, l.text)
+        .Close => (l.accent, l.on_accent, l.text)
+        .Remove => {
+            let on = if light_of(l.danger) > 0.55 { ui.Color.from_rgb(0x000000, 1.0) } else { ui.Color.from_rgb(0xffffff, 1.0) }
+            (l.danger, on, on)
+        }
+    }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 5.0), radius: 4.0, font: ui.Font.sized(12.5, ui.FACE_MEDIUM), focus_for: v.scope_id().child(key)
+        bg: .Some(bg), hover_bg: .Some(ui.Color.mix_srgb(bg, mix, 0.14)), color: .Some(ink)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// The Cancel button inside the close confirmation popover, for keyboard focus.
+fn close_cancel_id() -> ui.Id { ui.Id.root().child("window").child("close_confirm").child("place").child("popover").child("actions").child("cancel") }
+
+/// Anchored popover asking to confirm closing a split or removing its channel.
+fn draw_ask_close(a: App, mut v: ui.View<Msg>) {
+    let channel = a.ask_close ?? return
+    let i = a.pane(channel) ?? return
+    let f = a.panes[i].frame
+    let right = a.left + f.x + f.w - 2.0
+    let top = a.top + f.y
+    let wide = std.f32.max(120.0, std.f32.min(ASK_CLOSE_W * a.widen, a.window_w - 12.0))
+    let (ask, yes, removing) = a.close_question(channel)
+    let est_h = if ask.len() > 26 { ASK_CLOSE_TALL_H } else { ASK_CLOSE_H }
+    let anchor = ui.PtRect.new(ui.engine.units(right - CLOSE_BTN_W), ui.engine.units(top), ui.engine.units(CLOSE_BTN_W), ui.engine.units(HEAD))
+    let vp = ui.PtRect.new(0, 0, ui.engine.units(a.window_w), ui.engine.units(a.window_h))
+    let at = ui.resolve_anchor(
+        ui.AnchorSpec { anchor, offset_main: ui.engine.units(4.0), offset_cross: 0, margin: ui.engine.units(6.0), placement: .BottomEnd, flip: true, shift: true },
+        ui.engine.units(wide),
+        ui.engine.units(est_h),
+        vp,
+    )
+    let x = ui.engine.points(at.x)
+    let y = ui.engine.points(at.y)
+    let l = a.look
+    v.stack("close_confirm", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.key(.Escape, .{}, .Latest { channel: 0 })
+        v.rect("backdrop", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Latest { channel: 0 })
+        v.decorative()
+        v.col("place", placed(Frame { channel: 0, x, y, w: 0.0, h: 0.0 })) { mut v =>
+            let st = v.style(ui.Style {
+                bg: .Some(l.side), radius: 7.0, border_w: 1.0, border: .Some(l.line)
+                overlay: true, blocks_input: true
+                shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4
+                fade_enter: true, enter_dy: if at.flipped { 4.0 } else { -4.0 }
+            })
+            v.col("popover", ui.Box { w: .Fixed(wide), h: .Hug, gap: 10.0, pad: ui.Insets.all(10.0), style: st }) { mut v =>
+                v.describe(ui.EXPANDED, "popover")
+                v.key(.Escape, .{}, .Latest { channel: 0 })
+                say(mut v, "ask", ask, 13.0, ui.FACE_REGULAR, l.text)
+                v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.space()
+                    ask_close_button(a, mut v, "cancel", "Cancel", .Cancel, .Latest { channel: 0 })
+                    ask_close_button(a, mut v, "confirm", yes, if removing { .Remove } else { .Close }, .Close { channel })
+                }
+            }
+        }
+    }
+}
