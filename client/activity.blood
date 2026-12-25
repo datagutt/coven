@@ -5,6 +5,8 @@ namespace coven
 
 const ACTIVITY_KEEP: u64 = 500
 const ACTIVITY_TRIM: u64 = 800
+/// The least room in a title for the button that chooses what a feed shows.
+const KINDS_ROOM: f32 = 150.0
 /// How long to wait before asking again while the server is still indexing older activity.
 const ACTIVITY_INDEX_NS: u64 = 3000000000
 
@@ -20,7 +22,7 @@ pub struct ActivityLog {
     /// Must be fetched from the server again: at the start, after a lost connection, or after a gap.
     due: bool = true
     asked: bool = false
-    /// The server is still indexing older history after migration 21.
+    /// The server is still indexing older history that came before Coven had feeds.
     indexing: bool = false
     retry_ns: u64 = 0
     /// Bumped on prepend, edit, clear or reset so panes watching this channel lay out again.
@@ -229,7 +231,18 @@ fn Model.sift_activity(mut m: Model) {
 /// Opens an activity split for `sources` (empty = all channels) at `place`.
 pub fn Model.open_activity(mut m: Model, sources: Vec<i64>, place: Place, off: Vec<protocol.ActivityKind> = []) {
     let clean: Vec<i64> = []
-    for id in sources { if id > 0 && m.at(id).is_some() && !clean.contains(id) { clean.push(id) } }
+    for id in sources { if m.can_feed(id) && !clean.contains(id) { clean.push(id) } }
+    // Without any it would be a feed of all channels.
+    if clean.is_empty() && !sources.is_empty() { m.failed = "Keep this channel first to have an activity feed of it."; return }
+    let old = m.leaving_now()
+    m.put_activity(move clean, place, off, old)
+    m.follow()
+}
+
+/// Whether an activity split can stay with a channel. One that is only visited goes again.
+fn Model.can_feed(m: Model, id: i64) -> bool { id > 0 && m.at(id).is_some() && !m.visits(id) }
+
+fn Model.put_activity(mut m: Model, move clean: Vec<i64>, place: Place, off: Vec<protocol.ActivityKind>, old: Vec<i64>) {
     if place is .Tab || tab_at(m.tabs, m.tab).is_none() {
         let tab = m.free_id()
         let split = protocol.Split { channel: protocol.ACTIVITY, also: clean, activity_off: off.clone() }
@@ -241,7 +254,6 @@ pub fn Model.open_activity(mut m: Model, sources: Vec<i64>, place: Place, off: V
     let t = tab_at(m.tabs, m.tab) ?? return
     let id = next_activity_id(m.tabs[t])
     let what = protocol.Split { channel: id, also: clean, activity_off: off.clone() }
-    let old_sources: Vec<i64> = if place is .Instead { if split_in(m.tabs[t], m.current) is .Some(s) { sources_of(s) } else { [] } } else { [] }
     let changed = match place {
         .Instead => {
             let next: Vec<Option<protocol.Split>> = []
@@ -263,12 +275,18 @@ pub fn Model.open_activity(mut m: Model, sources: Vec<i64>, place: Place, off: V
         m.zoom = 0
         m.current = id
         m.ask(.Arrange { tabs: m.tabs.clone() })
-        if place is .Instead { m.let_go(old_sources) }
+        if place is .Instead { m.let_go(old) }
     }
 }
 
 /// Toggles the split showing `channel` in the current tab between Chat and Activity in place.
 pub fn Model.switch_split_mode(mut m: Model, channel: i64) {
+    let called = m.plain(m.tab, [channel])
+    m.switch_plain(called[0])
+    m.follow()
+}
+
+fn Model.switch_plain(mut m: Model, channel: i64) {
     let t = tab_at(m.tabs, m.tab) ?? return
     let s = split_in(m.tabs[t], channel) ?? return
     if protocol.is_activity(s.channel) {
@@ -287,8 +305,10 @@ pub fn Model.switch_split_mode(mut m: Model, channel: i64) {
         }
         return
     }
-    if is_special(s.channel) || s.channel == protocol.WHISPERS { return }
-    let all = channels_of(s)
+    // The split that follows the browser isn't one channel's.
+    if is_special(s.channel) || s.channel == protocol.WHISPERS || s.watching { return }
+    let all = [c for c in channels_of(s) if m.can_feed(c)]
+    if all.is_empty() { return }
     let id = next_activity_id(m.tabs[t])
     let replacement = protocol.Split { share: s.share, channel: id, also: all, filters: s.filters.clone() }
     let next: Vec<Option<protocol.Split>> = [.Some(if leaf.channel == s.channel { replacement.clone() } else { leaf.clone() }) for leaf in leaves(m.tabs[t].columns)]
@@ -329,7 +349,7 @@ pub fn Model.all_activity_kinds(mut m: Model, split_id: i64) {
 
 /// Adds `channel` to activity split `split_id`, or removes it if already there (keeping at least one).
 pub fn Model.toggle_activity_source(mut m: Model, split_id: i64, channel: i64) {
-    if channel <= 0 || m.at(channel).is_none() { return }
+    if !m.can_feed(channel) { return }
     m.edit_activity_split(split_id) { s =>
         let also: Vec<i64> = if s.also.is_empty() { [channel] }
             else if s.also.contains(channel) { if s.also.len() > 1 { [c for c in s.also if c != channel] } else { s.also.clone() } }
@@ -592,8 +612,9 @@ fn draw_activity_split(a: App, mut v: ui.View<Msg>, i: u64) {
     let sources = a.m.activity_sources_of(id)
     let here = id == a.m.current && a.panes.len() > 1
     let room = a.title_room(i)
+    let drag = a.head_drag(i)
     v.col_at("split", split_key(id), ui.Box { h: .Fixed(f.h) }) { mut v =>
-        let head = v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true } })
+        let head = v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets { left: PAD_X, top: 0.0, right: if drag > 0.0 { 0.0 } else { 2.0 }, bottom: 0.0, specified: true } })
         v.row("head", ui.Box { h: .Fixed(HEAD), gap: 8.0, align: .Center, style: head }) { mut v =>
             v.on_click(.Choose { id })
             if i == 0 { draw_corner(a, mut v, "head") }
@@ -609,10 +630,12 @@ fn draw_activity_split(a: App, mut v: ui.View<Msg>, i: u64) {
                 v.text_box("name", "Activity", .Fill, .Fixed(18.0), v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(if here { l.accent } else { l.text }) }))
                 head_does(a, mut v, id)
             }
-            draw_activity_kinds(a, mut v, i, split)
+            // The menu of the title has them too.
+            if room >= KINDS_ROOM * a.widen { draw_activity_kinds(a, mut v, i, split) }
             draw_filtered(a, mut v, i)
             draw_zoomed(a, mut v, id)
-            small(a, mut v, "close", "×", false, 15.0, .Close { channel: id })
+            draw_close_button(a, mut v, id)
+            draw_head_drag(a, mut v, drag)
         }
         if a.finds_in(id) { draw_find(a, mut v); return }
         draw_charities(a, mut v, id, sources)
@@ -700,7 +723,7 @@ fn App.activity_choices(a: App, o: Menu) -> Vec<MenuLine> {
     let all_on = split.also.is_empty()
     if !all_on { out.push(choice("Show all channels", activity_msg(.AllSources { channel: o.channel }))) }
     for r in a.m.rooms {
-        if r.info.id <= 0 { continue }
+        if !a.m.can_feed(r.info.id) { continue }
         let on = !all_on && split.also.contains(r.info.id)
         let name = short(titled(r.info), 22)
         if on && split.also.len() == 1 { continue }
@@ -718,6 +741,7 @@ fn App.activity_choices(a: App, o: Menu) -> Vec<MenuLine> {
         out.push(choice(if a.m.zoomed() { "Show all splits" } else { "Show only this split" }, laying(.Zoom { channel: o.channel })))
         out.push(choice("Move to a tab of its own", laying(.Apart { channel: o.channel })))
     }
+    if a.m.stays(a.m.tab, o.channel) { out.push(choice("Move to a window of its own", laying(.Window { tab: a.m.tab, channel: o.channel }))) }
     a.closed_charity_choice(o.channel, mut out)
     out.push(choice("Close split", .Close { channel: o.channel }))
     a.filter_choices(o, mut out)
