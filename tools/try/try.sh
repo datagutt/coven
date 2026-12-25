@@ -17,7 +17,8 @@
 #                                 asks after RECENT=true up; earlier.mjs lists the paths
 #   try.sh DIR translator PATH    the same for the pretend LibreTranslate; translator.mjs lists the paths. The app
 #                                 uses it instead of macOS's own after TRANSLATE=true up (or alone). TRANSLATE=http://...
-#                                 has the server use a real one, and TRANSLATE=none none at all
+#                                 has the server use a real one, and TRANSLATE=none none at all. TRANSLATE=both
+#                                 has the server use the pretend one and leaves the app macOS's
 #   try.sh DIR chatterino [N]     makes a Chatterino with settings for the app to find, with N channels
 #   try.sh DIR tokens             says which files under DIR have one of the made-up tokens in them
 #   try.sh DIR down               stops what `up` started
@@ -104,7 +105,8 @@ up|alone)
   for _ in $(seq 40); do grep -q ready emotes.log && break; sleep 0.1; done
   EARLIER_PORT=$earlier IRC_PORT=$irc node "$here/earlier.mjs" > earlier.log 2>&1 & echo $! >> pids
   TRANSLATOR_PORT=$translator node "$here/translator.mjs" > translator.log 2>&1 & echo $! >> pids
-  case ${TRANSLATE:-} in true) lt=http://localhost:$translator;; http*) lt=$TRANSLATE;; *) lt=;; esac
+  nomac=${TRANSLATE:-}; [ "$nomac" = both ] && nomac=
+  case ${TRANSLATE:-} in true|both) lt=http://localhost:$translator;; http*) lt=$TRANSLATE;; *) lt=;; esac
   if [ "$2" = up ]; then COVEN_TRANSLATE_URL=$lt COVEN_TWITCH_RECENT_MESSAGES=${RECENT:-} COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret COVEN_KICK_ID=kickid COVEN_KICK_SECRET=kicksecret COVEN_GOOGLE_ID=${GOOGLE-111-host.apps.googleusercontent.com} COVEN_GOOGLE_SECRET=${GOOGLE-GOCSPX-host} ./server > server.log 2>&1 & echo $! >> pids; fi
   WEB_PORT=$web node "$here/web.mjs" > web.log 2>&1 & echo $! >> pids
   TUBE_PORT=$tube node "$here/youtube.mjs" > youtube.log 2>&1 & echo $! >> pids
@@ -113,7 +115,7 @@ up|alone)
   node "$here/join.mjs" "$port" "$(sed -n 's#.*/i/\([^ ]*\).*#\1#p' server.log | head -1)" ${CHANNELS:-modded other https://kick.com/kicker} || exit 1
   (umask 077; python3 -c "import json; json.dump({'host':'localhost','port':$port,'tls':False,'token':open('token').read()},open('home/account.json','w'))")
   fi
-  NO_MAC_TRANSLATION=${TRANSLATE:-} HOME=$dir/home/me COVEN_HOME=$dir/home ./app > app.log 2>&1 & echo $! >> pids
+  NO_MAC_TRANSLATION=$nomac HOME=$dir/home/me COVEN_HOME=$dir/home ./app > app.log 2>&1 & echo $! >> pids
   sleep 2; "$here/try.sh" "$dir" do 'size 1000 720' 1 ;;
 do)
   printf '%b' "$3" > "$dir/home/cmd.t"; mv "$dir/home/cmd.t" "$dir/home/cmd"

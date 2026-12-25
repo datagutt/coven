@@ -42,11 +42,11 @@ COVEN_URL=http://localhost:8080 ./coven-server   # prints an invite link
 
 `tools/bundle.sh` builds the app as `Coven.app`, with an icon and the server for *Use this computer* in it. Notifications work only from there. It is for this Mac: giving it to others needs a paid Apple developer account, as the script explains.
 
-The app can translate messages: right-click one, or turn on Translate at the top of a split. macOS does it on the Mac, which needs macOS 26 and Apple Silicon. After changing `client/native/translate_mac.swift`, run `tools/translate.sh`; Blood doesn't build Swift, so what it makes is kept in the repository.
+macOS translates messages itself on a Mac with macOS 26 and Apple silicon; elsewhere the server can, see [Translation](#translation). After changing `client/native/translate_mac.swift`, run `tools/translate.sh`; Blood doesn't build Swift, so what it makes is kept in the repository.
 
 The server keeps everything in `coven.db` in the folder you start it from, and up to 1 GB of emotes and badges in `pictures` beside it. The app keeps its sign-in in `~/Library/Application Support/Coven`, on Linux in `~/.local/share/coven`, on Windows in `%LOCALAPPDATA%\Coven`, or in `$COVEN_HOME` if you set it.
 
-On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Translation, spelling and see-through windows are only for Mac.
+On Linux and Windows, Ctrl takes the place of ⌘ in the keys below. Spelling and see-through windows are only for Mac.
 
 | Keys in the app | |
 |---|---|
@@ -129,6 +129,30 @@ Click the line above an answer, or right-click a message and choose *Show thread
 Rest the pointer on an emote or badge for a larger picture, its name, where it is from and, for most emotes from 7TV, BetterTTV and FrankerFaceZ, who made it. Right-click an emote to copy its name or address or to open its page.
 
 Resting on a link can show the page's title, where the link really leads and a picture. That is off until you turn it on in Settings, *Link previews* under *Chat*: your server looks at the page and is seen there, and if it runs on your own computer, that is your own internet address. Some people post links just to collect those. A page is only looked at when you rest on its link, never because it was posted, and never at an address in your own network.
+
+## Translation
+
+Right-click a message to translate it, or turn on *Translate* at the top of a split for everything in it. Settings, *Translation* under *Chat*, has the language, which is the same on all your devices.
+
+On a Mac with macOS 26 and Apple silicon, macOS does it, and the text stays on the Mac. On Linux, Windows and other Macs the server does it, once its host has turned that on, and until then the app says so. The server hands messages to [LibreTranslate](https://libretranslate.com), a free program that the host runs too, so chat goes to no translation company. It gets only messages from the chats you read, and of those only what is on somebody's screen with *Translate* on, or what somebody asked for. Whispers, what AutoMod holds and lines about moderation are never sent there. It learns the text, without who wrote it and who asked.
+
+### Turning it on for a server
+
+**LibreTranslate is much bigger than Coven.** Coven itself is happy on a machine with 256 MB. LibreTranslate with only English and Spanish took up to 660 MB of memory, and 1.3 GB of disk. Give it 1 GB of memory of its own, and more for more languages. On a small machine it can push Coven out of memory, so don't try it there. A message takes about a quarter of a second on a fast computer.
+
+With Docker, `compose.yaml` has it, turned off. Put this in a file called `.env` beside it and run `docker compose up -d`:
+
+```sh
+COMPOSE_PROFILES=translate
+COVEN_TRANSLATE_URL=http://translate:5000
+COVEN_TRANSLATE_LANGUAGES=en,es,de
+```
+
+Take only the languages you need, by their [codes](https://libretranslate.com/languages), such as `nb` for Norwegian, and always with `en`: other languages are translated by way of English. The first start downloads them. It can't be reached from outside.
+
+If you run LibreTranslate yourself, put its address in `coven.toml` as `url` under `[translate]`, and `key` if it asks for one. Use `https` unless it is on the same machine or network. For Coven on your own computer, the address goes in Settings, *Translation*.
+
+Messages are translated one at a time and remembered for an hour or two. Everybody on the server shares that, in turns, up to about 60 new translations a minute each. In a very busy chat some messages therefore stay as they are.
 
 ## How chat behaves
 
