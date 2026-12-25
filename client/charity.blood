@@ -1,0 +1,172 @@
+/// Active Twitch charity campaigns, shown in a bar above a channel's chat or activity split.
+/// It is one line until opened, and each device can close a campaign for itself. Like pinned
+/// messages, it keeps its size while the pointer is on the chat.
+namespace coven
+
+const CHARITY_H: f32 = 24.0
+const CHARITY_BAR_H: f32 = 3.0
+const CHARITY_FOOT: f32 = 22.0
+/// The bars take no more of a split than this.
+const CHARITY_PART: f32 = 0.35
+/// How many closed charity campaigns a device remembers.
+const CHARITIES_KEPT: u64 = 50
+/// Emerald accent for charity progress bars and icons.
+const CHARITY_RGB: u32 = 0x2a9d6a
+
+pub enum Charitied {
+    Fold { channel: i64 }
+    Close { channel: i64 }
+    Show { channel: i64 }
+}
+
+fn charitied(move what: Charitied) -> Msg { .Charity { what: move what } }
+
+struct CharityBar { channel: i64, charity: protocol.Charity, open: bool, lines: Vec<str> = [], h: f32 = 28.0 }
+
+/// `pressed` lets a split change under the pointer once: a chat and a feed beside it can show the same campaign.
+struct CharityBars { split: i64, bars: Vec<CharityBar> = [], width: f32 = 0.0, room: f32 = 0.0, size: f32 = 0.0, pressed: bool = false }
+
+pub struct CharityBoard { splits: Vec<CharityBars> = [], open: Vec<i64> = [] }
+
+fn CharityBars.height(p: CharityBars) -> f32 { let h: f32 = 0.0; for b in p.bars { h += b.h }; h }
+
+fn charity_key(channel: i64, c: protocol.Charity) -> str { "$channel ${c.id}" }
+
+fn App.charities_at(a: App, split: i64) -> Option<u64> {
+    for i in 0..a.charity_board.splits.len() { if a.charity_board.splits[i].split == split { return .Some(i) } }
+    .None
+}
+
+/// How much vertical room a split's active charity campaign bar(s) take.
+fn App.charity_h(a: App, split: i64) -> f32 { if a.charities_at(split) is .Some(i) { a.charity_board.splits[i].height() } else { 0.0 } }
+
+/// Brings a split's charity campaign bars up to date; false when nothing changed.
+fn App.lay_charities(mut a: App, sh: ui.Window, f: Frame, sources: Vec<i64>) -> bool needs { ui.WindowHost } {
+    if a.m.charities.is_empty() && a.charity_h(f.channel) == 0.0 { return false }
+    let i = a.charities_at(f.channel) ?? { a.charity_board.splits.push(CharityBars { split: f.channel }); a.charity_board.splits.len() - 1 }
+    a.ink.wear(f.channel)
+    let base_h = CHARITY_H + CHARITY_BAR_H + 1.0
+    let (size, room) = (a.ink.size, std.f32.max(base_h, std.f32.round(f.h * CHARITY_PART)))
+    let resized = a.charity_board.splits[i].width != f.w || a.charity_board.splits[i].room != room || a.charity_board.splits[i].size != size
+    let pressed = a.charity_board.splits[i].pressed
+    let holding = a.held == f.channel || sources.contains(a.held)
+    if holding && !pressed && (!resized || a.charity_board.splits[i].bars.is_empty()) { return false }
+    a.charity_board.splits[i].pressed = false
+    let want: Vec<CharityBar> = []
+    for id in sources {
+        if a.m.charities.lookup(id) is .Some(c) && !a.prefs.closed_charities.contains(charity_key(id, c)) {
+            want.push(CharityBar { channel: id, charity: c.clone(), open: a.charity_board.open.contains(id) })
+        }
+    }
+    let most = (room / base_h).to_u64()
+    if want.len() > most { want = want.slice(0, most) }
+    let same = !resized && want.len() == a.charity_board.splits[i].bars.len()
+    for n in 0..want.len() {
+        if same && (want[n].channel != a.charity_board.splits[i].bars[n].channel || want[n].open != a.charity_board.splits[i].bars[n].open || want[n].charity != a.charity_board.splits[i].bars[n].charity) { same = false }
+    }
+    if same { return false }
+    let left = room
+    let opened: u64 = 0
+    for b in mut want {
+        let bar_h = CHARITY_H + (if b.charity.target > 0 { CHARITY_BAR_H } else { 0.0 }) + 1.0
+        b.h = bar_h
+        if b.open { opened += 1 } else { left -= bar_h }
+    }
+    for n in 0..want.len() {
+        if !want[n].open { continue }
+        let c = want[n].charity.clone()
+        let bar_h = want[n].h
+        let desc = c.description.replace("\n", " ").trim().clone()
+        want[n].lines = if desc.is_empty() { [] } else { a.ink.lines(sh, desc, f.w - 2.0 * PAD_X) }
+        let extra = want[n].lines.len().to_f32() * line_height(a.look_at(f.channel).shape) + (if c.website.is_empty() { 0.0 } else { CHARITY_FOOT }) + 6.0
+        want[n].h = std.f32.max(bar_h, std.f32.round(std.f32.min(bar_h + extra, left / opened.to_f32())))
+    }
+    let before = a.charity_board.splits[i].height()
+    a.charity_board.splits[i] = CharityBars { split: f.channel, bars: move want, width: f.w, room, size }
+    if a.charity_board.splits[i].height() != before && a.pane(f.channel) is .Some(n) { a.panes[n].rows.slid = true }
+    true
+}
+
+fn App.on_charity(mut a: App, what: Charitied) {
+    match what {
+        .Fold { channel } => {
+            if a.charity_board.open.contains(channel) { a.charity_board.open = [c for c in a.charity_board.open if c != channel] } else { a.charity_board.open.push(channel) }
+            a.press_charities()
+        }
+        .Close { channel } => a.close_charity(channel, true)
+        .Show { channel } => a.close_charity(channel, false)
+    }
+}
+
+fn App.close_charity(mut a: App, channel: i64, shut: bool) {
+    let key = if a.m.charities.lookup(channel) is .Some(c) { charity_key(channel, c) } else { return }
+    a.prefs.closed_charities = [k.clone() for k in a.prefs.closed_charities if k != key]
+    if shut { a.prefs.closed_charities.push(key) }
+    let n = a.prefs.closed_charities.len()
+    if n > CHARITIES_KEPT { a.prefs.closed_charities = a.prefs.closed_charities.slice(n - CHARITIES_KEPT, n) }
+    a.save_prefs = true
+    a.press_charities()
+}
+
+fn App.press_charities(mut a: App) { for s in mut a.charity_board.splits { s.pressed = true } }
+
+/// Brings back a dismissed charity campaign bar, in the menu of a split's title.
+fn App.closed_charity_choice(a: App, channel: i64, mut out: Vec<MenuLine>) {
+    let sources = if protocol.is_activity(channel) { a.m.activity_sources_of(channel) } else { a.m.mates(channel) }
+    for id in sources {
+        if a.m.charities.lookup(id) is .Some(c) && a.prefs.closed_charities.contains(charity_key(id, c)) {
+            out.push(choice("Show charity campaign (${short(c.name, 20)})", charitied(.Show { channel: id })))
+        }
+    }
+}
+
+fn draw_charities(a: App, mut v: ui.View<Msg>, split: i64, sources: Vec<i64>) {
+    let i = a.charities_at(split) ?? return
+    if a.charity_board.splits[i].bars.is_empty() { return }
+    let origins = if sources.len() > 1 { a.origins(sources) } else { [] }
+    for b in a.charity_board.splits[i].bars { draw_charity(a, mut v, split, b, origins, a.charity_board.splits[i].width) }
+}
+
+fn draw_charity(a: App, mut v: ui.View<Msg>, split: i64, b: CharityBar, origins: Vec<Origin>, width: f32) {
+    let l = a.look_at(split)
+    let green = readable(ui.Color.from_rgb(CHARITY_RGB, 1.0), [l.side])
+    let bar_fill = ui.Color.from_rgb(CHARITY_RGB, 1.0)
+    let c = b.charity
+    let pct = c.percent()
+    let numbers = if c.target > 0 { "${c.progress()} ($pct%)" } else { c.progress() }
+    let has_more = !c.description.trim().is_empty() || !c.website.is_empty()
+    let fill_w = if c.target > 0 { std.f32.round(width * pct.to_f32() / 100.0) } else { 0.0 }
+    v.col_at("charity", split_key(b.channel), ui.Box { h: .Fixed(b.h), style: v.style(ui.Style { bg: .Some(l.side), clip_children: true }) }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(CHARITY_H), gap: 6.0, align: .Center, pad: ui.Insets { left: PAD_X, top: 0.0, right: 2.0, bottom: 0.0, specified: true } }) { mut v =>
+            for o in origins { if o.id == b.channel { draw_origin(a, mut v, "mark", o, 13.0) } }
+            v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(green), corners: .Circle }) })
+            v.row("info", ui.Box { h: .Fixed(CHARITY_H), gap: 8.0, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                if has_more { v.on_click(charitied(.Fold { channel: b.channel })) }
+                v.text("name", short(c.name, 36), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(l.text) }))
+                v.text_box("progress", numbers, .Fill, .Fixed(16.0), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(green) }))
+            }
+            if has_more { small(a, mut v, "fold", if b.open { "Less" } else { "More" }, false, 11.5, charitied(.Fold { channel: b.channel })) }
+            small(a, mut v, "close", "×", false, 15.0, charitied(.Close { channel: b.channel }))
+        }
+        if c.target > 0 {
+            v.stack("meter", ui.Box { h: .Fixed(CHARITY_BAR_H), style: v.style(ui.Style { bg: .Some(l.line) }) }) { mut v =>
+                if fill_w > 0.0 { v.rect("fill", ui.Box { w: .Fixed(fill_w), h: .Fixed(CHARITY_BAR_H), style: v.style(ui.Style { bg: .Some(bar_fill) }) }) }
+            }
+        }
+        if b.open {
+            v.scroll("details", ui.Box { h: .Fill, pad: ui.Insets.xy(PAD_X, 3.0) }) { mut v =>
+                for n in 0..b.lines.len() {
+                    v.text_box("line$n", b.lines[n], .Fill, .Fixed(line_height(l.shape)), v.style(ui.Style { font: chat_font(l.shape, l.shape.size * 0.92, ui.FACE_REGULAR), color: .Some(l.muted), skip_text_measure: true }))
+                }
+                if !c.website.is_empty() {
+                    v.row("web", ui.Box { h: .Fixed(CHARITY_FOOT), align: .Center }) { mut v =>
+                        v.on_click(.Browse { url: c.website.clone() })
+                        v.text_box("url", c.website, .Fill, .Fixed(15.0), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(readable(l.accent, [l.side])) }))
+                    }
+                }
+            }
+        }
+        v.rect("edge", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.line) }) })
+    }
+    v.on_input() { move e => match e.kind { .Move => .Send(Msg.Point { channel: split }), _ => .Pass } }
+}

@@ -84,14 +84,21 @@ fn Sifter.finds(x: Sifter, text: str) -> bool {
     match f.check(text) { .Some(yes) => yes, .None => { x.slow.set(true); false } }
 }
 
+/// Whether one of Coven's own rules is active in this sieve.
+fn Sieve.has_special(s: Sieve, what: protocol.Special) -> bool {
+    for i in 0..s.rules.len() { if s.rules[i].rule.special == .Some(what) { return true } }
+    false
+}
+
 /// What Coven highlights by itself. `talks` says that it is from a thread the user takes part in, and
 /// `odd` that Twitch calls its writer suspicious.
 fn Sieve.is_special(s: Sieve, what: protocol.Special, platform: str, x: protocol.Message, mine: bool, talks: bool, odd: bool) -> bool {
     match what {
         .First => x.facts is .Some(f) && f.first && !x.text.is_empty()
-        .Streak | .Sub | .Reward => x.sort() == .Some(what)
+        .Streak | .Sub | .Reward | .Charity | .Cheer | .Follow => x.sort() == .Some(what)
         .Announcement => announced(x).is_some()
-        .Notice => x.kind is .Notice && x.sort().is_none()
+        // While `.Cheer` is off, cheer notices such as Super Chats stay under `.Notice` as before.
+        .Notice => x.kind is .Notice && (x.sort().is_none() || (x.sort() == .Some(.Cheer) && !s.has_special(.Cheer)))
         .Whisper => x.to.is_some() && !mine
         .Name => !mine && s.says_me(platform, if x.notice.is_empty() { x.said() } else { "${x.notice}\n${x.text}" })
         .Thread => !mine && (talks || s.answers_me(platform, x))
@@ -131,7 +138,8 @@ pub fn Sieve.judge(s: Sieve, c: protocol.Channel, x: protocol.Message, talks: bo
 fn Sifter.apply(f: Sifter, i: u64, x: protocol.Message, mut v: Verdict, mut colored: bool) {
     let r = f.rule
     if r.notify { v.notify = true }
-    if r.mention { v.mention = true }
+    // Follows aren't chat messages, so they stay out of Mentions (as AutoMod does).
+    if r.mention && !(r.special is .Some(.Follow)) { v.mention = true }
     if v.sound == 0 && sounds(r) { v.sound = i + 1 }
     if colored || r.color == "none" { return }
     colored = true

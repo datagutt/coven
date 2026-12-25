@@ -1,0 +1,149 @@
+/// Activity events (subs, cheers, charity donations, rewards, raids, follows and watch streaks) and
+/// Twitch charity campaigns.
+namespace protocol
+
+/// Splits that show activity take numbers from here down (-1000, -1001, ...), unique within their
+/// tab and out of the way of future special splits. `Split.also` holds the channels they show, or
+/// none for all the user's channels.
+pub const ACTIVITY: i64 = -1000
+pub const ACTIVITY_MIN: i64 = -1999
+
+pub fn is_activity(id: i64) -> bool { id <= ACTIVITY && id >= ACTIVITY_MIN }
+
+/// What kind of activity an event is, across every platform.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum ActivityKind {
+    /// Subs, resubs, gifted subs, YouTube memberships and gifted memberships.
+    Sub
+    /// Bits, Kick Kicks, YouTube Super Chats, Super Stickers and Gifts.
+    Cheer
+    /// Twitch charity donations, and campaigns starting or ending.
+    Charity
+    /// Channel point rewards and power-ups.
+    Reward
+    /// Raids and hosts.
+    Raid
+    /// New followers on Twitch, where the user moderates.
+    Follow
+    /// Watch streaks and channel milestones.
+    Streak
+}
+
+pub const ACTIVITY_KINDS: Vec<ActivityKind> = [.Sub, .Cheer, .Charity, .Reward, .Raid, .Follow, .Streak]
+
+pub fn ActivityKind.label(k: ActivityKind) -> str {
+    match k {
+        .Sub => "Subs and memberships"
+        .Cheer => "Bits, Kicks and Super Chats"
+        .Charity => "Charity donations"
+        .Reward => "Channel point rewards"
+        .Raid => "Raids"
+        .Follow => "Follows"
+        .Streak => "Watch streaks"
+    }
+}
+
+/// Whether `what` is one of Twitch's, Kick's or YouTube's words for a subscription or membership.
+pub fn is_sub_what(what: str) -> bool {
+    match what {
+        "sub" | "resub" | "subgift" | "submysterygift" | "giftpaidupgrade" | "anongiftpaidupgrade" | "primepaidupgrade" | "standardpayforward" | "communitypayforward" => true
+        _ => false
+    }
+}
+
+/// Whether `what` is about a Twitch charity donation or campaign.
+pub fn is_charity_what(what: str) -> bool {
+    match what {
+        "charitydonation" | "charitystart" | "charitystop" => true
+        _ => false
+    }
+}
+
+/// What kind of activity a message's facts stand for, or none for ordinary chat.
+pub fn Facts.activity(f: Facts) -> Option<ActivityKind> {
+    if is_sub_what(f.what) { return .Some(.Sub) }
+    if is_charity_what(f.what) { return .Some(.Charity) }
+    match f.what {
+        "raid" => .Some(.Raid)
+        "follow" => .Some(.Follow)
+        "viewermilestone" | "modiversary" => .Some(.Streak)
+        "superchat" | "bitsbadgetier" => .Some(.Cheer)
+        "highlighted-message" | "gigantified-emote-message" | "animated-message" => .Some(.Reward)
+        _ => if f.bits > 0 { .Some(.Cheer) } else if !f.reward.is_empty() || !f.title.is_empty() { .Some(.Reward) } else { .None }
+    }
+}
+
+/// Whether it isn't in the chat, so nobody can answer, delete, pin or go to it there.
+pub fn Message.alone(x: Message) -> bool { x.facts is .Some(f) && f.alone }
+
+pub fn Message.activity(x: Message) -> Option<ActivityKind> { if x.facts is .Some(f) { f.activity() } else { .None } }
+
+/// A charity fundraising campaign running on a channel.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Charity {
+    id: str
+    name: str
+    description: str = ""
+    website: str = ""
+    /// Current and target amounts in minor units such as cents, with `decimals` and ISO-4217 `currency`.
+    current: i64 = 0
+    target: i64 = 0
+    decimals: u64 = 2
+    currency: str = "USD"
+}
+
+/// Groups a non-negative integer with commas, such as `12,345`.
+pub fn grouped(n: u64) -> str {
+    let s = "$n"
+    if s.len() <= 3 { return s }
+    let out = ""
+    let first = s.len() % 3
+    if first > 0 { out.push(s[0..first]) }
+    let at = first
+    while at < s.len() {
+        if !out.is_empty() { out.push(",") }
+        out.push(s[at..at + 3])
+        at += 3
+    }
+    out
+}
+
+/// Formats a sum of money from minor units, such as `(10050, 2, "USD")` into `"$100.50"`.
+pub fn format_money(value: i64, decimals: u64, currency: str) -> str {
+    let neg = value < 0
+    let mag: u64 = if value == std.i64.MIN { 9223372036854775808 } else if neg { (0 - value).to_u64() } else { value.to_u64() }
+    let d = std.num.min<u64>(decimals, 6)
+    let scale: u64 = 1
+    for _ in 0..d { scale *= 10 }
+    let whole = mag / scale
+    let frac = mag % scale
+    let num = grouped(whole)
+    if d > 0 {
+        let part = "$frac"
+        num.push(".")
+        for _ in part.len()..d { num.push("0") }
+        num.push(part)
+    }
+    let sign = if neg { "-" } else { "" }
+    let code = std.text.upper(currency.trim())
+    match code {
+        "USD" => "${sign}$$${num}"
+        "EUR" => "$sign€$num"
+        "GBP" => "$sign£$num"
+        "JPY" => "$sign¥$num"
+        "" => "$sign$num"
+        _ => "$sign$num $code"
+    }
+}
+
+/// How far a charity campaign has come, in words, such as `"$4,250.00 / $10,000.00"`.
+pub fn Charity.progress(c: Charity) -> str {
+    let raised = format_money(c.current, c.decimals, c.currency)
+    if c.target > 0 { "$raised / ${format_money(c.target, c.decimals, c.currency)}" } else { "$raised raised" }
+}
+
+/// Percentage of the campaign goal reached (0..100, capped at 100 when over goal), or 0 without a goal.
+pub fn Charity.percent(c: Charity) -> u64 {
+    if c.target <= 0 || c.current <= 0 { return 0 }
+    std.num.min<u64>((c.current.to_u64() * 100) / c.target.to_u64(), 100)
+}

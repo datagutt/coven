@@ -68,11 +68,12 @@ pub fn record(batch: Vec<Incoming>, now_ms: i64) -> Vec<protocol.Event> needs { 
                     .Said { platform_id, tags, message } => {
                         let m = with_root(tx, channel, tags, message)?
                         let (tags, m) = fold_system(tx, channel, mut rev, tags, m, mut news)?
-                        if insert_message(tx, rev + 1, rev + 1, channel, platform_id, tags, m)? {
+                        let facts = facts_of(tags)
+                        if insert_message(tx, rev + 1, rev + 1, channel, platform_id, tags, m, facts.clone())? {
                             rev += 1
                             let stored = m.clone()
                             stored.seq = rev
-                            stored.facts = facts_of(tags)
+                            stored.facts = move facts
                             news.push(move stored)
                         }
                     }
@@ -168,7 +169,7 @@ pub fn expire(now_ms: i64, keep: Option<i64>) -> i64 needs { sql.Db } fails { sq
             let step = sql"SELECT seq, sent_ms, kind, deleted FROM messages WHERE channel_id = ${c.id} AND seq > $after ORDER BY seq LIMIT ${STEP.to_i64()}".query_as<Place>()?
             let old = [p.seq for p in step if p.sent_ms < before]
             if old.is_empty() { break }
-            sql.tx_write() { mut tx: sql.Tx => for seq in old { let _ = tx.exec(sql"DELETE FROM messages WHERE seq = $seq")?; let _ = tx.exec(sql"DELETE FROM answers WHERE seq = $seq")? } }?
+            sql.tx_write() { mut tx: sql.Tx => for seq in old { let _ = tx.exec(sql"DELETE FROM messages WHERE seq = $seq")?; let _ = tx.exec(sql"DELETE FROM answers WHERE seq = $seq")?; let _ = tx.exec(sql"DELETE FROM activity WHERE seq = $seq")? } }?
             gone += old.len().to_i64()
             after = step[step.len() - 1].seq
         }
@@ -176,6 +177,7 @@ pub fn expire(now_ms: i64, keep: Option<i64>) -> i64 needs { sql.Db } fails { sq
     drop_parts()?
     expire_whispers(before)?
     expire_acts()?
+    expire_activity(before)?
     gone
 }
 
@@ -183,10 +185,10 @@ pub fn expire(now_ms: i64, keep: Option<i64>) -> i64 needs { sql.Db } fails { sq
 @derive(sql.Row) struct Place { seq: i64, sent_ms: i64, kind: i64, deleted: bool }
 
 /// Stores a message unless the channel has it already; false when it has.
-fn insert_message(tx: sql.Tx, seq: i64, rev: i64, channel: i64, platform_id: str, tags: str, m: protocol.Message) -> bool needs { sql.Db } fails { sql.Error } {
+fn insert_message(tx: sql.Tx, seq: i64, rev: i64, channel: i64, platform_id: str, tags: str, m: protocol.Message, facts: Option<protocol.Facts> = .None) -> bool needs { sql.Db } fails { sql.Error } {
     let id: Option<str> = if platform_id.is_empty() { .None } else { .Some(platform_id.clone()) }
     let fresh = tx.exec(sql"INSERT INTO messages(seq, rev, channel_id, platform_id, kind, user_id, login, name, color, text, notice, tags, sent_ms, deleted, badges, emotes, reply) VALUES($seq, $rev, $channel, $id, ${kind_number(m.kind)}, ${m.user_id}, ${m.login}, ${m.name}, ${m.color}, ${m.text}, ${m.notice}, $tags, ${m.sent_ms}, ${m.deleted}, ${pack(m.badges)}, ${pack(m.emotes)}, ${if m.reply is .Some(r) { std.json.encode(r) } else { "" }}) ON CONFLICT(channel_id, platform_id) DO NOTHING")? > 0
-    if fresh { list_answer(tx, seq, channel, m)? }
+    if fresh { list_answer(tx, seq, channel, m)?; list_activity(tx, seq, channel, facts, m)? }
     fresh
 }
 

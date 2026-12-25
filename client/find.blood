@@ -61,7 +61,7 @@ pub enum Finding {
 /// Searches for what was typed.
 fn Model.look_for(mut m: Model) {
     let f = std.mem.replace(mut m.find, Find {})
-    m.find = Find { at: f.at, everywhere: f.everywhere, typed: f.typed.clone(), text: f.typed.trim().clone(), scope: if f.everywhere { [] } else { m.mates(f.at) }, id: f.id, looking: f.looking, changed: true }
+    m.find = Find { at: f.at, everywhere: f.everywhere, typed: f.typed.clone(), text: f.typed.trim().clone(), scope: if f.everywhere { [] } else if protocol.is_activity(f.at) { m.activity_sources_of(f.at) } else { m.mates(f.at) }, id: f.id, looking: f.looking, changed: true }
     if m.find.text.is_empty() { m.stop_looking(); return }
     m.look_from(0)
     m.find.first = m.find.id
@@ -90,9 +90,10 @@ fn Model.stop_looking(mut m: Model) {
 /// Opens the search in the current split. What it found before stays, unless it was for elsewhere.
 fn Model.open_find(mut m: Model, everywhere: bool) {
     if m.current == 0 { return }
-    // Only channels have a history to look through.
-    let everywhere = everywhere || is_special(m.current)
-    let here = m.mates(m.current)
+    let here = if protocol.is_activity(m.current) { m.activity_sources_of(m.current) } else { m.mates(m.current) }
+    // Only channels (and channel-scoped activity splits) have a local history to look through.
+    let all_activity = m.activity_split_now(m.current) is .Some(s) && s.also.is_empty()
+    let everywhere = everywhere || (is_special(m.current) && (!protocol.is_activity(m.current) || all_activity || here.is_empty()))
     let moved = !m.find.scope.is_empty() && m.find.scope != here
     m.find.at = m.current
     m.find.everywhere = everywhere
@@ -267,7 +268,7 @@ fn App.finding(mut a: App, what: Finding, mut cmds: ui.Cmds<Msg>) {
             a.m.close_find()
             if a.speaks() { cmds.focus(a.box_id(at)) }
         }
-        .Show { channel, seq } => { a.m.close_find(); if channel == protocol.WHISPERS && !a.m.has_split(channel) { a.open_whispers() }; a.m.go_to(channel, seq) }
+        .Show { channel, seq } => { a.m.close_find(); if channel == protocol.WHISPERS && !a.m.has_split(channel) { a.open_whispers() } else if channel > 0 && !a.m.has_chat_split(channel) { a.m.open(channel, .Beside) }; a.m.go_to(channel, seq) }
     }
 }
 

@@ -279,6 +279,7 @@ fn draw_split(a: App, mut v: ui.View<Msg>, i: u64) {
         }
         if f.channel == protocol.WHISPERS && a.covered(.Private, "whispers") { draw_covered(a, mut v, i, "whispers", a.t("Whispers are hidden while you stream.")); return }
         if a.finds_in(f.channel) { draw_find(a, mut v); return }
+        draw_charities(a, mut v, f.channel, a.panes[i].all())
         draw_pins(a, mut v, f.channel)
         if a.panes[i].rows.rows.is_empty() && a.talk_in() != .Some(i) {
             let own = a.look_at(f.channel)
@@ -349,8 +350,8 @@ fn draw_mark(a: App, mut v: ui.View<Msg>, key: str, m: Mark, w: f32, l: Look, s:
     }
 }
 
-/// Draws the text and marks of one message row.
-fn draw_row_lines(a: App, mut v: ui.View<Msg>, l: Look, s: Shape, channel: i64, plat: str, row: Row, found: bool, speaks: bool, replies: bool, slides: bool, thread: bool, st: ui.StyleId, off: f32) {
+/// Draws the text and marks of one message row. `feed` is the activity feed it is in, or 0.
+fn draw_row_lines(a: App, mut v: ui.View<Msg>, l: Look, s: Shape, channel: i64, plat: str, row: Row, found: bool, speaks: bool, replies: bool, slides: bool, thread: bool, st: ui.StyleId, off: f32, feed: i64) {
     let size = s.size
     v.col("lines", ui.Box { h: .Hug, pad: ui.Insets { left: s.margin + off + row.left, top: s.gap / 2.0, right: s.margin, bottom: s.gap / 2.0, specified: true }, style: st }) { mut v =>
         for n in 0..row.lines() {
@@ -390,7 +391,7 @@ fn draw_row_lines(a: App, mut v: ui.View<Msg>, l: Look, s: Shape, channel: i64, 
                     if row.quote != 0 && run.style_ix == row.quote && !thread {
                         v.on_click(threading(.Open { channel, seq: row.seq }))
                         if slides { drags(a, mut v, channel, row, threading(.Open { channel, seq: row.seq })) }
-                        v.on_input() { move e => asks_menu(channel, row.seq, e) }
+                        v.on_input() { move e => asks_menu(channel, row.seq, e, feed) }
                     }
                     if !url.is_empty() {
                         v.on_click(.Follow { url: url.clone() })
@@ -418,11 +419,14 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, p: Pane, thread: bool = false) {
     let split = a.look_at(p.frame.channel)
     let s = split.shape
     let at = p.rows.list.shown()
-    let origins = if p.also.is_empty() { [] } else { a.origins(p.all()) }
+    let mentions = p.frame.channel == protocol.MENTIONS
+    let activity = protocol.is_activity(p.frame.channel)
+    let origins = if activity { if !p.activity_all && p.sources.len() > 1 { a.origins(p.sources) } else { [] } } else if p.also.is_empty() { [] } else { a.origins(p.all()) }
     let slid = p.rows.slid
-    // Its rows say in words which channel they are from, and a click goes there.
+    // Mentions say in words which channel they are from, and a click goes there.
     let apart = is_special(p.frame.channel)
     let pane_ch = p.frame.channel
+    let feed = if activity { pane_ch } else { 0 }
     let pane_plat = a.m.platform(pane_ch)
     let pane_speaks = a.speaks(pane_ch)
     let pane_replies = has_replies(pane_plat)
@@ -459,28 +463,28 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, p: Pane, thread: bool = false) {
                     draw_system_line(a, mut v, origins, split, s, pane_ch, group, true)
                     v.stack("body", ui.Box { h: .Hug }) { mut v =>
                         if speaks { v.on_click(.Choose { id: at_home }) }
-                        draw_row_lines(a, mut v, l, s, channel, plat, row, found, speaks, replies, slides, thread, st, off)
+                        draw_row_lines(a, mut v, l, s, channel, plat, row, found, speaks, replies, slides, thread, st, off, feed)
                         v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
-                        if row.from != 0 && !apart { draw_from(a, mut v, origins, row, s) }
+                        if row.from != 0 && row.left > 0.0 { draw_from(a, mut v, origins, row, s) }
                     }
                 }
                 if s.dividers { v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.divider) }) }) }
                 if row.seq == p.rows.stop { draw_stop(mut v, l) }
               } else {
-                if apart { v.on_click(.Find { what: .Show { channel, seq: row.seq } }) } else if speaks { v.on_click(.Choose { id: at_home }) }
+                if mentions { v.on_click(.Find { what: .Show { channel, seq: row.seq } }) } else if activity { v.on_click(.Choose { id: pane_ch }) } else if speaks { v.on_click(.Choose { id: at_home }) }
                 if slides { drags(a, mut v, channel, row, .Choose { id: channel }) }
-                draw_row_lines(a, mut v, l, s, channel, plat, row, found, speaks, replies, slides, thread, st, off)
+                draw_row_lines(a, mut v, l, s, channel, plat, row, found, speaks, replies, slides, thread, st, off, feed)
                 if row.system is .Body { v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
                 if row.deleted && s.gone is .Struck { draw_struck(mut v, l, s, row, s.margin + off + row.left) }
                 if s.dividers { v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.divider) }) }) }
                 if row.seq == p.rows.stop { draw_stop(mut v, l) }
-                if row.from != 0 && !apart { draw_from(a, mut v, origins, row, s) }
+                if row.from != 0 && row.left > 0.0 { draw_from(a, mut v, origins, row, s) }
                 if row.mention { v.rect("edge", ui.Box { w: .Fixed(3.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.edge(row.tint)) }) }) }
                 if off > 0.0 { draw_slide(a, mut v, std.f32.min(off, p.frame.w), row.h) }
                 if speaks && !slid && !(a.slide.stage is .Sliding) && !row.user_id.is_empty() && v.hover_within(mine) { draw_acts(a, mut v, channel, row) }
               }
             }
-            v.on_input() { move e => asks_menu(channel, row.seq, e) }
+            v.on_input() { move e => asks_menu(channel, row.seq, e, feed) }
         }
     }
 }

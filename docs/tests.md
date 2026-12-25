@@ -1149,3 +1149,17 @@ The server takes 0.35 ms to store a gap line that folds an earlier one, and 0.05
 **A chat that is lost while the server restarts can have too short a time.** After a restart the server counts from when it last ran, and not from when it lost the chat. This was read in the code and not tried.
 
 Not covered: a real Twitch and the real recent-messages.robotty.de; a finger on a real phone, where the app was only built; how much memory the server needs with 20 busy channels.
+
+## Activity feeds and Twitch charity: passed in the scripted app, against a made-up Twitch
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`, after pull requests #5, #6 and #7 by pjeweb. The user owned one channel and moderated another.
+
+- A redemption, a donation and the start of a campaign came to the feed of the user's own channel, and a follow to that of the channel they moderate. None of them was in the chat. A donation comes 15 seconds late, because it waits for Twitch to announce the same one in the chat.
+- Seen in pictures at 1000x720 and narrow: a feed beside its chat, one of all channels, one in a tab of its own, its menus, and the campaign's banner folded and open. At 420 points with two splits the banner has no room for the amount until the split gets wider.
+- Streamer mode hid follows, redemptions and donations that aren't in the chat, and said so. The banner stays, since Twitch shows the campaign to everybody.
+- A feed moved to a window of its own got what came in, and was there again after a restart.
+- Opening the campaign in a feed beside its chat opened it only in the chat. It opens in both now, with a test.
+
+The database was made up, with 400,000 messages in 21 channels, 192 MB. The server listened after 0.05 seconds, and after up to 1 second the first time a new binary ran. It indexed the old messages in 37 seconds in the background, with about 6% of a core. Answers took 51 ms at most meanwhile. With 20 channels at 5 messages a second each it used 3.5% of a core and 46 MB, and the one before the feeds 3.7% and 48 MB.
+
+Not covered: the real Twitch, and so whether a campaign and its subscriptions behave as documented there; more than 50 moderated channels, beyond a test; a real window; feeds on a phone, beyond building the app and a test.
