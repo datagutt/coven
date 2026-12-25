@@ -27,7 +27,7 @@ Each step ends in something usable.
 5. Kick and merged channels. Needs a registered Kick app. Version 1 is done.
 6. YouTube, then mod tools on private APIs (unban requests, polls, predictions, raids), then paints, themes, translation and plugins. Read-only TikTok waits: a plain client is [refused](tests.md#tiktok-live-chat-reading-not-possible-for-a-plain-client-so-not-built).
 
-Linux, Windows and web clients follow the Mac app. The app in Norwegian too is begun, as planned in [languages.md](languages.md). The Android app has [a plan of its own](android.md). An IRC gateway may come later. `/selfbot`, which posts from your account by itself, will not be built.
+Linux, Windows and web clients follow the Mac app. The app speaks Norwegian too, and what the server writes follows, as planned in [languages.md](languages.md). The Android app has [a plan of its own](android.md). An IRC gateway may come later. `/selfbot`, which posts from your account by itself, will not be built.
 
 ## Undecided
 

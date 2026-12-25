@@ -1202,7 +1202,7 @@ Run on 25 December 2026 on an M3 Pro with `tools/try`, at 1000x720 and 340x720, 
 - Tests draw the pages, forms, other states and the theme editor in the made-up language, and fail for any text that isn't in it. Another searches for every part by all its words in both languages.
 - Typing 60 letters in the search took a median of 4.1 to 4.7 ms from key to picture in Norwegian, and 5.2 to 5.4 ms in English, three times each. The slowest letter took 16.5 ms, in English. Drawing every setting twice is lost in that.
 
-Not covered: a real window; Windows and Linux, where the words in the file dialogs are in English; the app on a phone, which was only built; opening Coven to the network, whose texts are seen in the tests only.
+Not covered: a real window; Windows and Linux; the app on a phone, which was only built; opening Coven to the network, whose texts are seen in the tests only.
 
 ## Folded gifts, and a choice for them and for Coven's own lines: passed in the scripted app
 
@@ -1233,3 +1233,23 @@ What is known to be so:
 - The app on a phone has no page for these two choices, as it has none for the others under *Reading*. It shows 5 names and folds.
 
 Not covered: a real Twitch, YouTube or Kick, a real window, and a finger on a real phone. For the phone the app was only built, and a test checks the height of the line.
+
+## Coven in Norwegian, the chat window: passed in the scripted app
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`, at 1000x720, 700x720 and 340x720, in Dark. The Twitch, Kick and server were the made-up ones. With this the second half of step 2 of [languages.md](languages.md) is built.
+
+- Seen in Norwegian and in the made-up language: the first screen, also with a link that leads nowhere, no channels, chats beside each other, the menus of a tab, a title and a message, the user card with its comments and history, held messages, all of the mod tools, a prediction and betting on it, find, mentions, whispers, who is live, activity feeds and their types, a pin, the charity banner, a thread, a translation, the emote picker, suggestions, the quick switcher, adding a channel, renaming a tab, dragging a split, a window of its own, streamer mode, a message that wasn't sent, and a lost server.
+- Three splits of 110 points each have room for their words. Held messages have their buttons above the name there, and the mod tools have three tabs on a line. That goes for English too.
+- *Kommentarer* was cut off on the user card, and dates in the history and the moderation log took two lines, some of them in English too. All have room now.
+- `client/chat_words_tests.blood` draws the mod tools, the menus, the questions, the splits that are no channel, the user card and the first screens in the made-up language, and fails for any text that isn't in it. A test finds the width where *Filter* and *Translate* are still words in English, and sees that they are icons there in a language with longer words.
+- The texts drawn can be listed with `texts` in `tools/try`, with the room each has and wants, and `tap TEXT` clicks one. A script went through those lists for English in the made-up language and for texts that were cut off.
+- The Mac's menu bar was tried without a window, by a small program around `client/native/desktop_mac.m`. It named the items in Norwegian, followed when *Close* became *Close Window*, and named them in English again.
+
+What it costs, in a release build, in a chat with 2,900 lines at 1000x720. Each figure is the middle one of 40, taken twice:
+
+| | Before, in English | Now, in English | Now, in Norwegian |
+|---|---|---|---|
+| Everything laid out | 15.2 and 15.3 ms | 15.4 and 15.7 ms | 15.4 and 15.8 ms |
+| One frame described | 0.09 ms | 0.09 ms | 0.09 ms |
+
+Not covered: a real window, and so the menu bar and the file dialogs as they look in it; Windows and Linux, whose C code wasn't compiled here; the app on a phone, which was only built; a full chat with many replies and folded lines, which have more of Coven's own words.
