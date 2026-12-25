@@ -5,6 +5,8 @@ namespace coven
 extern service NativeMouse { fn right_clicks() = "coven_right_clicks" }
 
 const MENU: f32 = 250.0
+/// How wide it may grow for longer words than the English ones.
+const MENU_MOST: f32 = 380.0
 const MENU_ROW: f32 = 26.0
 
 /// Where it was opened, in the window, and on which message.
@@ -99,18 +101,27 @@ fn asks_menu(channel: i64, seq: i64, e: ui.InputEvent, pane: i64 = 0) -> ui.Repl
     }
 }
 
+/// How wide the menu is. Lines in other languages can be longer than any in English.
+fn App.menu_w(a: App, all: Vec<MenuLine>) -> f32 {
+    if !a.words.foreign() { return MENU * a.widen }
+    let most: u64 = 0
+    for c in all { if c.label.char_count() > most { most = c.label.char_count() } }
+    std.f32.min(std.f32.max(MENU, std.f32.min(MENU_MOST, 28.0 + most.to_f32() * 6.7)) * a.widen, std.f32.max(MENU, a.window_w - 8.0))
+}
+
 fn draw_menu(a: App, mut v: ui.View<Msg>) {
     let o = match a.menu { .Some(o) => o, .None => return }
     let all = a.choices(o)
     if all.is_empty() { return }
     let l = a.look
+    let wide = a.menu_w(all)
     let tall: f32 = 10.0
     for c in all { tall += if c.msg.is_some() { MENU_ROW } else { 9.0 } }
     // One that is taller than the window scrolls.
     let fits = tall <= a.window_h - 8.0
     if !fits { tall = a.window_h - 8.0 }
     // Beside the pointer, and inside the window.
-    let x = std.f32.max(4.0, std.f32.min(o.x + 1.0, a.window_w - MENU * a.widen - 4.0))
+    let x = std.f32.max(4.0, std.f32.min(o.x + 1.0, a.window_w - wide - 4.0))
     let y = std.f32.max(4.0, std.f32.min(o.y + 1.0, a.window_h - tall - 4.0))
     // A click anywhere else only closes it.
     let cover = v.style(ui.Style { overlay: true })
@@ -121,7 +132,7 @@ fn draw_menu(a: App, mut v: ui.View<Msg>) {
     }
     v.col("menu_place", ui.Box { h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(l.raised), radius: 7.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
-        v.col("menu", ui.Box { w: .Fixed(MENU * a.widen), h: if fits { .Hug } else { .Fixed(tall) }, pad: ui.Insets.all(5.0), style: st }) { mut v =>
+        v.col("menu", ui.Box { w: .Fixed(wide), h: if fits { .Hug } else { .Fixed(tall) }, pad: ui.Insets.all(5.0), style: st }) { mut v =>
             if fits { draw_choices(a, mut v, all) } else { v.scroll("choices", ui.Box { h: .Fill }) { mut v => draw_choices(a, mut v, all) } }
         }
     }

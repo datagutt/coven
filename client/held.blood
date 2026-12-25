@@ -182,7 +182,7 @@ fn draw_held(a: App, mut v: ui.View<Msg>, channel: i64) {
         }
         if a.covered(.Held, "held") { return }
         v.scroll("rows", ui.Box { h: .Fill }) { mut v =>
-            for r in a.strips[i].rows { draw_held_row(a, mut v, channel, origins, r, slid, a.strips[i].width < HELD_NARROW) }
+            for r in a.strips[i].rows { draw_held_row(a, mut v, channel, origins, r, slid, a.strips[i].width) }
         }
     }
     v.on_input() { move e =>
@@ -202,7 +202,7 @@ fn draw_automod(a: App, mut v: ui.View<Msg>, n: u64) {
     }
     let l = a.look_at(protocol.AUTOMOD)
     v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 4.0), style: v.style(ui.Style { bg: .Some(l.sheet(l.bg)) }) }) { mut v =>
-        for r in a.strips[i ?? 0].rows { draw_held_row(a, mut v, protocol.AUTOMOD, [], r, false, a.strips[i ?? 0].width < HELD_NARROW) }
+        for r in a.strips[i ?? 0].rows { draw_held_row(a, mut v, protocol.AUTOMOD, [], r, false, a.strips[i ?? 0].width) }
     }
     v.on_input() { move e =>
         match e.kind { .Move => .Send(Msg.OnStrip { channel: protocol.AUTOMOD }), .Leave => .Send(Msg.OnStrip { channel: 0 }), _ => .Pass }
@@ -210,7 +210,11 @@ fn draw_automod(a: App, mut v: ui.View<Msg>, n: u64) {
 }
 
 /// `split` is the channel its split goes by.
-fn draw_held_row(a: App, mut v: ui.View<Msg>, split: i64, origins: Vec<Origin>, r: HeldRow, slid: bool, narrow: bool) {
+fn draw_held_row(a: App, mut v: ui.View<Msg>, split: i64, origins: Vec<Origin>, r: HeldRow, slid: bool, width: f32) {
+    let narrow = width < HELD_NARROW
+    let acts = HELD_ACTS * a.widen + (if r.held.restricted { a.more_for(["Put away"]) } else { a.more_for(["Allow", "Deny"]) })
+    // Where only the buttons fit beside each other, the name is on the line below.
+    let tight = narrow && width < acts + 2.0 * PAD_X + 40.0
     let l = a.look_at(a.m.home(split))
     let where_ = if is_special(split) && a.m.at(r.held.channel) is .Some(n) { "${titled(a.m.rooms[n].info)} · " } else { "" }
     let reason = if !r.held.restricted { a.known(r.held.why) } else if r.held.why.is_empty() { a.t("Restricted") } else { a.fill("Restricted · {why}", [("why", .Text(a.known(r.held.why)))]) }
@@ -223,13 +227,13 @@ fn draw_held_row(a: App, mut v: ui.View<Msg>, split: i64, origins: Vec<Origin>, 
             let name = a.m.called(r.held.login, r.held.name)
             // Twitch doesn't say the chatter's colour here, and another would mislead.
             let bold = v.style(ui.Style { font: chat_font(l.shape, size, ui.FACE_SEMIBOLD), color: .Some(l.text) })
-            for o in origins { if o.id == r.held.channel { draw_origin(a, mut v, "mark", o, 13.0) } }
-            if narrow { v.row("fill", ui.Box { w: .Fill }) { mut v => v.text("name", name, bold) } } else {
+            if !tight { for o in origins { if o.id == r.held.channel { draw_origin(a, mut v, "mark", o, 13.0) } } }
+            if tight {} else if narrow { v.row("fill", ui.Box { w: .Fill }) { mut v => v.text("name", name, bold) } } else {
                 v.text("name", name, bold)
                 // What doesn't fit wraps out of sight.
                 v.text_box("why", "$where_$reason", .Fill, .Fixed(HELD_WHY), why)
             }
-            v.row("acts", ui.Box { w: .Fixed(HELD_ACTS * a.widen + (if r.held.restricted { a.more_for(["Put away"]) } else { a.more_for(["Allow", "Deny"]) })), gap: 2.0, align: .Center, justify: .End }) { mut v =>
+            v.row("acts", ui.Box { w: if tight { .Fill } else { .Fixed(acts) }, gap: 2.0, align: .Center, justify: if tight { .Start } else { .End } }) { mut v =>
                 if r.gone || slid { return }
                 // Twitch lets nobody show what a restricted person wrote.
                 if r.held.restricted { tiny(a, mut v, "seen", a.t("Put away"), l.text, .Review { channel: r.held.channel, id: r.held.id.clone(), allow: false }); return }
@@ -237,7 +241,7 @@ fn draw_held_row(a: App, mut v: ui.View<Msg>, split: i64, origins: Vec<Origin>, 
                 tiny(a, mut v, "deny", a.t("Deny"), l.warn, .Review { channel: r.held.channel, id: r.held.id.clone(), allow: false })
             }
         }
-        if narrow { v.text_box("why", "$where_$reason", .Fill, .Fixed(HELD_WHY), why) }
+        if narrow { v.text_box("why", if tight { "${a.m.called(r.held.login, r.held.name)} · $where_$reason" } else { "$where_$reason" }, .Fill, .Fixed(HELD_WHY), why) }
         for n in 0..r.lines.len() {
             let text = v.style(ui.Style { font: chat_font(l.shape, size, ui.FACE_REGULAR), color: .Some(l.text), skip_text_measure: true })
             v.text_box("line$n", r.lines[n], .Fill, .Fixed(line_height(l.shape)), text)

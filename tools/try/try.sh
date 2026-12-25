@@ -46,6 +46,9 @@
 # key NAME, a key as client/keys.blood writes it such as left, f5 or a letter, with any of cmd, shift, opt, ctrl after
 # it; compose TEXT and composed TEXT are an input method at work; say writes to app.log what is in the
 # message box; typing N types N letters, one a frame, and app.log says how long each took to show.
+# texts writes to app.log every text that is drawn, with the middle of its place, its width and the width it
+# would like, and tap TEXT clicks
+# the first one that says TEXT.
 # What the app copies and pastes is in DIR/home/clipboard. `rightclick X Y`
 # opens menus. The pretend Twitch has the channels `modded`, where its user is a moderator, and
 # `other`. Logging in under Settings works after a few seconds; `DIR/twitch.log` has the requests,

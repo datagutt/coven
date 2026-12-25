@@ -4,6 +4,9 @@
 namespace coven
 
 const PANEL_W: f32 = 400.0
+/// The names of its parts, and what stands before the choices in the first.
+const SHEETS: Vec<str> = ["Chat", "Requests", "Terms", "Votes", "Channel", "Log"]
+const MODES: Vec<str> = ["Slow", "Followers only", "Subscribers only", "Emotes only", "No repeats", "Shield Mode"]
 const PANEL_H: f32 = 440.0
 const LABEL: f32 = 97.0
 /// How often running votes are counted again.
@@ -272,9 +275,17 @@ fn setting(a: App, mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg
 }
 
 fn tool_row(a: App, mut v: ui.View<Msg>, key: str, label: str, choices: Vec<(str, bool, protocol.Tool)>) {
+    let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.muted) })
+    // In a narrow window the choices need the whole line.
+    if a.panel_w() < a.panel_wants() {
+        v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+            v.text("label", label, st)
+            v.row("choices", ui.Box { gap: 4.0, align: .Center }) { mut v => for (name, on, tool) in choices { setting(a, mut v, name, name, on, panel_msg(.Use { tool: tool.clone() })) }; v.space() }
+        }
+        return
+    }
     v.row(key, ui.Box { gap: 4.0, align: .Center }) { mut v =>
-        let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(a.look.muted) })
-        v.text_box("label", label, .Fixed(LABEL * a.widen + a.most_for(["Slow", "Followers only", "Subscribers only", "Emotes only", "No repeats", "Shield Mode"])), .Hug, st)
+        v.text_box("label", label, .Fixed(LABEL * a.widen + a.most_for(MODES)), .Hug, st)
         for (name, on, tool) in choices { setting(a, mut v, name, name, on, panel_msg(.Use { tool: tool.clone() })) }
         v.space()
     }
@@ -497,6 +508,11 @@ fn draw_opener(a: App, mut v: ui.View<Msg>, channel: i64) {
     else if a.bettor(channel).is_some() { small(a, mut v, "tools", a.t("Bet"), if a.m.panel is .Some(p) { p.channel == channel } else { false }, 12.0, panel_msg(.Open { channel })) }
 }
 
+/// How wide the panel has to be for its longest line. In a narrow window it is less.
+fn App.panel_wants(a: App) -> f32 { PANEL_W * a.widen + std.f32.max(a.most_for(MODES) + a.more_for(["Off", "On"]), a.more_for(SHEETS)) }
+
+fn App.panel_w(a: App) -> f32 { std.f32.min(a.panel_wants(), a.window_w - 16.0) }
+
 fn draw_panel(a: App, mut v: ui.View<Msg>) {
     let p = match a.m.panel { .Some(p) => p, .None => return }
     let i = a.pane(p.channel) ?? return
@@ -506,7 +522,7 @@ fn draw_panel(a: App, mut v: ui.View<Msg>) {
     let l = a.look
     let tooled = a.tooled(p.channel).is_some()
     // At the left of its split, where it leaves room for a user card, and always inside the window.
-    let wide = std.f32.min(PANEL_W * a.widen, a.window_w - 16.0)
+    let wide = a.panel_w()
     let below = a.tall
     let tall = std.f32.max(120.0, std.f32.min(PANEL_H, below - HEAD - 12.0))
     let x = std.f32.max(8.0, std.f32.min(a.left + f.x + 6.0, a.window_w - wide - 8.0))
@@ -518,17 +534,18 @@ fn draw_panel(a: App, mut v: ui.View<Msg>) {
                 say(mut v, "name", if tooled { a.fill("Mod tools for {channel}", [("channel", .Text(name.clone()))]) } else { a.fill("Predictions in {channel}", [("channel", .Text(name.clone()))]) }, 14.0, ui.FACE_SEMIBOLD, l.text)
                 close_icon(a, mut v, "close", a.t("Close mod tools"), panel_msg(.Close))
             }
-            if tooled { v.row("sheets", ui.Box { gap: 2.0 }) { mut v =>
-                small(a, mut v, "chat", a.t("Chat"), p.sheet is .Chat, 12.0, panel_msg(.Turn { sheet: .Chat }))
-                small(a, mut v, "requests", a.t("Requests"), p.sheet is .Requests, 12.0, panel_msg(.Turn { sheet: .Requests }))
-                small(a, mut v, "terms", a.t("Terms"), p.sheet is .Terms, 12.0, panel_msg(.Turn { sheet: .Terms }))
-                if a.m.owner(p.channel).is_some() {
-                    small(a, mut v, "votes", a.t("Votes"), p.sheet is .Votes, 12.0, panel_msg(.Turn { sheet: .Votes }))
-                    small(a, mut v, "channel", a.t("Channel"), p.sheet is .Channel, 12.0, panel_msg(.Turn { sheet: .Channel }))
-                } else if a.bettor(p.channel).is_some() { small(a, mut v, "votes", a.t("Bets"), p.sheet is .Votes, 12.0, panel_msg(.Turn { sheet: .Votes })) }
-                if a.m.keeper(p.channel).is_some() { small(a, mut v, "log", a.t("Log"), p.sheet is .Log, 12.0, panel_msg(.Turn { sheet: .Log })) }
-                v.space()
-            } }
+            if tooled {
+                let sheets: Vec<(str, str, Sheet)> = [("chat", a.t("Chat"), .Chat), ("requests", a.t("Requests"), .Requests), ("terms", a.t("Terms"), .Terms)]
+                if a.m.owner(p.channel).is_some() { sheets.push(("votes", a.t("Votes"), .Votes)); sheets.push(("channel", a.t("Channel"), .Channel)) }
+                else if a.bettor(p.channel).is_some() { sheets.push(("votes", a.t("Bets"), .Votes)) }
+                if a.m.keeper(p.channel).is_some() { sheets.push(("log", a.t("Log"), .Log)) }
+                // In a narrow window three go on a line.
+                let each: u64 = if a.panel_w() < a.panel_wants() { 3 } else { sheets.len() }
+                for line in 0..(sheets.len() + each - 1) / each { v.row_ix(line, ui.Box { gap: 2.0 }) { mut v =>
+                    for n in line * each..std.num.min(sheets.len(), (line + 1) * each) { let (key, name, sheet) = sheets[n]; small(a, mut v, key, name, p.sheet == sheet, 12.0, panel_msg(.Turn { sheet })) }
+                    v.space()
+                } }
+            }
             if p.stake is .Some(s) { draw_stake(a, mut v, s); return }
             if p.asking is .Some(tool) {
                 let (ask, yes) = a.question(p, tool, name)
