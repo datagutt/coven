@@ -9,6 +9,8 @@ pub const SOURCES: [Source; 9] = [.SevenTv, .Bttv, .Ffz, .Badges, .Kick, .FfzRoo
 
 pub fn Source.key(s: Source) -> str { match s { .SevenTv => "7tv", .Bttv => "bttv", .Ffz => "ffz", .Badges => "badges", .Kick => "kick", .FfzRoom => "ffz-room", .FfzBadges => "ffz-badges", .BttvBadges => "bttv-badges", .ChatterinoBadges => "chatterino-badges" } }
 
+fn Source.index(s: Source) -> i64 { match s { .SevenTv => 0, .Bttv => 1, .Ffz => 2, .Badges => 3, .Kick => 4, .FfzRoom => 5, .FfzBadges => 6, .BttvBadges => 7, .ChatterinoBadges => 8 } }
+
 /// An emote by the word that shows it, or a badge by its Twitch name, such as `subscriber/12`.
 @derive(std.Json, std.Eq, std.Show)
 pub struct Known { name: str, image: str, w: u64, h: u64, over: bool = false, title: str = "" }
@@ -27,11 +29,11 @@ pub struct Offer {
 }
 
 /// Every offer, ready to look up in.
-pub struct Offers { priv by: Map<str, Map<str, Known>> }
+pub struct Offers { priv by: Map<i64, Map<str, Known>> }
 
 pub fn Offers.new() -> Offers { Offers { by: Map.new() } }
 
-fn offer_key(channel: i64, s: Source) -> str { "$channel ${s.key()}" }
+fn offer_key(channel: i64, s: Source) -> i64 { channel * 16 + s.index() }
 
 pub fn Offers.put(mut all: Offers, o: Offer) {
     let m: Map<str, Known> = Map.new()
@@ -90,14 +92,18 @@ pub fn Offers.emotes(all: Offers, channel: i64, text: str, tag: str, mine: Vec<K
 /// Adds the author's own emotes, and those that `sources` offer, for words of a channel's message that
 /// aren't emotes yet.
 fn Offers.add_words(all: Offers, sources: [Source], channel: i64, text: str, mut out: Vec<protocol.Emote>, mine: Vec<Known> = []) {
+    let has_taken = !out.is_empty()
     let taken: Set<u64> = Set.new()
-    for e in out { for at in e.at { let _ = taken.insert(at) } }
+    if has_taken { for e in out { for at in e.at { let _ = taken.insert(at) } } }
+    let has_mine = !mine.is_empty()
+    let b: [u8] = text
     let from: u64 = 0
-    for i in 0..text.len() + 1 {
-        if i < text.len() && text.byte(i) != ' ' { continue }
-        if i > from && i - from <= 100 && !taken.contains(from) {
-            let own = named(mine, text[from..i])
-            if (if own.is_some() { own } else { all.emote(sources, channel, text[from..i]) }) is .Some(k) { add_emote(mut out, k.image, k.w, k.h, k.over, i - from, from) }
+    for i in 0..b.len + 1 {
+        if i < b.len && b[i] != ' ' { continue }
+        if i > from && i - from <= 100 && (!has_taken || !taken.contains(from)) {
+            let word: view str = text[from..i]
+            let own: Option<Known> = if has_mine { named(mine, word) } else { .None }
+            if (if own.is_some() { own } else { all.emote(sources, channel, word) }) is .Some(k) { add_emote(mut out, k.image, k.w, k.h, k.over, i - from, from) }
         }
         from = i + 1
     }

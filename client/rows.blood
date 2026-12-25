@@ -132,8 +132,14 @@ pub struct Ink {
     kinds: Vec<(f32, u8)> = []
     kind: u32 = 0
     advances: Map<u32, i64> = Map.new()
+    /// Flat ASCII advance cache per font kind: 3 style slots (regular=0, semibold=128, tabular=256) x 128 bytes; -1 = unknown.
+    ascii: Vec<[i64; 384]> = []
     zone_hour: i64 = -1
     zone: i64 = 0
+    /// Today's date, for the quarter of an hour and the offset it was looked up in.
+    today_at: i64 = -1
+    today_zone: i64 = 0
+    today: std.time.Date = std.time.Date { year: 0, month: 1, day: 1 }
     /// The filters of the split the row is for.
     filters: Vec<i64> = []
     /// Chatters' own colours, by login and by name.
@@ -154,15 +160,18 @@ pub struct Ink {
 pub fn Ink.set_size(mut k: Ink, size: f32) {
     k.size = size
     for i in 0..k.kinds.len() { if k.kinds[i].0 == size && k.kinds[i].1 == k.shape.chat { k.kind = i.to_u32(); return } }
-    if k.kinds.len() >= 256 { k.kinds = []; k.advances = Map.new() }
+    if k.kinds.len() >= 256 { k.kinds = []; k.advances = Map.new(); k.ascii = [] }
     k.kind = k.kinds.len().to_u32()
     k.kinds.push((size, k.shape.chat))
+    k.ascii.push([-1i64; 384])
 }
 
 fn pt64(x: f32) -> i64 { (x * 64.0).to_i64() }
 
+fn style_slot(s: ui.tokens.TextStyle) -> u64 { if s.weight >= 600 { 128 } else if s.flags != 0 { 256 } else { 0 } }
+
 /// Character widths measured beforehand: `RichMeasurer` cannot reach the window itself.
-struct Advances { map: view Map<u32, i64>, size: f32, line: f32, kind: u32 }
+struct Advances { map: view Map<u32, i64>, ascii: view Vec<[i64; 384]>, size: f32, line: f32, kind: u32 }
 
 fn face_of(weight: u16) -> u8 { if weight >= 600 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
 
@@ -172,7 +181,23 @@ fn glyph(c: u32, s: ui.tokens.TextStyle, kind: u32) -> u32 { kind * 8388608 + c 
 impl ui.tokens.RichMeasurer for Advances {
     fn measure_text(m: Advances, text: view str, style: ui.tokens.TextStyle) -> i64 {
         let sum: i64 = 0
-        for c in text.chars() { sum += m.map.lookup(glyph(c, style, m.kind)) ?? 512 }
+        let ki = m.kind.to_u64()
+        let has_ascii = ki < m.ascii.len()
+        let slot = style_slot(style)
+        let b: [u8] = text
+        let i: u64 = 0
+        while i < b.len {
+            let byte = b[i]
+            if byte < 128 {
+                let adv = if has_ascii { m.ascii[ki][slot + byte.to_u64()] } else { -1 }
+                sum += if adv >= 0 { adv } else { m.map.lookup(glyph(byte.to_u32(), style, m.kind)) ?? 512 }
+                i += 1
+            } else {
+                let ch = std.text.decode_char(text, i)
+                sum += m.map.lookup(glyph(ch.c, style, m.kind)) ?? 512
+                i += ch.len
+            }
+        }
         sum
     }
     fn metrics(m: Advances, _style: ui.tokens.TextStyle) -> ui.tokens.RichFontMetrics { let size = m.size * (m.line / LINE); ui.tokens.RichFontMetrics { ascent: pt64(size * 0.95), descent: pt64(size * 0.25), leading: pt64(size * 0.15) } }
@@ -192,14 +217,37 @@ fn styles(size: f32) -> [ui.tokens.TextStyle; 5] {
 }
 
 fn Ink.learn(mut k: Ink, sh: ui.Window, text: str, style: u16) needs { ui.WindowHost } {
+    if k.kind.to_u64() >= k.ascii.len() { k.set_size(k.size) }
     let s = styles(k.size)[style.to_u64()]
-    for c in text.chars() {
-        let key = glyph(c, s, k.kind)
-        if k.advances.contains(key) { continue }
-        let one = ""
-        // Digits in times are all as wide as a 0, so the names line up.
-        if style == TIME && c >= '0' && c <= '9' { one.push("0") } else { std.text.push_char(mut one, c) }
-        k.advances.insert(key, pt64(sh.measure_text(one, s.size.raw.to_f32() / 64.0, k.shape.chat + face_of(s.weight), "")))
+    let slot = style_slot(s)
+    let ki = k.kind.to_u64()
+    let pt = s.size.raw.to_f32() / 64.0
+    let face = k.shape.chat + face_of(s.weight)
+    let b: [u8] = text
+    let i: u64 = 0
+    while i < b.len {
+        let byte = b[i]
+        if byte < 128 {
+            let ix = slot + byte.to_u64()
+            if k.ascii[ki][ix] < 0 {
+                let one = ""
+                // Digits in times are all as wide as a 0, so the names line up.
+                if style == TIME && byte >= '0' && byte <= '9' { one.push("0") } else { std.text.push_char(mut one, std.text.Char(byte.to_u32())) }
+                let adv = pt64(sh.measure_text(one, pt, face, ""))
+                k.ascii[ki][ix] = adv
+                k.advances.insert(glyph(byte.to_u32(), s, k.kind), adv)
+            }
+            i += 1
+        } else {
+            let ch = std.text.decode_char(text, i)
+            let key = glyph(ch.c, s, k.kind)
+            if !k.advances.contains(key) {
+                let one = ""
+                std.text.push_char(mut one, ch.c)
+                k.advances.insert(key, pt64(sh.measure_text(one, pt, face, "")))
+            }
+            i += ch.len
+        }
     }
 }
 
@@ -272,9 +320,14 @@ const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug
 fn Ink.clock(mut k: Ink, ms: i64) -> str needs { std.sys.Clock } {
     let t = std.time.Timestamp { ns: ms * 1000000 }
     // The offset changes at most hourly, and asking for it is slow.
-    if ms / 3600000 != k.zone_hour { k.zone_hour = ms / 3600000; k.zone = std.sys.Clock.zone_offset(t) ?? 0 }
+    let hour_bucket = ms / 3600000
+    if hour_bucket != k.zone_hour { k.zone_hour = hour_bucket; k.zone = std.sys.Clock.zone_offset(t) ?? 0 }
     let at = std.time.at_offset(t, k.zone)
-    let today = std.time.at_offset(std.sys.Clock.wall(), k.zone).date
+    // By the clock's quarter of an hour, not the message's: midnight comes while old messages stay on screen.
+    let now = std.sys.Clock.wall()
+    let quarter = now.ns / 900000000000
+    if quarter != k.today_at || k.zone != k.today_zone { k.today_at = quarter; k.today_zone = k.zone; k.today = std.time.at_offset(now, k.zone).date }
+    let today = k.today
     let hour = at.time.hour.to_u64()
     let rest = "${two(at.time.minute.to_u64())}${if k.shape.seconds { ":${two(at.time.second.to_u64())}" } else { "" }}"
     let clock = if k.shape.clock is .Half { "${if hour % 12 == 0 { 12 } else { hour % 12 }}:$rest ${if hour < 12 { "AM" } else { "PM" }}" } else { "${two(hour)}:$rest" }

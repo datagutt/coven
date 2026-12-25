@@ -344,21 +344,28 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, p: Pane, thread: bool = false) {
     let slid = p.rows.slid
     // Its rows say in words which channel they are from, and a click goes there.
     let apart = is_special(p.frame.channel)
+    let pane_ch = p.frame.channel
+    let pane_plat = a.m.platform(pane_ch)
+    let pane_speaks = a.speaks(pane_ch)
+    let pane_replies = has_replies(pane_plat)
+    let pane_can_mod = a.prefs.slide && !apart && !thread && a.m.moderator(a.liked(pane_ch), pane_ch).is_some()
     v.list("list", ui.Box { h: .Fill }, at) { mut v =>
         for i2 in at.first..at.end {
             let row = p.rows.rows[i2]
-            let channel = if row.from == 0 { p.frame.channel } else { row.from }
+            let same_ch = row.from == 0
+            let channel = if same_ch { pane_ch } else { row.from }
+            let plat = if same_ch { pane_plat.clone() } else { a.m.platform(channel) }
             // A whisper among the messages of a chat is as they are, and a press on it stays there.
             let whisper = row.from == protocol.WHISPERS && p.inline
-            let at_home = if whisper { p.frame.channel } else { channel }
-            let l = if row.from == 0 || whisper { split } else { a.look_at(channel) }
-            let speaks = a.speaks(channel)
-            let replies = has_replies(a.m.platform(channel))
+            let at_home = if whisper { pane_ch } else { channel }
+            let l = if same_ch || whisper { split } else { a.look_at(channel) }
+            let speaks = if same_ch { pane_speaks } else { a.speaks(channel) }
+            let replies = if same_ch { pane_replies } else { has_replies(plat) }
             let found = row.seq == p.rows.mark
-            let back: Option<ui.Color> = if found { .Some(l.found) } else if row.marked { .Some(l.tinted(row.tint)) } else if row.notice { .Some(l.event) } else if s.stripes && row.odd { .Some(l.stripe) } else if row.from != 0 { .Some(l.bg) } else { .None }
+            let back: Option<ui.Color> = if found { .Some(l.found) } else if row.marked { .Some(l.tinted(row.tint)) } else if row.notice { .Some(l.event) } else if s.stripes && row.odd { .Some(l.stripe) } else if !same_ch { .Some(l.bg) } else { .None }
             let st = v.style(ui.Style { opacity: if row.deleted { if s.gone is .Struck { 0.75 } else { s.fade } } else if row.faint { faintness(s) } else { 1.0 }, bg: if back is .Some(c) { .Some(l.tile(c, split, split.bg)) } else { .None } })
             let mine = v.scope_id().index(row.seq.to_u64())
-            let slides = a.prefs.slide && !apart && !thread && !row.notice && !row.user_id.is_empty() && a.m.moderator(a.liked(channel), channel).is_some()
+            let slides = !row.notice && !row.user_id.is_empty() && (if same_ch { pane_can_mod } else { a.prefs.slide && !apart && !thread && a.m.moderator(a.liked(channel), channel).is_some() })
             let off = if thread { 0.0 } else { a.slide.offset(channel, row.seq) }
             v.stack_ix(row.seq.to_u64(), ui.Box { h: .Hug }) { mut v =>
               if apart { v.on_click(.Find { what: .Show { channel, seq: row.seq } }) } else if speaks { v.on_click(.Choose { id: at_home }) }
@@ -388,9 +395,13 @@ fn draw_messages(a: App, mut v: ui.View<Msg>, p: Pane, thread: bool = false) {
                             let look = v.style(ui.Style { font: chat_font(s, pt, face), color: .Some(color), hover_color: if row.quote != 0 && run.style_ix == row.quote && !thread { .Some(l.text) } else { .None }, skip_text_measure: true })
                             let h: ui.Sizing = .Fixed(std.f32.ceil(pt * s.tall))
                             let url = row.link(run.style_ix)
-                            if run.style_ix == NAME && s.name_colors && a.brush(channel, row.user_id) is .Some(b) {
-                                if found { b = [readable(c, shown_as(l.found, l.solid)) for c in b] }
-                                draw_painted(a, mut v, "$k", part, b, l.text, chat_font(s, pt, face), std.f32.ceil(pt * s.tall), .Some(w), s)
+                            if run.style_ix == NAME && s.name_colors && a.brush_for(channel, plat, row.user_id) is .Some(b) {
+                                if found {
+                                    let fb = [readable(c, shown_as(l.found, l.solid)) for c in b.view_of()]
+                                    draw_painted(a, mut v, "$k", part, fb.view_of(), l.text, chat_font(s, pt, face), std.f32.ceil(pt * s.tall), .Some(w), s)
+                                } else {
+                                    draw_painted(a, mut v, "$k", part, b.view_of(), l.text, chat_font(s, pt, face), std.f32.ceil(pt * s.tall), .Some(w), s)
+                                }
                             }
                             else if !url.is_empty() { draw_link(mut v, "$k", if row.mixed { "\u{200e}$part" } else { "$part" }, w, std.f32.ceil(pt * s.tall), look, color) }
                             else if row.mixed { v.text_box("$k", "\u{200e}$part", .Fixed(w), h, look) } else { v.text_box("$k", part, .Fixed(w), h, look) }

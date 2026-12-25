@@ -40,6 +40,8 @@ pub struct Picker {
     /// The channel whose box has the keyboard.
     writing: i64 = 0
     all: Vec<Choice> = []
+    /// Cached `" ${lower(name_or_short)} "` parallel to `all` for fast searching.
+    lower: Vec<str> = []
     cells: Vec<Cell> = []
     rows: Vec<GridRow> = []
     tabs: Vec<PickTab> = []
@@ -119,17 +121,27 @@ fn Choice.span(c: Choice, cols: u64) -> u64 {
 
 /// Which of `all` match what was typed, best first: those called just that, emotes that start with it
 /// or have it anywhere, and emoji likewise.
-fn sought(all: Vec<Choice>, typed: str) -> Vec<u64> {
+fn sought(all: Vec<Choice>, typed: str) -> Vec<u64> { sought_with(all, [], typed) }
+
+fn sought_with(all: Vec<Choice>, lower: Vec<str>, typed: str) -> Vec<u64> {
     let want = std.text.lower(typed.trim())
+    let exact = " $want "
+    let prefix = " $want"
+    let cached = lower.len() == all.len()
     let found: Vec<(u64, u64)> = []
     for i in 0..all.len() {
         let emoji = !all[i].short.is_empty()
-        let name = " ${std.text.lower(if emoji { all[i].short } else { all[i].name })} "
+        let fallback = if cached { "" } else { " ${std.text.lower(if emoji { all[i].short } else { all[i].name })} " }
+        let name: view str = if cached { lower[i] } else { fallback }
         if !name.contains(want) { continue }
-        found.push((if name.contains(" $want ") { 0 } else { (if emoji { 2u64 } else { 0 }) + (if name.contains(" $want") { 1 } else { 2 }) }, i))
+        found.push((if name.contains(exact) { 0 } else { (if emoji { 2u64 } else { 0 }) + (if name.contains(prefix) { 1 } else { 2 }) }, i))
     }
     found.sort()
     [f.1 for f in found]
+}
+
+fn shelf_index(s: Shelf) -> u64 {
+    match s { .Here => 0, .Own => 1, .SevenTv => 2, .Bttv => 3, .Ffz => 4, .Subs => 5, .Everybody => 6, .Emoji => 7 }
 }
 
 /// Adds rows for `some` of the emotes, under a title.
@@ -151,17 +163,20 @@ fn Picker.fill(mut p: Picker) {
     p.cells = []
     p.rows = []
     p.tabs = []
-    if !p.typed.trim().is_empty() { p.add("Found", 0, sought(p.all, p.typed)); return }
+    if !p.typed.trim().is_empty() { p.add("Found", 0, sought_with(p.all, p.lower, p.typed)); return }
     p.tabs.push(PickTab { label: "Favourites", tab: 0, row: 0 })
     p.add("Favourites", 0, picked_at(p.all, [x.clone() for x in p.liked.items_view()]))
     p.tabs.push(PickTab { label: "Recent", tab: 1, row: p.rows.len() })
     p.add("Recent", 1, picked_at(p.all, p.used))
-    for (shelf, tab, label) in [(Shelf.Here, 2u64, "Channel"), (Shelf.Own, 9, "Yours"), (Shelf.SevenTv, 3, "7TV"), (Shelf.Bttv, 4, "BTTV"), (Shelf.Ffz, 5, "FFZ"), (Shelf.Subs, 6, "Subs"), (Shelf.Everybody, 7, ""), (Shelf.Emoji, 8, "Emoji")] {
+    let buckets: Vec<Vec<u64>> = [[] for _ in 0..8u64]
+    for i in 0..p.all.len() { buckets[shelf_index(p.all[i].shelf)].push(i) }
+    let meta: [(u64, str); 8] = [(2, "Channel"), (9, "Yours"), (3, "7TV"), (4, "BTTV"), (5, "FFZ"), (6, "Subs"), (7, ""), (8, "Emoji")]
+    for s in 0..8u64 {
+        let (tab, label) = meta[s]
         let some: Vec<u64> = []
         let title = ""
         let row = p.rows.len()
-        for i in 0..p.all.len() {
-            if p.all[i].shelf != shelf { continue }
+        for i in buckets[s] {
             let t = p.all[i].title()
             if t != title { p.add(title, tab, some); some = []; title = move t }
             some.push(i)
@@ -361,9 +376,11 @@ fn App.tend_picker(mut a: App, sh: ui.Window) -> bool needs { ui.WindowHost, std
     if who is .Some(k) { a.m.want_emotes(channel, a.m.accounts[k].id, open, now) }
     if !open { return false }
     let changed = a.place_picker(sh, pane ?? 0)
-    if a.picker.rev != a.m.lists.rev {
-        a.picker.rev = a.m.lists.rev
+    let rev = a.m.lists.rev_for(channel)
+    if a.picker.rev != rev {
+        a.picker.rev = rev
         a.picker.all = a.m.usable(channel)
+        a.picker.lower = [" ${std.text.lower(if !c.short.is_empty() { c.short } else { c.name })} " for c in a.picker.all]
         a.picker.liked = Set.new()
         for x in a.m.lists.picks.liked { let _ = a.picker.liked.insert(x.clone()) }
         a.picker.remake()

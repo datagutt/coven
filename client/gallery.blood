@@ -29,6 +29,8 @@ pub struct Gallery {
     want: Vec<str> = []
     bytes: u64 = 0
     uploaded: u64 = 0
+    /// Indices into `shots` that currently hold an uploaded `ui.ImageId` (at most `MAX_UPLOADED`).
+    uploaded_ix: Vec<u64> = []
     /// Counts calls of `show`, to know what was on screen last.
     round: u64 = 0
     /// When the next moving emote changes.
@@ -96,6 +98,7 @@ pub fn Gallery.show(mut g: Gallery, mut sh: ui.Window, keys: Vec<str>, now_ms: u
         g.upload(mut sh, i, frame)
         if g.shots[i].id.is_none() { continue }
         g.uploaded += 1
+        g.uploaded_ix.push(i)
         rebuild = true
         if next > 0 { due = std.num.min<u64>(due, next) }
     }
@@ -111,10 +114,15 @@ fn Gallery.upload(mut g: Gallery, mut sh: ui.Window, i: u64, frame: u64) needs {
 
 /// Takes the image that was off screen longest from the window; false when all are on it.
 fn Gallery.hide_one(mut g: Gallery, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
-    let oldest: Option<u64> = .None
+    let oldest_pos: Option<u64> = .None
     let used = g.round
-    for i in 0..g.shots.len() { if !g.shots[i].id.is_none() && g.shots[i].used < used { used = g.shots[i].used; oldest = .Some(i) } }
-    let i = oldest ?? return false
+    for pos in 0..g.uploaded_ix.len() {
+        let i = g.uploaded_ix[pos]
+        if !g.shots[i].id.is_none() && g.shots[i].used < used { used = g.shots[i].used; oldest_pos = .Some(pos) }
+    }
+    let pos = oldest_pos ?? return false
+    let i = g.uploaded_ix[pos]
+    let _ = try g.uploaded_ix.swap_remove(pos)
     sh.release_image(g.shots[i].id)
     g.shots[i].id = ui.ImageId.none()
     g.uploaded -= 1
@@ -123,28 +131,31 @@ fn Gallery.hide_one(mut g: Gallery, mut sh: ui.Window) -> bool needs { ui.Window
 
 /// Drops the pictures that were off screen longest until a quarter of the room is free.
 fn Gallery.forget(mut g: Gallery, mut sh: ui.Window) needs { ui.WindowHost } {
-    let ages: Vec<u64> = [s.used for s in g.shots if s.used < g.round]
+    let ages: Vec<(u64, u64)> = [(s.used, s.picture.bytes()) for s in g.shots if s.used < g.round]
     ages.sort()
     let sizes = g.bytes
     let limit: u64 = 0
-    for age in ages {
-        if sizes <= MAX_DECODED / 4 * 3 { break }
-        if age == limit { continue }
-        limit = age
-        for s in g.shots { if s.used == age { sizes -= s.picture.bytes() } }
+    let k: u64 = 0
+    while k < ages.len() && sizes > MAX_DECODED / 4 * 3 {
+        limit = ages[k].0
+        while k < ages.len() && ages[k].0 == limit { sizes -= ages[k].1; k += 1 }
     }
-    let kept: Vec<Shot> = Vec.new<Shot>()
+    let kept: Vec<Shot> = Vec.with_capacity<Shot>(g.shots.len())
     let at: Map<str, u64> = Map.new()
+    let uploaded_ix: Vec<u64> = Vec.with_capacity<u64>(g.uploaded)
     for s in move std.mem.replace(mut g.shots, []) {
         if s.used <= limit {
             if !s.id.is_none() { sh.release_image(s.id); g.uploaded -= 1 }
             continue
         }
-        at.insert(s.key.clone(), kept.len())
+        let idx = kept.len()
+        if !s.id.is_none() { uploaded_ix.push(idx) }
+        at.insert(s.key.clone(), idx)
         kept.push(move s)
     }
     g.shots = move kept
     g.at = move at
+    g.uploaded_ix = move uploaded_ix
     g.bytes = sizes
 }
 

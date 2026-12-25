@@ -187,10 +187,17 @@ pub fn place(messages: Vec<protocol.Message>, seq: i64) -> (u64, bool) {
 /// Whether a channel has messages the user hasn't read.
 pub fn Room.unread(r: Room) -> bool { r.shown > r.info.read }
 
+/// The channel whose tab `e` may light up, or none when `e` isn't about messages in one.
+pub fn lit_channel(e: protocol.Event) -> Option<i64> {
+    match e { .Messages { channel, .. } => .Some(channel), .Cleared { channel, .. } => .Some(channel), .Remarks { channel, .. } => .Some(channel), .Alerted { channel, .. } => .Some(channel), _ => .None }
+}
+
+pub fn Model.lit_of(m: Model, id: i64) -> Lit { if m.at(id) is .Some(i) { m.rooms[i].lit() } else { .Quiet } }
+
 /// How a channel's tab is lit, or none when `e` isn't about messages in one.
 pub fn Model.lit_by(m: Model, e: protocol.Event) -> Option<Lit> {
-    let id = match e { .Messages { channel, .. } => channel, .Cleared { channel, .. } => channel, .Remarks { channel, .. } => channel, .Alerted { channel, .. } => channel, _ => return .None }
-    .Some(if m.at(id) is .Some(i) { m.rooms[i].lit() } else { .Quiet })
+    let id = lit_channel(e) ?? return .None
+    .Some(m.lit_of(id))
 }
 
 /// Whether `e` is about held messages that aren't on screen.
@@ -330,11 +337,17 @@ pub fn Model.trim(mut m: Model, id: i64) -> u64 {
     let i = m.at(id) ?? return 0
     let n = m.rooms[i].messages.len()
     if n < TRIM_AT { return 0 }
-    let kept: Vec<protocol.Message> = []
-    for k in n - KEEP..n { kept.push(m.rooms[i].messages[k].clone()) }
+    let drop = n - KEEP
+    let old = std.mem.replace(mut m.rooms[i].messages, [])
+    let kept: Vec<protocol.Message> = Vec.with_capacity<protocol.Message>(KEEP)
+    let k: u64 = 0
+    for msg in move old {
+        if k >= drop { kept.push(move msg) }
+        k += 1
+    }
     m.rooms[i].messages = move kept
     m.rooms[i].more = true
-    n - KEEP
+    drop
 }
 
 /// The account to write with in a channel: `liked` while it works, or else the first that does.
@@ -549,8 +562,8 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Blocks { blocked } => { m.blocks = blocked; m.veil_anew() }
         .Themes { themes } => { m.themes = themes; m.themes_rev += 1 }
         .Offered { themes } => m.offered = themes
-        .Picks { picks } => { m.lists.picks = picks; m.lists.rev += 1 }
-        .Emotes { list } => m.lists.take(list)
+        .Picks { picks } => { m.lists.picks = picks; m.lists.bump_global() }
+        .Emotes { list } => m.lists.take(move list)
         .Commands { commands } => m.own = commands
         .Modding { modding } => { m.modding = modding; m.modding_new = true }
         .Pin { channel, pin } => if pin is .Some(p) { m.pins.insert(channel, p.clone()) } else { let _ = m.pins.remove(channel) }

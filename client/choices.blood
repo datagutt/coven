@@ -31,6 +31,8 @@ pub fn Choice.pick(c: Choice) -> str { if c.image.is_empty() { c.name.clone() } 
 /// The lists of emotes the server sent.
 pub struct Lists {
     all: Vec<protocol.EmoteList> = []
+    /// Cached unpacked words parallel to `all`.
+    unpacked: Vec<Vec<protocol.Word>> = []
     picks: protocol.Picks = protocol.Picks {}
     /// The account that writes in a channel.
     writers: Map<i64, i64> = Map.new()
@@ -42,6 +44,20 @@ pub struct Lists {
     off: Vec<str> = []
     /// Changes with them.
     rev: u64 = 0
+    /// Revision of global lists, picks, or disabled providers.
+    global_rev: u64 = 0
+    /// Last revision that touched a specific channel's lists or writer.
+    channel_rev: Map<i64, u64> = Map.new()
+}
+
+/// Revision relevant to `channel` (only changes when global lists, picks, providers, or this channel's lists change).
+pub fn Lists.rev_for(l: Lists, channel: i64) -> u64 { std.num.max<u64>(l.global_rev, l.channel_rev.lookup(channel) ?? 0) }
+
+pub fn Lists.bump_global(mut l: Lists) { l.rev += 1; l.global_rev = l.rev }
+
+fn Lists.bump_channel(mut l: Lists, channel: i64) {
+    l.rev += 1
+    if channel == 0 { l.global_rev = l.rev } else { l.channel_rev.insert(channel, l.rev) }
 }
 
 /// A user may subscribe to somebody at any time, so an account's own emotes are asked for again when
@@ -49,14 +65,35 @@ pub struct Lists {
 const OWN_NS: u64 = 600000000000
 
 /// Takes a list in place of the one from the same place.
-fn Lists.take(mut l: Lists, list: protocol.EmoteList) {
-    l.rev += 1
-    l.all = [x.clone() for x in l.all if x.channel != list.channel || x.account != list.account || x.from != list.from]
-    if !list.emotes.is_empty() { l.all.push(list.clone()) }
+fn Lists.take(mut l: Lists, move list: protocol.EmoteList) {
+    l.bump_channel(list.channel)
+    if l.unpacked.len() != l.all.len() { l.unpacked = [protocol.unpack_emotes(x.emotes) for x in l.all] }
+    let at: Option<u64> = .None
+    for i in 0..l.all.len() {
+        if l.all[i].channel == list.channel && l.all[i].account == list.account && l.all[i].from == list.from { at = .Some(i); break }
+    }
+    if list.emotes.is_empty() {
+        if at is .Some(i) { let _ = try l.all.swap_remove(i); let _ = try l.unpacked.swap_remove(i) }
+        return
+    }
+    let words = protocol.unpack_emotes(list.emotes)
+    if at is .Some(i) { l.all[i] = move list; l.unpacked[i] = move words }
+    else { l.all.push(move list); l.unpacked.push(move words) }
 }
 
 /// Drops the lists of channels the user no longer has.
-fn Lists.keep(mut l: Lists, channels: Vec<i64>) { l.all = [x.clone() for x in l.all if x.channel == 0 || channels.contains(x.channel)] }
+fn Lists.keep(mut l: Lists, channels: Vec<i64>) {
+    if l.unpacked.len() != l.all.len() { l.unpacked = [protocol.unpack_emotes(x.emotes) for x in l.all] }
+    let i: u64 = 0
+    while i < l.all.len() {
+        if l.all[i].channel != 0 && !channels.contains(l.all[i].channel) {
+            let _ = try l.all.swap_remove(i)
+            let _ = try l.unpacked.swap_remove(i)
+            continue
+        }
+        i += 1
+    }
+}
 
 fn Lists.stale(l: Lists, key: str, look: bool, now_ns: u64) -> bool { if l.own.lookup(key) is .Some(at) { look && now_ns - at > OWN_NS } else { true } }
 
@@ -64,7 +101,7 @@ fn Lists.stale(l: Lists, key: str, look: bool, now_ns: u64) -> bool { if l.own.l
 /// for something now.
 pub fn Model.want_emotes(mut m: Model, channel: i64, account: i64, look: bool, now_ns: u64) {
     if !m.online || m.at(channel).is_none() { return }
-    if m.lists.writers.lookup(channel) != .Some(account) { m.lists.writers.insert(channel, account); m.lists.rev += 1 }
+    if m.lists.writers.lookup(channel) != .Some(account) { m.lists.writers.insert(channel, account); m.lists.bump_channel(channel) }
     let platform = m.platform(channel)
     if platform != "youtube" && m.lists.asked.insert(channel) { m.ask(.Emotes { channel, have: [x.mark for x in m.lists.all if x.account == 0 && (x.channel == 0 || x.channel == channel)] }) }
     if platform != "twitch" { return }
@@ -81,49 +118,78 @@ fn Lists.log_in(mut l: Lists, old: Vec<protocol.Account>, new: Vec<protocol.Acco
 }
 
 /// Everything one can write in a channel, best known first, each name once: the one that others would
-/// see. It goes through thousands of emotes, which takes about a millisecond, so keep what it returns.
-fn Model.usable(m: Model, channel: i64) -> Vec<Choice> {
+/// see. It goes through thousands of emotes, so keep what it returns.
+fn Model.usable(m: Model, channel: i64, with_emoji: bool = true) -> Vec<Choice> {
     let i = m.at(channel) ?? return []
     let (platform, login) = (m.rooms[i].info.platform.clone(), m.rooms[i].info.name.clone())
     let writer = m.lists.writers.lookup(channel) ?? 0
     let out: Vec<Choice> = []
     let taken: Set<str> = Set.new()
     let site = protocol.platform_name(platform)
+    let cached = m.lists.unpacked.len() == m.lists.all.len()
     // The platform finds its own emotes first, whoever else has one of that name.
-    let own: Vec<Choice> = []
-    if platform == "twitch" || platform == "kick" { for at in [channel, 0] { for x in m.lists.all {
+    let subs: Vec<Choice> = []
+    let everybody: Vec<Choice> = []
+    if platform == "twitch" || platform == "kick" { for at in [channel, 0] { for idx in 0..m.lists.all.len() {
+        let x = m.lists.all[idx]
         if x.channel != at || x.from != platform || (x.account != 0 && x.account != writer) { continue }
-        for w in protocol.unpack_emotes(x.emotes) {
+        let fallback: Vec<protocol.Word> = if cached { [] } else { protocol.unpack_emotes(x.emotes) }
+        let words: [protocol.Word] = if cached { m.lists.unpacked[idx].view_of() } else { fallback.view_of() }
+        for k in 0..words.len {
+            let w = words[k]
             let here = at != 0 || w.owner == login
             if !taken.insert(w.name.clone()) { continue }
-            own.push(Choice { name: w.name.clone(), image: w.image.clone(), from: site.clone(), group: if here && (platform == "twitch" || w.group.is_empty()) { login.clone() } else if w.owner.is_empty() { "" } else { w.group.clone() }, w: w.w, h: w.h, over: w.over, shelf: if here { .Here } else if w.owner.is_empty() { .Everybody } else { .Subs } })
+            let c = Choice { name: w.name.clone(), image: w.image.clone(), from: site.clone(), group: if here && (platform == "twitch" || w.group.is_empty()) { login.clone() } else if w.owner.is_empty() { "" } else { w.group.clone() }, w: w.w, h: w.h, over: w.over, shelf: if here { .Here } else if w.owner.is_empty() { .Everybody } else { .Subs } }
+            if here { out.push(move c) } else if w.owner.is_empty() { everybody.push(move c) } else { subs.push(move c) }
         }
     } } }
-    for c in own { if c.shelf is .Here { out.push(c.clone()) } }
     // Then the writer's own from 7TV, which count before a channel's.
-    if platform != "youtube" { for x in m.lists.all { if x.from == "7tv-own" && x.account == writer { for w in protocol.unpack_emotes(x.emotes) {
-        if taken.insert(w.name.clone()) { out.push(Choice { name: w.name.clone(), image: w.image.clone(), from: "Yours from 7TV", group: "Yours from 7TV", w: w.w, h: w.h, over: w.over, shelf: .Own }) }
-    } } } }
+    if platform != "youtube" { for idx in 0..m.lists.all.len() {
+        let x = m.lists.all[idx]
+        if x.from != "7tv-own" || x.account != writer { continue }
+        let fallback: Vec<protocol.Word> = if cached { [] } else { protocol.unpack_emotes(x.emotes) }
+        let words: [protocol.Word] = if cached { m.lists.unpacked[idx].view_of() } else { fallback.view_of() }
+        for k in 0..words.len {
+            let w = words[k]
+            if taken.insert(w.name.clone()) { out.push(Choice { name: w.name.clone(), image: w.image.clone(), from: "Yours from 7TV", group: "Yours from 7TV", w: w.w, h: w.h, over: w.over, shelf: .Own }) }
+        }
+    } }
     let others: Vec<Choice> = []
     for at in [channel, 0] { for (key, from, shelf) in [("7tv", "7TV", Shelf.SevenTv), ("bttv", "BTTV", Shelf.Bttv), ("ffz", "FFZ", Shelf.Ffz)] {
         if platform == "youtube" || (platform == "kick" && key != "7tv") || m.lists.off.contains(key) { continue }
-        for x in m.lists.all {
+        for idx in 0..m.lists.all.len() {
+            let x = m.lists.all[idx]
             if x.channel != at || x.from != key { continue }
-            for w in protocol.unpack_emotes(x.emotes) {
+            let fallback: Vec<protocol.Word> = if cached { [] } else { protocol.unpack_emotes(x.emotes) }
+            let words: [protocol.Word] = if cached { m.lists.unpacked[idx].view_of() } else { fallback.view_of() }
+            for k in 0..words.len {
+                let w = words[k]
                 if !taken.insert(w.name.clone()) { continue }
                 let c = Choice { name: w.name.clone(), image: w.image.clone(), from: from.clone(), group: if at == 0 { "" } else { login.clone() }, w: w.w, h: w.h, over: w.over, shelf }
                 if at == 0 { others.push(move c) } else { out.push(move c) }
             }
         }
     } }
-    for c in own { if c.shelf is .Subs { out.push(c.clone()) } }
-    for c in own { if c.shelf is .Everybody { out.push(c.clone()) } }
-    for c in others { out.push(c.clone()) }
-    let kind = ""
-    for line in EMOJI.split("\n") {
-        if line.starts_with(" ") { kind = line[1..line.len()].clone(); continue }
-        let at = line.find(" ") ?? continue
-        out.push(Choice { name: line[0..at].clone(), image: "", from: "Emoji", group: kind.clone(), short: line[at + 1..line.len()].clone() })
+    out.append_move(move subs)
+    out.append_move(move everybody)
+    out.append_move(move others)
+    if with_emoji {
+        let kind = ""
+        let b: [u8] = EMOJI
+        let pos: u64 = 0
+        while pos < b.len {
+            let end = pos
+            while end < b.len && b[end] != '\n' { end += 1 }
+            if end > pos {
+                if b[pos] == ' ' { kind = EMOJI[pos + 1..end].clone() }
+                else {
+                    let sp = pos
+                    while sp < end && b[sp] != ' ' { sp += 1 }
+                    if sp < end { out.push(Choice { name: EMOJI[pos..sp].clone(), image: "", from: "Emoji", group: kind.clone(), short: EMOJI[sp + 1..end].clone() }) }
+                }
+            }
+            pos = end + 1
+        }
     }
     out
 }
@@ -140,11 +206,13 @@ fn picked_at(all: Vec<Choice>, picks: Vec<str>) -> Vec<u64> {
 }
 
 /// What one can write in a channel, best known first: what the user likes, what they used last, and
-/// then the rest. It takes about a millisecond, so keep what it returns while a word is being written.
-pub fn Model.choices(m: Model, channel: i64) -> Vec<Choice> {
-    let all = m.usable(channel)
-    let out: Vec<Choice> = []
+/// then the rest. Keep what it returns while a word is being written.
+pub fn Model.choices(m: Model, channel: i64, with_emoji: bool = true) -> Vec<Choice> {
+    let all = m.usable(channel, with_emoji)
+    let out: Vec<Choice> = Vec.with_capacity<Choice>(all.len())
     let taken: Set<str> = Set.new()
-    for some in [picked_at(all, m.lists.picks.liked), picked_at(all, m.lists.picks.used), [i for i in 0..all.len()]] { for i in some { if taken.insert(all[i].name.clone()) { out.push(all[i].clone()) } } }
+    for i in picked_at(all, m.lists.picks.liked) { if taken.insert(all[i].name.clone()) { out.push(all[i].clone()) } }
+    for i in picked_at(all, m.lists.picks.used) { if taken.insert(all[i].name.clone()) { out.push(all[i].clone()) } }
+    for c in move all { if taken.insert(c.name.clone()) { out.push(move c) } }
     out
 }
