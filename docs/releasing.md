@@ -10,6 +10,7 @@ What a release has:
 | `Coven-VERSION-windows-setup.exe` | The app, for 64-bit Windows 10 and 11. It needs no administrator |
 | `coven-VERSION-windows-x64.zip` | The app, for those who don't want an installer |
 | `coven-server-VERSION-….tar.gz`, `….zip` | The server alone, for Linux, Macs and Windows |
+| `coven-extension-VERSION.zip` | The browser extension, with a version of its own in `extension/manifest.json` |
 | `ghcr.io/datagutt/coven-server` | The server's Docker image |
 
 Blood has no compiler for Macs with Intel processors, so there is nothing for them.
@@ -32,6 +33,10 @@ With an account it would open like any other app. Then these secrets go in an en
 - `MAC_CERTIFICATE`: a *Developer ID Application* certificate with its key, exported as `.p12`, in base64 (`base64 -i certificate.p12 | pbcopy`), and `MAC_CERTIFICATE_PASSWORD`.
 - `NOTARY_KEY`: the text of an App Store Connect API key (`.p8`, role Developer), with its `NOTARY_KEY_ID` and `NOTARY_ISSUER`.
 
+## The browser extension
+
+`tools/release/mac.sh` packs it with the rest, and `tools/release/extension.sh DIR` alone. Give `extension/manifest.json` a higher version when something in `extension/` changed. `extension/store.md` has what the stores ask for, and `extension/README.md` how its key was made.
+
 ## A new Blood
 
 `tools/release/get-blood.sh` and `server/Dockerfile` name the version. The first also has the checksums.
@@ -43,7 +48,7 @@ With an account it would open like any other app. Then these secrets go in an en
 `tools/release/windows.ps1` runs in PowerShell 7 and needs Blood, LLVM, Visual Studio's tools for C++ with a Windows SDK, and Inno Setup 6. `tools/release/get-blood.sh DIR`, in Git Bash, puts Blood into `DIR/bin`. GitHub's computers have the rest.
 
 - Blood makes programs that open a console. `tools/release/stamp.c` turns that off in the app, and puts the icon and the names in both programs. Windows starts the server through `Coven.exe at-login`, so that opens no console either.
-- The installer closes the app and stops the server before it replaces or removes them. Removing Coven also takes away its login entry. What the user had stays in `%LOCALAPPDATA%\Coven`.
+- The installer closes the app, stops the server and ends the programs that browsers started before it replaces or removes them. Removing Coven also takes away its login entry and what tells browsers of it. What the user had stays in `%LOCALAPPDATA%\Coven`.
 - `tools/release/try-windows.ps1` installs, starts, updates and removes what was packed. It runs only on GitHub, where its pictures of the screen are in the artifact `windows-seen`.
 - The programs need a processor from about 2013 or later (x86-64-v3), which is what Blood builds for unless `BLOOD_CPU` says otherwise.
 - After a change to `client/icon.svg`, make `client/icon.ico` again on a Mac with ImageMagick: `for s in 16 20 24 32 40 48 64 256; do sips -s format png -z $s $s client/icon.svg --out $s.png; done; magick {16,20,24,32,40,48,64,256}.png client/icon.ico`.
