@@ -962,3 +962,19 @@ Run on 24 December 2026 on an M3 Pro with `tools/try`, after the parts above wer
 | App, of a core | 9.3% | 10.7% |
 
 Not covered: real accounts, and what 7TV does with being told.
+
+## The split that follows the browser: passed, in a real Chrome and against made-up platforms
+
+Run on 25 December 2026 on an M3 Pro with `tools/try`. No window was opened, and nobody's browser was touched.
+
+- Chrome for Testing 128, without a window and with a new profile, had the extension from `extension/`, and every address led to a pretend site (`tools/chrome_test.mjs`). Chrome started Coven's program, and what that kept followed the tab in front on all three sites: new tabs, going back to another one, and pages that change their own address. A page that is no channel, another site and a YouTube video that is over changed nothing. After 35 quiet seconds it was still the same program, and it ended with Chrome.
+- A pretend browser told the program too much, half a message, two at once, wrong names and what isn't JSON (`tools/host_test.mjs`). Only a checked channel was kept, in a file that only the user can read. It was also started as Firefox does it, and by two browsers at once.
+- On YouTube's real site, a page's own description of its video said live or over, also after going from one video to another without loading the page.
+- In the app, *Watching* went from a channel on Twitch to ones on Kick and YouTube, a few seconds after each change. A message written there reached the pretend Twitch. A channel with a split in the same tab wasn't shown twice, and the split said so.
+- The database had one visited channel at a time. *Keep this channel* gave it a tab, with what had been said. Closing the split ended the visit. A little over ten minutes after a visit, its 5 messages and the channel's name were gone.
+- *Connect* in Settings wrote the file for a browser in a made-up home folder. The page said when the extension was connected.
+- Chatterino's *watching* split was imported as this one, and still followed after the app started again.
+- Looked at in Dark, and the split and the settings page in Light, at 1000x720 and 340x400. Three things were mended: the word *watching* pushed out the channel's name in a narrow title, the names of five special splits didn't fit in a row, and the menu offered to tell when a visited channel goes live.
+- Beside the version before it, with three channels and no such split, the app used 68.7 and 85.4 million instructions a second, and 67.8 and 84.6 before. The server used 4.1 and 4.0, and 4.0 before.
+
+Not covered: Firefox itself; Edge, Brave, Vivaldi, Opera and Arc; a Chrome that isn't for testing; the extension on the real Twitch, Kick and YouTube; Windows, where the program is found through the registry, and Linux; the Windows installer; the stores.
