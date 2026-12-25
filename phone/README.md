@@ -1,0 +1,34 @@
+# Coven for Android, a prototype
+
+It answers one question: is Blood good enough on Android for a real Coven app? It isn't released and may be thrown away. What it showed is in [docs/tests.md](../docs/tests.md).
+
+It signs in with a link, lists the channels, and shows one live chat at a time that you can write in. Swipe sideways or use the list to change channel. Nothing else is there.
+
+## Build
+
+    blood toolchain install 0.0.22
+    JAVA_HOME=/path/to/jdk tools/phone/build.sh ~/coven-phone
+
+This makes `~/coven-phone/coven.apk`. It needs JDK 17 or newer, and an Android SDK with build-tools, a platform and an NDK. The script says what is missing. The signing key is made in that folder and is worth nothing: never use it for a release.
+
+`RELEASE=1` leaves out what is only for testing.
+
+## Measure
+
+Install it, sign in, open a busy chat, then with the serial that `adb devices` shows:
+
+    adb -s SERIAL install -r ~/coven-phone/coven.apk
+    tools/phone/measure.sh SERIAL
+
+It takes a little over a minute. An emulator draws with the computer's own graphics card, so only numbers from a phone say how fast it is on a phone.
+
+## How it is put together
+
+- `package.blood` isn't a member of the workspace, and `blood check` at the root doesn't look at it. The build copies the workspace to a folder of its own, puts these files beside those of `client/`, and builds them as one package. That way the phone uses the desktop app's code without any change there.
+- `phone.blood` and `screens.blood` are the app, `android.blood` is what Android calls.
+- `java/` is the Activity, and TLS with Android's own list of whom to trust. `native/wire_android.c` takes the place of the desktop's connection.
+- The token is in the app's private folder and backups are off. A real app should encrypt it with a key from Android's Keystore.
+
+## Blood's files
+
+The compiler is 0.0.22, the first whose `BloodView` has a real text field for the keyboard. `ui`, `ui.android`, `ui.tokens` and `image` are from Blood's own repository at `ee8ac868` (24 December 2026), which also blends colours as Android does and shows no grey tint. The build fetches them, with the C and Java of `ui.android`, from <https://github.com/anomalyco/blood>. They have the MIT licence, and none of them is kept here.
