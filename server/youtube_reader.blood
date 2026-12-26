@@ -17,7 +17,7 @@ const TUBE_LOST_NS: u64 = 90000000000
 const TUBE_LONGEST_WAIT_NS: u64 = 600000000000
 
 /// Hub to reader: a channel somebody wants to add, or with `watch` watches, which YouTube must know first.
-pub struct Look { user: i64, seat: u64, typed: str, watch: bool = false }
+@derive(std.Eq, std.Json) pub struct Look { user: i64, seat: u64, typed: str, watch: bool = false }
 
 enum Told { Nothing, In, Off }
 
@@ -88,7 +88,7 @@ fn Tube.complain(mut t: Tube, why: str) needs { std.sys.Stdio } {
 }
 
 /// The channel has no chat to read now.
-fn Tube.rest(mut t: Tube, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+fn Tube.rest(mut t: Tube, news: std.sync.Channel<News>) needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
     t.video = ""
     t.next = ""
     t.fails = 0
@@ -96,33 +96,33 @@ fn Tube.rest(mut t: Tube, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) nee
     t.check = std.sys.Clock.now() + spread(t.wait)
     if t.told is .Off { return }
     t.told = .Off
-    tell(hub, wake, .Off { platform: "youtube", name: t.name.clone() })
+    tell(news, .Off { platform: "youtube", name: t.name.clone() })
 }
 
 /// After trouble with this channel only: tries again, later each time. It goes on where it was, or
 /// starts over when that is no use.
-fn Tube.stumble(mut t: Tube, why: str, over: bool, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+fn Tube.stumble(mut t: Tube, why: str, over: bool, news: std.sync.Channel<News>) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     t.complain(why)
     t.fails += 1
     if over || t.fails >= 3 { t.video = ""; t.next = "" }
     t.due = std.sys.Clock.now() + spread(5 * SECOND_NS << std.num.min<u64>(t.fails, 7))
     t.check = if t.next.is_empty() { t.due } else { std.num.max<u64>(t.check, t.due) }
-    if t.fails == 3 && t.told is .In { t.told = .Nothing; tell(hub, wake, .Lost { platform: "youtube", name: t.name.clone(), why: why.clone() }) }
+    if t.fails == 3 && t.told is .In { t.told = .Nothing; tell(news, .Lost { platform: "youtube", name: t.name.clone(), why: why.clone() }) }
 }
 
 /// Looks which stream the channel shows, and starts reading it when it is a new one. When there are
 /// several, it is the one YouTube shows at the channel's own address for live.
-fn Tube.look(mut t: Tube, mut site: fetch.Site, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Unread } {
+fn Tube.look(mut t: Tube, mut site: fetch.Site, news: std.sync.Channel<News>) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Unread } {
     let video = match (try tube_ask(mut site, "navigation/resolve_url", "\"url\":${quoted("${tube_address(t.name)}/live")}", "")) {
         .Ok(v) => tube_stream(v)
         .Err(u) => if u.status == 404 { t.complain("YouTube has no such channel any more"); "" } else { fail u }
     }
-    if video.is_empty() { t.rest(hub, wake); return }
+    if video.is_empty() { t.rest(news); return }
     t.check = std.sys.Clock.now() + spread(TUBE_CHECK_NS)
     if video == t.video { return }
     let page = tube_ask(mut site, "next", "\"videoId\":${quoted(video)}", "$TUBE_CHAT,$TUBE_OWNER")?
     match tube_chat(page) {
-        .Err(why) => { t.complain("can't read the chat of $video: $why"); t.rest(hub, wake) }
+        .Err(why) => { t.complain("can't read the chat of $video: $why"); t.rest(news) }
         .Ok(top) => {
             let all = tube_everything(tube_ask(mut site, "live_chat/get_live_chat", "\"continuation\":${quoted(top)}", TUBE_KINDS)?)
             t.next = if all.is_empty() { top } else { all }
@@ -132,25 +132,25 @@ fn Tube.look(mut t: Tube, mut site: fetch.Site, hub: std.sync.Channel<ToHub>, wa
             t.trouble = ""
             // Told of every new stream, because each has a chat of its own to write in.
             t.told = .In
-            tell(hub, wake, .In { platform: "youtube", name: t.name.clone(), id: tube_place(tube_owner(page), video) })
+            tell(news, .In { platform: "youtube", name: t.name.clone(), id: tube_place(tube_owner(page), video) })
         }
     }
 }
 
 /// Asks for new messages. No way to ask for more means that the stream is over or that we came back
 /// too late; looking again tells which.
-fn Tube.poll(mut t: Tube, mut site: fetch.Site, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Unread } {
+fn Tube.poll(mut t: Tube, mut site: fetch.Site, news: std.sync.Channel<News>) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Unread } {
     let h = tube_heard(tube_ask(mut site, "live_chat/get_live_chat", "\"continuation\":${quoted(t.next)}", "")?, now_ms())
-    let heard: Vec<(str, Happening)> = [(t.name.clone(), w.clone()) for w in h.what]
-    if !heard.is_empty() { tell(hub, wake, .Heard { platform: "youtube", heard }) }
-    if h.next.is_empty() { t.stumble("the chat of ${t.video} ended", true, hub, wake); return }
+    let heard: Vec<Happened> = [Happened { name: t.name.clone(), what: w.clone() } for w in h.what]
+    if !heard.is_empty() { tell(news, .Heard { platform: "youtube", heard }) }
+    if h.next.is_empty() { t.stumble("the chat of ${t.video} ended", true, news); return }
     t.fails = 0
     t.next = h.next.clone()
     t.due = std.sys.Clock.now() + std.num.clamp<u64>(h.wait_ms, 1000, 60000) * 1000000
 }
 
 /// Runs until `asked` closes. One question at a time, so a closing server never waits for more than one.
-pub fn read_youtube(asked: std.sync.Channel<Wanted>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub fn read_youtube(asked: std.sync.Channel<Wanted>, news: std.sync.Channel<News>) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let site = fetch.Site.new(TUBE_HOST, 443, true)
     defer fetch.Site.close(move site)
     let tubes: Vec<Tube> = []
@@ -162,7 +162,7 @@ pub fn read_youtube(asked: std.sync.Channel<Wanted>, hub: std.sync.Channel<ToHub
     loop {
         let now = std.sys.Clock.now()
         // Trouble, or this computer slept.
-        if now - answered > TUBE_LOST_NS && lose(mut tubes) { tell(hub, wake, .Lost { platform: "youtube", name: "", why: "no answers", ago_ms: ((now - answered) / 1000000).to_i64() }) }
+        if now - answered > TUBE_LOST_NS && lose(mut tubes) { tell(news, .Lost { platform: "youtube", name: "", why: "no answers", ago_ms: ((now - answered) / 1000000).to_i64() }) }
         let first: u64 = 0
         let soonest = now + TUBE_LONGEST_WAIT_NS
         let wait = TUBE_LONGEST_WAIT_NS
@@ -184,17 +184,17 @@ pub fn read_youtube(asked: std.sync.Channel<Wanted>, hub: std.sync.Channel<ToHub
                 .Ok(name) => (name, "")
                 .Err(u) => ("", if u.status == 404 || u.status == 400 { "YouTube has no channel at \"${l.typed}\"." } else { "YouTube can't be asked right now: ${u.why}. Try again later." })
             }
-            tell(hub, wake, .Looked { look: l, name, why })
+            tell(news, .Looked { look: l, name, why })
             continue
         }
         if soonest > now { continue }
-        match (try { if tubes[first].next.is_empty() || tubes[first].check <= now { tubes[first].look(mut site, hub, wake)? } else { tubes[first].poll(mut site, hub, wake)? } }) {
+        match (try { if tubes[first].next.is_empty() || tubes[first].check <= now { tubes[first].look(mut site, news)? } else { tubes[first].poll(mut site, news)? } }) {
             .Ok(_) => { answered = std.sys.Clock.now(); pause = 0 }
             .Err(u) => if u.all {
                 pause = std.num.clamp<u64>(pause * 2, 5 * SECOND_NS, TUBE_LONGEST_WAIT_NS)
                 std.sys.Stdio.eprintln("youtube: ${u.why}, trying again in ${pause / SECOND_NS} s")
                 quiet_until = std.sys.Clock.now() + spread(pause)
-            } else { tubes[first].stumble(u.why, u.status == 400, hub, wake) }
+            } else { tubes[first].stumble(u.why, u.status == 400, news) }
         }
     }
 }

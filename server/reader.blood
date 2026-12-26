@@ -17,14 +17,17 @@ const LOOK_MS: u64 = 250
 /// YouTube needs.
 ///
 /// With `again` the connection was lost, so what the website says may have changed. Only Kick uses it.
-pub struct Wanted { names: Vec<str>, looks: Vec<Look> = [], again: bool = false }
+@derive(std.Json) pub struct Wanted { names: Vec<str>, looks: Vec<Look> = [], again: bool = false }
+
+/// What happened in the channel called `name`.
+@derive(std.Json) pub struct Happened { name: str, what: Happening }
 
 /// Reader to hub, whatever the platform.
-pub enum News {
+@derive(std.Json) pub enum News {
     /// From Twitch.
-    Lines { lines: Vec<Line> }
-    /// From any other platform: the channel's name, and what happened there.
-    Heard { platform: str, heard: Vec<(str, Happening)> }
+    Lines { lines: Vec<TwitchLine> }
+    /// From any other platform: what happened, and in which channels.
+    Heard { platform: str, heard: Vec<Happened> }
     /// What is pinned in a channel now.
     Pinned { platform: str, name: str, pin: Option<protocol.Pinned> }
     /// We now receive a channel; `id` is the platform's own name or number for it.
@@ -69,20 +72,17 @@ fn next_commands(mut j: Joins, wanted: Vec<str>, now: u64) -> str {
     out
 }
 
-fn tell(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, move n: News) needs { std.sys.Net } {
-    if hub.send(.News(move n)) is .Err(e) { discard(move e) }
-    wake.wake()
-}
+fn tell(news: std.sync.Channel<News>, move n: News) { let _ = news.send(move n) }
 
 /// One connection, from dialling until it breaks or `asked` closes.
-fn stay_connected(asked: std.sync.Channel<Wanted>, mut wanted: Vec<str>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, mut worked: bool)
+fn stay_connected(asked: std.sync.Channel<Wanted>, mut wanted: Vec<str>, news: std.sync.Channel<News>, mut worked: bool)
     needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random } fails { wire.Fault, std.os.Errno } {
     let w = wire.Wire.open(TWITCH_HOST, TWITCH_PORT, true, 10000)?
     defer wire.Wire.close(move w)
     w.send("CAP REQ :twitch.tv/tags twitch.tv/commands\r\nNICK justinfan${10000 + std.rand.below(80000)?}\r\n")?
     let rx = std.bytes.Bytes.new()
     let joins = Joins {}
-    let batch: Vec<Line> = []
+    let batch: Vec<TwitchLine> = []
     let heard = std.sys.Clock.now()
     let flushed = heard
     let asked_ping = false
@@ -94,7 +94,7 @@ fn stay_connected(asked: std.sync.Channel<Wanted>, mut wanted: Vec<str>, hub: st
             if !commands.is_empty() { w.send(commands)? }
         }
         if batch.len() > 0 && now - flushed > BATCH_NS {
-            tell(hub, wake, .Lines { lines: move batch })
+            tell(news, .Lines { lines: move batch })
             batch = []
             flushed = now
         }
@@ -110,8 +110,8 @@ fn stay_connected(asked: std.sync.Channel<Wanted>, mut wanted: Vec<str>, hub: st
                 "001" => worked = true
                 "PING" => w.send("PONG :${l.text_of_ping()}\r\n")?
                 "RECONNECT" => fail .Closed
-                "ROOMSTATE" => { tell(hub, wake, .In { platform: "twitch", name: l.channel().clone(), id: l.tag("room-id") }); batch.push(move l) }
-                "PRIVMSG" | "USERNOTICE" | "CLEARMSG" | "CLEARCHAT" => batch.push(move l)
+                "ROOMSTATE" => { tell(news, .In { platform: "twitch", name: l.channel().clone(), id: l.tag("room-id") }); batch.push(twitch_line(move l, now_ms())) }
+                "PRIVMSG" | "USERNOTICE" | "CLEARMSG" | "CLEARCHAT" => batch.push(twitch_line(move l, now_ms()))
                 _ => {}
             }
         }
@@ -119,14 +119,14 @@ fn stay_connected(asked: std.sync.Channel<Wanted>, mut wanted: Vec<str>, hub: st
 }
 
 /// Runs until `asked` closes.
-pub fn read_twitch(asked: std.sync.Channel<Wanted>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub fn read_twitch(asked: std.sync.Channel<Wanted>, news: std.sync.Channel<News>) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let wanted: Vec<str> = []
     let pause_ms: u64 = 250
     while !asked.is_closed() {
         // An idle server needs no connection.
         while wanted.is_empty() { match (try asked.recv()) { .Ok(next) => wanted = next.names.clone(), .Err(_) => return } }
         let worked = false
-        let why: str = try { stay_connected(asked, mut wanted, hub, wake, mut worked)?; "" } catch {
+        let why: str = try { stay_connected(asked, mut wanted, news, mut worked)?; "" } catch {
             wire.Fault.Timeout => wire.Fault.Timeout.words()
             wire.Fault.Closed => wire.Fault.Closed.words()
             wire.Fault.NoAddress => wire.Fault.NoAddress.words()
@@ -135,7 +135,7 @@ pub fn read_twitch(asked: std.sync.Channel<Wanted>, hub: std.sync.Channel<ToHub>
             std.os.Errno { .. } => "no random numbers from the system"
         }
         if why.is_empty() { return }
-        if worked { pause_ms = 250; tell(hub, wake, .Lost { platform: "twitch", name: "", why: why.clone() }) }
+        if worked { pause_ms = 250; tell(news, .Lost { platform: "twitch", name: "", why: why.clone() }) }
         std.sys.Stdio.eprintln("twitch: $why, trying again in $pause_ms ms")
         std.sys.Clock.sleep(std.time.millis(pause_ms.to_i64()))
         pause_ms = std.num.min<u64>(pause_ms * 2, 30000)

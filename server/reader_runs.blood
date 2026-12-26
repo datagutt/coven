@@ -1,0 +1,188 @@
+/// Runs the platforms' readers, each in a process of its own, so that one that crashes takes neither
+/// the server nor the other platforms' chats with it. A trap in Blood ends the whole process, so a task
+/// of its own wouldn't do.
+///
+/// The server starts them as `coven-server reader PLATFORM`. It says which channels it wants on their
+/// standard input, and they answer with news on standard output, a line of JSON each. What they log goes
+/// where the server's own does. They have no secrets. What was said in a channel earlier is fetched the
+/// same way, one process an answer: it may hold the very message that a reader crashed on.
+namespace coven_server
+
+/// How long to wait before a reader that stopped is started again: at first, and at most. A platform
+/// may send what it stopped at again, until enough else was said.
+const REREAD_MS: u64 = 1000
+const REREAD_LAST_MS: u64 = 60000
+/// One that ran this long didn't stop at once, so the waiting starts over.
+const READ_WELL_NS: u64 = 30000000000
+/// Far more than an honest reader ever says at once.
+const MOST_NEWS: u64 = 67108864
+/// `fetch_earlier` gives up by itself long before this.
+const EARLIER_NS: u64 = 120000000000
+
+/// How to start readers.
+///
+/// `first` comes before their arguments, and only tests need it.
+pub struct Readers { program: str, first: Vec<str> = [], vars: Vec<str>, kick: KickSite }
+
+/// `vars` are the server's own variables. Readers get all but Coven's, which have its secrets.
+pub fn Readers.new(program: str, vars: Vec<(str, str)>, kick: KickSite) -> Readers {
+    let own = ["$name=$value" for (name, value) in vars if !name.starts_with("COVEN_") && name != "BLOOD_THREADS"]
+    own.push("BLOOD_THREADS=$READER_THREADS")
+    Readers { program: program.clone(), vars: move own, kick: kick.clone() }
+}
+
+fn Readers.start(r: Readers, what: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let args = r.first.clone()
+    args.append_move(["reader", what.clone()])
+    if what == "kick" { args.push(std.json.encode(r.kick)) }
+    let how = std.sys.Command { program: r.program.clone(), args, cwd: "/", env: .Some(r.vars.clone()), stdout: .Capture, stderr: .Inherit, timeout_ns: 0 }
+    std.sys.spawn_io(how, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+}
+
+fn say_to<T: std.Json>(mut c: std.sys.IoChild, what: T) fails { std.sys.IoError } { c.write_all(std.bytes.of_str("${std.json.encode(what)}\n"))? }
+
+/// Takes the complete lines out of `rx` and leaves the unfinished one. `seen` is how much of it was looked at.
+fn whole_lines(mut rx: std.bytes.Bytes, mut seen: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let b = rx.view_of()
+    while seen < b.len {
+        if b[seen] == '\n' { out.push(std.text.from_utf8_lossy(b[from..seen])); from = seen + 1 }
+        seen += 1
+    }
+    if from > 0 { rx.consume(from); seen -= from }
+    out
+}
+
+/// Takes what the hub wants now. Looks wait until they are answered.
+fn Wanted.follow(mut w: Wanted, next: Wanted) {
+    w.names = next.names.clone()
+    for l in next.looks { w.looks.push(l.clone()) }
+}
+
+/// Passes on what the hub wants and what the reader says, until it stops, which fails, or `asked` closes.
+fn follow_reader(r: Readers, platform: str, mut wanted: Wanted, asked: std.sync.Channel<Wanted>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker)
+    needs { std.sys.Process, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = r.start(platform)?
+    defer std.sys.IoChild.abort(move c)
+    say_to(mut c, wanted)?
+    let rx = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    let odd = false
+    loop {
+        while true { match asked.try_recv() { .Ok(next) => { wanted.follow(next); say_to(mut c, next)? }, .Err(.Closed) => return, .Err(_) => break } }
+        match (try c.read_stdout_within(mut rx, LOOK_MS * 1000000)) {
+            .Ok(0) => fail std.sys.io(.BrokenPipe, platform)
+            .Ok(_) => {}
+            .Err(e) => { if !(e.kind is .TimedOut) { fail std.sys.io(.BrokenPipe, platform) }; continue }
+        }
+        if rx.len() > MOST_NEWS { fail std.sys.io(.Invalid, platform) }
+        for text in whole_lines(mut rx, mut seen) {
+            let .Ok(n) = (try std.json.decode<News>(text)) else {
+                if !odd { odd = true; std.sys.Stdio.eprintln("$platform: its reader says something odd") }
+                continue
+            }
+            if n is .Looked { look, .. } { if wanted.looks.find_index({ l => l == look }) is .Some(at) { let _ = try wanted.looks.remove(at) } }
+            tell_hub(hub, wake, .News(move n))
+        }
+    }
+}
+
+fn tell_hub(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, move m: ToHub) needs { std.sys.Net } {
+    if hub.send(move m) is .Err(e) { discard(move e) }
+    wake.wake()
+}
+
+/// Keeps a platform's reader running until `asked` closes.
+pub fn keep_reader(r: Readers, platform: str, asked: std.sync.Channel<Wanted>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let wanted = Wanted { names: [] }
+    let pause: u64 = 0
+    loop {
+        // No process while there is nothing to read.
+        while wanted.names.is_empty() && wanted.looks.is_empty() { match (try asked.recv()) { .Ok(next) => wanted.follow(next), .Err(_) => return } }
+        let since = std.sys.Clock.now()
+        if (try follow_reader(r, platform, mut wanted, asked, hub, wake)).is_ok() { return }
+        // It may have been one of these that it stopped at, so they aren't asked again.
+        for l in std.mem.replace(mut wanted.looks, []) { tell_hub(hub, wake, .News(.Looked { look: l.clone(), name: "", why: "${protocol.platform_name(platform)} can't be asked right now: its reader stopped. Try again later." })) }
+        tell_hub(hub, wake, .News(.Lost { platform: platform.clone(), name: "", why: "its reader stopped" }))
+        let now = std.sys.Clock.now()
+        pause = if now - since >= READ_WELL_NS { REREAD_MS } else { std.num.clamp<u64>(pause * 2, REREAD_MS, REREAD_LAST_MS) }
+        std.sys.Stdio.eprintln("$platform: the reader stopped, starting it again in $pause ms")
+        let until = now + pause * 1000000
+        loop {
+            let now = std.sys.Clock.now()
+            if now >= until { break }
+            match asked.recv_timeout(until - now) { .Ok(next) => wanted.follow(next), .Err(.Closed) => return, .Err(_) => {} }
+        }
+    }
+}
+
+/// Has a process of its own fetch what was said in a channel earlier.
+fn recall(r: Readers, q: Asked) -> Option<Vec<TwitchLine>> needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.json.Bad } {
+    let c = r.start(EARLIER)?
+    defer std.sys.IoChild.abort(move c)
+    say_to(mut c, q)?
+    let rx = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    let until = std.sys.Clock.now() + EARLIER_NS
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until || rx.len() > MOST_NEWS { fail std.sys.io(.TimedOut, EARLIER) }
+        if c.read_stdout_within(mut rx, until - now)? == 0 { fail std.sys.io(.BrokenPipe, EARLIER) }
+        for text in whole_lines(mut rx, mut seen) { return std.json.decode<Option<Vec<TwitchLine>>>(text)? }
+    }
+}
+
+/// Answers the hub's questions about earlier messages until `asked` closes.
+pub fn keep_recalling(r: Readers, asked: std.sync.Channel<Asked>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    while (try asked.recv()) is .Ok(q) {
+        let lines: Option<Vec<TwitchLine>> = try { recall(r, q)? } catch { _ => .None }
+        if lines.is_none() { std.sys.Stdio.eprintln("$EARLIER_HOST: no earlier messages for ${q.name}") }
+        tell_hub(hub, wake, .Recalled(Recalled { gap: q.gap, lines }))
+    }
+}
+
+/// What a reader's process is for when it isn't a platform.
+const EARLIER: str = "earlier"
+/// One listens to the server and one talks to it, one reads, and Kick's has another that finds channels.
+const READER_THREADS: u64 = 5
+
+/// Hears what the server wants. When the server is gone, however it ended, nothing here is worth finishing.
+fn hear_server(asked: std.sync.Channel<Wanted>) needs { std.sys.Stdio, std.sys.Process } {
+    let lines = Lines {}
+    while lines.text() is .Some(text) { if (try std.json.decode<Wanted>(text)) is .Ok(w) { let _ = asked.send(w) } }
+    std.sys.Process.exit(0)
+}
+
+fn say_news(news: std.sync.Channel<News>) needs { std.sys.Stdio } {
+    while (try news.recv()) is .Ok(n) { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${std.json.encode(n)}\n")) }
+}
+
+/// A reader's process.
+pub fn run_reader(what: str, kick: str) -> u8 needs { wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
+    if what == EARLIER {
+        let lines = Lines {}
+        let q: Option<Asked> = if lines.text() is .Some(text) { try std.json.decode<Asked>(text) } else { .None }
+        let found: Option<Vec<TwitchLine>> = try fetch_earlier(q ?? return 2)
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${std.json.encode(found)}\n"))
+        return 0
+    }
+    if !READS.contains(what) { return 2 }
+    let asked = std.sync.Channel.unbounded<Wanted>()
+    let news = std.sync.Channel.unbounded<News>()
+    scope {
+        let listener = fork { hear_server(asked) }
+        let talker = fork { say_news(news) }
+        match what {
+            "twitch" => read_twitch(asked, news)
+            "youtube" => read_youtube(asked, news)
+            _ => read_kick((try std.json.decode<KickSite>(kick)).ok() ?? KickSite { chat: KICK_CHAT }, asked, news)
+        }
+        news.close()
+        talker.join_ok()
+        listener.join_ok()
+    }
+    asked.release()
+    news.release()
+    0
+}

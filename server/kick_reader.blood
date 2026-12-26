@@ -5,7 +5,7 @@ namespace coven_server
 /// Where Kick is. Kick changed its Pusher app in October 2026 and may again, so the host can set
 /// `chat`, `CLUSTER/KEY`. Kick's website asks Kick for it, but we can't: Kick only answers a client
 /// that says it is the website.
-pub struct KickSite { chat: str, site: str = "kick.com", port: u64 = 443, tls: bool = true, pusher: str = "pusher.com" }
+@derive(std.Json) pub struct KickSite { chat: str, site: str = "kick.com", port: u64 = 443, tls: bool = true, pusher: str = "pusher.com" }
 
 pub const KICK_CHAT: str = "us2/34bf7a0ff419a2a775b9"
 const KICK_ANSWER: u64 = 1048576
@@ -115,7 +115,7 @@ fn kick_asks(mut feeds: Map<str, str>, w: KickWatch) -> Vec<PusherAsk> {
 }
 
 /// One connection, from dialling until it breaks or `asked` closes.
-fn watch_kick(k: KickSite, asked: std.sync.Channel<Wanted>, finder: std.sync.Channel<Wanted>, found: std.sync.Channel<KickRoom>, mut s: KickWatch, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker)
+fn watch_kick(k: KickSite, asked: std.sync.Channel<Wanted>, finder: std.sync.Channel<Wanted>, found: std.sync.Channel<KickRoom>, mut s: KickWatch, news: std.sync.Channel<News>)
     needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { wire.Fault, http.WsError, std.os.Errno } {
     let (cluster, key) = cut(k.chat, "/")
     let host = if k.tls { "ws-$cluster.${k.pusher}" } else { k.pusher.clone() }
@@ -128,20 +128,20 @@ fn watch_kick(k: KickSite, asked: std.sync.Channel<Wanted>, finder: std.sync.Cha
     let feeds: Map<str, str> = Map.new()
     let odd: Set<str> = Set.new()
     let ready = false
-    let batch: Vec<(str, Happening)> = []
+    let batch: Vec<Happened> = []
     let heard = std.sys.Clock.now()
     let flushed = heard
     let asked_ping = false
     loop {
         while true { match asked.try_recv() { .Ok(next) => { s.wanted = next.names.clone(); let _ = finder.send(next.clone()) }, .Err(.Closed) => return, .Err(_) => break } }
         while found.try_recv() is .Ok(room) {
-            if room.pin is .Some(pin) { tell(hub, wake, .Pinned { platform: "kick", name: room.name.clone(), pin: pin.clone() }) }
+            if room.pin is .Some(pin) { tell(news, .Pinned { platform: "kick", name: room.name.clone(), pin: pin.clone() }) }
             s.rooms.insert(room.name.clone(), room.clone())
         }
         let now = std.sys.Clock.now()
         if ready { for a in kick_asks(mut feeds, s) { c.send_text(std.json.encode(a), kick_mask()?)? } }
         if batch.len() > 0 && now - flushed > BATCH_NS {
-            tell(hub, wake, .Heard { platform: "kick", heard: move batch })
+            tell(news, .Heard { platform: "kick", heard: move batch })
             batch = []
             flushed = now
         }
@@ -172,14 +172,14 @@ fn watch_kick(k: KickSite, asked: std.sync.Channel<Wanted>, finder: std.sync.Cha
                     let name = feeds.lookup(f.channel) ?? continue
                     let room = s.rooms.get_view(name) ?? continue
                     // The owner's number is the one Kick's API and 7TV use for the channel.
-                    if room.feeds()[0] == f.channel { tell(hub, wake, .In { platform: "kick", name, id: "${room.owner}" }) }
+                    if room.feeds()[0] == f.channel { tell(news, .In { platform: "kick", name, id: "${room.owner}" }) }
                 }
                 _ => {
                     let name = feeds.lookup(f.channel) ?? continue
                     let room = s.rooms.get_view(name) ?? continue
-                    if (try { kick_pin(f.event, std.json.decode<PusherFrame>(text)?.data, now_ms())? }) is .Ok(.Some(pin)) { tell(hub, wake, .Pinned { platform: "kick", name, pin: pin.clone() }); continue }
+                    if (try { kick_pin(f.event, std.json.decode<PusherFrame>(text)?.data, now_ms())? }) is .Ok(.Some(pin)) { tell(news, .Pinned { platform: "kick", name, pin: pin.clone() }); continue }
                     match (try { kick_happening(room, f.event, std.json.decode<PusherFrame>(text)?.data, now_ms())? }) {
-                        .Ok(.Some(h)) => batch.push((name, h.clone()))
+                        .Ok(.Some(h)) => batch.push(Happened { name, what: h.clone() })
                         .Ok(.None) => {}
                         // Once, because it is probably all of them.
                         .Err(_) => if odd.insert(f.event.clone()) { std.sys.Stdio.eprintln("kick: couldn't read a ${f.event}, Kick may have changed it") }
@@ -191,12 +191,12 @@ fn watch_kick(k: KickSite, asked: std.sync.Channel<Wanted>, finder: std.sync.Cha
 }
 
 /// Runs until `asked` closes.
-pub fn read_kick(k: KickSite, asked: std.sync.Channel<Wanted>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub fn read_kick(k: KickSite, asked: std.sync.Channel<Wanted>, news: std.sync.Channel<News>) needs { wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let finder = std.sync.Channel.unbounded<Wanted>()
     let found = std.sync.Channel.unbounded<KickRoom>()
     scope {
         let finding = fork { find_kick_rooms(k, finder, found) }
-        keep_watching_kick(k, asked, finder, found, hub, wake)
+        keep_watching_kick(k, asked, finder, found, news)
         finder.close()
         finding.join_ok()
     }
@@ -204,14 +204,14 @@ pub fn read_kick(k: KickSite, asked: std.sync.Channel<Wanted>, hub: std.sync.Cha
     found.release()
 }
 
-fn keep_watching_kick(k: KickSite, asked: std.sync.Channel<Wanted>, finder: std.sync.Channel<Wanted>, found: std.sync.Channel<KickRoom>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+fn keep_watching_kick(k: KickSite, asked: std.sync.Channel<Wanted>, finder: std.sync.Channel<Wanted>, found: std.sync.Channel<KickRoom>, news: std.sync.Channel<News>) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let s = KickWatch {}
     let pause_ms: u64 = 250
     loop {
         // An idle server needs no connection.
         while s.wanted.is_empty() { match (try asked.recv()) { .Ok(next) => { s.wanted = next.names.clone(); let _ = finder.send(next.clone()) }, .Err(_) => return } }
         s.worked = false
-        let why: str = try { watch_kick(k, asked, finder, found, mut s, hub, wake)?; "" } catch {
+        let why: str = try { watch_kick(k, asked, finder, found, mut s, news)?; "" } catch {
             wire.Fault.Timeout => wire.Fault.Timeout.words()
             wire.Fault.Closed => wire.Fault.Closed.words()
             wire.Fault.NoAddress => wire.Fault.NoAddress.words()
@@ -221,7 +221,7 @@ fn keep_watching_kick(k: KickSite, asked: std.sync.Channel<Wanted>, finder: std.
             _ => "it sent something that isn't its protocol"
         }
         if why.is_empty() { return }
-        if s.worked { pause_ms = 250; let _ = finder.send(Wanted { names: s.wanted.clone(), again: true }); tell(hub, wake, .Lost { platform: "kick", name: "", why: why.clone() }) }
+        if s.worked { pause_ms = 250; let _ = finder.send(Wanted { names: s.wanted.clone(), again: true }); tell(news, .Lost { platform: "kick", name: "", why: why.clone() }) }
         if s.refused { s.refused = false; pause_ms = 600000; std.sys.Stdio.eprintln("kick: Kick has probably changed its chat service. Update Coven, or set kick.chat in coven.toml.") }
         std.sys.Stdio.eprintln("kick: $why, trying again in $pause_ms ms")
         // A new list of channels doesn't end the wait, but the server stopping does.

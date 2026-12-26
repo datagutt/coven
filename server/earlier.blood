@@ -27,9 +27,9 @@ const DRESS_MS: i64 = 60000
 /// After so many failures in a row nothing more is asked for the channels that wait.
 const TROUBLES: u64 = 3
 
-/// Hub to `ask_earlier`, and what it answers: none when that failed.
-pub struct Asked { gap: u64, name: str, after: i64 }
-pub struct Recalled { gap: u64, lines: Option<Vec<Line>> }
+/// Hub to `keep_recalling`, and what it answers: none when that failed.
+@derive(std.Json) pub struct Asked { gap: u64, name: str, after: i64 }
+pub struct Recalled { gap: u64, lines: Option<Vec<TwitchLine>> }
 
 /// A channel that came in, and what was said there before that and isn't here yet.
 struct Gap {
@@ -54,7 +54,7 @@ struct Gap {
     /// When the answer came, or 0.
     came: i64 = 0
     /// The answer, and what moderators did since the question.
-    lines: Vec<Line> = []
+    lines: Vec<TwitchLine> = []
 }
 
 pub struct Earlier {
@@ -62,7 +62,7 @@ pub struct Earlier {
     keep: Option<i64> = .None
     gaps: Vec<Gap> = []
     last: u64 = 0
-    /// The next question, for `ask_earlier`.
+    /// The next question, for `keep_recalling`.
     ask: Option<Asked> = .None
     busy: bool = false
     next_ms: i64 = 0
@@ -72,17 +72,17 @@ pub struct Earlier {
 @derive(std.Json) struct EarlierPage { messages: Vec<str> }
 
 /// The lines in an answer. It is someone else's, so what can't be one line of IRC is left out.
-fn read_earlier(body: str) -> Vec<Line> fails { std.json.Bad } {
-    let out: Vec<Line> = []
+fn read_earlier(body: str) -> Vec<TwitchLine> fails { std.json.Bad } {
+    let out: Vec<TwitchLine> = []
     for text in std.json.decode<EarlierPage>(body)?.messages {
         if out.len() >= ROOM.to_u64() { break }
         if text.len() > LONGEST_LINE || text.contains("\n") || text.contains("\r") { continue }
-        if parse_line(text) is .Some(l) { out.push(move l) }
+        if parse_line(text) is .Some(l) { let at = sent_at(l); out.push(twitch_line(move l, at)) }
     }
     out
 }
 
-fn fetch_earlier(q: Asked) -> Vec<Line> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
+fn fetch_earlier(q: Asked) -> Vec<TwitchLine> needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
     let site = fetch.Site.new(EARLIER_HOST, 443, true)
     defer fetch.Site.close(move site)
     let r = site.ask("/api/v2/recent-messages/${q.name}?limit=$ROOM${if q.after > 0 { "&after=${q.after}" } else { "" }}", "", "", MOST_EARLIER)?
@@ -90,16 +90,6 @@ fn fetch_earlier(q: Asked) -> Vec<Line> needs { wire.NativeWire, std.sys.Clock }
     if r.status >= 400 && r.status < 500 && r.status != 429 { return [] }
     if r.status != 200 { fail wire.Fault.Failed }
     read_earlier(r.body.to_str() ?? fail wire.Fault.Failed)?
-}
-
-/// Runs until `asked` closes.
-pub fn ask_earlier(asked: std.sync.Channel<Asked>, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
-    while (try asked.recv()) is .Ok(q) {
-        let lines: Option<Vec<Line>> = try fetch_earlier(q)
-        if lines.is_none() { std.sys.Stdio.eprintln("$EARLIER_HOST: no earlier messages for ${q.name}") }
-        if hub.send(.Recalled(Recalled { gap: q.gap, lines })) is .Err(e) { discard(move e) }
-        wake.wake()
-    }
 }
 
 /// Leaves room for what was said in a channel until now. `since` is when it was lost, or 0.
@@ -147,7 +137,7 @@ fn Hub.open_gap(mut h: Hub, channel: i64, name: str, since: i64, now_ms: i64) ne
 /// A moderator may act on messages between the answer and its being stored.
 fn Hub.note_removal(mut h: Hub, channel: i64, l: Line) {
     if l.command != "CLEARCHAT" && l.command != "CLEARMSG" { return }
-    for i in 0..h.earlier.gaps.len() { if h.earlier.gaps[i].channel == channel && h.earlier.gaps[i].asked { h.earlier.gaps[i].lines.push(l.clone()) } }
+    for i in 0..h.earlier.gaps.len() { if h.earlier.gaps[i].channel == channel && h.earlier.gaps[i].asked { h.earlier.gaps[i].lines.push(TwitchLine { line: l.clone() }) } }
 }
 
 /// Takes an answer.
@@ -212,7 +202,7 @@ fn Hub.fill(mut h: Hub, move g: Gap, now_ms: i64) needs { sql.Db } fails { sql.E
     // A time far ahead would keep a message for ever.
     let newest = std.num.min<i64>(g.until, now_ms + 3600000)
     let heard = Sorted {}
-    for l in g.lines {
+    for TwitchLine { line: l, what } in g.lines {
         if l.channel() != g.name { continue }
         let at = sent_at(l)
         match l.command {
@@ -223,7 +213,7 @@ fn Hub.fill(mut h: Hub, move g: Gap, now_ms: i64) needs { sql.Db } fails { sql.E
             "CLEARCHAT" => { if at >= oldest && at <= newest { heard.add(act_of(l, at)) }; let who = l.tag("target-user-id"); let until = std.num.max<i64>(at, heard.wiped.lookup(who) ?? 0); heard.wiped.insert(move who, until) }
             _ => {
                 if at < oldest || at > newest || l.tag("id").is_empty() { continue }
-                let what = twitch_happening(l, at) ?? continue
+                let what = what.clone() ?? continue
                 if h.pin("twitch", h.dress(g.channel, l, move what)) is .Said { platform_id, tags, message } {
                     let m = message.clone()
                     m.fetched = true
