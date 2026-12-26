@@ -70,3 +70,36 @@ test "one split has all that AutoMod holds, and keeps its rows under the pointer
         assert a.strips[i].rows.len() == 1
     }
 }
+
+/// Turns the wheel over a list in a split, then back, and returns how far down the list was each time.
+fn rolled(mut a: App, mut w: ui.Scene<Msg>, mut sh: ui.Window, list: ui.Id, x: f32) -> (f32, f32) {
+    let r = place_of(w, list)
+    assert r.h > 0.0
+    let (x, y) = (r.x + x, r.y + r.h / 2.0)
+    act(mut a, mut w, mut sh, .Move { x, y })
+    act(mut a, mut w, mut sh, .Wheel { x, y, dy: 120.0 })
+    let down = w.scroll_of(list)
+    act(mut a, mut w, mut sh, .Wheel { x, y, dy: -300.0 })
+    (down, w.scroll_of(list))
+}
+
+test "the wheel scrolls who is live, and what AutoMod holds" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(1000.0, 720.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = listing()
+        let w = ui.Scene.open<Msg>(8192, 1000.0, 720.0)
+        a.m.hear(.Streams { platform: "twitch", all: [live("s$n", n.to_i64() * 1000) for n in 0..40u64] })
+        for _ in 0..2u64 { next_frame(mut a, mut w, mut sh) }
+        let list = split_id(protocol.STREAMS).child("streams").child("rows")
+        // Over the words of a stream, and over its buttons at the right.
+        assert rolled(mut a, mut w, mut sh, list, 100.0) == (120.0, 0.0)
+        assert rolled(mut a, mut w, mut sh, list, 975.0) == (120.0, 0.0)
+        assert a.over == protocol.STREAMS
+        a.m.hear(.Accounts { accounts: [account(3, false, [1, 2])] })
+        a.m.hear(.Held { held: [holds("h$n", 1) for n in 0..40u64] })
+        a.m.open(protocol.AUTOMOD, .Tab)
+        for _ in 0..2u64 { next_frame(mut a, mut w, mut sh) }
+        assert rolled(mut a, mut w, mut sh, split_id(protocol.AUTOMOD).child("rows"), 100.0) == (120.0, 0.0)
+    }
+}
