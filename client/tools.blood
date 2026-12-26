@@ -38,6 +38,9 @@ pub enum PanelMsg {
     Warn { channel: i64, login: str }
 }
 
+/// What is typed to find a blocked term, among `Panel.typed`.
+const FIND_TERM: str = "find_term"
+
 /// What isn't known yet is none.
 pub struct Panel {
     channel: i64
@@ -48,6 +51,10 @@ pub struct Panel {
     terms: Option<Vec<protocol.Term>> = .None
     /// Asks for the list's next page, or "" when there is none.
     next: str = ""
+    /// The next page of terms goes after those that are here, as somebody looks for one. Otherwise it replaces them.
+    adding: bool = false
+    /// The terms that are here aren't all from the first on.
+    partial: bool = false
     polls: Option<Vec<protocol.Vote>> = .None
     predictions: Option<Vec<protocol.Vote>> = .None
     /// Why something can't be shown.
@@ -104,7 +111,13 @@ fn Model.found(mut m: Model, channel: i64, move found: protocol.Found) {
             .Modes { modes } => p.modes = .Some(modes)
             .Shield { on } => p.shield = .Some(on)
             .Requests { requests, next } => { p.requests = .Some(requests); if p.sheet is .Requests { p.next = next }; p.days = [] }
-            .Terms { terms, next } => { p.terms = .Some(terms); if p.sheet is .Terms { p.next = next } }
+            .Terms { terms, next } => {
+                let all = if p.adding { p.terms ?? [] } else { [] }
+                for t in terms { if !all.any({ x => x.id == t.id }) { all.push(t.clone()) } }
+                p.terms = .Some(move all)
+                p.adding = false
+                if p.sheet is .Terms { p.next = next }
+            }
             .Poll { votes } => { p.polls = .Some(votes); p.ends(m.words) }
             .Prediction { votes } => { p.predictions = .Some(votes); p.ends(m.words) }
             .Gone { id } => p.gone.push(id)
@@ -114,11 +127,14 @@ fn Model.found(mut m: Model, channel: i64, move found: protocol.Found) {
                 p.gone = [g.clone() for g in p.gone if g != term.id]
                 p.terms = .Some(move all)
             }
-            .Nothing { part, why } => { p.whys.push((part, why)); p.ending = .None }
+            .Nothing { part, why } => { if part is .Terms { p.stop_adding() }; p.whys.push((part, why)); p.ending = .None }
         }
     }
     m.panel = .Some(move p)
 }
+
+/// The next page of terms isn't coming, so the next text looks from the first on again.
+fn Panel.stop_adding(mut p: Panel) { if p.adding { p.adding = false; p.partial = true } }
 
 /// The tool in use worked, or didn't when there is a `why`. False when it wasn't the panel's.
 fn Model.used(mut m: Model, why: str) -> bool {
@@ -160,7 +176,8 @@ fn Panel.fill(p: Panel, f: Form) -> (protocol.Tool, Vec<str>) {
     match f {
         .Announce => (.Announce { text: p.text("announce"), color: "" }, ["announce"])
         .Shoutout => (.Shoutout { who: login_of(p.text("shoutout")) }, ["shoutout"])
-        .Term => (.Block { text: p.text("term") }, ["term"])
+        // A new one is shown, whatever was looked for.
+        .Term => (.Block { text: p.text("term") }, ["term", FIND_TERM])
         .Raid => (.Raid { who: login_of(p.text("raid")) }, ["raid"])
         .Role { mod, on } => (if mod { .Mod { who, on } } else { .Vip { who, on } }, ["who"])
         .Poll => (.Poll { title: p.text("title"), choices, seconds: p.seconds }, ["title", "choices"])
@@ -217,6 +234,8 @@ fn App.on_panel(mut a: App, msg: PanelMsg, mut cmds: ui.Cmds<Msg>) {
         .Turn { sheet } => {
             p.sheet = sheet
             p.next = ""
+            p.adding = false
+            p.partial = false
             p.asking = .None
             p.ending = .None
             p.stake = .None
@@ -225,13 +244,25 @@ fn App.on_panel(mut a: App, msg: PanelMsg, mut cmds: ui.Cmds<Msg>) {
             a.inspect()
             return
         }
-        .Write { key, text } => p.typed.insert(key.clone(), text.clone())
+        .Write { key, text } => {
+            p.typed.insert(key.clone(), text.clone())
+            if key == FIND_TERM && p.partial && !text.trim().is_empty() {
+                p.partial = false
+                p.terms = .None
+                p.next = ""
+                a.m.panel = .Some(move p)
+                a.inspect()
+                return
+            }
+        }
         .Length { seconds } => p.seconds = seconds
         .Ask { tool } => { p.asking = .Some(tool.clone()); p.trouble = "" }
         .Back => p.asking = .None
         .More => {
             let after = p.next.clone()
             p.next = ""
+            p.adding = false
+            p.partial = p.sheet is .Terms
             a.m.panel = .Some(move p)
             a.inspect(after)
             return
@@ -260,8 +291,12 @@ fn App.tend_panel(mut a: App) -> bool needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let recount = p.sheet is .Votes && (running(p.polls) || running(p.predictions)) && now - p.counted > VOTES_NS || a.m.more.recount(p.channel, p.sheet, now)
     if recount { p.counted = now }
+    // Whoever looks for a term looks through all of them, a page at a time.
+    let after = if p.sheet is .Terms && a.m.online && !p.text(FIND_TERM).is_empty() { p.next.clone() } else { "" }
+    if !after.is_empty() { p.next = ""; p.adding = true }
     a.m.panel = .Some(move p)
     if recount { a.inspect() }
+    if !after.is_empty() { a.inspect(after) }
     changed
 }
 
@@ -394,10 +429,15 @@ fn draw_requests(a: App, mut v: ui.View<Msg>, p: Panel) {
 fn draw_terms(a: App, mut v: ui.View<Msg>, p: Panel) {
     let l = a.look
     form_row(a, mut v, p, "term", a.t("A word or phrase; * stands for any letters"), a.t("Block"), .Term)
+    let typed = p.typed.lookup(FIND_TERM) ?? ""
+    let count = if p.terms is .Some(all) { all.len() } else { 0 }
+    if count > GLANCE || !p.next.is_empty() || p.partial || !typed.is_empty() { draw_narrow_field(a, mut v, typed) { move text => panel_msg(.Write { key: FIND_TERM, text }) } }
     let all = match p.terms { .Some(all) => all, .None => { missing(a, mut v, p, .Terms); return } }
-    if all.is_empty() { quiet(a, mut v, "none", a.t("No blocked terms.")) }
+    let wanted = words_in(typed)
+    let found = [i for i in 0..all.len() if has_all(all[i].text, wanted)]
+    if all.is_empty() && wanted.is_empty() { quiet(a, mut v, "none", a.t("No blocked terms.")) }
     v.col("terms", ui.Box { gap: 1.0 }) { mut v =>
-        for i in 0..all.len() {
+        for i in found {
             let gone = p.gone.contains(all[i].id) || p.pressed == all[i].id
             let st = v.style(ui.Style { opacity: if gone { 0.45 } else { 1.0 } })
             v.row_ix(i, ui.Box { min_h: 23.0, gap: 6.0, align: .Center, style: st }) { mut v =>
@@ -406,7 +446,11 @@ fn draw_terms(a: App, mut v: ui.View<Msg>, p: Panel) {
             }
         }
     }
-    draw_more(a, mut v, p)
+    if wanted.is_empty() { draw_more(a, mut v, p); return }
+    // While some are still to come, or can't, nobody knows that there are none.
+    if !p.why(.Terms).is_empty() { missing(a, mut v, p, .Terms) }
+    else if p.adding || !p.next.is_empty() { quiet(a, mut v, "looking", a.t("Looking…")) }
+    else if found.is_empty() { draw_none_fits(a, mut v) }
 }
 
 fn draw_vote(a: App, mut v: ui.View<Msg>, key: str, x: protocol.Vote, bets: bool) {

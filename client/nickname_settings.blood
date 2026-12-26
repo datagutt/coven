@@ -32,7 +32,8 @@ fn App.on_nick(mut a: App, what: Nicking) {
             let old = a.nicking.old.clone()
             if !n.pattern { n.name = bare_name(n.name) }
             n.shown = n.shown.trim().clone()
-            if a.m.put_nickname(old, .Some(move n)) { a.nicking = NickForm {} }
+            // A new one is shown, whatever was looked for.
+            if a.m.put_nickname(old, .Some(move n)) { if a.nicking.old.is_none() { a.pages.set_narrow(.Nicknames, "") }; a.nicking = NickForm {} }
         }
         .Remove { old } => { let _ = a.m.put_nickname(.Some(old.clone()), .None) }
         .Up { n } => {
@@ -62,19 +63,25 @@ fn draw_nicknames(a: App, mut v: ui.View<Msg>) {
     let inside = if f.old is .Some(n) { a.m.nicknames.contains(n) } else { false }
     if !inside { draw_nick_form(a, mut v) }
     let patterns = a.m.nicknames.any({ n => n.pattern })
+    let wanted = draw_narrow(a, mut v, .Nicknames, a.m.nicknames.len())
+    let none = true
     for i in 0..a.m.nicknames.len() {
         let n = a.m.nicknames[i]
-        if f.old == .Some(n.clone()) { draw_nick_form(a, mut v); continue }
+        if f.old == .Some(n.clone()) { draw_nick_form(a, mut v); none = false; continue }
+        if !has_all("${n.name} ${n.shown}", wanted) { continue }
+        none = false
         v.row_at("nick", i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
             let wrong = a.m.veil.wrong(n.name)
             let with: Vec<(str, words.Value)> = [("name", .Text(n.name.clone())), ("shown", .Text(n.shown.clone()))]
             let what = if n.pattern && n.exact { a.fill("Names that fit {name}, with exactly these capitals, → {shown}", with) } else if n.pattern { a.fill("Names that fit {name} → {shown}", with) } else if n.exact { a.fill("{name}, with exactly these capitals, → {shown}", with) } else { "${n.name} → ${n.shown}" }
             say(mut v, "what", if wrong.is_empty() { what } else { "$what. ${a.why(wrong)}" }, 13.0, ui.FACE_REGULAR, if wrong.is_empty() { l.text } else { l.warn })
-            if patterns && i > 0 { icon_chip(a, mut v, "up", a.t("Move up"), .ArrowUp, nicking(.Up { n: i })) }
+            // The one above may not be in sight.
+            if patterns && i > 0 && wanted.is_empty() { icon_chip(a, mut v, "up", a.t("Move up"), .ArrowUp, nicking(.Up { n: i })) }
             icon_chip(a, mut v, "edit", a.t("Edit"), .Edit, nicking(.Edit { form: NickForm { it: n.clone(), old: .Some(n.clone()), more: n.pattern || n.exact } }))
             icon_chip(a, mut v, "remove", a.t("Remove"), .Trash, nicking(.Remove { old: n.clone() }), true)
         }
     }
+    if none && !wanted.is_empty() { draw_none_fits(a, mut v) }
     if patterns && a.m.nicknames.len() > 1 { say(mut v, "order", a.t("The first that fits a name counts."), 12.0, ui.FACE_REGULAR, l.muted) }
 }
 

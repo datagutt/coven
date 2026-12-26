@@ -107,7 +107,7 @@ fn App.on_lights(mut a: App, what: Lighting) {
         .Type { text } => a.lights.typed = text.clone()
         .Add => {
             if a.lights.typed.trim().is_empty() { a.m.failed = a.t("Type a word or phrase first."); return }
-            if a.m.put_light(.None, .Some(protocol.Rule { text: a.lights.typed.trim().clone() }), .None) { a.lights.typed = "" }
+            if a.m.put_light(.None, .Some(protocol.Rule { text: a.lights.typed.trim().clone() }), .None) { a.lights.typed = ""; a.pages.set_narrow(.Highlights, "") }
         }
         .Edit { rule } => {
             a.m.failed = ""
@@ -130,7 +130,8 @@ fn App.on_lights(mut a: App, what: Lighting) {
             // Spaces at the ends of a pattern may be meant.
             if r.how != .Regex { r.text = r.text.trim().clone() }
             if !r.color.is_empty() && r.color != "none" && tint_of(r.color) == 0 { a.m.failed = a.t("A colour is written like #ff8800."); return }
-            if a.m.put_light(old, .Some(move r), .Some(place)) { a.lights.form = .None }
+            // A new one is shown, whatever was looked for.
+            if a.m.put_light(old, .Some(move r), .Some(place)) { if f.old.is_none() { a.pages.set_narrow(.Highlights, "") }; a.lights.form = .None }
         }
         .Put { old, new } => { let _ = a.m.put_light(old, new) }
         .Turn { rule } => { let _ = a.m.put_light(.Some(rule.clone()), .Some(protocol.Rule { on: !rule.on, ..rule.clone() }), .None) }
@@ -238,14 +239,18 @@ fn draw_highlights(a: App, mut v: ui.View<Msg>) {
     let there = old is .Some(o) && all.contains(o)
     if a.lights.form.is_some() && !there { draw_light_form(a, mut v, all.len()) }
     say(mut v, "order", a.t("When several fit a message, the highest gives it the colour, and the highest with a sound gives it that."), 12.0, ui.FACE_REGULAR, l.muted)
+    let wanted = draw_narrow(a, mut v, .Highlights, all.len())
+    // The one being edited stays.
+    let shown = [i for i in 0..all.len() if old == .Some(all[i].clone()) || has_all(a.light_said(all[i]), wanted)]
+    if shown.is_empty() { draw_none_fits(a, mut v) }
     let never: u64 = 0
-    for i in 0..all.len() {
+    for i in shown {
         if all[i].never { never += 1; continue }
         if old == .Some(all[i].clone()) { draw_light_form(a, mut v, all.len()) } else { draw_light(a, mut v, i, all[i]) }
     }
     if never == 0 { return }
     say(mut v, "never", a.t("Never highlighted"), 13.0, ui.FACE_SEMIBOLD, l.text)
-    for i in 0..all.len() { if all[i].never { if old == .Some(all[i].clone()) { draw_light_form(a, mut v, all.len()) } else { draw_light(a, mut v, i, all[i]) } } }
+    for i in shown { if all[i].never { if old == .Some(all[i].clone()) { draw_light_form(a, mut v, all.len()) } else { draw_light(a, mut v, i, all[i]) } } }
 }
 
 fn draw_light(a: App, mut v: ui.View<Msg>, i: u64, r: protocol.Rule) {

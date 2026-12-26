@@ -96,3 +96,73 @@ test "only Twitch chats have the tools, also when merged with others" {
     // A command for a Kick chat goes to the server, which refuses it.
     assert !a.opens_panel(2, "/clear") && a.opens_panel(1, "/clear")
 }
+
+fn page_of_terms(from: u64, next: str) -> protocol.Found { .Terms { terms: [protocol.Term { id: "t$n", text: "bad $n" } for n in from..from + 50], next: next.clone() } }
+
+/// What the page about blocked terms says.
+fn terms_said(a: App) -> str {
+    let v = ui.View.new<Msg>(64, 400.0, 400.0)
+    if a.m.panel is .Some(p) { draw_terms(a, mut v, p) }
+    let out = ""
+    for i in 0..v.decl.text_at.len() { let from = v.decl.text_at[i].to_u64(); out.push("|"); out.push(std.text.from_utf8_lossy(std.buf.slice(v.decl.bytes.items, from, from + v.decl.text_len[i].to_u64()))) }
+    "$out|"
+}
+
+test "looking for a blocked term goes through all pages, and never says too early that there is none" {
+    provide { std.sys.Clock.Live } {
+        let a = talking()
+        a.panes = [Pane { frame: frames(fit([], [1])[0], 100.0, 100.0, 4.0).0[0], rows: long(1) }]
+        press(mut a, .Open { channel: 1 })
+        press(mut a, .Turn { sheet: .Terms })
+        a.m.hear(.Found { channel: 1, found: page_of_terms(0, "c") })
+        let _ = a.tend_panel()
+        a.m.out = []
+        // Nobody looks for one yet, so no more are asked for.
+        let _ = a.tend_panel()
+        assert a.m.out.is_empty() && terms_said(a).contains("|Show more|") && terms_said(a).contains("|Find in this list|")
+        press(mut a, .Write { key: FIND_TERM, text: "BAD 12" })
+        assert terms_said(a).contains("|bad 12|") && !terms_said(a).contains("|bad 13|") && terms_said(a).contains("|Looking…|")
+        for _ in 0..3u64 { let _ = a.tend_panel() }
+        assert a.m.out == [.Inspect { channel: 1, account: 3, part: .Terms, after: "c" }]
+        a.m.hear(.Found { channel: 1, found: page_of_terms(50, "d") })
+        assert terms_said(a).contains("|Looking…|")
+        let _ = a.tend_panel()
+        a.m.hear(.Found { channel: 1, found: page_of_terms(100, "") })
+        assert terms_said(a).contains("|bad 12|") && terms_said(a).contains("|bad 120|") && !terms_said(a).contains("|Looking…|")
+        press(mut a, .Write { key: FIND_TERM, text: "good" })
+        assert terms_said(a).contains("|Nothing found.|") && a.m.out.len() == 2
+        // Blocking one shows them all again, once Twitch took it.
+        press(mut a, .Write { key: "term", text: "worse" })
+        press(mut a, .Submit { form: .Term })
+        a.m.hear(.Found { channel: 1, found: .Blocked { term: protocol.Term { id: "w", text: "worse" } } })
+        a.m.hear(.Done { what: "Blocked." })
+        assert terms_said(a).contains("|worse|") && terms_said(a).contains("|bad 13|")
+    }
+}
+
+test "from a later page, or after a page didn't come, a term is looked for from the first on" {
+    provide { std.sys.Clock.Live } {
+        let a = talking()
+        a.panes = [Pane { frame: frames(fit([], [1])[0], 100.0, 100.0, 4.0).0[0], rows: long(1) }]
+        press(mut a, .Open { channel: 1 })
+        press(mut a, .Turn { sheet: .Terms })
+        a.m.hear(.Found { channel: 1, found: page_of_terms(0, "c") })
+        press(mut a, .More)
+        a.m.hear(.Found { channel: 1, found: page_of_terms(50, "") })
+        a.m.out = []
+        press(mut a, .Write { key: FIND_TERM, text: "BAD 12" })
+        // The field is there all the time, or it would lose the keyboard.
+        assert a.m.out == [.Inspect { channel: 1, account: 3, part: .Terms, after: "" }] && !terms_said(a).contains("Nothing found.") && terms_said(a).contains("|BAD 12|")
+        a.m.hear(.Found { channel: 1, found: page_of_terms(0, "c") })
+        let _ = a.tend_panel()
+        a.m.hear(.Found { channel: 1, found: .Nothing { part: .Terms, why: "Twitch is busy." } })
+        assert terms_said(a).contains("|bad 12|") && terms_said(a).contains("|Twitch is busy.|") && !terms_said(a).contains("|Looking…|")
+        a.m.out = []
+        press(mut a, .Write { key: FIND_TERM, text: "bad 120" })
+        assert a.m.out == [.Inspect { channel: 1, account: 3, part: .Terms, after: "" }]
+        a.m.hear(.Found { channel: 1, found: page_of_terms(0, "c") })
+        let _ = a.tend_panel()
+        a.m.lost()
+        assert !terms_said(a).contains("|Looking…|") && !terms_said(a).contains("|Nothing found.|") && terms_said(a).contains("Search again.")
+    }
+}

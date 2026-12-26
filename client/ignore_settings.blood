@@ -43,7 +43,7 @@ fn App.on_ignore(mut a: App, what: Ignoring) {
     a.m.failed = ""
     match what {
         .Word { text } => a.ignoring.word = text.clone()
-        .Add => { let p = protocol.Ignore { text: a.ignoring.word.trim().clone() }; if a.m.put_ignore(.None, .Some(p)) { a.ignoring.word = "" } }
+        .Add => { let p = protocol.Ignore { text: a.ignoring.word.trim().clone() }; if a.m.put_ignore(.None, .Some(p)) { a.ignoring.word = ""; a.pages.set_narrow(.Ignores, "") } }
         .Edit { form } => { a.ignoring.form = form.clone(); a.ignoring.word = "" }
         .Text { text } => if a.ignoring.form is .Some(f) { a.ignoring.form = .Some(IgnoreForm { it: protocol.Ignore { text: text.clone(), ..f.it.clone() }, old: f.old.clone() }) }
         .With { text } => if a.ignoring.form is .Some(f) { a.ignoring.form = .Some(IgnoreForm { it: protocol.Ignore { with: text.clone(), ..f.it.clone() }, old: f.old.clone() }) }
@@ -54,7 +54,8 @@ fn App.on_ignore(mut a: App, what: Ignoring) {
             if p.chatter && p.how != .Regex { p.text = bare_name(p.text); p.how = .Word } else if p.how == .Word { p.text = p.text.trim().clone() }
             if p.chatter { p.hide = true }
             if p.hide { p.with = "" }
-            if a.m.put_ignore(old, .Some(move p)) { a.ignoring.form = .None }
+            // A new one is shown, whatever was looked for.
+            if a.m.put_ignore(old, .Some(move p)) { if f.old.is_none() { a.pages.set_narrow(.Ignores, "") }; a.ignoring.form = .None }
         }
         .Put { old, new } => if a.m.put_ignore(old, new) && new is .Some(p) && p.chatter { a.m.done = a.fill("Messages from {name} are hidden. Settings can show them again.", [("name", .Text(p.text.clone()))]) }
         .Up { n } => {
@@ -183,17 +184,23 @@ fn draw_ignores(a: App, mut v: ui.View<Msg>) {
             entry(a, mut v, "word", a.t("Hide messages with this word"), a.ignoring.word, ignoring(.Add)) { move text => ignoring(.Word { text }) }
         }
     }
+    let wanted = draw_narrow(a, mut v, .Ignores, a.m.ignores.phrases.len())
+    let none = true
     for i in 0..a.m.ignores.phrases.len() {
         let p = a.m.ignores.phrases[i]
-        if editing == .Some(p.clone()) { draw_ignore_form(a, mut v); continue }
+        if editing == .Some(p.clone()) { draw_ignore_form(a, mut v); none = false; continue }
+        if !has_all(a.ignore_said(p), wanted) { continue }
+        none = false
         v.row_at("phrase", i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
             let wrong = a.m.veil.wrong(p.text)
             say(mut v, "what", if wrong.is_empty() { a.ignore_said(p) } else { "${a.ignore_said(p)}. ${a.why(wrong)}" }, 13.0, ui.FACE_REGULAR, if wrong.is_empty() { l.text } else { l.warn })
-            if one_above(a.m.ignores, i).is_some() { icon_chip(a, mut v, "up", a.t("Move up"), .ArrowUp, ignoring(.Up { n: i })) }
+            // The one above may not be in sight.
+            if wanted.is_empty() && one_above(a.m.ignores, i).is_some() { icon_chip(a, mut v, "up", a.t("Move up"), .ArrowUp, ignoring(.Up { n: i })) }
             icon_chip(a, mut v, "edit", a.t("Edit"), .Edit, ignoring(.Edit { form: .Some(IgnoreForm { it: p.clone(), old: .Some(p.clone()) }) }))
             icon_chip(a, mut v, "remove", a.t("Remove"), .Trash, ignoring(.Put { old: .Some(p.clone()), new: .None }), true)
         }
     }
+    if none && !wanted.is_empty() { draw_none_fits(a, mut v) }
     let changing: u64 = 0
     for p in a.m.ignores.phrases { if changes(p) { changing += 1 } }
     if changing > 1 { say(mut v, "order", a.t("Those that change messages do so in this order, each what the last one left."), 12.0, ui.FACE_REGULAR, l.muted) }
@@ -269,12 +276,17 @@ fn draw_blocked(a: App, mut v: ui.View<Msg>) {
     if !a.ignoring.people { return }
     let all: Vec<(str, u64)> = [(std.text.lower(a.m.blocks[i].name), i) for i in 0..a.m.blocks.len()]
     all.sort()
+    let wanted = draw_narrow(a, mut v, .Blocked, all.len())
+    let none = true
     for (_, i) in all {
         let b = a.m.blocks[i]
+        if !has_all("${b.name} ${b.login}", wanted) { continue }
+        none = false
         v.row_at("blocked", i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
             say(mut v, "name", if std.text.lower(b.name) == b.login { b.name.clone() } else { "${b.name} (${b.login})" }, 13.0, ui.FACE_REGULAR, l.text)
             if logins > 1 { for c in a.m.accounts { if c.id == b.account { v.text("by", a.fill("by {name}", [("name", .Text(c.name.clone()))]), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) })) } } }
             chip(a, mut v, "unblock", a.t("Unblock"), l.text, ignoring(.Block { account: b.account, user_id: b.user_id.clone(), login: b.login.clone(), on: false }))
         }
     }
+    if none { draw_none_fits(a, mut v) }
 }
