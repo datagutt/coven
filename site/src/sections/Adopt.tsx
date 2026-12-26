@@ -45,7 +45,7 @@ export function Scale() {
   )
 }
 
-type OS = "windows" | "mac" | "linux"
+type OS = "windows" | "mac" | "linux" | "android"
 const VERSION = process.env.COVEN_VERSION ?? "0.1.0"
 const RELEASES = "https://github.com/datagutt/coven/releases/latest"
 const DL = (file: string) => `${RELEASES}/download/${file}`
@@ -53,12 +53,14 @@ const BUILDS: Record<OS, { label: string; file: string; note: string }> = {
   windows: { label: "Windows", file: `Coven-${VERSION}-windows-setup.exe`, note: "Windows 10 or 11 (64-bit)" },
   mac: { label: "Mac", file: `Coven-${VERSION}-mac.dmg`, note: "Apple silicon (M1 or newer)" },
   linux: { label: "Linux", file: `coven_${VERSION}_amd64.deb`, note: "Ubuntu / Debian (.deb, 64-bit)" },
+  android: { label: "Android", file: `Coven-${VERSION}-android.apk`, note: "Android 9 or later (64-bit ARM)" },
 }
 function guessOS(): OS {
   if (typeof navigator === "undefined") return "windows"
   const ua = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`.toLowerCase()
+  if (ua.includes("android")) return "android"
   if (ua.includes("mac")) return "mac"
-  if (ua.includes("linux") && !ua.includes("android")) return "linux"
+  if (ua.includes("linux")) return "linux"
   return "windows"
 }
 
@@ -77,11 +79,12 @@ export function Adopt() {
           <div className="pickup-row">
             <a className="pill yellow" href={DL(build.file)} onClick={() => play.pop(3)}>Download for {build.label}</a>
             <label className="os-pick">
-              <span className="unseen">Choose your computer</span>
+              <span className="unseen">Choose your computer or phone</span>
               <select value={os} onChange={(e) => { setOs(e.target.value as OS); play.pop(1) }}>
                 <option value="windows">Windows</option>
                 <option value="mac">Mac (Apple silicon)</option>
                 <option value="linux">Linux</option>
+                <option value="android">Android</option>
               </select>
             </label>
           </div>
@@ -106,8 +109,18 @@ export function Adopt() {
               <b>Install the package.</b> Open the <code>.deb</code> file, or run <code>sudo apt install ./{build.file}</code>. On another distro or ARM64, grab the <code>.tar.gz</code> from <a href={RELEASES}>GitHub</a>.
             </li>
           )}
-          <li><b>Let it live with you.</b> Open Coven and press <i>Use this computer</i>. It keeps reading in the background even when you close the window.</li>
-          <li><b>Add your channels.</b> Type a Twitch name, or paste a Kick or YouTube link. The cat takes it from there.</li>
+          {os === "android" ? (
+            <>
+              <li><b>Give it a home first.</b> The phone app is new and can’t read chats by itself. It needs Coven on a computer or server that the phone can reach, and that is where you add channels.</li>
+              <li><b>Install it.</b> Open the <code>.apk</code> file. Android asks whether your browser may install apps: allow it, and go back.</li>
+              <li><b>Introduce them.</b> In Coven on your computer, open Settings, <i>Devices and invites</i>, and press <i>Add a device</i>. Open the link on the phone and copy it into Coven.</li>
+            </>
+          ) : (
+            <>
+              <li><b>Let it live with you.</b> Open Coven and press <i>Use this computer</i>. It keeps reading in the background even when you close the window.</li>
+              <li><b>Add your channels.</b> Type a Twitch name, or paste a Kick or YouTube link. The cat takes it from there.</li>
+            </>
+          )}
         </ol>
         <details className="selfhost">
           <summary>Tech-savvy? Run a 24/7 server with Docker or build from GitHub</summary>

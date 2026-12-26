@@ -4,9 +4,9 @@
 
 Twitch, Kick and YouTube chat in one native app for Mac, Linux and Windows, with a small server of your own that never stops reading. Close the laptop, and what you missed is there when you open it again. [coven.im](https://coven.im)
 
-It has tabs, splits and merged channels, emotes and badges, search, themes and translation. Log in, and you can write, reply and moderate too.
+It has tabs, splits and merged channels, emotes and badges, search, themes and translation. Log in, and you can write, reply and moderate too. The app is in English and Norwegian. There is also a smaller [app for Android](phone/README.md), which needs a Coven server that the phone can reach.
 
-**This is an early version.** [Download it](https://github.com/datagutt/coven/releases) for a Mac with Apple silicon, Windows or Linux. Things change without warning, and the Linux and Windows apps are new and haven't been on many computers. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.23, which you only need to build them yourself.
+**This is an early version.** [Download it](https://github.com/datagutt/coven/releases) for a Mac with Apple silicon, Windows, Linux or Android. Things change without warning, and the Linux, Windows and Android apps are new and haven't been on many computers. Both halves are written in [Blood](https://github.com/anomalyco/blood) 0.0.23, which you only need to build them yourself.
 
 ## Use it on your own computer
 

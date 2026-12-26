@@ -4,7 +4,7 @@ The prototype became a part of Coven on 25 December 2026, when the owner had use
 
 ## Next, in this order
 
-1. **An app of its own.** `im.coven.android`, called Coven, signed with a key that stays the same, built by GitHub with every release. A build for testing is still "Coven dev" beside it. Built, and in the next release.
+1. **An app of its own.** `im.coven.android`, called Coven, signed with a key that stays the same, built by GitHub with every release. A build for testing is still "Coven dev" beside it. Built, and in every release from 0.5.0.
 2. **Notifications.** Built, and [tried on an emulator](tests.md#notifications-on-android-work-on-an-emulator). How they work is below. They need some days on a real phone.
 3. **Signing in without typing.** *Add a device* shows a code to scan. The page it leads to opens the app.
 4. **What is missing for a day away from the computer:** adding and removing channels, mentions, the emote picker, the size of text.
