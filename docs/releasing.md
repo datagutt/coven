@@ -52,7 +52,7 @@ The number Android compares versions by is the number of commits. So build a rel
 
 ## A new Blood
 
-`workspace.blood`, `tools/release/get-blood.sh`, `server/Dockerfile`, `tools/phone/build.sh`, `tools/phone/test.sh` and the two workflows name the version. `get-blood.sh` also has the checksums. Run `blood pkg lock` afterwards, and name the version in the READMEs and `docs/decisions.md`.
+`workspace.blood`, `tools/release/get-blood.sh`, `server/Dockerfile`, `tools/phone/build.sh`, `tools/phone/test.sh` and the two workflows name the version. `get-blood.sh` also has the checksums. Run `blood pkg lock` afterwards, and name the version in the READMEs and `docs/decisions.md`. Then sign in and write a message in the Android app, on an emulator or a phone: no test runs it, and it depends on how Blood talks to Android.
 
 ## Windows
 
