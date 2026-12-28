@@ -133,6 +133,8 @@ What Coven can't do the same way stays behind, and the page says what and why. T
 
 Settings, *Highlights* takes a word and Enter. *More* finds parts of words, patterns (regex), chatters and badges too, and gives each its own colour and sound. Your name, answers to you, subs, first messages and the rest that Coven highlights by itself are in the same list, to change or turn off. The list is on all your devices. Sound files stay on the device where you chose them; others play their usual sound.
 
+A long list in Settings has a field above it, *Find in this list*, that leaves only the entries with what you type: highlights, ignores, people you blocked, nicknames, filters, your commands and the channels that tell you when they go live. Esc shows them all again. The blocked terms in the mod tools have it too, and look through all of them, not only those on screen.
+
 ## Between the messages
 
 Coven says in the chat who was timed out or banned and for how long, and whose message was deleted. Where you moderate on Twitch you also see who did it and why; on Kick everybody sees who. Before a message it says what is special about it: a first message, bits, a reward, or which channel of a shared chat it is from. In a merged split, a message of a shared chat is there once. Twitch only tells the names of a channel's rewards to its owner. When somebody gifts many subs, one notice says who got them, with the rest of the names behind *Show … more names*. A gift to you always has a line of its own.

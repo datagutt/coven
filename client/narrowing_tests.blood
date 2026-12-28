@@ -1,0 +1,108 @@
+namespace coven
+
+/// Settings with 30 words highlighted and ignored, and lists of the other kinds as long.
+fn listed() -> App {
+    let a = in_settings(false)
+    a.m.rules = [protocol.Rule { text: "word$n" } for n in 0..30u64]
+    a.m.ignores.phrases = [protocol.Ignore { text: "phrase$n", hide: n % 2 == 0 } for n in 0..30u64]
+    a.m.blocks = [protocol.Blocked { account: 1, user_id: "$n", login: "login$n", name: "Person $n" } for n in 0..30u64]
+    a.m.nicknames = [protocol.Nickname { name: "chatter$n", shown: "Friend $n", pattern: n == 0 } for n in 0..30u64]
+    a.m.own = [protocol.OwnCommand { name: "hug$n", text: "/me hugs {1}" } for n in 0..30u64]
+    a.ignoring.people = true
+    a
+}
+
+/// All that is written in a part, also in its fields: what is typed there is in capitals, so that it isn't taken for an entry.
+fn says(a: App, topic: Topic) -> str { for p in a.parts() { if p.topic == topic { return a.written(p) } }; "" }
+
+test "words are found in any case and inside others, and every one is needed" {
+    assert has_all("Messages from Ada in #Chess", words_in("  ada CHES ")) && has_all("anything", words_in(" "))
+    assert has_all("The pattern (cake|pie)s?", words_in("e|p")) && !has_all("Messages from Ada", words_in("ada bob"))
+}
+
+test "every long list in Settings shows only what has the words, and says when nothing does" {
+    let a = listed()
+    for (topic, typed, here, gone) in [(Topic.Highlights, "WORD17", "\"word17\"", "\"word18\""), (.Ignores, "PHRASE17", "phrase17", "phrase18"), (.Blocked, "LOGIN17", "Person 17", "Person 18"), (.Nicknames, "FRIEND 17", "chatter17", "chatter18"), (.Commands, "/HUG17", "/hug17", "/hug18")] {
+        assert says(a, topic).contains(here) && says(a, topic).contains(gone) && says(a, topic).contains("Find in this list")
+        page(mut a, .Narrow { topic, text: typed.clone() })
+        assert says(a, topic).contains(here) && !says(a, topic).contains(gone) && !says(a, topic).contains("Nothing found.")
+        page(mut a, .Narrow { topic, text: "xyzzy" })
+        assert says(a, topic).contains("Nothing found.") && !says(a, topic).contains(here)
+        page(mut a, .Narrow { topic, text: "" })
+        assert says(a, topic).contains(here) && says(a, topic).contains(gone)
+    }
+    // Those that need more than the app at hand.
+    a.m.take_filters(protocol.Filters { list: [protocol.Filter { id: n, name: "sieve$n", text: "author.subbed" } for n in 1..31i64] })
+    a.m.hear(.Channels { channels: [channel(n, "room$n", 0) for n in 1..31i64] })
+    a.prefs.air.chosen = [n for n in 1..31i64]
+    a.prefs.alerts = true
+    for (topic, typed, here, gone) in [(Topic.Filters, "SIEVE17", "sieve17", "sieve18"), (.LiveAlerts, "ROOM17", "room17", "room18")] {
+        assert says(a, topic).contains(here) && says(a, topic).contains(gone)
+        page(mut a, .Narrow { topic, text: typed.clone() })
+        assert says(a, topic).contains(here) && !says(a, topic).contains(gone)
+        page(mut a, .Narrow { topic, text: "xyzzy" })
+        assert says(a, topic).contains("Nothing found.")
+    }
+    let _ = on(mut a, airing(.Tell { channel: 17 }), ui.Cmds.new<Msg>())
+    assert a.pages.narrow(.LiveAlerts) == "xyzzy"
+    let _ = on(mut a, airing(.Tell { channel: 17 }), ui.Cmds.new<Msg>())
+    assert a.pages.narrow(.LiveAlerts).is_empty()
+    // A short list has no field, but one that became short while it was used keeps it.
+    a.m.own = a.m.own.slice(0, 3)
+    assert !says(a, .Commands).contains("Find in this list")
+    page(mut a, .Narrow { topic: .Commands, text: "HUG" })
+    assert says(a, .Commands).contains("Show all") && says(a, .Commands).contains("/hug2")
+}
+
+test "what is being edited stays, what is new is shown, and nothing moves past what isn't seen" {
+    let a = listed()
+    page(mut a, .Narrow { topic: .Highlights, text: "word17" })
+    a.on_lights(.Edit { rule: .Some(a.m.rules[3].clone()) })
+    assert says(a, .Highlights).contains("Place in the list") && !says(a, .Highlights).contains("Nothing found.")
+    // Saving goes on with the same words. Adding doesn't.
+    a.on_lights(.Save)
+    assert a.lights.form.is_none() && a.pages.narrow(.Highlights) == "word17"
+    a.on_lights(.Type { text: "cake" })
+    a.on_lights(.Add)
+    assert a.m.failed.is_empty() && a.pages.narrow(.Highlights).is_empty() && says(a, .Highlights).contains("\"cake\"")
+    assert says(a, .Ignores).contains("Move up") && says(a, .Nicknames).contains("Move up")
+    page(mut a, .Narrow { topic: .Ignores, text: "phrase" })
+    page(mut a, .Narrow { topic: .Nicknames, text: "friend" })
+    assert !says(a, .Ignores).contains("Move up") && !says(a, .Nicknames).contains("Move up")
+}
+
+test "Escape first shows everything again, and so do another page and a search in Settings" {
+    let a = listed()
+    page(mut a, .Open { page: RULES })
+    page(mut a, .Narrow { topic: .Highlights, text: "word17" })
+    page(mut a, .Escape)
+    assert a.screen is .Settings && a.pages.narrow(.Highlights).is_empty()
+    page(mut a, .Narrow { topic: .Highlights, text: "word17" })
+    // The search finds what the list left out.
+    assert looked(mut a, "word18") == [.Highlights] && a.pages.narrow(.Highlights).is_empty()
+    page(mut a, .Narrow { topic: .Highlights, text: "word17" })
+    page(mut a, .Open { page: IGNORED })
+    assert a.pages.narrowed.is_empty()
+}
+
+test "a list is narrowed by typing in its field" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let sh = ui.Window.open(1000.0, 720.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        defer sh.close()
+        let a = listed()
+        a.window_w = 1000.0
+        page(mut a, .Open { page: IGNORED })
+        let w = ui.Scene.open<Msg>(8192, 1000.0, 720.0)
+        act(mut a, mut w, mut sh, .Tick { now_ns: 1 })
+        let list = ui.Id.root().child("window").child("root").child("settings").child("page").child("at $IGNORED").child("Topic.Ignores")
+        let field = list.child("narrow").child("find")
+        press_icon(mut a, mut w, mut sh, field)
+        assert w.focused() == field
+        for n in 0..2u64 { act(mut a, mut w, mut sh, .Commit { text: "$n" }) }
+        assert a.pages.narrow(.Ignores) == "01" && w.focused() == field
+        act(mut a, mut w, mut sh, .Key { key: .Backspace })
+        assert a.pages.narrow(.Ignores) == "0" && place_of(w, list.child("phrase").index(10)).h > 0.0 && w.rect_of(list.child("phrase").index(11)).is_none()
+        act(mut a, mut w, mut sh, .Key { key: .Escape })
+        assert a.screen is .Settings && a.pages.narrow(.Ignores).is_empty() && place_of(w, list.child("phrase").index(11)).h > 0.0
+    }
+}

@@ -40,6 +40,8 @@ pub struct Pages {
     hits: Vec<Topic> = []
     /// In a narrow window, the list is open.
     listing: bool = false
+    /// What is typed above long lists, see narrowing.blood.
+    narrowed: Vec<(Topic, str)> = []
 }
 
 pub enum Paging {
@@ -47,6 +49,8 @@ pub enum Paging {
     /// To the next page, or the one before. From a search, to the first or last page it found.
     Step { by: i64 }
     Type { text: str }
+    /// Shows only what has these words in the list of a topic.
+    Narrow { topic: Topic, text: str }
     /// Puts the keyboard in the search field.
     Find
     List
@@ -227,7 +231,7 @@ fn App.look_up(mut a: App, typed: str) -> Vec<Topic> {
 fn Pages.searching(p: Pages) -> bool { !p.typed.trim().is_empty() }
 
 fn App.open_settings(mut a: App) {
-    if !(a.screen is .Settings) { a.pages.typed = ""; a.pages.listing = false }
+    if !(a.screen is .Settings) { a.pages.typed = ""; a.pages.listing = false; a.pages.narrowed = [] }
     a.screen = .Settings
     a.m.code = .None
     a.m.failed = ""
@@ -249,11 +253,13 @@ fn App.on_pages(mut a: App, what: Paging, mut cmds: ui.Cmds<Msg>) {
             if !found { let at = a.page(pages); for i in 0..pages.len() { if pages[i] == at { to = std.num.clamp<i64>(i.to_i64() + by, 0, last) } } }
             a.turn_to(pages[to.to_u64()])
         }
-        .Type { text } => { a.pages.typed = text.clone(); let hits = a.look_up(text); a.pages.hits = move hits }
+        // It looks at all that is in the lists.
+        .Type { text } => { a.pages.typed = text.clone(); a.pages.narrowed = []; let hits = a.look_up(text); a.pages.hits = move hits }
+        .Narrow { topic, text } => a.pages.set_narrow(topic, text)
         .Find => cmds.focus(a.search_id())
         .List => { a.pages.listing = !a.pages.listing || a.pages.searching(); a.pages.typed = "" }
         // It first puts away what is open.
-        .Escape => if a.studio.open { a.studio.open = false } else if !a.pages.typed.is_empty() { a.pages.typed = "" } else if a.pages.listing && !a.wide_pages() { a.pages.listing = false } else { a.screen = .Chat; a.m.code = .None }
+        .Escape => if a.studio.open { a.studio.open = false } else if !a.pages.narrowed.is_empty() { a.pages.narrowed = [] } else if !a.pages.typed.is_empty() { a.pages.typed = "" } else if a.pages.listing && !a.wide_pages() { a.pages.listing = false } else { a.screen = .Chat; a.m.code = .None }
     }
 }
 
@@ -262,6 +268,7 @@ fn App.turn_to(mut a: App, page: str) {
     a.pages.at = page.clone()
     a.pages.typed = ""
     a.pages.listing = false
+    a.pages.narrowed = []
 }
 
 fn App.wide_pages(a: App) -> bool { a.window_w >= SIDEBARIDE }

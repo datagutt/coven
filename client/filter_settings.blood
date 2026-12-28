@@ -59,7 +59,8 @@ fn App.on_filters(mut a: App, what: Filtering) {
             if f.trouble.is_some() { a.m.failed = a.fill("This filter has a mistake. {why}", [("why", .Text(if f.trouble is .Some(t) { a.known(t.why) } else { "" }))]); return }
             let next = protocol.Filter { id: if f.filter.id == 0 { a.m.next_filter() } else { f.filter.id }, name: f.filter.name.trim().clone(), text: f.filter.text.trim().clone() }
             if next.name.is_empty() { a.m.failed = a.t("Give the filter a name."); return }
-            if a.m.put_filter(next) { a.filtering = .None }
+            // A new one is shown, whatever was looked for.
+            if a.m.put_filter(next) { if f.filter.id == 0 { a.pages.set_narrow(.Filters, "") }; a.filtering = .None }
         }
         .Remove { id } => { let _ = a.m.put_filter(protocol.Filter { id, name: "", text: "" }, true) }
         .Own => {
@@ -221,8 +222,12 @@ fn draw_filters(a: App, mut v: ui.View<Msg>) {
     say(mut v, "why", a.t("A filter says which messages a split shows, such as only those from mods. Make one here, then right-click a split's title to put it on. Other splits and alerts stay as they are."), 13.0, ui.FACE_REGULAR, l.muted)
     let editing: i64 = if a.filtering is .Some(f) { f.filter.id } else { -1 }
     let shown = false
+    let wanted = draw_narrow(a, mut v, .Filters, a.m.filters.kept.list.len())
+    let none = true
     for f in a.m.filters.kept.list {
-        if f.id == editing { draw_filter_form(a, mut v); shown = true; continue }
+        if f.id == editing { draw_filter_form(a, mut v); shown = true; none = false; continue }
+        if !has_all("${f.name} ${f.text}", wanted) { continue }
+        none = false
         let bad = false
         let slow = false
         for r in a.m.filters.ready { if r.id == f.id && r.filter.is_none() { bad = true; slow = r.slow } }
@@ -233,6 +238,7 @@ fn draw_filters(a: App, mut v: ui.View<Msg>) {
             icon_chip(a, mut v, "remove", a.t("Remove"), .Trash, filtering(.Remove { id: f.id }), true)
         }
     }
+    if none && !wanted.is_empty() { draw_none_fits(a, mut v) }
     // The one being edited may have been removed on another device.
     if editing >= 0 && !shown { draw_filter_form(a, mut v) }
     if editing < 0 { v.row("add_row", ui.Box {}) { mut v => button(a, mut v, "add", a.t("Make a filter"), a.m.filters.kept.list.is_empty(), filtering(.Open { id: 0 })) } }

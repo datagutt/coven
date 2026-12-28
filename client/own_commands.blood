@@ -131,7 +131,8 @@ fn App.on_own(mut a: App, what: Owning) {
             if name.starts_with("/") { name = name[1..name.len()].clone() }
             let old = f.old.clone()
             let new = protocol.OwnCommand { name, text: f.command.text.trim().clone(), menu: f.command.menu }
-            if a.m.put_own(old, .Some(new)) { a.owning = .None }
+            // A new one is shown, whatever was looked for.
+            if a.m.put_own(old, .Some(new)) { if f.old.is_empty() { a.pages.set_narrow(.Commands, "") }; a.owning = .None }
         }
         .Remove { name } => { let _ = a.m.put_own(name, .None) }
         .Comma => { a.prefs.comma = !a.prefs.comma; a.save_prefs = true }
@@ -152,15 +153,20 @@ fn draw_own_commands(a: App, mut v: ui.View<Msg>) {
     say(mut v, "why", a.t("Short names for what you write often, on all your devices. Type / in a chat to see all commands."), 13.0, ui.FACE_REGULAR, l.muted)
     let editing = if a.owning is .Some(f) { f.old.clone() } else { "" }
     let shown = false
+    let wanted = draw_narrow(a, mut v, .Commands, a.m.own.len())
+    let none = true
     for i in 0..a.m.own.len() {
         let c = a.m.own[i].clone()
-        if c.name == editing { draw_own_form(a, mut v); shown = true; continue }
+        if c.name == editing { draw_own_form(a, mut v); shown = true; none = false; continue }
+        if !has_all("/${c.name} ${c.text}", wanted) { continue }
+        none = false
         v.row_at("own", i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
             say(mut v, "what", "/${c.name}: ${c.text}", 13.0, ui.FACE_REGULAR, l.text)
             icon_chip(a, mut v, "edit", a.t("Edit"), .Edit, owning(.Edit { form: .Some(OwnForm { command: c.clone(), old: c.name.clone() }) }))
             icon_chip(a, mut v, "remove", a.t("Remove"), .Trash, owning(.Remove { name: c.name.clone() }), true)
         }
     }
+    if none && !wanted.is_empty() { draw_none_fits(a, mut v) }
     if shown { return }
     // The one being edited may have been removed on another device.
     if a.owning.is_some() { draw_own_form(a, mut v) }

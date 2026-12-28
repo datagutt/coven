@@ -1,0 +1,53 @@
+/// Finding something in a long list: a field above it, and only the entries with what is typed there. The lists in
+/// Settings have it, and the blocked terms in the mod tools.
+///
+/// A list in Settings asks `draw_narrow` for the words to look for, once, and `has_all` about what each entry says.
+namespace coven
+
+/// Of a list no longer than this everything is seen at a glance, so it gets no field.
+const GLANCE: u64 = 8
+
+/// What is typed above the list of a topic.
+fn Pages.narrow(p: Pages, topic: Topic) -> str { for (t, text) in p.narrowed { if t == topic { return text.clone() } }; "" }
+
+fn Pages.set_narrow(mut p: Pages, topic: Topic, text: str) {
+    p.narrowed = [x.clone() for x in p.narrowed if x.0 != topic]
+    if !text.is_empty() { p.narrowed.push((topic, text.clone())) }
+}
+
+/// Whether every one of the words is somewhere in `said`, in any case and also inside words: what is looked for may be
+/// part of a pattern or a name.
+fn has_all(said: str, wanted: Vec<str>) -> bool {
+    if wanted.is_empty() { return true }
+    let text = std.text.lower(said)
+    for w in wanted { if !text.contains(w) { return false } }
+    true
+}
+
+/// The words in what is typed.
+fn words_in(typed: str) -> Vec<str> { [w.clone() for w in std.text.split(std.text.lower(typed), " ") if !w.is_empty()] }
+
+/// The field itself, which looks like the one that finds settings, with a button that empties it. `send` makes the
+/// message for a new text.
+fn draw_narrow_field(a: App, mut v: ui.View<Msg>, typed: str, send: |move str| -> Msg) {
+    let l = a.look
+    v.row("narrow", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style {
+            pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, font: ui.Font.sized(12.5, ui.FACE_REGULAR), focus_for: v.scope_id().child("find")
+            bg: .Some(l.bg), color: .Some(if typed.is_empty() { l.muted } else { l.text }), caret_ink: .Some(l.text), border_w: 1.0, border: .Some(l.line)
+        })
+        v.field("find", a.t("Find in this list"), typed, ui.FieldSpec { h: .Fixed(27.0), style: st }, send)
+        if !typed.is_empty() { close_icon(a, mut v, "clear", a.t("Show all"), send("")) }
+    }
+}
+
+/// The field above a list with `count` entries. Returns the words to look for: none while it is empty.
+fn draw_narrow(a: App, mut v: ui.View<Msg>, topic: Topic, count: u64) -> Vec<str> {
+    let typed = a.pages.narrow(topic)
+    // It stays while it is used, also when entries go.
+    if count <= GLANCE && typed.is_empty() { return [] }
+    draw_narrow_field(a, mut v, typed) { move text => paging(.Narrow { topic, text }) }
+    words_in(typed)
+}
+
+fn draw_none_fits(a: App, mut v: ui.View<Msg>) { say(mut v, "none_fits", a.t("Nothing found."), 13.0, ui.FACE_REGULAR, a.look.muted) }
