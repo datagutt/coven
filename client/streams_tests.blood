@@ -48,6 +48,79 @@ test "the list has the user's channels on every platform, with whom they follow,
     assert channel_page("youtube", "@a") == "https://www.youtube.com/@a" && channel_page("kick", "x") == "https://kick.com/x"
 }
 
+fn browse_in(lines: Vec<MenuLine>, label: str) -> str {
+    for c in lines { if c.label == label && c.msg is .Some(.Browse { url }) { return url.clone() } }
+    ""
+}
+
+fn browse_key(a: App) -> str { if a.key_means("browser") is .Some(.Browse { url }) { url.clone() } else { "" } }
+
+test "opening a YouTube channel opens the current stream while live, and its page when offline" {
+    let a = talking()
+    a.screen = .Chat
+    a.m.rooms[1].info.platform = "youtube"
+    a.m.rooms[1].info.name = "@LofiGirl"
+    a.m.rooms[1].info.live = false
+    a.m.rooms[1].info.offline = true
+    a.m.choose(2)
+    a.m.open_activity([1, 2], .Beside)
+    let feed = Menu { channel: protocol.ACTIVITY, seq: 0, x: 0.0, y: 0.0, pane: 2 }
+    a.m.choose(2)
+    // Offline: profile page in split menu, activity chip menu, and browser shortcut.
+    assert a.m.channel_url(2) == "https://www.youtube.com/@LofiGirl"
+    assert browse_in(a.source_choices(2), "Open on YouTube") == "https://www.youtube.com/@LofiGirl"
+    assert browse_in(a.activity_choices(feed), "Open on YouTube") == "https://www.youtube.com/@LofiGirl"
+    assert browse_key(a) == "https://www.youtube.com/@LofiGirl"
+    // Live before OnAir arrives (or from an older server without video): channel /live page.
+    a.m.hear(.Live { channel: 2, live: true })
+    assert a.m.channel_url(2) == "https://www.youtube.com/@LofiGirl/live"
+    assert browse_in(a.source_choices(2), "Open on YouTube") == "https://www.youtube.com/@LofiGirl/live"
+    assert browse_in(a.activity_choices(feed), "Open on YouTube") == "https://www.youtube.com/@LofiGirl/live"
+    assert browse_key(a) == "https://www.youtube.com/@LofiGirl/live"
+    // Live with a known video id: direct watch URL.
+    a.m.hear(.OnAir { all: [protocol.OnAir { video: "4t4AQ15yj1M", ..on_air(2, 600000) }] })
+    assert a.m.channel_url(2) == "https://www.youtube.com/watch?v=4t4AQ15yj1M"
+    assert may_open(a.m.channel_url(2))
+    assert browse_in(a.source_choices(2), "Open on YouTube") == "https://www.youtube.com/watch?v=4t4AQ15yj1M"
+    assert browse_in(a.activity_choices(feed), "Open on YouTube") == "https://www.youtube.com/watch?v=4t4AQ15yj1M"
+    assert browse_key(a) == "https://www.youtube.com/watch?v=4t4AQ15yj1M"
+    // Malformed video id from a server falls back to /live rather than building a bad URL.
+    a.m.hear(.OnAir { all: [protocol.OnAir { video: "../evil", ..on_air(2, 600000) }] })
+    assert a.m.channel_url(2) == "https://www.youtube.com/@LofiGirl/live"
+    // Channel identified by UC id: /channel/UC.../live while live, /channel/UC... when offline.
+    a.m.rooms[1].info.name = "UCSJ4gkVC6NrvII8umztf0Ow"
+    assert a.m.channel_url(2) == "https://www.youtube.com/channel/UCSJ4gkVC6NrvII8umztf0Ow/live"
+    // Upcoming stream (chat open, not live yet): profile page.
+    a.m.hear(.OnAir { all: [protocol.OnAir { channel: 2, live: .Some(false), title: "Soon" }] })
+    assert a.m.channel_url(2) == "https://www.youtube.com/channel/UCSJ4gkVC6NrvII8umztf0Ow"
+    // Going offline clears back to profile page.
+    a.m.rooms[1].info.name = "@Café"
+    a.m.hear(.OnAir { all: [protocol.OnAir { video: "4t4AQ15yj1M", ..on_air(2, 600000) }] })
+    assert a.m.channel_url(2) == "https://www.youtube.com/watch?v=4t4AQ15yj1M"
+    a.m.hear(.Offline { channel: 2 })
+    a.m.hear(.OnAir { all: [protocol.OnAir { channel: 2, live: .Some(false) }] })
+    assert a.m.channel_url(2) == "https://www.youtube.com/@Caf%C3%A9"
+    // Non-YouTube channels are unaffected.
+    a.m.hear(.OnAir { all: [on_air(1, 600000)] })
+    assert a.m.channel_url(1) == "https://www.twitch.tv/one"
+}
+
+test "Watch in the Live split opens the live YouTube stream" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = listing()
+        a.m.rooms[1].info.platform = "youtube"
+        a.m.rooms[1].info.name = "@LofiGirl"
+        a.m.hear(.OnAir { all: [protocol.OnAir { video: "4t4AQ15yj1M", ..on_air(2, 600000) }] })
+        let w = ui.Scene.open<Msg>(4096, 600.0, 400.0)
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        next_frame(mut a, mut w, mut sh)
+        let watch = split_id(protocol.STREAMS).child("streams").child("rows").child("youtube @LofiGirl").child("watch")
+        click_id(mut a, mut w, mut sh, watch)
+        assert a.browse == "https://www.youtube.com/watch?v=4t4AQ15yj1M"
+    }
+}
+
 test "one split has all that AutoMod holds, and keeps its rows under the pointer" {
     provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
         let sh = ui.Window.open(600.0, 400.0, "test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})

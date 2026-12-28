@@ -28,9 +28,10 @@ test "what Kick says, its website of one channel and its API of many" {
 test "what YouTube says of a stream, and that one which is only announced isn't live" {
     let now = std.json.Value.parse(r#"{"actions":[{"updateViewershipAction":{"viewCount":{"videoViewCountRenderer":{"isLive":true,"originalViewCount":"3932"}}}},{},{"updateTitleAction":{"title":{"runs":[{"text":"Space walk 102"}]}}},{}]}"#)?
     let on = std.json.Value.parse(r#"{"videoDetails":{"title":"Space walk","isLive":true},"microformat":{"playerMicroformatRenderer":{"category":"Science & Technology","liveBroadcastDetails":{"isLiveNow":true,"startTimestamp":"1970-01-01T01:01:00+01:00"}}}}"#)?
-    assert read_tube_air(5, on, now) == protocol.OnAir { channel: 5, live: .Some(true), title: "Space walk 102", game: "Science & Technology", viewers: 3932, since_ms: 60000 }
+    assert read_tube_air(5, on, now, "4t4AQ15yj1M") == protocol.OnAir { channel: 5, live: .Some(true), title: "Space walk 102", game: "Science & Technology", viewers: 3932, since_ms: 60000, video: "4t4AQ15yj1M" }
+    assert read_tube_air(5, on, now, "bad/id").video.is_empty()
     let soon = std.json.Value.parse(r#"{"videoDetails":{"title":"【3D LIVE】","isUpcoming":true},"microformat":{"playerMicroformatRenderer":{"category":"Music","liveBroadcastDetails":{"isLiveNow":false,"startTimestamp":"2026-12-25T11:00:00+00:00"}}}}"#)?
-    assert read_tube_air(5, soon, .Null) == protocol.OnAir { channel: 5, live: .Some(false), title: "【3D LIVE】", game: "Music" }
+    assert read_tube_air(5, soon, .Null, "4t4AQ15yj1M") == protocol.OnAir { channel: 5, live: .Some(false), title: "【3D LIVE】", game: "Music" }
 }
 
 test "as many channels in a question as fit" {
@@ -137,5 +138,35 @@ test "YouTube's reader says itself when a channel stops, and which stream to ask
         // An answer from before.
         h.aired([on(1)], 5000)?
         assert air_told(mut h) == ["@ada is live: Hi", "+", "@ada is no longer live.", "-"]
+        // Switching to a new stream passes on its video id, and drops a late answer for the old one.
+        h.hear(.In { platform: "youtube", name: "@ada", id: "UCxxxxxxxxxxxxxxxxxxxxxx/4t4AQ15yj1M" }, 6000)?
+        h.aired([protocol.OnAir { video: "4t4AQ15yj1M", ..on(1) }], 7000)?
+        assert h.air.all.lookup(1) is .Some(a) && a.video == "4t4AQ15yj1M"
+        h.hear(.In { platform: "youtube", name: "@ada", id: "UCxxxxxxxxxxxxxxxxxxxxxx/-7rurBIgjgw" }, 8000)?
+        let _ = air_told(mut h)
+        h.aired([protocol.OnAir { video: "4t4AQ15yj1M", ..on(1) }], 9000)?
+        assert air_told(mut h).is_empty() && h.air.all.lookup(1) is .Some(old) && old.video == "4t4AQ15yj1M"
+        h.aired([protocol.OnAir { video: "-7rurBIgjgw", ..on(1) }], 10000)?
+        assert air_told(mut h) == ["="] && h.air.all.lookup(1) is .Some(next) && next.video == "-7rurBIgjgw"
+    }
+}
+
+test "YouTube on-air lookup keeps the stream's video id" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?.to_u64()
+        let found = scope {
+            let tube = fork { play_twitch(listener, [
+                r#"200 {"videoDetails":{"title":"Live now","isLive":true},"microformat":{"playerMicroformatRenderer":{"category":"Gaming","liveBroadcastDetails":{"isLiveNow":true,"startTimestamp":"1970-01-01T00:01:00Z"}}}}"#
+                r#"200 {"actions":[{"updateViewershipAction":{"viewCount":{"videoViewCountRenderer":{"isLive":true,"originalViewCount":"42"}}}}]}"#
+            ])? }
+            let d = AirDesk.new(AirSites { kick: KickSite { chat: "" }, app: KickApp { id: "", secret: "", back: "" }, tube: "127.0.0.1", port, tls: false })
+            let found: Vec<protocol.OnAir> = try { d.ask([aired_room(5, "@ada", "youtube", "UCxxxxxxxxxxxxxxxxxxxxxx/4t4AQ15yj1M")], false)? } catch { _ => [] }
+            AirDesk.close(move d)
+            let _ = tube.join()
+            found
+        }
+        assert found == [protocol.OnAir { channel: 5, live: .Some(true), title: "Live now", game: "Gaming", viewers: 42, since_ms: 60000, video: "4t4AQ15yj1M" }]
     }
 }

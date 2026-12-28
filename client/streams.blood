@@ -30,6 +30,16 @@ fn channel_page(platform: str, name: str) -> str {
     if name.starts_with("@") { protocol.page_of(platform, name[1..name.len()].clone()) } else { "https://www.youtube.com/channel/$name" }
 }
 
+/// Where to open a channel in the browser: on YouTube its live stream while it streams, and its
+/// channel page otherwise.
+fn Model.channel_url(m: Model, channel: i64) -> str {
+    let i = m.at(channel) ?? return ""
+    let info = m.rooms[i].info
+    let page = channel_page(info.platform, info.name)
+    if info.platform != "youtube" || m.live(channel) != .Some(true) { return page }
+    if m.airs.lookup(channel) is .Some(a) && protocol.youtube_video(a.video) { "https://www.youtube.com/watch?v=${a.video}" } else { "$page/live" }
+}
+
 /// Asks again when it is time.
 fn Model.tend_streams(mut m: Model, now: u64) {
     if !m.online || !m.has_split(protocol.STREAMS) || (m.streams.asked_ns != 0 && now - m.streams.asked_ns < STREAMS_NS) { return }
@@ -129,6 +139,9 @@ fn draw_stream(a: App, mut v: ui.View<Msg>, r: StreamRow, l: Look, wide: f32) {
             v.text_box("what", what, .Fill, .Fixed(16.0), v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(l.muted) }))
         }
         if r.channel == 0 { tiny(a, mut v, "add", a.t("Add"), l.text, .Lay { what: .Join { platform: s.platform.clone(), name: s.login.clone() } }) }
-        if wide >= 220.0 { tiny(a, mut v, "watch", a.t("Watch#a stream"), l.text, .Browse { url: channel_page(s.platform, s.login) }) }
+        if wide >= 220.0 {
+            let url = if r.channel != 0 { a.m.channel_url(r.channel) } else { channel_page(s.platform, s.login) }
+            tiny(a, mut v, "watch", a.t("Watch#a stream"), l.text, .Browse { url })
+        }
     }
 }

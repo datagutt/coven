@@ -90,11 +90,14 @@ fn read_kick_page(channel: i64, body: str) -> protocol.OnAir fails { std.json.Ba
 
 /// `about` is what YouTube's player says of a stream, and `now` how many watch it. A stream that is only
 /// announced has a chat already, but isn't live.
-fn read_tube_air(channel: i64, about: std.json.Value, now: std.json.Value) -> protocol.OnAir {
+fn read_tube_air(channel: i64, about: std.json.Value, now: std.json.Value, video: str = "") -> protocol.OnAir {
     let shown = "microformat.playerMicroformatRenderer"
     let live = if dig(about, "$shown.liveBroadcastDetails.isLiveNow") is .Some(x) { x.as_bool() ?? false } else { false }
     let a = protocol.OnAir { channel, live: .Some(live), title: dig_str(about, "videoDetails.title"), game: dig_str(about, "$shown.category") }
-    if live { a.since_ms = millis_of(dig_str(about, "$shown.liveBroadcastDetails.startTimestamp")) }
+    if live {
+        a.since_ms = millis_of(dig_str(about, "$shown.liveBroadcastDetails.startTimestamp"))
+        if protocol.youtube_video(video) { a.video = video.clone() }
+    }
     for x in dig_list(now, "actions") {
         let n = dig_str(x, "updateViewershipAction.viewCount.videoViewCountRenderer.originalViewCount")
         if live && !n.is_empty() { a.viewers = std.num.parse_i64(n) ?? 0 }
@@ -157,8 +160,9 @@ fn AirDesk.ask(mut d: AirDesk, rooms: Vec<Listed>, api: bool) -> Vec<protocol.On
             [protocol.OnAir { channel: r.channel, live: .Some(false) }]
         }
         _ => {
-            let video = "\"videoId\":${quoted(cut(r.id, "/").1)}"
-            let all = try { [read_tube_air(r.channel, tube_ask(mut d.tube, "player", video, TUBE_AIR)?, tube_ask(mut d.tube, "updated_metadata", video, TUBE_WATCHED)?)] } catch { Unread { all, .. } => { if all { fail wire.Fault.Failed }; [] } }
+            let id = cut(r.id, "/").1
+            let video = "\"videoId\":${quoted(id)}"
+            let all = try { [read_tube_air(r.channel, tube_ask(mut d.tube, "player", video, TUBE_AIR)?, tube_ask(mut d.tube, "updated_metadata", video, TUBE_WATCHED)?, id)] } catch { Unread { all, .. } => { if all { fail wire.Fault.Failed }; [] } }
             all
         }
     }
@@ -279,8 +283,9 @@ pub fn Hub.aired(mut h: Hub, found: Vec<protocol.OnAir>, now_ms: i64, sure: bool
     let lines: Vec<Incoming> = []
     for f in found {
         let (platform, name) = h.place(f.channel)
-        // The channel may have gone while the answer was on the way.
+        // The channel may have gone or moved to another stream while the answer was on the way.
         if name.is_empty() || (platform == "youtube" && !sure && !h.tubes.contains(f.channel)) { continue }
+        if platform == "youtube" && !sure && !f.video.is_empty() && f.video != cut(h.tubes.lookup(f.channel) ?? "", "/").1 { continue }
         let a = f.clone()
         let was = h.air.all.lookup(a.channel)
         let before = if was is .Some(w) { w.live } else { Option<bool>.None }
