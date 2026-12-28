@@ -1,0 +1,109 @@
+namespace coven_server
+
+/// Readers that are a shell script. What it is told comes on its standard input.
+fn scripted(script: str) -> Readers {
+    let shell = if std.os.target() is .Windows { "C:/Program Files/Git/usr/bin/sh.exe" } else { "/bin/sh" }
+    let r = Readers.new(shell, [("PATH", "/usr/bin:/bin"), ("COVEN_TWITCH_SECRET", "s"), ("BLOOD_THREADS", "28")], KickSite { chat: KICK_CHAT })
+    r.first = ["-c", script.clone(), "sh"]
+    r
+}
+
+/// What the hub is told next, in short.
+fn next_news(hub: std.sync.Channel<ToHub>) -> str needs { std.sys.Net } {
+    match hub.recv_timeout(20000000000) {
+        .Ok(m) => match move m {
+            .News(n) => match n { .In { platform, name, id } => "in $platform $name $id", .Looked { look, name, why } => "looked ${look.typed} $name $why", .Lost { platform, name, why, .. } => "lost $platform $name$why", _ => "other news" }
+            .Recalled(t) => "recalled ${t.gap} ${if t.lines is .Some(all) { "${all.len()}" } else { "nothing" }}"
+            .Socket { fd, .. } => { std.sys.Net.close_quiet(move fd); "?" }
+            .CameBack { .. } | .Offered(_) | .Ran(_) | .Overheard(_) | .Worn(_) | .Played(_) | .Aired(_) | .Learned(_) | .Rendered(_) | .Stop => "?"
+        }
+        .Err(_) => "silence"
+    }
+}
+
+test "a reader that stops is started again, and isn't asked again what it stopped at" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = std.sys.Poll.open()?
+        let wake = p.waker(std.sys.Token { raw: 0 })?
+        let hub = std.sync.Channel.unbounded<ToHub>()
+        let asked = std.sync.Channel.unbounded<Wanted>()
+        // Stops at the channel called `odd`, and says something that is no news before anything else.
+        let r = scripted(r#"read a; case "$a" in *odd*) exit 1;; esac; echo hello; echo '{"In":{"platform":"youtube","name":"@ada","id":"1"}}'; read b; exit 1"#)
+        let _ = asked.send(Wanted { names: ["@ada"], looks: [Look { user: 1, seat: 2, typed: "odd" }] })
+        scope {
+            let keeper = fork { keep_reader(r, "youtube", asked, hub, wake) }
+            assert next_news(hub) == "looked odd  YouTube can't be asked right now: its reader stopped. Try again later."
+            assert next_news(hub) == "lost youtube its reader stopped"
+            assert next_news(hub) == "in youtube @ada 1"
+            let _ = asked.send(Wanted { names: ["@ada", "@cleo"] })
+            assert next_news(hub) == "lost youtube its reader stopped"
+            assert next_news(hub) == "in youtube @ada 1"
+            // One that is still running ends with the server.
+            asked.close()
+            keeper.join_ok()
+        }
+        wake.release()
+        asked.release()
+        empty(move hub)
+        std.sys.Poll.close(mut p)?
+    }
+}
+
+test "a reader gets none of the server's secrets" {
+    provide { std.sys.Host } {
+        let r = scripted(r#"read a; echo "$1 $2 $COVEN_TWITCH_SECRET$BLOOD_THREADS $a""#)
+        let c = r.start("twitch")?
+        defer std.sys.IoChild.abort(move c)
+        say_to(mut c, Wanted { names: [] })?
+        let rx = std.bytes.Bytes.new()
+        while c.read_stdout_some(mut rx)? > 0 {}
+        assert rx.to_str()?.trim() == "reader twitch $READER_THREADS ${std.json.encode(Wanted { names: [] })}"
+    }
+}
+
+test "earlier messages, and none when the process that fetches them stops" {
+    provide { std.sys.Host } {
+        let q = Asked { gap: 3, name: "ada", after: 5 }
+        assert recall(scripted("read a; echo '[]'"), q)? is .Some(all) && all.is_empty()
+        assert recall(scripted("read a; echo null"), q)?.is_none()
+        let gone: Option<Option<Vec<TwitchLine>>> = try recall(scripted("read a; exit 1"), q)
+        assert gone.is_none()
+    }
+}
+
+test "lines arrive in pieces" {
+    let rx = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    rx.push_str("ab")
+    assert whole_lines(mut rx, mut seen).is_empty() && seen == 2
+    rx.push_str("c\n\nd")
+    assert whole_lines(mut rx, mut seen) == ["abc", ""] && seen == 1
+    rx.push_str("é\n")
+    assert whole_lines(mut rx, mut seen) == ["dé"] && seen == 0 && rx.is_empty()
+}
+
+/// News as it is after its way from a reader's process.
+fn passed_on(n: News) -> News fails { std.json.Bad } { std.json.decode<News>(std.json.encode(n))? }
+
+test "news stays the same on its way to the hub" {
+    let chat = lines([
+        r"@badge-info=subscriber/14;badges=subscriber/12;color=#8A2BE2;display-name=Åse\sB;emotes=25:0-4;id=m1;reply-parent-display-name=Bo;reply-parent-msg-body=a\:b;reply-parent-msg-id=m0;tmi-sent-ts=1000;user-id=7 :ase!ase@ase PRIVMSG #forsen :Kappa 🙂 “x” \ "
+        r"@id=n1;login=bo;msg-id=resub;system-msg=Bo\ssubscribed;tmi-sent-ts=2000;user-id=8 :tmi.twitch.tv USERNOTICE #forsen :don’t"
+        "@ban-duration=600;target-user-id=8;tmi-sent-ts=3000 :tmi.twitch.tv CLEARCHAT #forsen :bo"
+        "@login=bo;target-msg-id=n1;tmi-sent-ts=4000 :tmi.twitch.tv CLEARMSG #forsen :don’t"
+        "@room-id=22484632;slow=5 :tmi.twitch.tv ROOMSTATE #forsen"
+    ])
+    let look = Look { user: 1, seat: 2, typed: "a \"b\"", watch: true }
+    let act = Act { what: .Ban, user: "7", name: "Åse", since: 5, at: 6 }
+    let all: Vec<News> = [
+        chat.clone(), .Heard { platform: "kick", heard: [Happened { name: "ada", what: .Did { act } }, Happened { name: "bo", what: .Cleared { user_id: "" } }] }
+        .Pinned { platform: "kick", name: "ada", pin: .None }, .In { platform: "twitch", name: "ada", id: "1" }, .Off { platform: "youtube", name: "@ada" }
+        .Looked { look, name: "", why: "no" }, .Lost { platform: "twitch", name: "", why: "x", ago_ms: 7 }
+    ]
+    for n in all { let text = std.json.encode(n); assert !text.contains("\n") && std.json.encode(passed_on(n)?) == text }
+    if passed_on(chat)? is .Lines { lines } {
+        assert lines.len() == 5 && lines[4].what.is_none() && lines[4].line.tag("slow") == "5" && lines[0].line.tag("display-name") == "Åse B"
+        assert lines[0].what is .Some(.Said { platform_id, tags, message }) && platform_id == "m1" && tags.contains(";emotes=25:0-4;") && message.name == "Åse B" && message.reply is .Some(r) && r.text == "a;b"
+        assert lines[2].what is .Some(.Cleared { user_id, why }) && user_id == "8" && why.is_some()
+    } else { assert false }
+}

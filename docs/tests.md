@@ -1253,3 +1253,29 @@ What it costs, in a release build, in a chat with 2,900 lines at 1000x720. Each 
 | One frame described | 0.09 ms | 0.09 ms | 0.09 ms |
 
 Not covered: a real window, and so the menu bar and the file dialogs as they look in it; Windows and Linux, whose C code wasn't compiled here; the app on a phone, which was only built; a full chat with many replies and folded lines, which have more of Coven's own words.
+
+## Readers in processes of their own: passed
+
+Run on 26 December 2026 on Linux and macOS. The readers of Twitch, Kick and YouTube, and what fetches earlier messages, are now processes that the server starts and starts again.
+
+- With a mistake put in on purpose, one message on a made-up Twitch ended the server before the change, and no chat came in on any platform. After it only Twitch's reader stopped, and it was back after a second. Kick went on. The made-up recent-messages.robotty.de had the message too, so fetching stopped twice, and the server went on without those messages.
+- On the real platforms, with two or three channels on Twitch, one or two on Kick and one on YouTube, chat came in as before. Each reader was killed: the others went on, it came back, and its channels said for how long chat was missing. Kick's, killed three times within 15 seconds, came back after 1, 2 and 4 seconds.
+- When the server was killed, its readers were gone within a second. Told to stop, it took 0.2 seconds and left none.
+- It worked with one processor, and as the app starts it for *Use this computer*.
+
+What it costs, on Linux in a release build, with 20 made-up channels and 200 messages a second together. Two runs of 40 seconds each:
+
+| | Before | Now |
+|---|---|---|
+| Server | 8.0 and 5.2% of a core, 43 MB | 4.3 and 4.4% of a core, 40 MB |
+| Twitch's reader | | 2.1% of a core, 6 MB |
+
+A platform without channels has no process. The others take about 6 MB each.
+
+What is known to be so:
+
+- A mistake in what the server itself does with a message, such as putting emotes in it or storing it, still ends the server.
+- What a reader had heard in the last tenth of a second is lost with it.
+- When a message stops the fetching of earlier ones, none of that answer are shown.
+
+Not covered: Windows; a reader that hangs instead of stopping.

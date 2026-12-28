@@ -30,7 +30,7 @@ fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Wake
 }
 
 fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, kick_app: KickApp, google_app: Google, google_site: GoogleSite, kick_site: KickSite, private: bool, keep: Option<i64>, recent: bool, interpreter: Option<Interpreter>, local: Option<Local>, stops: std.sync.Channel<()>) -> u8
-    needs { sql.Db, wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Dns }
+    needs { sql.Db, wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Env }
     fails { sql.Error, std.sys.IoError, std.os.Errno, http.RouteConflict } {
     std.sys.Fs.make_dir_all(pictures)?
     if local.is_none() && is_new()? { print_invite("", url)? }
@@ -38,6 +38,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     defer std.sys.Signals.close(move signals)?
     let config = http.ServerConfig { port, addr: if everywhere { http.ANY_ADDR } else { http.LOOPBACK } }
     let program = std.sys.Process.self_path()?
+    let readers = Readers.new(program, std.sys.Env.vars(), kick_site)
     let words = secret(24)?
     let images = "$IMAGES/$words/"
     let .Ok(pool) = (try http.WorkerPool.new(http.WorkerConfig { workers: WORKERS, offload: http.OffloadOptions { max_in_flight: 512 } })) else { log("set BLOOD_THREADS to 28 or more"); return 1 }
@@ -74,9 +75,9 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
         match (try wakes.recv()) {
             .Err(_) => { server.close(); hub.join_ok() }
             .Ok(wake) => {
-                let reader = fork { read_twitch(to_reader, to_hub, wake) }
-                let tube = fork { read_youtube(to_tube, to_hub, wake) }
-                let kick_reader = fork { read_kick(kick_site, to_kick, to_hub, wake) }
+                let reader = fork { keep_reader(readers, "twitch", to_reader, to_hub, wake) }
+                let tube = fork { keep_reader(readers, "youtube", to_tube, to_hub, wake) }
+                let kick_reader = fork { keep_reader(readers, "kick", to_kick, to_hub, wake) }
                 let lists = fork { keep_lists(to_lists, to_hub, wake, pictures) }
                 // Two, so that saying something never waits for a login or a user card.
                 let sender = fork { run_errands(quick, to_hub, wake, app) }
@@ -90,7 +91,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 let player2 = fork { run_plugins(plugins, letters, plugged, to_hub, wake, program) }
                 let player3 = fork { run_plugins(plugins, letters, plugged, to_hub, wake, program) }
                 let socketeer = fork { keep_sockets(plugged, to_hub, wake) }
-                let historian = fork { if recent { ask_earlier(earlier, to_hub, wake) } }
+                let historian = fork { if recent { keep_recalling(readers, earlier, to_hub, wake) } }
                 let watcher = fork { watch_air(air, to_hub, wake, AirSites { kick: kick_site.clone(), app: kick_app.clone() }) }
                 let looker = fork { find_out(abouts, to_hub, wake, pictures, url) }
                 let helper = fork { interpret(interpreter, pleas, to_hub, wake) }
@@ -178,8 +179,9 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
 pub fn main() -> u8 fails { sql.Error, std.sys.IoError, std.os.Errno, http.RouteConflict } {
     provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire, NativeLogin } {
         let args = std.os.args()
-        // The server starts itself this way, to run plugins in.
+        // The server starts itself these ways, to run plugins in and to read a platform.
         if args.len() == 1 && args[0] == "sandbox" { run_sandbox(); return 0 }
+        if args.len() > 1 && args[0] == "reader" { return run_reader(args[1], if args.len() > 2 { args[2] } else { "" }) }
         if args.len() > 1 && args[0] == "local" { return run_local(args[1], args.len() > 2 && args[2] == "login") }
         let set = match find_setup() { .Ok(s) => s, .Err(why) => { log(why); return 2 } }
         let port = match set.port() { .Ok(p) => p, .Err(why) => { log(why); return 2 } }
