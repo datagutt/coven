@@ -18,6 +18,7 @@ const ADMIN_DO: u32 = 13
 const ADMIN_LINK: u32 = 14
 const LEAVE_PAGE: u32 = 15
 const LEAVE_DO: u32 = 16
+const ICON_FILE: u32 = 17
 
 /// Pictures are served by the workers in `pictures.blood`.
 pub const IMAGES: str = "/v1/image"
@@ -25,6 +26,7 @@ pub const IMAGES: str = "/v1/image"
 pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, local: Option<Local>, stops: std.sync.Channel<()>, front: std.sync.Shared<std.sync.Mutex<Front>>): http.Exchange needs { std.sys.Net } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", HOME)?
+        b.add(.Get, ICON_PATH, ICON_FILE)?
         b.add(.Get, "/i/{code}", INVITE_LINK)?
         b.add(.Get, "/d/{code}", DEVICE_LINK)?
         b.add(.Get, KICK_BACK, KICK)?
@@ -42,19 +44,20 @@ pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, local: Option<L
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if http.unmatched_response(req) is .Some(r) { return .Reply(if r.status == 404 { plain_page(404, lost_poster(), LOST_WORDS) } else { r }) }
+        if http.unmatched_response(req) is .Some(r) { return .Reply(if r.status == 404 { lost_page() } else { r }) }
         match req.route_id {
             HOME => {
                 let now = Front {}
                 std.sync.Shared.with_mutex(front) { mut f => now = f.clone() }
                 .Reply(send_page(200, now.page(req.header("host") ?? "", req.header("user-agent") ?? "")))
             }
-            INVITE_LINK => .Reply(send_page(200, link_page(invite_poster(), INVITE_WORDS, "i", req.param(0) ?? "", req.header("host") ?? "", req.header("user-agent") ?? "")))
-            DEVICE_LINK => .Reply(send_page(200, link_page(device_poster(), DEVICE_WORDS, "d", req.param(0) ?? "", req.header("host") ?? "", req.header("user-agent") ?? "")))
+            ICON_FILE => .Reply(send_icon())
+            INVITE_LINK => .Reply(send_page(200, invite_page(req.param(0) ?? "", req.header("host") ?? "", req.header("user-agent") ?? "")))
+            DEVICE_LINK => .Reply(send_page(200, device_page(req.param(0) ?? "", req.header("host") ?? "", req.header("user-agent") ?? "")))
             KICK | KICK_YES => .Reply(login_page(req, "kick", KICK_BACK, hub, wake))
             GOOGLE | GOOGLE_YES => .Reply(login_page(req, "youtube", TUBE_BACK, hub, wake))
             LOCAL_ASK | LOCAL_STOP => .Reply(if local is .Some(l) { l.answer(stops, req) } else { http.Response.status(404) })
-            _ => upgrade(req) ?? .Reply(plain_page(426, bones_poster(), APP_WORDS))
+            _ => upgrade(req) ?? .Reply(app_page())
         }
     }
 
@@ -91,7 +94,7 @@ fn ask_admin(req: http.Request, hub: std.sync.Channel<ToHub>, wake: std.sys.Wake
     let leaves = req.route_id == LEAVE_PAGE || req.route_id == LEAVE_DO
     // Another site can't read an answer, but what it sends would still sign the host out. Browsers say who sends.
     let from = req.header("sec-fetch-site") ?? ""
-    if post && !(from.is_empty() || from == "same-origin" || from == "none") { return plain_page(403, lost_poster(), "<h1>Not from there.</h1><p>Open this server's own page to do that.</p>") }
+    if post && !(from.is_empty() || from == "same-origin" || from == "none") { return plain_page(403, lost_poster(), "Not from there.", "Open this server's own page to do that.") }
     let form: Vec<(str, str)> = if post { http.Form.parse(std.text.from_utf8_slice(req.body_bytes()) ?? "") } else { [] }
     let cookie = http.Cookie.get(req.header("cookie") ?? "", admin_cookie(safe)) ?? ""
     let code = if req.route_id == ADMIN_LINK { req.param(0) ?? "" } else { "" }
@@ -108,7 +111,7 @@ fn ask_admin(req: http.Request, hub: std.sync.Channel<ToHub>, wake: std.sys.Wake
             .Err(e) => discard(move e)
         }
     }
-    let r = answer ?? return plain_page(503, sad_poster(), "<h1>Not now.</h1><p>The server is busy or about to stop. Try again in a moment.</p>")
+    let r = answer ?? return plain_page(503, sad_poster(), "Not now.", "The server is busy or about to stop. Try again in a moment.")
     let out = if r.go.is_empty() { send_page(r.status, r.page.clone()) } else { http.Response.status(r.status).with_header("Location", r.go).with_header("Cache-Control", "no-store") }
     if r.wait { out = out.with_header("Refresh", "3") }
     if r.cookie is .Some(value) {

@@ -143,42 +143,39 @@ fn Hub.leave_known(mut h: Hub, guest: i64, platform: str, g: Grant) {
 }
 
 fn Hub.leave_door(h: Hub, problem: str) -> str {
-    let p = sad_poster()
-    let page = start_page(p)
-    page.raw_trusted("<h1>Leave me out.</h1>")
-    if !problem.is_empty() { page.raw_trusted("<p><b>"); page.text(problem); page.raw_trusted("</b></p>") }
-    page.raw_trusted("<p>This server keeps the chat of some channels. If you don't want it to keep what you write, show which account is yours. Coven then erases what it has, and from then on everything new within an hour.</p>")
     let ways = h.leave_ways()
-    if ways.is_empty() { page.raw_trusted("<p>Nobody can log in here now, so write to the host of this server.</p>") } else {
-        page.raw_trusted("<div class=\"does\">")
-        for w in ways { page.raw_trusted("<form method=\"post\" action=\"$LEAVE\"><input type=\"hidden\" name=\"do\" value=\"login\"><button class=\"pill\" name=\"platform\" value=\"$w\">I write on ${protocol.platform_name(w)}</button></form> ") }
-        page.raw_trusted("</div><p class=\"after\">For YouTube, write to the host of this server.</p>")
+    let contact = h.doors.house.contact.clone()
+    poster_page(sad_poster()) { v =>
+        v.h1 { v => v.text("Leave me out.") }
+        problem_line(mut v, problem)
+        paragraph(mut v, "This server keeps the chat of some channels. If you don't want it to keep what you write, show which account is yours. Coven then erases what it has, and from then on everything new within an hour.")
+        if ways.is_empty() { paragraph(mut v, "Nobody can log in here now, so write to the host of this server.") } else {
+            login_buttons(mut v, LEAVE, ways, "I write on ")
+            v.p { v => v.class("after"); v.text("For YouTube, write to the host of this server.") }
+        }
+        if !contact.is_empty() { v.p { v => v.text("The host: "); contact_link(mut v, contact) } }
     }
-    if !h.doors.house.contact.is_empty() { page.raw_trusted("<p>The host: "); contact_link(mut page, h.doors.house.contact); page.raw_trusted("</p>") }
-    finish_page(move page, p)
 }
 
 fn Hub.leave_choice(h: Hub, s: u64, w: LeftOut) -> str needs { sql.Db } fails { sql.Error } {
     let out = is_left_out(w.platform, w.platform_id)?
-    let p = if out { lost_poster() } else { sad_poster() }
     let on = protocol.platform_name(w.platform)
-    let gone = h.admin.sessions[s].gone
-    let page = start_page(p)
-    page.raw_trusted(if out { "<h1>You are left out.</h1><p>" } else { "<h1>Leave you out?</h1><p>" })
-    if out {
-        if gone > 0 { page.raw_trusted("$gone ${if gone == 1 { "message" } else { "messages" }} of yours ${if gone == 1 { "is" } else { "are" }} being erased. ") }
-        page.raw_trusted("What <b>")
-        page.text(w.name)
-        page.raw_trusted("</b> writes on $on is erased here within an hour. People who watch a chat still see it live. The notes that moderators' own actions leave stay.</p>")
-    } else {
-        page.raw_trusted("Everything <b>")
-        page.text(w.name)
-        page.raw_trusted("</b> wrote on $on is erased from this server, for good, and what comes later within an hour.</p>")
+    let (gone, word) = (h.admin.sessions[s].gone, h.admin.sessions[s].word.clone())
+    poster_page(if out { lost_poster() } else { sad_poster() }) { v =>
+        v.h1 { v => v.text(if out { "You are left out." } else { "Leave you out?" }) }
+        v.p { v =>
+            if out && gone > 0 { v.text("$gone ${if gone == 1 { "message" } else { "messages" }} of yours ${if gone == 1 { "is" } else { "are" }} being erased. ") }
+            v.text(if out { "What " } else { "Everything " })
+            v.el("b") { v => v.text(w.name) }
+            v.text(if out { " writes on $on is erased here within an hour. People who watch a chat still see it live. The notes that moderators' own actions leave stay." } else { " wrote on $on is erased from this server, for good, and what comes later within an hour." })
+        }
+        v.form { v =>
+            v.class("does"); v.attr("method", "post"); v.attr("action", LEAVE)
+            hidden_field(mut v, "word", word)
+            if out { admin_button(mut v, "back", "Keep what I write again") } else { admin_button(mut v, "leave", "Erase it and leave me out", "pill") }
+            admin_button(mut v, "out", if out { "Done" } else { "Cancel" })
+        }
     }
-    page.raw_trusted("<form class=\"does\" method=\"post\" action=\"$LEAVE\"><input type=\"hidden\" name=\"word\" value=\"${h.admin.sessions[s].word}\">")
-    page.raw_trusted(if out { "<button class=\"quiet\" name=\"do\" value=\"back\">Keep what I write again</button>" } else { "<button class=\"pill\" name=\"do\" value=\"leave\">Erase it and leave me out</button>" })
-    page.raw_trusted("<button class=\"quiet\" name=\"do\" value=\"out\">${if out { "Done" } else { "Cancel" }}</button></form>")
-    finish_page(move page, p)
 }
 
 /// The number on a platform of somebody the host names, from what they wrote. YouTube has no other way here.
@@ -198,27 +195,27 @@ fn Hub.find_writer(h: Hub, platform: str, name: str) -> Option<LeftOut> needs { 
     .None
 }
 
+fn everybody_left_out() -> Vec<LeftOut> needs { sql.Db } fails { sql.Error } { sql"SELECT platform, platform_id, name, since_ms FROM left_out ORDER BY since_ms DESC LIMIT 100".query_as<LeftOut>()? }
+
 /// Who is left out, for the host.
-fn Hub.leave_section(h: Hub, mut page: html.Buffer, word: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
-    let all = sql"SELECT platform, platform_id, name, since_ms FROM left_out ORDER BY since_ms DESC LIMIT 100".query_as<LeftOut>()?
-    page.raw_trusted("<section><h2>Left out</h2><p>People can say at <a href=\"$LEAVE\">")
-    page.text("${h.doors.url}$LEAVE")
-    page.raw_trusted("</a> that this server mustn't keep what they write in chat. If somebody asks you instead, do it for them here. It erases all they wrote.</p>")
-    admin_form(mut page, word, [])
-    page.raw_trusted("<input name=\"name\" required maxlength=\"60\" aria-label=\"Name\" placeholder=\"Name\" autocomplete=\"off\"><select name=\"platform\" aria-label=\"Platform\"><option value=\"twitch\">Twitch</option><option value=\"kick\">Kick</option><option value=\"youtube\">YouTube</option></select>")
-    admin_button(mut page, "leave_out", "Leave out")
-    page.raw_trusted("</form>")
-    if !all.is_empty() {
-        page.raw_trusted("<ul>")
-        for p in all {
-            page.raw_trusted("<li><div><b>")
-            page.text(p.name)
-            page.raw_trusted("</b><span>on ${protocol.platform_name(p.platform)}, ${ago(p.since_ms, now_ms)}</span></div>")
-            admin_form(mut page, word, [("platform", p.platform.clone()), ("id", p.platform_id.clone())])
-            admin_button(mut page, "take_back", "Keep again")
-            page.raw_trusted("</form></li>")
+fn Hub.leave_section(h: Hub, mut v: web.View<web.NoMsg>, word: str, all: Vec<LeftOut>, now_ms: i64) {
+    v.section { v =>
+        v.h2 { v => v.text("Left out") }
+        v.p { v =>
+            v.text("People can say at ")
+            v.a(LEAVE) { v => v.text("${h.doors.url}$LEAVE") }
+            v.text(" that this server mustn't keep what they write in chat. If somebody asks you instead, do it for them here. It erases all they wrote.")
         }
-        page.raw_trusted("</ul>")
+        admin_form(mut v, word, []) { v => admin_name(mut v, ["twitch", "kick", "youtube"]); admin_button(mut v, "leave_out", "Leave out") }
+        if !all.is_empty() {
+            v.ul { v =>
+                for p in all {
+                    v.li { v =>
+                        admin_entry(mut v, p.name, false, "on ${protocol.platform_name(p.platform)}, ${ago(p.since_ms, now_ms)}")
+                        admin_form(mut v, word, [("platform", p.platform.clone()), ("id", p.platform_id.clone())]) { v => admin_button(mut v, "take_back", "Keep again") }
+                    }
+                }
+            }
+        }
     }
-    page.raw_trusted("</section>")
 }

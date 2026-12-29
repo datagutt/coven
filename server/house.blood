@@ -110,21 +110,15 @@ fn Hub.front(h: Hub) -> Front needs { sql.Db } fails { sql.Error } {
 }
 
 /// Writes text with its line ends, each line as a paragraph.
-fn paragraphs(mut page: html.Buffer, text: str) {
-    for line in text.split("\n") { if !line.trim().is_empty() { page.raw_trusted("<p>"); page.text(line.trim()); page.raw_trusted("</p>") } }
-}
+fn paragraphs(mut v: web.View<web.NoMsg>, text: str) { for line in text.split("\n") { if !line.trim().is_empty() { paragraph(mut v, line.trim()) } } }
 
 /// A web address or an e-mail address is a link, and anything else is text.
-fn contact_link(mut page: html.Buffer, contact: str) {
+fn contact_link(mut v: web.View<web.NoMsg>, contact: str) {
     let (name, at) = cut(contact, "@")
     let mail = !name.is_empty() && at.contains(".") && made_of(contact, 3, MOST_CONTACT, { b => is_word(b) || b == '.' || b == '-' || b == '+' || b == '@' }) && !at.contains("@")
     let web = contact.starts_with("https://") && !contact.contains(" ")
-    if !mail && !web { page.text(contact); return }
-    page.raw_trusted("<a rel=\"noreferrer nofollow\" href=\"")
-    page.text(if mail { "mailto:$contact" } else { contact.clone() })
-    page.raw_trusted("\">")
-    page.text(if web { contact[8..contact.len()].clone() } else { contact.clone() })
-    page.raw_trusted("</a>")
+    if !mail && !web { v.text(contact); return }
+    v.a(if mail { "mailto:$contact" } else { contact.clone() }) { v => v.rel("noreferrer nofollow"); v.text(if web { contact[8..contact.len()].clone() } else { contact.clone() }) }
 }
 
 /// What is so with the settings as they are, for the host to say in their own words.
@@ -135,94 +129,118 @@ fn Doors.kept(d: Doors) -> str {
 
 /// The front page. `host` is the address the browser used, and `agent` what it calls itself.
 pub fn Front.page(f: Front, host: str, agent: str) -> str {
-    let p = home_poster()
-    let plain = f.house.name.is_empty() && f.house.about.is_empty() && f.house.rules.is_empty() && f.house.privacy.is_empty() && f.house.contact.is_empty() && !f.asks
-    let page = start_named(p, if f.house.name.is_empty() { "Coven" } else { f.house.name }, f.open, !plain)
-    if plain { page.raw_trusted(HOME_WORDS) } else {
-        page.raw_trusted("<h1>")
-        page.text(if f.house.name.is_empty() { "A coven meets here." } else { f.house.name })
-        page.raw_trusted("</h1>")
-        if f.house.about.is_empty() { page.raw_trusted("<p>A Coven server. It reads Twitch, Kick and YouTube chat day and night for its people.</p>") } else { paragraphs(mut page, f.house.about) }
-        page.raw_trusted("<h2>Join</h2>")
-        if f.asks {
-            let there = protocol.parse_link(host).is_some()
-            page.raw_trusted(if f.open { "<p>Anyone can join.</p>" } else { "<p>Anyone can ask to join, and the host decides.</p>" })
-            page.raw_trusted("<ol><li><a href=\"https://coven.im\">Get Coven</a> for your computer or Android phone.</li><li>Type this address into it: <b class=\"address\">")
-            page.text(if there { host } else { "the one of this page" })
-            page.raw_trusted("</b></li><li>Log in with ${std.text.join([protocol.platform_name(w) for w in f.ways], " or ")}.${if f.open { "" } else { " Log in again once the host has let you in." }}</li></ol>")
-            if there && agent.contains("Android") { page.raw_trusted("<p><a class=\"pill\" href=\"coven://"); page.text(host); page.raw_trusted("\">Open in Coven</a></p>") }
-        } else { page.raw_trusted("<p>Only people the host invites can join.</p>") }
-        if !f.house.rules.is_empty() {
-            page.raw_trusted("<h2>Rules</h2><ul>")
-            for line in f.house.rules.split("\n") { if !line.trim().is_empty() { page.raw_trusted("<li>"); page.text(line.trim()); page.raw_trusted("</li>") } }
-            page.raw_trusted("</ul>")
+    let y = f.house.clone()
+    let plain = y.name.is_empty() && y.about.is_empty() && y.rules.is_empty() && y.privacy.is_empty() && y.contact.is_empty() && !f.asks
+    named_page(home_poster(), if y.name.is_empty() { "Coven" } else { y.name }, f.open, !plain) { v =>
+        v.h1 { v => v.text(if y.name.is_empty() { "A coven meets here." } else { y.name }) }
+        if plain {
+            paragraph(mut v, "This is somebody's private Coven server. It is running, and reads Twitch, Kick and YouTube chat day and night for the people they invited.")
+            paragraph(mut v, "To come in, type this address or paste your invite link into the Coven app.")
+            pill_link(mut v, "https://coven.im", "What is Coven?")
+            v.p { v => v.small { v => v.a(ADMIN) { v => v.text("Manage this server") } } }
+        } else {
+            if y.about.is_empty() { paragraph(mut v, "A Coven server. It reads Twitch, Kick and YouTube chat day and night for its people.") } else { paragraphs(mut v, y.about) }
+            v.h2 { v => v.text("Join") }
+            f.joining(mut v, host, agent)
+            if !y.rules.is_empty() {
+                v.h2 { v => v.text("Rules") }
+                v.ul { v => for line in y.rules.split("\n") { if !line.trim().is_empty() { v.li { v => v.text(line.trim()) } } } }
+            }
+            if !y.privacy.is_empty() { v.h2 { v => v.text("Privacy") }; paragraphs(mut v, y.privacy) }
+            if !y.contact.is_empty() { v.h2 { v => v.text("Contact") }; v.p { v => contact_link(mut v, y.contact) } }
         }
-        if !f.house.privacy.is_empty() { page.raw_trusted("<h2>Privacy</h2>"); paragraphs(mut page, f.house.privacy) }
-        if !f.house.contact.is_empty() { page.raw_trusted("<h2>Contact</h2><p>"); contact_link(mut page, f.house.contact); page.raw_trusted("</p>") }
+        v.p { v =>
+            v.class("small")
+            if f.leave { v.a(LEAVE) { v => v.text("Don't keep what I write in chat") } }
+            v.a(ADMIN) { v => v.text("For the host") }
+            v.a("https://coven.im") { v => v.text("What is Coven?") }
+        }
     }
-    page.raw_trusted("<p class=\"small\">")
-    if f.leave { page.raw_trusted("<a href=\"$LEAVE\">Don't keep what I write in chat</a>") }
-    page.raw_trusted("<a href=\"$ADMIN\">For the host</a><a href=\"https://coven.im\">What is Coven?</a></p>")
-    finish_page(move page, p)
+}
+
+/// How one comes in.
+fn Front.joining(f: Front, mut v: web.View<web.NoMsg>, host: str, agent: str) {
+    if !f.asks { paragraph(mut v, "Only people the host invites can join."); return }
+    let there = protocol.parse_link(host).is_some()
+    paragraph(mut v, if f.open { "Anyone can join." } else { "Anyone can ask to join, and the host decides." })
+    v.ol { v =>
+        v.li { v => v.a("https://coven.im") { v => v.text("Get Coven") }; v.text(" for your computer or Android phone.") }
+        v.li { v => v.text("Type this address into it: "); v.el("b") { v => v.class("address"); v.text(if there { host } else { "the one of this page" }) } }
+        v.li { v => v.text("Log in with ${std.text.join([protocol.platform_name(w) for w in f.ways], " or ")}.${if f.open { "" } else { " Log in again once the host has let you in." }}") }
+    }
+    if there && agent.contains("Android") { app_link(mut v, host) }
 }
 
 /// The host's settings for all of this, in the panel at `/admin`.
-fn Hub.house_sections(h: Hub, mut page: html.Buffer, word: str, sure: Option<i64>) {
+fn Hub.house_sections(h: Hub, mut v: web.View<web.NoMsg>, word: str, sure: Option<i64>) {
     let d = h.doors.clone()
     let y = d.house.clone()
-    page.raw_trusted("<section><h2>Your front page</h2><p>What people see at <a href=\"/\">")
-    page.text(if h.doors.url.is_empty() { "this server's address" } else { h.doors.url })
-    page.raw_trusted("</a>.</p>")
-    admin_form(mut page, word, [])
-    admin_text(mut page, d, "name", "Name", y.name, false)
-    admin_text(mut page, d, "about", "What it is for", y.about, true)
-    admin_text(mut page, d, "rules", "Rules, one on each line", y.rules, true)
-    admin_text(mut page, d, "privacy", "Privacy: what you keep, for how long and who can read it", y.privacy, true)
-    if !d.is_fixed("privacy") { page.raw_trusted("<p>With your settings as they are, this is true: \u{201c}${d.kept()}\u{201d} It is on the page only if you write it.</p>") }
-    admin_text(mut page, d, "contact", "Contact, such as an e-mail address or a web page", y.contact, false)
-    admin_fixed(mut page, d, ["name", "about", "rules", "privacy", "contact"])
-    if ["name", "about", "rules", "privacy", "contact"].any({ k => !d.is_fixed(k) }) { admin_button(mut page, "house", "Save", "pill") }
-    page.raw_trusted("</form></section><section><h2>Joining</h2>")
-    admin_form(mut page, word, [])
-    let join = d.is_fixed("join")
-    admin_choice(mut page, "join", "invite", "Only people you let in or send a link", !d.asks, join)
-    admin_choice(mut page, "join", "ask", "Others can ask, and you decide here", d.asks && !d.open, join)
-    admin_choice(mut page, "join", "open", "Anyone with a Twitch or Kick account can join", d.open, join)
-    page.raw_trusted("<label><input type=\"checkbox\" name=\"sign_in\" value=\"true\"${if d.shut { "" } else { " checked" }}${if d.is_fixed("sign_in") { " disabled" } else { "" }}> People sign in with their Twitch or Kick account</label>")
-    admin_number(mut page, d, "most_users", "Most people, or 0 for no limit. After that others can only ask.", d.user_limit())
-    admin_number(mut page, d, "channels_each", "Most channels for each person, or 0 for no limit", d.channel_limit())
-    admin_fixed(mut page, d, ["join", "sign_in", "most_users", "channels_each"])
-    if ["join", "sign_in", "most_users", "channels_each"].any({ k => !d.is_fixed(k) }) { admin_button(mut page, "joining", "Save", "pill") }
-    page.raw_trusted("</form></section><section><h2>What is kept</h2>")
-    if d.open { page.raw_trusted("<p>Anyone can join this server. Twitch doesn't allow public collections of its chat, so keep it for a few days at most and leave searching off.</p>") }
-    admin_form(mut page, word, [])
-    admin_number(mut page, d, "keep_days", "Days that messages are kept, or 0 to keep everything", (y.keep ?? 0).to_u64())
-    page.raw_trusted("<label><input type=\"checkbox\" name=\"search\" value=\"true\"${if d.searchable() { " checked" } else { "" }}${if d.is_fixed("search") { " disabled" } else { "" }}> Everybody can search the chat of their channels and see what somebody said before. Without this only you can, and moderators in their own channels.</label>")
-    admin_fixed(mut page, d, ["keep_days", "search"])
-    if sure is .Some(days) {
-        page.raw_trusted("</form>")
-        admin_form(mut page, word, [("keep_days", "$days")])
-        page.raw_trusted("<b>Erase all messages older than $days ${if days == 1 { "day" } else { "days" }}? They can't be brought back.</b>")
-        admin_button(mut page, "keep_yes", "Erase them", "pill")
-        admin_button(mut page, "no", "Cancel")
-    } else if !(d.is_fixed("keep_days") && d.is_fixed("search")) { admin_button(mut page, "keeping", "Save", "pill") }
-    page.raw_trusted("</form></section>")
+    v.section { v =>
+        v.h2 { v => v.text("Your front page") }
+        v.p { v => v.text("What people see at "); v.a("/") { v => v.text(if d.url.is_empty() { "this server's address" } else { d.url }) }; v.text(".") }
+        admin_form(mut v, word, []) { v =>
+            admin_text(mut v, d, "name", "Name", y.name, 0)
+            admin_text(mut v, d, "about", "What it is for", y.about, 3)
+            admin_text(mut v, d, "rules", "Rules, one on each line", y.rules, 6)
+            admin_text(mut v, d, "privacy", "Privacy: what you keep, for how long and who can read it", y.privacy, 3)
+            if !d.is_fixed("privacy") { paragraph(mut v, "With your settings as they are, this is true: \u{201c}${d.kept()}\u{201d} It is on the page only if you write it.") }
+            admin_text(mut v, d, "contact", "Contact, such as an e-mail address or a web page", y.contact, 0)
+            admin_save(mut v, d, ["name", "about", "rules", "privacy", "contact"], "house")
+        }
+    }
+    v.section { v =>
+        v.h2 { v => v.text("Joining") }
+        admin_form(mut v, word, []) { v =>
+            let join = d.is_fixed("join")
+            admin_choice(mut v, "radio", "join", "invite", "Only people you let in or send a link", !d.asks, join)
+            admin_choice(mut v, "radio", "join", "ask", "Others can ask, and you decide here", d.asks && !d.open, join)
+            admin_choice(mut v, "radio", "join", "open", "Anyone with a Twitch or Kick account can join", d.open, join)
+            admin_choice(mut v, "checkbox", "sign_in", "true", "People sign in with their Twitch or Kick account", !d.shut, d.is_fixed("sign_in"))
+            admin_number(mut v, d, "most_users", "Most people, or 0 for no limit. After that others can only ask.", d.user_limit(), MOST_COUNT)
+            admin_number(mut v, d, "channels_each", "Most channels for each person, or 0 for no limit", d.channel_limit(), MOST_COUNT)
+            admin_save(mut v, d, ["join", "sign_in", "most_users", "channels_each"], "joining")
+        }
+    }
+    v.section { v =>
+        v.h2 { v => v.text("What is kept") }
+        if d.open { paragraph(mut v, "Anyone can join this server. Twitch doesn't allow public collections of its chat, so keep it for a few days at most and leave searching off.") }
+        admin_form(mut v, word, []) { v =>
+            admin_number(mut v, d, "keep_days", "Days that messages are kept, or 0 to keep everything", (y.keep ?? 0).to_u64(), MOST_DAYS)
+            admin_choice(mut v, "checkbox", "search", "true", "Everybody can search the chat of their channels and see what somebody said before. Without this only you can, and moderators in their own channels.", d.searchable(), d.is_fixed("search"))
+            if sure.is_none() { admin_save(mut v, d, ["keep_days", "search"], "keeping") }
+        }
+        if sure is .Some(days) {
+            admin_form(mut v, word, [("keep_days", "$days")]) { v =>
+                v.el("b") { v => v.text("Erase all messages older than $days ${if days == 1 { "day" } else { "days" }}? They can't be brought back.") }
+                admin_button(mut v, "keep_yes", "Erase them", "pill")
+                admin_button(mut v, "no", "Cancel")
+            }
+        }
+    }
 }
 
-fn admin_text(mut page: html.Buffer, d: Doors, name: str, words: str, value: str, long: bool) {
-    let off = if d.is_fixed(name) { " disabled" } else { "" }
-    page.raw_trusted("<label class=\"tall\"><span>$words</span>")
-    if long { page.raw_trusted("<textarea name=\"$name\" rows=\"${if name == "rules" { "6" } else { "3" }}\"$off>\n"); page.text(value); page.raw_trusted("</textarea></label>") }
-    else { page.raw_trusted("<input name=\"$name\" autocomplete=\"off\"$off value=\""); page.text(value); page.raw_trusted("\"></label>") }
+/// A text the host writes, on one line or in a box of `rows`.
+fn admin_text(mut v: web.View<web.NoMsg>, d: Doors, name: str, words: str, value: str, rows: u64) {
+    v.label { v =>
+        v.class("tall")
+        v.span { v => v.text(words) }
+        if rows == 0 { v.input { v => v.name_attr(name); v.attr("autocomplete", "off"); v.disabled(d.is_fixed(name)); v.attr("value", value) } }
+        // A browser drops the first line end in a box, so one more comes first.
+        else { v.textarea { v => v.name_attr(name); v.attr("rows", "$rows"); v.disabled(d.is_fixed(name)); v.text("\n$value") } }
+    }
 }
 
-fn admin_number(mut page: html.Buffer, d: Doors, name: str, words: str, value: u64) {
-    page.raw_trusted("<label><input class=\"count\" type=\"number\" min=\"0\" max=\"${if name == "keep_days" { MOST_DAYS } else { MOST_COUNT }}\" name=\"$name\" value=\"$value\"${if d.is_fixed(name) { " disabled" } else { "" }}> $words</label>")
+fn admin_number(mut v: web.View<web.NoMsg>, d: Doors, name: str, words: str, value: u64, most: u64) {
+    v.label { v =>
+        v.input { v => v.class("count"); v.type_attr("number"); v.attr("min", "0"); v.attr("max", "$most"); v.name_attr(name); v.attr("value", "$value"); v.disabled(d.is_fixed(name)) }
+        v.text(" $words")
+    }
 }
 
-fn admin_fixed(mut page: html.Buffer, d: Doors, names: Vec<str>) {
-    let some = [n.clone() for n in names if d.is_fixed(n)]
-    if !some.is_empty() { page.raw_trusted("<p>What is grey here is set elsewhere: in coven.toml or the environment, or for a server in the app under its settings.</p>") }
+/// The button that saves `names`, and why some of them can't be changed here.
+fn admin_save(mut v: web.View<web.NoMsg>, d: Doors, names: Vec<str>, does: str) {
+    if names.any({ n => d.is_fixed(n) }) { paragraph(mut v, "What is grey here is set elsewhere: in coven.toml or the environment, or for a server in the app under its settings.") }
+    if names.any({ n => !d.is_fixed(n) }) { admin_button(mut v, does, "Save", "pill") }
 }
 
 /// Saves what a form of the panel has of `names`. Gives what is wrong, or "", and then nothing was saved.
