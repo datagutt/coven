@@ -10,22 +10,30 @@
 namespace coven_server
 
 /// Someone new who may come in, or who asked. `how` is 0 for who asked, 1 for who may, 2 for who may not.
+/// `platform_id` is the account's number there, or "" when the host typed a name that hasn't been here.
 ///
-/// The accounts of users from before this table open their Coven too. When two users have the same
-/// one, the host's counts, or else the oldest user's; and of several accounts of one user the first.
+/// The accounts of users from before this table open their Coven too: the first of each user, unless another
+/// user has it as well. That may be a bot, and whoever has its password must not become somebody else here.
 const DOORS: str = """
 CREATE TABLE ways(platform TEXT NOT NULL, platform_id TEXT NOT NULL, user_id INTEGER NOT NULL, login TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(platform, platform_id));
-CREATE TABLE guests(platform TEXT NOT NULL, login TEXT NOT NULL, name TEXT NOT NULL, how INTEGER NOT NULL, since_ms INTEGER NOT NULL, PRIMARY KEY(platform, login));
+CREATE TABLE guests(platform TEXT NOT NULL, login TEXT NOT NULL, name TEXT NOT NULL, how INTEGER NOT NULL, since_ms INTEGER NOT NULL, platform_id TEXT NOT NULL DEFAULT '', PRIMARY KEY(platform, login, platform_id));
 CREATE TABLE settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
-INSERT OR IGNORE INTO ways SELECT a.platform, a.platform_id, a.user_id, a.login, a.name FROM accounts a JOIN users u ON u.id = a.user_id
-WHERE a.platform IN ('twitch', 'kick') AND a.id IN (SELECT min(id) FROM accounts GROUP BY user_id, platform) ORDER BY u.host DESC, u.id;
+INSERT INTO ways SELECT platform, platform_id, user_id, login, name FROM accounts
+WHERE platform IN ('twitch', 'kick') AND id IN (SELECT min(id) FROM accounts GROUP BY user_id, platform)
+AND platform || ' ' || platform_id NOT IN (SELECT platform || ' ' || platform_id FROM accounts GROUP BY platform, platform_id HAVING count(*) > 1);
 """
 
 /// The platforms whose accounts sign people in. Google lets an app nobody checked have 100 users at most.
 const DOOR_WAYS: Vec<str> = ["twitch", "kick"]
 /// Logins of guests under way, and started in a minute. Each makes us ask the platform again and again.
-const MAX_GUESTS: u64 = 20
-const MAX_KNOCKS: u64 = 30
+const MAX_GUESTS: u64 = 40
+const MAX_KNOCKS: u64 = 60
+/// How many logins one connection can start.
+const MAX_ENTERS: u64 = 5
+/// A guest whose connection is gone is probably in the browser on their phone. After this they can lose their turn.
+const AWAY_MS: i64 = 180000
+/// How long the host's yes to a name counts. The name may belong to somebody else one day.
+const APPROVED_MS: i64 = 30 * 86400000
 /// How long an answer waits for a guest whose connection is gone.
 const ANSWER_MS: i64 = 300000
 /// People who asked and wait. More are turned down without asking the host.
@@ -53,7 +61,7 @@ pub struct Doors {
 
 enum Decision { LetIn, TurnAway, Forget }
 /// Someone who isn't a user yet: they asked to be, or the host decided about them.
-struct Outsider { platform: str, login: str, name: str, since_ms: i64, decided: Option<Decision> = .None }
+struct Outsider { platform: str, id: str, login: str, name: str, since_ms: i64, decided: Option<Decision> = .None }
 /// A user, for the host. `seen_ms` is when one of their devices last signed in, or 0.
 struct Resident { id: i64, name: str, host: bool, seen_ms: i64, devices: u64, ways: Vec<protocol.Way> }
 
@@ -83,10 +91,10 @@ fn Doors.welcome(d: Doors, url: str) -> str {
 
 /// Who a login is for before there is a user: a device, or with `web` a browser at `/admin`. `answer` is what they
 /// still have to hear.
-pub struct Guest { device: str, key: str, code: str = "", web: bool = false, answer: Option<protocol.Event> = .None }
+pub struct Guest { device: str, key: str, code: str = "", web: bool = false, answer: Option<protocol.Event> = .None, since: i64 = 0 }
 
 @derive(sql.Row) struct WayRow { platform: str, platform_id: str, user_id: i64, login: str, name: str }
-@derive(sql.Row) struct GuestRow { platform: str, login: str, name: str, how: i64, since_ms: i64 }
+@derive(sql.Row) struct GuestRow { platform: str, platform_id: str, login: str, name: str, how: i64, since_ms: i64 }
 @derive(sql.Row) struct MemberRow { id: i64, name: str, host: bool, seen_ms: i64, devices: i64 }
 
 /// How an account's name is compared. On Kick a name may have _ where its page has -.
@@ -127,6 +135,8 @@ fn Hub.knock(mut h: Hub, at: u64, code: str, now_ms: i64) needs { sql.Db } fails
 
 fn Hub.enter(mut h: Hub, at: u64, platform: str, device: str, code: str, now_ms: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let seat = h.seats[at].id
+    h.seats[at].enters += 1
+    if h.seats[at].enters > MAX_ENTERS { h.refuse(at, .TooManyTries); return }
     if !h.door_ways().contains(platform) { h.tell_seat(seat, .LoginOver { problem: "This server doesn't let anyone in with an account there." }); return }
     if !code.is_empty() {
         if !h.may_try(now_ms) { h.refuse(at, .TooManyTries); return }
@@ -139,12 +149,12 @@ fn Hub.enter(mut h: Hub, at: u64, platform: str, device: str, code: str, now_ms:
 /// Starts a guest's login and gives its number, or none when there are too many.
 fn Hub.begin_guest(mut h: Hub, seat: u64, platform: str, device: str, code: str, web: bool, now_ms: i64) -> Option<i64> needs { std.sys.Random } fails { std.os.Errno } {
     if now_ms - h.doors.since > 60000 { h.doors.knocks = 0; h.doors.since = now_ms }
-    if h.guests_waiting() >= MAX_GUESTS { h.drop_guest() }
+    if h.guests_waiting() >= MAX_GUESTS { h.drop_guest(now_ms) }
     if h.guests_waiting() >= MAX_GUESTS || h.doors.knocks >= MAX_KNOCKS { return .None }
     h.doors.knocks += 1
     h.doors.last -= 1
     let user = h.doors.last
-    let guest = Guest { device: if valid_user_name(device) { device.clone() } else { "Unnamed device" }, key: secret(32)?, code: code.clone(), web }
+    let guest = Guest { device: if valid_user_name(device) { device.clone() } else { "Unnamed device" }, key: secret(32)?, code: code.clone(), web, since: now_ms }
     if platform == "kick" { h.open_page(seat, user, "kick", h.kick_page.clone(), guest.device.clone(), .Some(guest), now_ms)?; return .Some(user) }
     h.logins.push(Login { user, seat, ends: now_ms + 60000, guest: .Some(guest) })
     h.errands.push(Errand { task: .Begin, user, seat, born: now_ms })
@@ -165,12 +175,12 @@ fn Hub.guests_waiting(h: Hub) -> u64 {
 }
 
 /// Gives up the oldest login whose guest has gone, to make room.
-fn Hub.drop_guest(mut h: Hub) {
-    for l in h.logins { if l.guest is .Some(g) && g.answer.is_none() && h.seat(l.seat).is_none() { h.stop_login(l.user); return } }
+fn Hub.drop_guest(mut h: Hub, now_ms: i64) {
+    for l in h.logins { if l.guest is .Some(g) && g.answer.is_none() && now_ms - g.since > AWAY_MS && h.seat(l.seat).is_none() { h.stop_login(l.user); return } }
 }
 
 /// Whether the device in a seat waits for a login, and so may take longer to say who it is.
-pub fn Hub.is_entering(h: Hub, seat: u64) -> bool { h.logins.any({ l => l.seat == seat && l.guest.is_some() }) }
+pub fn Hub.is_entering(h: Hub, seat: u64) -> bool { h.logins.any({ l => l.seat == seat && l.guest is .Some(g) && g.answer.is_none() }) }
 
 /// A guest's app is back, on a new connection.
 fn Hub.come_back(mut h: Hub, at: u64, key: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
@@ -197,6 +207,8 @@ fn Hub.let_through(mut h: Hub, at: u64, key: str, now_ms: i64) needs { sql.Db } 
 /// Ends a guest's login with something they must hear. Their app may be away and ask for it later.
 fn Hub.end_guest(mut h: Hub, i: u64, move e: protocol.Event, now_ms: i64) {
     h.tell_seat(h.logins[i].seat, e.clone())
+    // The app hangs up now too. One that doesn't would take a place from others.
+    if h.seat(h.logins[i].seat) is .Some(at) { h.seats[at].leave = true }
     if h.logins[i].guest is .Some(g) { let told = g.clone(); told.answer = .Some(move e); h.logins[i].guest = .Some(told) }
     h.logins[i].asking = true
     h.logins[i].verifier = ""
@@ -216,6 +228,7 @@ fn Hub.admit(mut h: Hub, i: u64, grant: Grant, now_ms: i64) needs { sql.Db } fai
         }
         .Ok(user) => {
             h.stop_login(l.user)
+            let _ = sql"INSERT OR IGNORE INTO ways(platform, platform_id, user_id, login, name) VALUES(${l.platform}, ${grant.id}, $user, ${grant.login}, ${grant.name})".exec()?
             h.tell_user(user, .Joined { device: g.device.clone(), platform: l.platform.clone() })
             if g.web { h.admin_admit(l.user, user); h.keep(user, l.platform, grant, now_ms)?; return }
             let _ = sql"INSERT INTO devices(user_id, name, token_hash, seen_ms) VALUES($user, ${g.device}, ${hash(g.key)}, $now_ms)".exec()?
@@ -225,38 +238,45 @@ fn Hub.admit(mut h: Hub, i: u64, grant: Grant, now_ms: i64) needs { sql.Db } fai
     }
 }
 
+/// The host's name in the settings counts once. After that it may be somebody else's, or the host's own account may
+/// be in other hands.
+fn Doors.spent(d: Doors) -> bool needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM settings WHERE name = 'host_used' AND value = ${"${d.platform}:${d.login}"}".scalar<i64>()? > 0 }
+
 fn has_host() -> bool needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM users WHERE host = 1".scalar<i64>()? > 0 }
 
 /// Which user an account opens, a new one included, or what to tell its owner.
 fn Hub.whose(mut h: Hub, platform: str, g: Grant, guest: Guest, now_ms: i64) -> Result<i64, protocol.Event> needs { sql.Db } fails { sql.Error } {
+    // The host may have turned it off since this login began.
+    if h.doors.shut { return .Err(.LoginOver { problem: "This server doesn't let anyone in with an account there." }) }
     if sql"SELECT user_id FROM ways WHERE platform = $platform AND platform_id = ${g.id}".scalar_opt<i64>()? is .Some(user) {
         // A browser is only for the host.
         if guest.web && sql"SELECT host FROM users WHERE id = $user".scalar<i64>()? == 0 { return .Err(.Outside { platform: platform.clone(), name: g.name.clone(), asked: false, hostless: false }) }
         return .Ok(user)
     }
     let login = door_name(platform, g.login)
-    if h.doors.platform == platform && h.doors.login == login {
-        // Names are given to others when their owner takes a new one, so this one counts only until it was used.
+    if h.doors.platform == platform && h.doors.login == login && !h.doors.spent()? {
         let host = sql"SELECT id FROM users WHERE host = 1 ORDER BY id LIMIT 1".scalar_opt<i64>()?
         if host is .Some(id) {
-            if sql"SELECT count(*) FROM ways WHERE user_id = $id AND platform = $platform".scalar<i64>()? == 0 { return .Ok(id) }
-        } else { return .Ok(new_user(g.login, true, now_ms)?) }
+            if sql"SELECT count(*) FROM ways WHERE user_id = $id AND platform = $platform".scalar<i64>()? == 0 { store_setting("host_used", "$platform:$login")?; return .Ok(id) }
+        } else { store_setting("host_used", "$platform:$login")?; return .Ok(new_user(g.login, true, now_ms)?) }
     }
     if guest.web { return .Err(.Outside { platform: platform.clone(), name: g.name.clone(), asked: false, hostless: !has_host()? }) }
-    if !guest.code.is_empty() && use_invite(guest.code, now_ms)? is .Some(first) { forget_guest(platform, login)?; return .Ok(new_user(g.login, first, now_ms)?) }
-    let how = sql"SELECT how FROM guests WHERE platform = $platform AND login = $login".scalar_opt<i64>()?
-    if how == .Some(1) { forget_guest(platform, login)?; return .Ok(new_user(g.login, false, now_ms)?) }
+    if !guest.code.is_empty() && use_invite(guest.code, now_ms)? is .Some(first) { forget_guest(platform, login, g.id)?; return .Ok(new_user(g.login, first, now_ms)?) }
+    // Whom the host saw asking is known by their number, which stays when they take another name.
+    let oldest = now_ms - APPROVED_MS
+    let how = sql"SELECT how FROM guests WHERE platform = $platform AND (platform_id = ${g.id} OR (platform_id = '' AND login = $login AND (how != 1 OR since_ms > $oldest))) ORDER BY platform_id DESC LIMIT 1".scalar_opt<i64>()?
+    if how == .Some(1) { forget_guest(platform, login, g.id)?; return .Ok(new_user(g.login, false, now_ms)?) }
     let hostless = !has_host()?
     let asked = how == .Some(0)
     if how.is_none() && h.doors.asks && !hostless && sql"SELECT count(*) FROM guests WHERE how = 0".scalar<i64>()? < MAX_ASKING {
-        let _ = sql"INSERT INTO guests(platform, login, name, how, since_ms) VALUES($platform, $login, ${g.name}, 0, $now_ms)".exec()?
+        let _ = sql"INSERT INTO guests(platform, login, name, how, since_ms, platform_id) VALUES($platform, $login, ${g.name}, 0, $now_ms, ${g.id})".exec()?
         asked = true
         h.tell_hosts(g.name)?
     }
     .Err(.Outside { platform: platform.clone(), name: g.name.clone(), asked, hostless })
 }
 
-fn forget_guest(platform: str, login: str) needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM guests WHERE platform = $platform AND login = $login".exec()? }
+fn forget_guest(platform: str, login: str, id: str) needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM guests WHERE platform = $platform AND (platform_id = $id OR (platform_id = '' AND login = $login))".exec()? }
 
 /// Makes a user called after an account, with a number when that name is taken.
 fn new_user(login: str, host: bool, now_ms: i64) -> i64 needs { sql.Db } fails { sql.Error } {
@@ -272,12 +292,13 @@ fn ways_of(user: i64) -> Vec<protocol.Way> needs { sql.Db } fails { sql.Error } 
     [protocol.Way { platform: r.platform.clone(), id: r.platform_id.clone(), login: r.login.clone(), name: r.name.clone() } for r in rows]
 }
 
-/// An account a user logged in to opens their Coven from now on, when it is their first on that platform. A
-/// second one may be a bot that others have too.
-fn Hub.know(mut h: Hub, user: i64, platform: str, g: Grant) needs { sql.Db } fails { sql.Error } {
+/// An account a user logged in to opens their Coven from now on, when it is their first on that platform and `new`. A
+/// second one may be a bot that others have too, and for one they had the user may have stopped it.
+fn Hub.know(mut h: Hub, user: i64, platform: str, g: Grant, new: bool) needs { sql.Db } fails { sql.Error } {
     if !DOOR_WAYS.contains(platform) { return }
     let _ = sql"UPDATE ways SET login = ${g.login}, name = ${g.name} WHERE platform = $platform AND platform_id = ${g.id}".exec()?
-    if sql"SELECT count(*) FROM ways WHERE (user_id = $user AND platform = $platform) OR (platform = $platform AND platform_id = ${g.id})".scalar<i64>()? > 0 { return }
+    if !new || sql"SELECT count(*) FROM ways WHERE platform = $platform AND (user_id = $user OR platform_id = ${g.id})".scalar<i64>()? > 0 { return }
+    if sql"SELECT count(*) FROM accounts WHERE platform = $platform AND (user_id = $user OR platform_id = ${g.id})".scalar<i64>()? > 1 { return }
     let _ = sql"INSERT INTO ways(platform, platform_id, user_id, login, name) VALUES($platform, ${g.id}, $user, ${g.login}, ${g.name})".exec()?
     h.tell_ways(user)?
 }
@@ -299,6 +320,11 @@ fn Hub.add_way(mut h: Hub, at: u64, user: i64, account: i64) needs { sql.Db } fa
 
 fn Hub.remove_way(mut h: Hub, user: i64, platform: str, id: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM ways WHERE user_id = $user AND platform = $platform AND platform_id = $id".exec()?
+    if sql"SELECT host FROM users WHERE id = $user".scalar<i64>()? != 0 {
+        // The account may be in other hands: it must not come back by its name, nor stay signed in in a browser.
+        if !h.doors.login.is_empty() { store_setting("host_used", "${h.doors.platform}:${h.doors.login}")? }
+        h.admin_forget(user, 0)
+    }
     h.tell_ways(user)?
 }
 
@@ -307,8 +333,8 @@ fn people() -> (Vec<Resident>, Vec<Outsider>) needs { sql.Db } fails { sql.Error
     for m in sql"SELECT u.id AS id, u.name AS name, u.host AS host, coalesce(max(d.seen_ms), 0) AS seen_ms, count(d.id) AS devices FROM users u LEFT JOIN devices d ON d.user_id = u.id GROUP BY u.id ORDER BY u.id".query_as<MemberRow>()? {
         members.push(Resident { id: m.id, name: m.name.clone(), host: m.host, seen_ms: m.seen_ms, devices: m.devices.to_u64(), ways: ways_of(m.id)? })
     }
-    let rows = sql"SELECT platform, login, name, how, since_ms FROM guests ORDER BY how, since_ms".query_as<GuestRow>()?
-    let guests = [Outsider { platform: r.platform.clone(), login: r.login.clone(), name: r.name.clone(), since_ms: r.since_ms, decided: match r.how { 1 => .Some(.LetIn), 2 => .Some(.TurnAway), _ => .None } } for r in rows]
+    let rows = sql"SELECT platform, platform_id, login, name, how, since_ms FROM guests ORDER BY how, since_ms".query_as<GuestRow>()?
+    let guests = [Outsider { platform: r.platform.clone(), id: r.platform_id.clone(), login: r.login.clone(), name: r.name.clone(), since_ms: r.since_ms, decided: match r.how { 1 => .Some(.LetIn), 2 => .Some(.TurnAway), _ => .None } } for r in rows]
     (move members, move guests)
 }
 
@@ -322,20 +348,20 @@ fn Hub.tell_hosts(mut h: Hub, name: str) needs { sql.Db } fails { sql.Error } {
     for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.host { h.seats[i].out.push(.Asking { waiting, name: name.clone() }) } }
 }
 
-/// Decides about someone by their name on a platform. Gives what is wrong, or "".
-fn Hub.decide(mut h: Hub, platform: str, typed: str, what: Decision, now_ms: i64) -> str needs { sql.Db } fails { sql.Error } {
+/// Decides about someone by their name on a platform, or by their number `id` when they asked. Gives what is wrong, or "".
+fn Hub.decide(mut h: Hub, platform: str, typed: str, what: Decision, now_ms: i64, id: str = "") -> str needs { sql.Db } fails { sql.Error } {
     let name = if DOOR_WAYS.contains(platform) { protocol.channel_name(platform, typed) } else { Option<str>.None }
     let shown = name ?? return "\"$typed\" isn't a name on ${protocol.platform_name(platform)}."
     let login = door_name(platform, shown)
     let was = asking()?
-    match what {
-        .Forget => forget_guest(platform, login)?
-        .LetIn | .TurnAway => {
-            if sql"SELECT count(*) FROM ways WHERE platform = $platform AND lower(replace(login, '-', '_')) = ${login.replace("-", "_")}".scalar<i64>()? > 0 { return "$shown is here already." }
-            if sql"SELECT count(*) FROM guests WHERE how > 0".scalar<i64>()? >= MAX_DECIDED { return "That is as many people as the list can have. Forget some first." }
-            let how: i64 = if what is .LetIn { 1 } else { 2 }
-            let _ = sql"INSERT INTO guests(platform, login, name, how, since_ms) VALUES($platform, $login, $shown, $how, $now_ms) ON CONFLICT(platform, login) DO UPDATE SET how = excluded.how, since_ms = excluded.since_ms".exec()?
-        }
+    let how: i64 = match what { .LetIn => 1, .TurnAway => 2, .Forget => -1 }
+    if how < 0 { let _ = sql"DELETE FROM guests WHERE platform = $platform AND login = $login AND platform_id = $id".exec()? } else {
+        if id.is_empty() && sql"SELECT count(*) FROM ways WHERE platform = $platform AND lower(replace(login, '-', '_')) = ${login.replace("-", "_")}".scalar<i64>()? > 0 { return "$shown is here already." }
+        if sql"SELECT count(*) FROM guests WHERE how > 0".scalar<i64>()? >= MAX_DECIDED { return "That is as many people as the list can have. Forget some first." }
+        // Of a typed name we may know who it is, because they asked.
+        let known = if id.is_empty() { sql"SELECT platform_id FROM guests WHERE platform = $platform AND login = $login ORDER BY since_ms DESC LIMIT 1".scalar_opt<str>()? ?? "" } else { id.clone() }
+        let changed = sql"UPDATE guests SET how = $how, since_ms = $now_ms WHERE platform = $platform AND login = $login AND platform_id = $known RETURNING how".scalar_opt<i64>()?
+        if changed.is_none() && id.is_empty() { let _ = sql"INSERT INTO guests(platform, login, name, how, since_ms) VALUES($platform, $login, $shown, $how, $now_ms)".exec()? }
     }
     if asking()? != was { h.tell_hosts("")? }
     ""

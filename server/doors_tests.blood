@@ -50,7 +50,8 @@ test "the account the settings name makes the host, and opens the same Coven on 
         let (second, there) = enters(mut h, "7", "kaia_new_name", 9000)?
         assert there[1].contains("\"name\":\"forsen\"") && user_at(h, second) == "Kaia"
         assert heard(mut h, first)[0] == "{\"Joined\":{\"device\":\"Pixel\",\"platform\":\"twitch\"}}"
-        // Somebody else has that name now, and is no host.
+        // Somebody else has that name now, and is no host, also when the host's account doesn't lead there any more.
+        h.ask(second, .RemoveWay { platform: "twitch", id: "7" }, 15000)?
         let (_, late) = enters(mut h, "8", "kaia", 20000)?
         assert late == ["{\"Outside\":{\"platform\":\"twitch\",\"name\":\"kaia\",\"asked\":false,\"hostless\":false}}"]
         assert sql"SELECT count(*) FROM users".scalar<i64>()? == 1
@@ -64,6 +65,12 @@ test "a host who came in by a link becomes the one the settings name" {
         joined(mut h, "me", 1000)?
         let (at, _) = enters(mut h, "7", "Kaia_TV", 2000)?
         assert user_at(h, at) == "me" && ways_of(1)?.len() == 1
+        // Stopped, perhaps because it was stolen, it doesn't come back by its name. Another name in the settings counts.
+        h.ask(at, .RemoveWay { platform: "twitch", id: "7" }, 9000)?
+        assert enters(mut h, "7", "Kaia_TV", 10000)?.1[0].starts_with("{\"Outside\"")
+        h.doors = Doors { platform: "twitch", login: "kaia_two" }
+        let (new, _) = enters(mut h, "8", "kaia_two", 20000)?
+        assert user_at(h, new) == "me"
     }
 }
 
@@ -108,6 +115,18 @@ test "who asks to come in waits for the host" {
         assert user_at(h, at) == "Zork"
         let (members, guests) = people()?
         assert guests.is_empty() && members.len() == 2 && members[1].name == "Zork" && !members[1].host && members[1].devices == 1
+        // Who asked is known by their number. A new name changes nothing, and who gets the old one has to ask.
+        let _ = enters(mut h, "5", "ada", 40000)?
+        assert h.decide("twitch", "ada", .LetIn, 50000, "5")? == ""
+        assert enters(mut h, "6", "ada", 51000)?.1[0].contains("\"asked\":true")
+        let (ada, _) = enters(mut h, "5", "ada_new", 60000)?
+        assert user_at(h, ada) == "ada_new" && people()?.1.len() == 1 && people()?.1[0].id == "6"
+        assert h.decide("twitch", "ada", .TurnAway, 61000, "6")? == ""
+        assert enters(mut h, "6", "ada_three", 62000)?.1[0].contains("\"asked\":false")
+        // A name the host typed counts for a while only.
+        assert h.decide("twitch", "bea", .LetIn, 70000)? == ""
+        let late = 70000 + APPROVED_MS
+        assert enters(mut h, "4", "bea", late)?.1[0].contains("\"asked\":true")
         // Somebody who is here, and a name that can't be one.
         assert h.decide("twitch", "zork", .LetIn, 30000)? == "zork is here already."
         assert h.decide("twitch", "no name", .LetIn, 30000)? == "\"no name\" isn't a name on Twitch."
@@ -162,10 +181,32 @@ test "a guest gives up, or takes too long, and there are never too many" {
         for i in 0..MAX_GUESTS { let _ = at_door(mut h, "", 2000000)? }
         let full = at_door(mut h, "", 2000000)?
         assert heard(mut h, full) == ["{\"Refused\":{\"why\":\"TooManyTries\"}}"]
-        // One who went away makes room.
+        // One who went away makes room, but not at once: they may be in the browser.
         let _ = try h.seats.swap_remove(slow + 1)
-        let next = at_door(mut h, "", 2070000)?
+        let early = at_door(mut h, "", 2061000)?
+        assert heard(mut h, early) == ["{\"Refused\":{\"why\":\"TooManyTries\"}}"]
+        let next = at_door(mut h, "", 2000001 + AWAY_MS)?
         assert heard(mut h, next)[0].contains("LoginCode") && h.guests_waiting() == MAX_GUESTS
+    }
+}
+
+test "one connection begins few logins, and an answer ends it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = open_hub()?
+        joined(mut h, "kaia", 1000)?
+        let at = sit(mut h, 9)
+        for _ in 0..MAX_ENTERS { h.ask(at, .Enter { version: protocol.VERSION, platform: "kick", device: "x" }, 2000)? }
+        assert heard(mut h, at).len() == MAX_ENTERS && !h.seats[at].leave
+        h.ask(at, .Enter { version: protocol.VERSION, platform: "kick", device: "x" }, 2000)?
+        assert h.seats[at].leave
+        let (out, _) = enters(mut h, "9", "zork", 3000)?
+        assert h.seats[out].leave && !h.is_entering(h.seats[out].id)
+        // The host turns it off while somebody is on their way in.
+        let last = at_door(mut h, "", 70000)?
+        let _ = heard(mut h, last)
+        h.doors.shut = true
+        done(mut h, as_twitch("7", "kaia"), 75000)?
+        assert heard(mut h, last)[0].contains("LoginOver") && user_at(h, last) == ""
     }
 }
 
@@ -197,7 +238,8 @@ test "the first account signs in by itself, others when the user says so" {
         assert ways_of(1)?.len() == 1 && ways_of(1)?[0].id == "7"
         // A bot that both use.
         for user in 1..3i64 { h.keep(user, "twitch", Grant { access: "b", refresh: "b$user", seconds: 7200, id: "77", login: "bot", name: "Bot", mods: .None }, 20000)? }
-        assert ways_of(1)?.len() == 1 && ways_of(2)?[0].id == "77"
+        assert ways_of(1)?.len() == 1 && ways_of(2)?.is_empty()
+        h.ask(1, .AddWay { account: h.keys[2].account }, 20000)?
         let _ = heard(mut h, 0)
         let bot = h.keys[1].account
         h.ask(0, .AddWay { account: bot }, 21000)?
@@ -205,6 +247,12 @@ test "the first account signs in by itself, others when the user says so" {
         h.ask(1, .RemoveWay { platform: "twitch", id: "77" }, 21000)?
         h.ask(0, .AddWay { account: bot }, 22000)?
         assert ways_of(1)?.len() == 2 && ways_of(2)?.is_empty()
+        // What was stopped stays so when the login is renewed, or when another account is added.
+        h.ask(0, .RemoveWay { platform: "twitch", id: "7" }, 22000)?
+        h.ask(0, .RemoveWay { platform: "twitch", id: "77" }, 22000)?
+        for id in ["7", "55"] { h.keep(1, "twitch", Grant { access: "n", refresh: "n$id", seconds: 7200, id: id.clone(), login: "n$id", name: "N", mods: .None }, 22000)? }
+        assert ways_of(1)?.is_empty()
+        for account in [h.keys[0].account, bot] { h.ask(0, .AddWay { account }, 22000)? }
         // Logging out of an account ends what Coven does with it, and not the way in.
         h.ask(0, .Logout { account: bot }, 23000)?
         assert ways_of(1)?.len() == 2
@@ -255,7 +303,7 @@ test "accounts from before signed their users in by themselves" {
             let _ = sql"INSERT INTO accounts(user_id, platform, platform_id, login, name, refresh) VALUES($user, $platform, $id, 'x', 'X', 'r')".exec()?
         }
         let _ = sql.migrate(migrations())?
-        assert ways_of(1)?.is_empty() && [w.id.clone() for w in ways_of(2)?] == ["7"] && [w.id.clone() for w in ways_of(3)?] == ["9", "3"]
+        assert ways_of(1)?.is_empty() && ways_of(2)?.is_empty() && [w.id.clone() for w in ways_of(3)?] == ["9", "3"]
     }
 }
 

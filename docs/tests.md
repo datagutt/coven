@@ -1300,6 +1300,7 @@ Run on 29 December 2026 on an M3 Pro, with `tools/try/try.sh DIR new` at 1000x72
 - A new server with `host` in its settings said in its log where to go. In an app that knew nothing, the address and *Log in with Twitch* made that account the host.
 - *Manage server* opened the host's pages, already signed in. The first try found that the app refused to open them, because they weren't on its list of addresses. Signing in there with Twitch, without the app, worked too.
 - With `join = "ask"`, somebody unknown logged in with Kick and was told that the host sees them. The host's page listed them, *Let in* let them in, and the same login then made them a user. A form with a wrong secret word changed nothing.
+- A login with Kick to the host's pages worked only in the browser that had begun it, and a form sent from another site was refused.
 - After signing out, the app said that the same account leads back.
 - The code to scan was read by Apple's reader (`CIDetector`) for links of 1, 35, 38 and 90 letters.
 - On the phone, a login was finished while Android had the app frozen in the background, and the app was signed in when it came back. A link for a device opened in Chrome, and *Open in Coven* there led to the question whether to sign in as that user.

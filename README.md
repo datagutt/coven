@@ -36,7 +36,7 @@ Everything Coven keeps for you moves along: channels, messages, themes and login
 
 3. Put `id = "g701dutqpfzcz6zgwutqsdlvzxs36h"` under `[twitch]` in the new server's `coven.toml`, without a secret. That is Coven's own Twitch app, which your login was made with. With another app you only have to log in again.
 4. Start the new server.
-5. In Coven, press *Sign out* under Settings, *Accounts*. Then type the new server's address and log in with the Twitch or Kick account you already used in Coven. It opens what you had.
+5. In Coven, press *Sign out* under Settings, *Accounts*. Then type the new server's address and log in with the Twitch or Kick account you already used in Coven. It opens what you had. If two users of the server had used the same account, it opens nobody's Coven until one of them presses *Also use for signing in* under Settings, *Devices*.
 
 If you never logged in to Twitch or Kick in Coven, run `coven-server invite NAME` on the new server (with Docker `docker compose exec coven coven-server invite NAME`), with the name that Settings, *Devices*, shows. It prints a link to paste instead.
 
@@ -328,12 +328,12 @@ In `coven.toml`, set `host` to your name on Twitch, or to `kick:NAME`. Then open
 
 Everybody signs in with their Twitch or Kick account, and the same account opens the same Coven on every device. Nobody comes in unless the host lets them. You do that in your browser, at `https://chat.example.com/admin` or with *Manage server* under Settings, *Accounts*. There you can:
 
-- let someone in by their name on Twitch or Kick, or make a link that works once
+- let someone in by their name on Twitch or Kick, which counts for 30 days, or make a link that works once
 - let anyone ask to come in, and answer them. The app tells you when somebody asks
 - see who has an account and when they last signed in, and remove them with all that is theirs
 - turn off signing in with Twitch and Kick, so that only links work
 
-Twitch's login shows a code. Somebody could send you such a code and ask you to allow it, and would then be signed in as you. So only allow one that your own Coven shows. Your other devices say when a new one signs in, and under Settings, *Devices*, you can remove it.
+Twitch's login shows a code. Somebody could send you such a code and ask you to allow it, and would then be signed in as you. So only allow one that your own Coven shows. Your other devices say when a new one signs in, and under Settings, *Devices*, you can remove it. *Stop* there ends signing in with an account, for example when it was stolen. For the host both also end what was open in a browser.
 
 People without such an account join with a link and a name. *Add a device* under Settings, *Devices*, then gives them a link for each further device, which a phone can scan.
 

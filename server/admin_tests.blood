@@ -128,3 +128,41 @@ test "the host decides on the pages, and only with a form of theirs" {
         assert b.cookie.is_empty() && h.admin_page(AdminAsk { cookie: was }, 9000)?.page.contains("Log in with Twitch")
     }
 }
+
+test "who loses the device or the account is out of the pages too" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        let phone = pair(1, 30000)?
+        let by_phone = h.admin_open(1, 31000, phone)?
+        let by_name = h.admin_open(1, 31000)?
+        h.ask(0, .RemoveDevice { id: phone }, 32000)?
+        assert h.admin_session(by_phone).is_none() && h.admin_session(by_name).is_some()
+        h.ask(0, .RemoveWay { platform: "twitch", id: "7" }, 33000)?
+        assert h.admin_session(by_name).is_none()
+        // Strangers at the door push out only each other.
+        let host = h.admin_open(1, 34000)?
+        for _ in 0..MAX_SESSIONS + 5 { let _ = h.admin_open(0, 34000)? }
+        assert h.admin_session(host).is_some() && h.admin.sessions.len() == MAX_SESSIONS + 1
+    }
+}
+
+/// Another device of a user. Gives its number.
+fn pair(user: i64, now: i64) -> i64 needs { sql.Db } fails { sql.Error } { sql"INSERT INTO devices(user_id, name, token_hash, seen_ms) VALUES($user, 'Phone', 'x', $now) RETURNING id".scalar<i64>()? }
+
+test "a login on Kick's page is for the browser that began it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        h.kick_page = "https://id.kick.com/oauth/authorize?x=1"
+        let b = Browser {}
+        b.send(mut h, [does("login"), ("platform", "kick")], 30000)?
+        let state = cut(cut(b.page, "state=").1, "&").0
+        h.errands = []
+        let other = h.admin_open(0, 30000)?
+        for cookie in ["", "made up", other] { h.came_back(state, "abc", 31000, cookie) }
+        assert h.errands.is_empty()
+        h.came_back(state, "abc", 31000, b.cookie)
+        assert h.errands.len() == 1
+    }
+}

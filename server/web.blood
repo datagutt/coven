@@ -80,8 +80,11 @@ const ADMIN_WAIT_NS: u64 = 10000000000
 /// Has the hub answer a request for one of the host's pages. `safe` says that browsers come over https.
 fn ask_admin(req: http.Request, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, turns: std.sync.Shared<std.sync.Mutex<u64>>, desk: std.sync.Channel<AdminReply>, safe: bool) -> http.Response needs { std.sys.Net } {
     let post = req.route_id == ADMIN_DO
+    // Another site can't read an answer, but what it sends would still sign the host out. Browsers say who sends.
+    let from = req.header("sec-fetch-site") ?? ""
+    if post && !(from.is_empty() || from == "same-origin" || from == "none") { return plain_page(403, lost_poster(), "<h1>Not from there.</h1><p>Open this server's own page to do that.</p>") }
     let form: Vec<(str, str)> = if post { http.Form.parse(std.text.from_utf8_slice(req.body_bytes()) ?? "") } else { [] }
-    let cookie = http.Cookie.get(req.header("cookie") ?? "", ADMIN_COOKIE) ?? ""
+    let cookie = http.Cookie.get(req.header("cookie") ?? "", admin_cookie(safe)) ?? ""
     let code = if req.route_id == ADMIN_LINK { req.param(0) ?? "" } else { "" }
     let answer: Option<AdminReply> = .None
     // One after the other, so that the next answer is ours, unless an earlier one came too late.
@@ -100,8 +103,8 @@ fn ask_admin(req: http.Request, hub: std.sync.Channel<ToHub>, wake: std.sys.Wake
     let out = if r.go.is_empty() { send_page(r.status, r.page.clone()) } else { http.Response.status(r.status).with_header("Location", r.go).with_header("Cache-Control", "no-store") }
     if r.wait { out = out.with_header("Refresh", "3") }
     if r.cookie is .Some(value) {
-        let options = http.CookieOptions { path: ADMIN.clone(), max_age: .Some(if value.is_empty() { 0 } else { (ADMIN_MS / 1000).to_u64() }), same_site: .Lax, secure: safe, http_only: true }
-        out = out.with_header("Set-Cookie", http.Cookie.format(ADMIN_COOKIE, value, options) ?? "")
+        let options = http.CookieOptions { path: "/", max_age: .Some(if value.is_empty() { 0 } else { (ADMIN_MS / 1000).to_u64() }), same_site: .Lax, secure: safe, http_only: true }
+        out = out.with_header("Set-Cookie", http.Cookie.format(admin_cookie(safe), value, options) ?? "")
     }
     out
 }

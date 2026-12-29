@@ -38,11 +38,14 @@ fn Hub.open_page(mut h: Hub, seat: u64, user: i64, platform: str, page: str, nam
     h.show_login(h.logins.len() - 1)
 }
 
-/// A browser came back from a platform with `code`, or with "" when the user said no.
-pub fn Hub.came_back(mut h: Hub, state: str, code: str, now_ms: i64) {
+/// A browser came back from a platform with `code`, or with "" when the user said no. `cookie` is the one it has for the
+/// host's pages.
+pub fn Hub.came_back(mut h: Hub, state: str, code: str, now_ms: i64, cookie: str = "") {
     for i in 0..h.logins.len() {
         let l = h.logins[i].clone()
         if l.verifier.is_empty() || now_ms > l.ends || !std.crypto.ct_eq(l.device, state) { continue }
+        // Somebody could begin a login to the host's pages and send its address to the host.
+        if l.guest is .Some(g) && g.web && !(h.admin_session(cookie) is .Some(s) && h.admin.sessions[s].guest == l.user) { return }
         if code.is_empty() {
             let over = protocol.Event.LoginOver { problem: "${protocol.platform_name(l.platform)} didn't get your permission. Start again if you want to log in." }
             if l.guest.is_some() { h.end_guest(i, over, now_ms); return }
@@ -119,7 +122,7 @@ fn login_page(req: http.Request, platform: str, back: str, hub: std.sync.Channel
         page.text(on)
         page.raw_trusted(" from the Coven app. Start there.</p>")
     } else if ends {
-        if hub.send(.CameBack { state, code: code.clone() }) is .Err(e) { discard(move e) }
+        if hub.send(.CameBack { state, code: code.clone(), cookie: http.Cookie.get(req.header("cookie") ?? "", admin_cookie(true)) ?? http.Cookie.get(req.header("cookie") ?? "", admin_cookie(false)) ?? "" }) is .Err(e) { discard(move e) }
         wake.wake()
         page.raw_trusted(if code.is_empty() { "<h1>Not logged in.</h1><p>Coven didn't get your permission. You can close this page.</p>" } else { "<h1>Go back to Coven.</h1><p>The app says whether the login worked. You can close this page.</p>" })
     } else if guest {

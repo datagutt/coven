@@ -1,15 +1,16 @@
 // A pretend Kick on KICK_PORT: login and the public API, but no chat. Logs every request it gets.
 // `kick.mjs browse URL [no]` plays the user's browser instead: it allows (or refuses) what the
 // login page at URL asks for, goes back to the Coven server, prints its page and presses its button.
+// COOKIE is what that browser has from the Coven server, for a login that began on the host's pages.
 import http from 'http'; import crypto from 'crypto';
-const port = +process.env.KICK_PORT, post = { method: 'POST' };
+const port = +process.env.KICK_PORT, headers = { cookie: process.env.COOKIE ?? '' }, post = { method: 'POST', headers };
 if (process.argv[2] === 'browse') {
   const q = new URL(process.argv[3]).searchParams, back = new URL(q.get('redirect_uri'));
   if (process.argv[4] === 'no') back.searchParams.set('error', 'access_denied');
   else back.searchParams.set('code', await (await fetch(`http://localhost:${port}/allow?${q}`, post)).text());
   back.searchParams.set('state', q.get('state'));
   const show = async r => { const t = await r.text(); console.log(r.status, t.replace(/<style>.*<\/style>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()); return t };
-  const button = /action="([^"]+)"/.exec(await show(await fetch(back)));
+  const button = /action="([^"]+)"/.exec(await show(await fetch(back, { headers })));
   if (button) await show(await fetch(new URL(button[1].replaceAll('&amp;', '&'), back), post));
   process.exit(0);
 }

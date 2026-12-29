@@ -354,7 +354,7 @@ pub fn Hub.tend(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
         let bare = h.keys[i].token.is_empty()
         if !h.keys[i].asking && now_ms >= h.keys[i].next_try && (bare || now_ms > h.keys[i].ends - EARLY_MS) {
             h.keys[i].asking = true
-            h.errands.push(Errand { task: .Refresh { refresh: h.keys[i].refresh.clone() }, platform: h.keys[i].platform.clone(), account: h.keys[i].account, user: h.keys[i].user, seat: 0, born: now_ms })
+            h.errands.push(Errand { task: .Refresh { refresh: h.keys[i].refresh.clone() }, platform: h.keys[i].platform.clone(), me: h.keys[i].id.clone(), account: h.keys[i].account, user: h.keys[i].user, seat: 0, born: now_ms })
         }
         if !bare && h.keys[i].platform == "twitch" && (h.keys[i].checked == 0 || now_ms - h.keys[i].checked > CHECK_MS) {
             h.keys[i].checked = now_ms
@@ -402,6 +402,8 @@ pub fn Hub.ran(mut h: Hub, answered: Ran, now_ms: i64) needs { sql.Db } fails { 
     }
     // The user may have logged out meanwhile.
     let k = h.key(e.account) ?? return
+    // A new account may have got the number of one that is gone.
+    if !e.me.is_empty() && e.me != h.keys[k].id { return }
     // Whatever Twitch said to it, what is pinned may be another message now than we know of.
     if e.task is .Chore { chore, .. } && (chore is .Pin { .. } || chore is .Unpin) { h.pins.due.insert(e.channel, now_ms) }
     match r.answer {
@@ -526,13 +528,14 @@ fn Hub.show_login(mut h: Hub, i: u64) {
 
 /// Stores a new login, or the renewal of one the user already had.
 fn Hub.keep(mut h: Hub, user: i64, platform: str, g: Grant, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let new = sql"SELECT count(*) FROM accounts WHERE user_id = $user AND platform = $platform AND platform_id = ${g.id}".scalar<i64>()? == 0
     let account = sql"INSERT INTO accounts(user_id, platform, platform_id, login, name, refresh, app) VALUES($user, $platform, ${g.id}, ${g.login}, ${g.name}, ${g.refresh}, ${g.app}) ON CONFLICT(user_id, platform, platform_id) DO UPDATE SET login = excluded.login, name = excluded.name, refresh = excluded.refresh, app = excluded.app RETURNING id".scalar<i64>()?
     let key = Key { account, user, platform: platform.clone(), id: g.id.clone(), login: g.login.clone(), name: g.name.clone(), refresh: g.refresh.clone(), app: g.app.clone(), token: g.access.clone(), ends: now_ms + g.seconds * 1000, next_try: now_ms + 60000 }
     if g.mods is .Some(rooms) { key.checked = now_ms; key.mods = set_of(rooms) }
     key.scopes = .Some(set_of(g.scopes))
     if h.key(account) is .Some(k) { key.subscribed = h.keys[k].subscribed.clone(); h.keys[k] = move key } else { h.keys.push(move key) }
     if platform == "twitch" { h.show_whispers(user)? }
-    h.know(user, platform, g)?
+    h.know(user, platform, g, new)?
     h.tell_accounts(user)?
     h.relist = true
     if h.key(account) is .Some(k) { h.read_blocks(k, now_ms) }

@@ -9,10 +9,12 @@
 namespace coven_server
 
 pub const ADMIN: str = "/admin"
-pub const ADMIN_COOKIE: str = "coven_admin"
+/// With `__Host-` browsers take the cookie only from this very server over https, and not from another name of the
+/// same domain.
+fn admin_cookie(safe: bool) -> str { if safe { "__Host-coven_admin" } else { "coven_admin" } }
 const ADMIN_MS: i64 = 12 * 3600000
 const ADMIN_LINK_MS: i64 = 60000
-/// Browsers signed in or signing in. The one that has been here longest goes first.
+/// Browsers signed in, and as many signing in. The one of its kind that has been here longest goes first.
 const MAX_SESSIONS: u64 = 50
 
 /// `turn` numbers the requests, and the answer has the same.
@@ -22,18 +24,27 @@ pub struct AdminAsk { turn: u64 = 0, code: str = "", post: bool = false, form: V
 pub struct AdminReply { turn: u64 = 0, page: str = "", status: u16 = 200, go: str = "", cookie: Option<str> = .None, wait: bool = false }
 
 /// A browser. `user` is 0 until the host signed in, and `guest` is the number of its login meanwhile.
-struct AdminSession { hash: str, word: str, until: i64, user: i64 = 0, guest: i64 = 0, note: str = "", bad: bool = false, link: str = "", sure: i64 = 0 }
+/// `device` is the one whose app opened it, or 0 after a login.
+struct AdminSession { hash: str, word: str, until: i64, user: i64 = 0, device: i64 = 0, guest: i64 = 0, note: str = "", bad: bool = false, link: str = "", sure: i64 = 0 }
 
-pub struct Admin { sessions: Vec<AdminSession> = [], links: Vec<(str, i64, i64)> = [] }
+struct AdminLink { hash: str, user: i64, device: i64, until: i64 }
+
+pub struct Admin { sessions: Vec<AdminSession> = [], links: Vec<AdminLink> = [] }
 
 fn AdminAsk.field(q: AdminAsk, name: str) -> str { http.Form.get_cloned(q.form, name) ?? "" }
 
 /// Gives the host's app a link that opens the pages.
-fn Hub.manage(mut h: Hub, at: u64, user: i64, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
+fn Hub.manage(mut h: Hub, at: u64, user: i64, device: i64, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
     let code = secret(24)?
-    h.admin.links = [l.clone() for l in h.admin.links if l.2 > now_ms && l.1 != user]
-    h.admin.links.push((hash(code), user, now_ms + ADMIN_LINK_MS))
+    h.admin.links = [l.clone() for l in h.admin.links if l.until > now_ms && l.user != user]
+    h.admin.links.push(AdminLink { hash: hash(code), user, device, until: now_ms + ADMIN_LINK_MS })
     h.seats[at].out.push(.ManageAt { path: "$ADMIN/$code" })
+}
+
+/// Signs out the browsers that a device opened, or with 0 those that signed in with an account.
+fn Hub.admin_forget(mut h: Hub, user: i64, device: i64) {
+    h.admin.links = [l.clone() for l in h.admin.links if l.user != user || l.device != device]
+    h.admin.sessions = [s.clone() for s in h.admin.sessions if s.user != user || s.device != device]
 }
 
 fn Hub.admin_session(h: Hub, cookie: str) -> Option<u64> {
@@ -44,10 +55,12 @@ fn Hub.admin_session(h: Hub, cookie: str) -> Option<u64> {
 }
 
 /// Starts a session and gives its cookie.
-fn Hub.admin_open(mut h: Hub, user: i64, now_ms: i64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+fn Hub.admin_open(mut h: Hub, user: i64, now_ms: i64, device: i64 = 0) -> str needs { std.sys.Random } fails { std.os.Errno } {
     let cookie = secret(32)?
-    while h.admin.sessions.len() >= MAX_SESSIONS { let _ = try h.admin.sessions.remove(0) }
-    h.admin.sessions.push(AdminSession { hash: hash(cookie), word: secret(18)?, until: now_ms + ADMIN_MS, user })
+    // Strangers can start as many as they like, so those mustn't push out the host's.
+    let same: Vec<u64> = [i for i in 0..h.admin.sessions.len() if (h.admin.sessions[i].user == 0) == (user == 0)]
+    if same.len() >= MAX_SESSIONS { let _ = try h.admin.sessions.remove(same[0]) }
+    h.admin.sessions.push(AdminSession { hash: hash(cookie), word: secret(18)?, until: now_ms + ADMIN_MS, user, device })
     cookie
 }
 
@@ -55,11 +68,11 @@ pub fn Hub.admin_page(mut h: Hub, q: AdminAsk, now_ms: i64) -> AdminReply needs 
     h.admin.sessions = [s.clone() for s in h.admin.sessions if s.until > now_ms]
     if !q.code.is_empty() {
         let mine = hash(q.code)
-        let whose: i64 = 0
-        for l in h.admin.links { if l.2 > now_ms && std.crypto.ct_eq(l.0, mine) { whose = l.1 } }
-        if whose != 0 {
-            h.admin.links = [o.clone() for o in h.admin.links if o.0 != mine]
-            return AdminReply { status: 303, go: ADMIN.clone(), cookie: .Some(h.admin_open(whose, now_ms)?) }
+        let whose: Option<AdminLink> = .None
+        for l in h.admin.links { if l.until > now_ms && std.crypto.ct_eq(l.hash, mine) { whose = .Some(l.clone()) } }
+        if whose is .Some(l) {
+            h.admin.links = [o.clone() for o in h.admin.links if o.hash != mine]
+            return AdminReply { status: 303, go: ADMIN.clone(), cookie: .Some(h.admin_open(l.user, now_ms, l.device)?) }
         }
         return AdminReply { status: 404, page: admin_words(sad_poster(), "<h1>Too late.</h1><p>This link works once, within a minute. Press <b>Manage server</b> in Coven again, or sign in here.</p><p><a class=\"pill\" href=\"/admin\">Sign in</a></p>") }
     }
@@ -109,9 +122,9 @@ fn Hub.admin_do(mut h: Hub, s: u64, does: str, q: AdminAsk, now_ms: i64) needs {
     let id = std.num.parse_u64(q.field("id")) ?? 0
     match does {
         "let_in" | "turn_away" | "forget" => {
-            let why = h.decide(platform, name, match does { "let_in" => .LetIn, "turn_away" => .TurnAway, _ => .Forget }, now_ms)?
+            let why = h.decide(platform, name, match does { "let_in" => .LetIn, "turn_away" => .TurnAway, _ => .Forget }, now_ms, q.field("id"))?
             if !why.is_empty() { h.admin_note(s, why, true) }
-            else if does == "let_in" { h.admin_note(s, "${name.trim()} can come in now. They type this server's address into Coven and log in with ${protocol.platform_name(platform)}.") }
+            else if does == "let_in" { h.admin_note(s, "${name.trim()} can come in now${if q.field("id").is_empty() { ", within 30 days" } else { "" }}. They type this server's address into Coven and log in with ${protocol.platform_name(platform)}.") }
         }
         "invite" => { let (code, _) = make_invite(.None, false, now_ms)?; h.admin.sessions[s].link = "/i/$code"; h.admin_note(s, "Send this link to one person. It works once, for 7 days.") }
         "back" => if member_name(id.to_i64())? is .Some(who) { let (code, _) = make_invite(.Some(id.to_i64()), false, now_ms)?; h.admin.sessions[s].link = "/i/$code"; h.admin_note(s, "This link signs in as $who, so send it to nobody else. It works once, for 7 days.") }
@@ -189,6 +202,9 @@ fn admin_form(mut page: html.Buffer, word: str, fields: Vec<(str, str)>) {
 
 fn admin_button(mut page: html.Buffer, does: str, words: str, how: str = "quiet") { page.raw_trusted("<button class=\"$how\" name=\"do\" value=\"$does\">$words</button>") }
 
+/// On Twitch the name that shows can be quite another than the one in the address, which nobody else can have.
+fn Outsider.shown(o: Outsider) -> str { if door_name(o.platform, o.name) == o.login { o.name.clone() } else { "${o.name} (${o.login})" } }
+
 fn ago(then: i64, now_ms: i64) -> str { if now_ms - then < 60000 { "just now" } else { "${protocol.duration(now_ms - then)} ago" } }
 
 fn Hub.admin_panel(h: Hub, s: u64, now_ms: i64) -> str needs { sql.Db } fails { sql.Error } {
@@ -214,9 +230,9 @@ fn Hub.admin_panel(h: Hub, s: u64, now_ms: i64) -> str needs { sql.Db } fails { 
         for g in guests {
             if g.decided.is_some() { continue }
             page.raw_trusted("<li><div><b>")
-            page.text(g.name)
+            page.text(g.shown())
             page.raw_trusted("</b><span>on ${protocol.platform_name(g.platform)}, asked ${ago(g.since_ms, now_ms)}</span></div>")
-            admin_form(mut page, word, [("platform", g.platform.clone()), ("name", g.login.clone())])
+            admin_form(mut page, word, [("platform", g.platform.clone()), ("name", g.login.clone()), ("id", g.id.clone())])
             admin_button(mut page, "let_in", "Let in", "pill")
             admin_button(mut page, "turn_away", "Turn away")
             page.raw_trusted("</form></li>")
@@ -262,9 +278,9 @@ fn Hub.admin_panel(h: Hub, s: u64, now_ms: i64) -> str needs { sql.Db } fails { 
         for g in guests {
             let what = g.decided ?? continue
             page.raw_trusted("<li><div><b>")
-            page.text(g.name)
+            page.text(g.shown())
             page.raw_trusted("</b><span>on ${protocol.platform_name(g.platform)}, ${if what is .LetIn { "may come in and hasn't yet" } else { "was turned away" }}</span></div>")
-            admin_form(mut page, word, [("platform", g.platform.clone()), ("name", g.login.clone())])
+            admin_form(mut page, word, [("platform", g.platform.clone()), ("name", g.login.clone()), ("id", g.id.clone())])
             if !(what is .LetIn) { admin_button(mut page, "let_in", "Let in") }
             admin_button(mut page, "forget", "Forget")
             page.raw_trusted("</form></li>")
