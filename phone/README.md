@@ -6,7 +6,7 @@ It signs in with your Twitch or Kick account at your server's address, or with a
 
 ## Build
 
-    blood toolchain install 0.0.23
+    blood toolchain install 0.0.26
     JAVA_HOME=/path/to/jdk tools/phone/build.sh ~/coven-phone
 
 This makes `~/coven-phone/coven.apk`. It needs JDK 17 or newer, and an Android SDK with build-tools, a platform and an NDK. The script says what is missing. It runs on a Mac and on Linux.

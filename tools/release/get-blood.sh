@@ -3,12 +3,12 @@
 # A new version needs new sums.
 # On Windows this runs in Git Bash.
 set -eu
-version=0.0.23
+version=0.0.26
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) what=linux-x86_64 sum=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a;;
-  Linux-aarch64) what=linux-arm64 sum=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e;;
-  Darwin-arm64) what=macos-arm64 sum=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355;;
-  MINGW64_NT-*-x86_64 | MSYS_NT-*-x86_64) what=windows-x86_64 sum=5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc;;
+  Linux-x86_64) what=linux-x86_64 sum=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6;;
+  Linux-aarch64) what=linux-arm64 sum=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870;;
+  Darwin-arm64) what=macos-arm64 sum=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028;;
+  MINGW64_NT-*-x86_64 | MSYS_NT-*-x86_64) what=windows-x86_64 sum=99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb;;
   *) echo "There is no Blood $version for this computer." >&2; exit 1;;
 esac
 kind=tar.gz check="shasum -a 256"

@@ -5,7 +5,7 @@
 #   JAVA_HOME         a JDK, 17 or newer
 #   ANDROID_SDK       an SDK with build-tools and a platform, 36 or newer; by default ~/Library/Android/sdk
 #   ANDROID_NDK_HOME  an NDK, 27 or newer; by default the newest in that SDK
-# and Blood 0.0.23 (`blood toolchain install 0.0.23`).
+# and Blood 0.0.26 (`blood toolchain install 0.0.26`).
 #
 # DIR/src is a copy of the workspace in which phone/ and client/ are one package, so the phone can use the
 # desktop app's code as it is.
@@ -21,7 +21,7 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd); mkdir -p "$1"; dir=$(cd "$1" && pwd)
 say() { echo "build.sh: $*" >&2; exit 1; }
 newest() { ls -d "$1"/* 2> /dev/null | sort -V | tail -1; }
-version=0.0.23
+version=0.0.26
 
 sdk=${ANDROID_SDK:-$HOME/Library/Android/sdk}
 [ -d "$sdk" ] || say "no Android SDK in $sdk; set ANDROID_SDK"
