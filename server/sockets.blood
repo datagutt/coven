@@ -22,6 +22,8 @@ pub linear enum ToHub {
     Ran(Ran)
     /// A browser came back from logging in to Kick.
     CameBack { state: str, code: str }
+    /// A browser wants one of the host's pages.
+    Asked { ask: AdminAsk }
     Overheard(Overheard)
     Worn(Vec<Worn>)
     Played(Played)
@@ -138,7 +140,7 @@ fn handle(mut h: Hub, l: Link, requests: Vec<str>, now: i64) needs { sql.Db, std
 fn keep_up(mut h: Hub, mut l: Link, now: i64) -> bool needs { std.sys.Net } {
     let at = h.seat(l.id) ?? return false
     deliver(mut h, mut l)
-    if now - l.heard > h.patience(at) || (h.seats[at].session.is_none() && now - l.since > GREET_MS) { return false }
+    if now - l.heard > h.patience(at) || (h.seats[at].session.is_none() && now - l.since > GREET_MS && !h.is_entering(l.id)) { return false }
     if now - l.heard > PING_MS && !l.pinged && !h.rests(at) {
         l.pinged = true
         http.ws_encode_frame_into(mut l.tx, true, http.WS_OPCODE_PING, "", .None)
@@ -148,7 +150,7 @@ fn keep_up(mut h: Hub, mut l: Link, now: i64) -> bool needs { std.sys.Net } {
 }
 
 /// Runs until `Stop`. Hands out through `wakes` the way to wake it.
-pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, plugged: std.sync.Channel<ToSockets>, earlier: std.sync.Channel<Asked>, air: std.sync.Channel<Rooms>, abouts: std.sync.Channel<Curious>, pleas: std.sync.Channel<Plea>, can_log_in: bool, extras: bool, kick_page: str, google_app: Google, google_back: str, images: str, keep: Option<i64>, recent: bool, translates: bool)
+pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, plugged: std.sync.Channel<ToSockets>, earlier: std.sync.Channel<Asked>, air: std.sync.Channel<Rooms>, abouts: std.sync.Channel<Curious>, pleas: std.sync.Channel<Plea>, can_log_in: bool, extras: bool, kick_page: str, google_app: Google, google_back: str, images: str, keep: Option<i64>, recent: bool, translates: bool, doors: Doors, desk: std.sync.Channel<AdminReply>)
     needs { sql.Db, wire.NativeWire, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.os.Errno } {
     let poller = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poller)?
@@ -169,6 +171,7 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
     h.google_back = google_back.clone()
     h.earlier = Earlier { on: recent, keep }
     h.lingua.on = translates
+    h.take_doors(doors)?
     let links = Vec.new_linear<Link>()
     defer { for l in move links { let Link { fd, .. } = move l; std.sys.Net.close_quiet(move fd) } }
     let next_id: u64 = 1
@@ -185,6 +188,7 @@ pub fn run_hub(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.W
                     .Offered(o) => h.offered(o)?
                     .Ran(r) => h.ran(r, now)?
                     .CameBack { state, code } => h.came_back(state, code, now)
+                    .Asked { ask } => { let r = h.admin_page(ask, now)?; r.turn = ask.turn; let _ = desk.send(r) }
                     .Overheard(o) => h.overheard(o, now)?
                     .Worn(w) => h.worn(w)
                     .Played(p) => h.played(p, now)?

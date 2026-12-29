@@ -113,7 +113,7 @@ export function Adopt() {
             <>
               <li><b>Give it a home first.</b> The phone app is new and can’t read chats by itself. It needs Coven on a computer or server that the phone can reach, and that is where you add channels.</li>
               <li><b>Install it.</b> Open the <code>.apk</code> file. Android asks whether your browser may install apps: allow it, and go back.</li>
-              <li><b>Introduce them.</b> In Coven on your computer, open Settings, <i>Devices and invites</i>, and press <i>Add a device</i>. Open the link on the phone and copy it into Coven.</li>
+              <li><b>Introduce them.</b> In Coven on your computer, open Settings, <i>Devices</i>, and press <i>Add a device</i>. Scan the code with the phone’s camera and press <i>Open in Coven</i>.</li>
             </>
           ) : (
             <>

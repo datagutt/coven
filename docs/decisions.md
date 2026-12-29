@@ -12,7 +12,10 @@ Settled on 23 and 24 December 2026.
 | Private APIs wherever the official ones fall short | Needed for unban requests, mod comments, betting and more. Kept in a separate module so a break can't stop chat. |
 | Optional second Twitch login, as Twitch's Android TV app | The private API is unlikely to accept our own app's login. It is unofficial and may put an account at risk, and users are told so. |
 | The host registers the platform apps | No third-party login service sees anyone's tokens. |
-| No passwords: invite links and device codes | Nothing to leak or guess. A user who loses every device gets a new link. |
+| No passwords: people sign in with their Twitch or Kick account, and the same account opens the same Coven everywhere | Decided by the owner, after two devices had ended up as two users. Links and codes for devices stay as another way in, also for who has no such account. |
+| A new server knows its host by their name on Twitch or Kick, in `coven.toml` | Decided by the owner. Until then a link in the log was the only way. |
+| People join by invite, or ask and are let in. How much of the history they may read will be up to the host | Decided by the owner. |
+| The host runs the server from its own pages at `/admin`, and not from the app | The owner found it odd to have an administrator's tasks in a chat app. The app has a button that opens them, and tells the host when somebody asks to come in. |
 | YouTube: private API to read, official API to send and moderate | The default quota allows about 500 messages or 50 bans a day for the whole server. Users can add their own Google app. |
 | MIT licence, Blood pinned to 0.0.23 | Moltorino is MIT. Blood changes without backward compatibility. We take ideas from Crypt but no code, because it has no licence. |
 | Our own small package for animated WebP, nothing vendored | Blood decodes single WebP frames. Splitting an animation into frames and stacking them is a small job, and it keeps smooth edges that GIF would lose. Reported as [blood#2878](https://github.com/anomalyco/blood/issues/2878). |

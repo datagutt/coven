@@ -1,0 +1,311 @@
+/// The host's pages, at `/admin`: who is here, who wants to be, and how people come in.
+///
+/// The host signs in there with their account on Twitch or Kick, as in the app (`doors.blood`), or comes with a link
+/// that their app asked for and that works once, within a minute. A browser that is signed in has a
+/// cookie. What it is good for is only in memory, so a restart signs all browsers out.
+///
+/// An HTTP worker asks the hub with `AdminAsk` and gets a whole page back. Every form has a word
+/// that only pages of the same session have, so that no other site can press a button here.
+namespace coven_server
+
+pub const ADMIN: str = "/admin"
+pub const ADMIN_COOKIE: str = "coven_admin"
+const ADMIN_MS: i64 = 12 * 3600000
+const ADMIN_LINK_MS: i64 = 60000
+/// Browsers signed in or signing in. The one that has been here longest goes first.
+const MAX_SESSIONS: u64 = 50
+
+/// `turn` numbers the requests, and the answer has the same.
+pub struct AdminAsk { turn: u64 = 0, code: str = "", post: bool = false, form: Vec<(str, str)> = [], cookie: str = "" }
+
+/// `go` sends the browser on to another address, and `cookie` is a new one, or "" to end it.
+pub struct AdminReply { turn: u64 = 0, page: str = "", status: u16 = 200, go: str = "", cookie: Option<str> = .None, wait: bool = false }
+
+/// A browser. `user` is 0 until the host signed in, and `guest` is the number of its login meanwhile.
+struct AdminSession { hash: str, word: str, until: i64, user: i64 = 0, guest: i64 = 0, note: str = "", bad: bool = false, link: str = "", sure: i64 = 0 }
+
+pub struct Admin { sessions: Vec<AdminSession> = [], links: Vec<(str, i64, i64)> = [] }
+
+fn AdminAsk.field(q: AdminAsk, name: str) -> str { http.Form.get_cloned(q.form, name) ?? "" }
+
+/// Gives the host's app a link that opens the pages.
+fn Hub.manage(mut h: Hub, at: u64, user: i64, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
+    let code = secret(24)?
+    h.admin.links = [l.clone() for l in h.admin.links if l.2 > now_ms && l.1 != user]
+    h.admin.links.push((hash(code), user, now_ms + ADMIN_LINK_MS))
+    h.seats[at].out.push(.ManageAt { path: "$ADMIN/$code" })
+}
+
+fn Hub.admin_session(h: Hub, cookie: str) -> Option<u64> {
+    if cookie.is_empty() { return .None }
+    let mine = hash(cookie)
+    for i in 0..h.admin.sessions.len() { if std.crypto.ct_eq(h.admin.sessions[i].hash, mine) { return .Some(i) } }
+    .None
+}
+
+/// Starts a session and gives its cookie.
+fn Hub.admin_open(mut h: Hub, user: i64, now_ms: i64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let cookie = secret(32)?
+    while h.admin.sessions.len() >= MAX_SESSIONS { let _ = try h.admin.sessions.remove(0) }
+    h.admin.sessions.push(AdminSession { hash: hash(cookie), word: secret(18)?, until: now_ms + ADMIN_MS, user })
+    cookie
+}
+
+pub fn Hub.admin_page(mut h: Hub, q: AdminAsk, now_ms: i64) -> AdminReply needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    h.admin.sessions = [s.clone() for s in h.admin.sessions if s.until > now_ms]
+    if !q.code.is_empty() {
+        let mine = hash(q.code)
+        let whose: i64 = 0
+        for l in h.admin.links { if l.2 > now_ms && std.crypto.ct_eq(l.0, mine) { whose = l.1 } }
+        if whose != 0 {
+            h.admin.links = [o.clone() for o in h.admin.links if o.0 != mine]
+            return AdminReply { status: 303, go: ADMIN.clone(), cookie: .Some(h.admin_open(whose, now_ms)?) }
+        }
+        return AdminReply { status: 404, page: admin_words(sad_poster(), "<h1>Too late.</h1><p>This link works once, within a minute. Press <b>Manage server</b> in Coven again, or sign in here.</p><p><a class=\"pill\" href=\"/admin\">Sign in</a></p>") }
+    }
+    let does = if q.post { q.field("do") } else { "" }
+    let s = match h.admin_session(q.cookie) {
+        .Some(s) => s
+        .None => {
+            if does != "login" { return AdminReply { page: h.admin_door("") } }
+            let cookie = h.admin_open(0, now_ms)?
+            let s = h.admin.sessions.len() - 1
+            h.admin_enter(s, q.field("platform"), now_ms)?
+            return AdminReply { status: 303, go: ADMIN.clone(), cookie: .Some(cookie) }
+        }
+    }
+    let me = h.admin.sessions[s].user
+    // The user may have been removed, or be no host any more.
+    if me != 0 && sql"SELECT count(*) FROM users WHERE id = $me AND host = 1".scalar<i64>()? == 0 { let _ = try h.admin.sessions.remove(s); return AdminReply { page: h.admin_door(""), cookie: .Some("") } }
+    if q.post {
+        let word = h.admin.sessions[s].word.clone()
+        // Signing in changes nothing yet, and its page may be older than the session.
+        if me == 0 && does == "login" { h.stop_login(h.admin.sessions[s].guest); h.admin_enter(s, q.field("platform"), now_ms)?; return AdminReply { status: 303, go: ADMIN.clone() } }
+        if !std.crypto.ct_eq(q.field("word"), word) { return AdminReply { status: 303, go: ADMIN.clone() } }
+        if does == "out" { h.stop_login(h.admin.sessions[s].guest); let _ = try h.admin.sessions.remove(s); return AdminReply { status: 303, go: ADMIN.clone(), cookie: .Some("") } }
+        if me != 0 { h.admin_do(s, does, q, now_ms)? }
+        return AdminReply { status: 303, go: ADMIN.clone() }
+    }
+    if me == 0 { return h.admin_waiting(s) }
+    let page = h.admin_panel(s, now_ms)?
+    h.admin.sessions[s].note = ""
+    h.admin.sessions[s].link = ""
+    h.admin.sessions[s].sure = 0
+    AdminReply { page }
+}
+
+fn Hub.admin_enter(mut h: Hub, s: u64, platform: str, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
+    h.admin.sessions[s].guest = if h.door_ways().contains(platform) { h.begin_guest(0, platform, "Web browser", "", true, now_ms)? ?? 0 } else { 0 }
+}
+
+/// Whoever signs in from a browser must be the host.
+fn Hub.admin_admit(mut h: Hub, guest: i64, user: i64) { for i in 0..h.admin.sessions.len() { if h.admin.sessions[i].guest == guest { h.admin.sessions[i].user = user; h.admin.sessions[i].guest = 0 } } }
+
+fn Hub.admin_note(mut h: Hub, s: u64, move note: str, bad: bool = false) { h.admin.sessions[s].note = move note; h.admin.sessions[s].bad = bad }
+
+fn Hub.admin_do(mut h: Hub, s: u64, does: str, q: AdminAsk, now_ms: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let platform = q.field("platform")
+    let name = q.field("name")
+    let id = std.num.parse_u64(q.field("id")) ?? 0
+    match does {
+        "let_in" | "turn_away" | "forget" => {
+            let why = h.decide(platform, name, match does { "let_in" => .LetIn, "turn_away" => .TurnAway, _ => .Forget }, now_ms)?
+            if !why.is_empty() { h.admin_note(s, why, true) }
+            else if does == "let_in" { h.admin_note(s, "${name.trim()} can come in now. They type this server's address into Coven and log in with ${protocol.platform_name(platform)}.") }
+        }
+        "invite" => { let (code, _) = make_invite(.None, false, now_ms)?; h.admin.sessions[s].link = "/i/$code"; h.admin_note(s, "Send this link to one person. It works once, for 7 days.") }
+        "back" => if member_name(id.to_i64())? is .Some(who) { let (code, _) = make_invite(.Some(id.to_i64()), false, now_ms)?; h.admin.sessions[s].link = "/i/$code"; h.admin_note(s, "This link signs in as $who, so send it to nobody else. It works once, for 7 days.") }
+        "remove" => h.admin.sessions[s].sure = id.to_i64()
+        "remove_yes" => if member_name(id.to_i64())? is .Some(who) {
+            let why = h.remove_user(id.to_i64(), now_ms)?
+            h.admin_note(s, if why.is_empty() { "$who is gone, with everything Coven kept for them." } else { why.clone() }, !why.is_empty())
+        }
+        "joining" => {
+            if !h.doors.is_fixed("join") { h.doors.asks = q.field("join") == "ask"; store_setting("join", if h.doors.asks { "ask" } else { "invite" })? }
+            if !h.doors.is_fixed("sign_in") { h.doors.shut = q.field("sign_in") != "true"; store_setting("sign_in", if h.doors.shut { "false" } else { "true" })? }
+            h.admin_note(s, "Saved.")
+        }
+        _ => {}
+    }
+}
+
+fn member_name(id: i64) -> Option<str> needs { sql.Db } fails { sql.Error } { sql"SELECT name FROM users WHERE id = $id".scalar_opt<str>()? }
+
+fn admin_words(p: Poster, words: str) -> str { let page = start_page(p); page.raw_trusted(words); finish_page(move page, p) }
+
+/// The page for who isn't signed in.
+fn Hub.admin_door(h: Hub, problem: str) -> str {
+    let p = asking_poster()
+    let page = start_page(p)
+    page.raw_trusted("<h1>Is this your server?</h1>")
+    if !problem.is_empty() { page.raw_trusted("<p><b>"); page.text(problem); page.raw_trusted("</b></p>") }
+    let ways = h.door_ways()
+    if ways.is_empty() { page.raw_trusted("<p>Then press <b>Manage server</b> in the settings of your Coven app. Nobody can sign in here with an account, because the server has no Twitch or Kick app yet or doesn't allow it.</p>") }
+    else {
+        page.raw_trusted("<p>Sign in with the account you use in Coven to decide who comes in.</p><p class=\"does\">")
+        for w in ways { page.raw_trusted("<form method=\"post\" action=\"/admin\"><input type=\"hidden\" name=\"do\" value=\"login\"><button class=\"pill\" name=\"platform\" value=\"$w\">Log in with ${protocol.platform_name(w)}</button></form> ") }
+        page.raw_trusted("</p>")
+    }
+    finish_page(move page, p)
+}
+
+/// The page while a login is under way. The browser loads it again every few seconds.
+fn Hub.admin_waiting(mut h: Hub, s: u64) -> AdminReply {
+    let guest = h.admin.sessions[s].guest
+    for l in h.logins {
+        if l.user != guest || l.guest.is_none() { continue }
+        if l.guest is .Some(g) && g.answer is .Some(e) {
+            let why = match e {
+                .LoginOver { problem } => problem.clone()
+                .Outside { name, hostless, .. } => if hostless { "This server has no host yet. Put your name in its coven.toml as host = \"$name\", restart it and try again. Or use the link in its log." } else { "$name isn't the host of this server." }
+                _ => ""
+            }
+            h.stop_login(guest)
+            h.admin.sessions[s].guest = 0
+            return AdminReply { page: h.admin_door(why) }
+        }
+        let p = asking_poster()
+        let on = protocol.platform_name(l.platform)
+        let page = start_page(p)
+        if l.url.is_empty() { page.raw_trusted("<h1>One moment.</h1><p>Asking $on for a code.</p>") } else if l.code.is_empty() {
+            page.raw_trusted("<h1>Go to $on.</h1><p>Allow Coven there. A page of this server then asks whether it was you, and after that this one goes on.</p>")
+        } else {
+            page.raw_trusted("<h1 class=\"code\">")
+            page.text(l.code)
+            page.raw_trusted("</h1><p>Open $on, check that it shows this code, and allow Coven. This page then goes on by itself.</p>")
+        }
+        if !l.url.is_empty() { page.raw_trusted("<p><a class=\"pill\" target=\"_blank\" rel=\"noreferrer\" href=\""); page.text(l.url); page.raw_trusted("\">Open $on</a></p>") }
+        page.raw_trusted("<form method=\"post\" action=\"/admin\"><input type=\"hidden\" name=\"word\" value=\"${h.admin.sessions[s].word}\"><button class=\"quiet\" name=\"do\" value=\"out\">Cancel</button></form>")
+        return AdminReply { page: finish_page(move page, p), wait: true }
+    }
+    AdminReply { page: h.admin_door(if guest == 0 { "" } else { "That took too long. Start again." }) }
+}
+
+/// The start of a form whose buttons say what it does.
+fn admin_form(mut page: html.Buffer, word: str, fields: Vec<(str, str)>) {
+    page.raw_trusted("<form method=\"post\" action=\"/admin\"><input type=\"hidden\" name=\"word\" value=\"$word\">")
+    for (name, value) in fields { page.raw_trusted("<input type=\"hidden\" name=\"$name\" value=\""); page.text(value); page.raw_trusted("\">") }
+}
+
+fn admin_button(mut page: html.Buffer, does: str, words: str, how: str = "quiet") { page.raw_trusted("<button class=\"$how\" name=\"do\" value=\"$does\">$words</button>") }
+
+fn ago(then: i64, now_ms: i64) -> str { if now_ms - then < 60000 { "just now" } else { "${protocol.duration(now_ms - then)} ago" } }
+
+fn Hub.admin_panel(h: Hub, s: u64, now_ms: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let mine = h.admin.sessions[s].clone()
+    let word = mine.word
+    let (members, guests) = people()?
+    let page = html.Buffer.new()
+    page.raw_trusted(PAGE_TOP)
+    page.raw_trusted(ADMIN_STYLE)
+    page.raw_trusted("<body class=\"admin\"><main><header><h1>Your coven</h1>")
+    admin_form(mut page, word, [])
+    admin_button(mut page, "out", "Sign out")
+    page.raw_trusted("</form></header>")
+    if !mine.note.is_empty() {
+        page.raw_trusted(if mine.bad { "<section class=\"note bad\"><p>" } else { "<section class=\"note\"><p>" })
+        page.text(mine.note)
+        page.raw_trusted("</p>")
+        if !mine.link.is_empty() { page.raw_trusted("<p><input class=\"link\" readonly value=\""); page.text("${h.doors.url}${mine.link}"); page.raw_trusted("\"></p>") }
+        page.raw_trusted("</section>")
+    }
+    if guests.any({ g => g.decided.is_none() }) {
+        page.raw_trusted("<section><h2>They want to come in</h2><ul>")
+        for g in guests {
+            if g.decided.is_some() { continue }
+            page.raw_trusted("<li><div><b>")
+            page.text(g.name)
+            page.raw_trusted("</b><span>on ${protocol.platform_name(g.platform)}, asked ${ago(g.since_ms, now_ms)}</span></div>")
+            admin_form(mut page, word, [("platform", g.platform.clone()), ("name", g.login.clone())])
+            admin_button(mut page, "let_in", "Let in", "pill")
+            admin_button(mut page, "turn_away", "Turn away")
+            page.raw_trusted("</form></li>")
+        }
+        page.raw_trusted("</ul></section>")
+    }
+    page.raw_trusted("<section><h2>Who is here</h2><ul>")
+    for m in members {
+        page.raw_trusted("<li><div><b>")
+        page.text(m.name)
+        page.raw_trusted("</b>")
+        if m.host { page.raw_trusted("<i>host</i>") }
+        page.raw_trusted("<span>")
+        page.text(if m.ways.is_empty() { "Signs in with links only" } else { "Signs in with ${std.text.join(["${w.name} on ${protocol.platform_name(w.platform)}" for w in m.ways], ", ")}" })
+        page.raw_trusted(". ${if m.seen_ms == 0 { "No device" } else { "${m.devices} ${if m.devices == 1 { "device" } else { "devices" }}, last signed in ${ago(m.seen_ms, now_ms)}" }}.</span></div>")
+        if mine.sure == m.id && !m.host {
+            admin_form(mut page, word, [("id", "${m.id}")])
+            page.raw_trusted("<span>Erase their channels, settings and logins for good?</span>")
+            admin_button(mut page, "remove_yes", "Remove", "pill")
+            admin_button(mut page, "no", "Cancel")
+            page.raw_trusted("</form>")
+        } else {
+            admin_form(mut page, word, [("id", "${m.id}")])
+            admin_button(mut page, "back", "New sign-in link")
+            if !m.host { admin_button(mut page, "remove", "Remove") }
+            page.raw_trusted("</form>")
+        }
+        page.raw_trusted("</li>")
+    }
+    page.raw_trusted("</ul></section><section><h2>Let someone in</h2>")
+    let ways = h.door_ways()
+    if !ways.is_empty() {
+        page.raw_trusted("<p>By their name on ${std.text.join([protocol.platform_name(w) for w in ways], " or ")}. They then type this server's address into Coven and log in.</p>")
+        admin_form(mut page, word, [])
+        page.raw_trusted("<input name=\"name\" required maxlength=\"60\" aria-label=\"Name\" placeholder=\"Name\" autocomplete=\"off\"><select name=\"platform\" aria-label=\"Platform\">")
+        for w in ways { page.raw_trusted("<option value=\"$w\">${protocol.platform_name(w)}</option>") }
+        page.raw_trusted("</select>")
+        admin_button(mut page, "let_in", "Let in", "pill")
+        page.raw_trusted("</form>")
+    }
+    if guests.any({ g => g.decided.is_some() }) {
+        page.raw_trusted("<ul>")
+        for g in guests {
+            let what = g.decided ?? continue
+            page.raw_trusted("<li><div><b>")
+            page.text(g.name)
+            page.raw_trusted("</b><span>on ${protocol.platform_name(g.platform)}, ${if what is .LetIn { "may come in and hasn't yet" } else { "was turned away" }}</span></div>")
+            admin_form(mut page, word, [("platform", g.platform.clone()), ("name", g.login.clone())])
+            if !(what is .LetIn) { admin_button(mut page, "let_in", "Let in") }
+            admin_button(mut page, "forget", "Forget")
+            page.raw_trusted("</form></li>")
+        }
+        page.raw_trusted("</ul>")
+    }
+    page.raw_trusted("<p>Or with a link, which also works for people without ${if ways.is_empty() { "an account" } else { "such an account" }}.</p>")
+    admin_form(mut page, word, [])
+    admin_button(mut page, "invite", "Make an invite link", if ways.is_empty() { "pill" } else { "quiet" })
+    page.raw_trusted("</form></section><section><h2>Joining</h2>")
+    admin_form(mut page, word, [])
+    let asks = h.doors.asks
+    let fixed = h.doors.is_fixed("join")
+    admin_choice(mut page, "join", "invite", "Only people you let in or send a link", !asks, fixed)
+    admin_choice(mut page, "join", "ask", "Others can ask, and you decide here", asks, fixed)
+    if fixed { page.raw_trusted("<p>This is set in coven.toml or the environment, so it can't be changed here.</p>") }
+    let shut_fixed = h.doors.is_fixed("sign_in")
+    page.raw_trusted("<label><input type=\"checkbox\" name=\"sign_in\" value=\"true\"${if h.doors.shut { "" } else { " checked" }}${if shut_fixed { " disabled" } else { "" }}> People sign in with their Twitch or Kick account</label>")
+    if shut_fixed { page.raw_trusted("<p>This is set in coven.toml or the environment, so it can't be changed here.</p>") }
+    if !(fixed && shut_fixed) { admin_button(mut page, "joining", "Save", "pill") }
+    page.raw_trusted("</form></section></main></body></html>")
+    page.finish().into_str()
+}
+
+fn admin_choice(mut page: html.Buffer, name: str, value: str, words: str, on: bool, fixed: bool) { page.raw_trusted("<label><input type=\"radio\" name=\"$name\" value=\"$value\"${if on { " checked" } else { "" }}${if fixed { " disabled" } else { "" }}> $words</label>") }
+
+const ADMIN_STYLE: str = """
+<style>
+body.admin{display:block;background:#ffe3bd;min-height:100vh;overflow:visible;font-size:17px}
+.admin main{max-width:860px;margin:0 auto;padding:36px 20px 80px}
+.admin header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:20px}
+.admin h1{font-size:clamp(34px,6vw,60px);margin:0}.admin h2{font:400 24px/1.1 Chango,Impact,sans-serif;margin:0 0 12px}
+.admin section{background:#fff6e8;border-radius:22px;padding:22px 24px;margin:0 0 18px}
+.admin .note{background:#ffd21f}.admin .bad{background:#ff9d7a}
+.admin ul{list-style:none;margin:0 0 14px;padding:0}.admin li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;padding:12px 0;border-top:2px solid #0b090d1a}
+.admin li:first-child{border-top:0}.admin li div{min-width:0;flex:1 1 300px;overflow-wrap:anywhere}.admin span{display:block;font-size:15px;opacity:.75}
+.admin i{font-style:normal;font-size:13px;font-weight:700;background:#ff4c93;border-radius:99px;padding:2px 9px;margin-left:8px}
+.admin form+p{margin-top:16px}.admin form{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.admin p{margin:0 0 12px;max-width:none}.admin p:last-child{margin:0}
+.admin .pill,.admin .quiet{margin:0;padding:.55em 1.1em;font-size:16px}
+.admin label{flex:1 0 100%;display:flex;gap:10px;align-items:center}
+.admin input:not([type]),.admin select{font:inherit;padding:.5em .8em;border:2px solid #0b090d;border-radius:14px;background:#fff;min-width:0;color:inherit}
+.admin input:not([type]){flex:1 1 200px}.admin .link{width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px}
+</style>
+"""

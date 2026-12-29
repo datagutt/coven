@@ -26,18 +26,25 @@ pub fn start_page(p: Poster) -> html.Buffer {
 }
 
 /// Ends it with its cat.
-pub fn end_page(status: u16, move page: html.Buffer, p: Poster) -> http.Response {
+pub fn finish_page(move page: html.Buffer, p: Poster) -> str {
     page.raw_trusted("</main><svg viewBox=\"-64 -64 128 128\" aria-hidden=\"true\"><defs>")
     page.raw_trusted(EDGE)
     page.raw_trusted("</defs><g filter=\"url(#edge)\"><g transform=\"scale(.93)\">")
     page.raw_trusted(p.cat)
     page.raw_trusted("</g></g></svg></body></html>")
+    page.finish().into_str()
+}
+
+/// Answers with a whole page.
+pub fn send_page(status: u16, move page: str) -> http.Response {
     // The address may hold a code, so it goes nowhere else; and no other site may show the page.
-    http.Response.html(status, page.finish())
+    http.Response.html(status, html.Html.raw_trusted(page))
         .with_header("Cache-Control", "no-store")
         .with_header("Referrer-Policy", "no-referrer")
         .with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 }
+
+pub fn end_page(status: u16, move page: html.Buffer, p: Poster) -> http.Response { send_page(status, finish_page(move page, p)) }
 
 /// A page with nothing in it that came from outside.
 pub fn plain_page(status: u16, p: Poster, words: str) -> http.Response {
@@ -46,14 +53,31 @@ pub fn plain_page(status: u16, p: Poster, words: str) -> http.Response {
     end_page(status, page, p)
 }
 
+/// The page of an invite or of a link for another device. An Android phone with Coven opens it there: the
+/// app takes `coven:` addresses, which are the same without the scheme.
+pub fn link_page(p: Poster, words: str, kind: str, code: str, host: str, agent: str) -> str {
+    let page = start_page(p)
+    page.raw_trusted(words)
+    let there = "$host/$kind/$code"
+    if agent.contains("Android") && protocol.parse_link(there).is_some() {
+        page.raw_trusted("<p>If Coven is on this phone:</p><p><a class=\"pill\" href=\"coven://")
+        page.text(there)
+        page.raw_trusted("\">Open in Coven</a></p>")
+    }
+    page.raw_trusted(GET_THE_APP)
+    finish_page(move page, p)
+}
+
+const GET_THE_APP: str = "<p><a class=\"pill\" href=\"https://coven.im\">Get the app</a></p>"
+
 pub const HOME_WORDS: str = """
-<h1>A coven meets here.</h1><p>This is somebody's private Coven server. It is running, and reads Twitch, Kick and YouTube chat day and night for the people they invited.</p><p>Got an invite link? Paste it into the Coven app.</p><p><a class="pill" href="https://coven.im">What is Coven?</a></p>
+<h1>A coven meets here.</h1><p>This is somebody's private Coven server. It is running, and reads Twitch, Kick and YouTube chat day and night for the people they invited.</p><p>To come in, type this address or paste your invite link into the Coven app.</p><p><a class="pill" href="https://coven.im">What is Coven?</a></p><p><small><a href="/admin">Manage this server</a></small></p>
 """
 pub const INVITE_WORDS: str = """
-<h1>You're invited.</h1><p>Copy the address of this page and paste it into the Coven app. It works once, so keep it to yourself.</p><p><a class="pill" href="https://coven.im">Get the app</a></p>
+<h1>You're invited.</h1><p>Copy the address of this page and paste it into the Coven app. It works once, so keep it to yourself.</p>
 """
 pub const DEVICE_WORDS: str = """
-<h1>One more device.</h1><p>Copy the address of this page and paste it into the Coven app there. It works once, and it logs in as you, so keep it to yourself.</p><p><a class="pill" href="https://coven.im">Get the app</a></p>
+<h1>One more device.</h1><p>Copy the address of this page and paste it into the Coven app there. It works once, and it logs in as you, so keep it to yourself.</p>
 """
 pub const LOST_WORDS: str = """
 <h1>Boo. Nothing here.</h1><p>There is no page at this address.</p><p><a class="pill" href="/">To the front page</a></p>
@@ -72,6 +96,9 @@ main{align-self:center;padding:clamp(28px,5vw,80px);padding-right:0}
 h1{font:400 clamp(40px,6.6vw,112px)/.98 Chango,Impact,sans-serif;margin:0 0 .4em;letter-spacing:-.01em;overflow-wrap:anywhere;text-wrap:balance}
 p{margin:0 0 1em;max-width:29em;overflow-wrap:anywhere}
 .pill{display:inline-block;margin-top:.4em;padding:.7em 1.4em;border:0;border-radius:99px;background:#0b090d;color:#ffe3bd;font:inherit;font-weight:700;text-decoration:none;cursor:pointer}
+.quiet{margin-top:.4em;padding:.6em 1.2em;border:2px solid #0b090d;border-radius:99px;background:none;font:inherit;font-weight:700;color:inherit;cursor:pointer}.quiet:hover{background:#0b090d1a}.quiet:focus-visible{outline:4px solid #0b090d;outline-offset:4px}
+small a{color:inherit}
+.does{display:flex;flex-wrap:wrap;gap:12px}.code{letter-spacing:.04em}
 .pill:hover{background:#4a1270}.pill:focus-visible{outline:4px solid #0b090d;outline-offset:4px}
 svg{align-self:end;justify-self:center;width:min(38vw,86vh);height:auto;overflow:visible;transform-origin:50% 90%;animation:sway 5s ease-in-out infinite}
 @keyframes sway{0%,100%{transform:rotate(-2.5deg)}50%{transform:rotate(2.5deg) translateY(-1%)}}

@@ -24,7 +24,7 @@ export function Door() {
       <div className="cols">
         <div className="words">
           <Title say="It only lets in friends" lines={["It only lets", "in friends"]} w={740} rings={[P, K, Y, V]} />
-          <p>No sign-ups and no passwords. You send someone an invite link, and it works once. Everyone’s logins stay on your server, so no company in the middle holds the keys.</p>
+          <p>No sign-ups and no passwords. You let people in by their Twitch or Kick name, or send a link that works once. Everyone’s logins stay on your server, so no company in the middle holds the keys.</p>
           <form onSubmit={enter} data-step={step}>
             {step === "shut" && <button type="button" className="pill dark" onClick={knock}>Knock</button>}
             {step === "asked" && <><label>Your name<input name="guest" maxLength={12} autoComplete="off" autoFocus placeholder="Or the password" /></label><button className="pill dark">Show your invite</button><button type="button" className="plain" onClick={() => { setStep("no"); play.hiss(); setTimeout(() => setStep((s) => (s === "no" ? "shut" : s)), 2200) }}>I don’t have one</button></>}

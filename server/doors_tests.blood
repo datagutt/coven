@@ -1,0 +1,277 @@
+namespace coven_server
+
+fn open_hub() -> Hub needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate(migrations())?
+    let h = Hub.new()?
+    h.can_log_in = true
+    h.kick_page = "https://id.kick.com/oauth/authorize?x=1"
+    h
+}
+
+/// Someone at a new device wants in with their account on Twitch, and has been sent there.
+fn at_door(mut h: Hub, code: str, now: i64) -> u64 needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    h.errands = []
+    let id: u64 = 100
+    for s in h.seats { id = std.num.max<u64>(id, s.id + 1) }
+    let at = sit(mut h, id)
+    h.ask(at, .Enter { version: protocol.VERSION, platform: "twitch", device: "Pixel", code: code.clone() }, now)?
+    if h.errands.is_empty() { return at }
+    done(mut h, .Code { device: "dev$at", code: "ABCD", url: "https://www.twitch.tv/activate", seconds: 1800, every: 5 }, now)?
+    h.tend(now + 5000)?
+    at
+}
+
+fn as_twitch(id: str, login: str) -> Answer { .Granted { grant: Grant { access: "t$id", refresh: "r$id", seconds: 7200, id: id.clone(), login: login.clone(), name: login.clone(), mods: .None } } }
+
+/// The same, all the way. Gives the seat and what it was told last.
+fn enters(mut h: Hub, id: str, login: str, now: i64, code: str = "") -> (u64, Vec<str>) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let at = at_door(mut h, code, now)?
+    let first = heard(mut h, at)
+    if h.errands.is_empty() { return (at, first) }
+    done(mut h, as_twitch(id, login), now + 5000)?
+    (at, heard(mut h, at))
+}
+
+fn user_at(h: Hub, at: u64) -> str { if h.seats[at].session is .Some(s) { s.user.clone() } else { "" } }
+
+test "the account the settings name makes the host, and opens the same Coven on every device" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = open_hub()?
+        h.doors = Doors { platform: "twitch", login: "kaia" }
+        let (stranger, told) = enters(mut h, "9", "zork", 1000)?
+        assert told == ["{\"Outside\":{\"platform\":\"twitch\",\"name\":\"zork\",\"asked\":false,\"hostless\":true}}"] && user_at(h, stranger) == ""
+        assert h.errands.any({ e => e.task is .Revoke && e.token == "t9" }) && is_new()?
+        let (first, got) = enters(mut h, "7", "Kaia", 2000)?
+        assert got[0].starts_with("{\"Claimed\":") && got[1].starts_with("{\"Welcome\":{\"user\":\"Kaia\",\"host\":true,")
+        // Coven can write as them at once.
+        assert h.keys.len() == 1 && h.keys[0].token == "t7" && h.logins.any({ l => l.user == 0 }) == false
+        h.ask(first, .Add { platform: "twitch", name: "forsen" }, 3000)?
+        let _ = heard(mut h, first)
+        let (second, there) = enters(mut h, "7", "kaia_new_name", 9000)?
+        assert there[1].contains("\"name\":\"forsen\"") && user_at(h, second) == "Kaia"
+        assert heard(mut h, first)[0] == "{\"Joined\":{\"device\":\"Pixel\",\"platform\":\"twitch\"}}"
+        // Somebody else has that name now, and is no host.
+        let (_, late) = enters(mut h, "8", "kaia", 20000)?
+        assert late == ["{\"Outside\":{\"platform\":\"twitch\",\"name\":\"kaia\",\"asked\":false,\"hostless\":false}}"]
+        assert sql"SELECT count(*) FROM users".scalar<i64>()? == 1
+    }
+}
+
+test "a host who came in by a link becomes the one the settings name" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = open_hub()?
+        h.doors = Doors { platform: "twitch", login: "kaia_tv" }
+        joined(mut h, "me", 1000)?
+        let (at, _) = enters(mut h, "7", "Kaia_TV", 2000)?
+        assert user_at(h, at) == "me" && ways_of(1)?.len() == 1
+    }
+}
+
+test "an invite lets in who is new, and isn't used up by who isn't" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = open_hub()?
+        joined(mut h, "kaia", 1000)?
+        let (code, _) = make_invite(.None, false, 1000)?
+        let at = sit(mut h, 90)
+        h.ask(at, .Knock { version: protocol.VERSION, code: code.clone() }, 1000)?
+        assert heard(mut h, at) == ["{\"Door\":{\"ways\":[\"twitch\",\"kick\"],\"asks\":false,\"invited\":\"New\"}}"]
+        let (zork, _) = enters(mut h, "9", "zork", 2000, code)?
+        assert user_at(h, zork) == "zork" && what_is(code, 3000)? is .Gone
+        let (used, no) = enters(mut h, "5", "late", 3000, code)?
+        assert no == ["{\"Refused\":{\"why\":\"BadCode\"}}"] && h.seats[used].leave
+        let (next, _) = make_invite(.None, false, 1000)?
+        let (again, _) = enters(mut h, "9", "zork", 4000, next)?
+        assert user_at(h, again) == "zork" && what_is(next, 5000)? is .New
+        // A way back into somebody's Coven says whose it is, and is for `Claim`.
+        let (back, _) = make_invite(user_named("zork")?, false, 1000)?
+        assert what_is(back, 2000)? == .Back { user: "zork" }
+        assert enters(mut h, "5", "late", 6000, back)?.1 == ["{\"Refused\":{\"why\":\"BadCode\"}}"]
+    }
+}
+
+test "who asks to come in waits for the host" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = open_hub()?
+        joined(mut h, "kaia", 1000)?
+        h.doors.asks = true
+        let _ = heard(mut h, 0)
+        let (_, told) = enters(mut h, "9", "Zork", 2000)?
+        assert told == ["{\"Outside\":{\"platform\":\"twitch\",\"name\":\"Zork\",\"asked\":true,\"hostless\":false}}"]
+        assert heard(mut h, 0) == ["{\"Asking\":{\"waiting\":1,\"name\":\"Zork\"}}"]
+        assert people()?.1[0].login == "zork" && people()?.1[0].since_ms == 7000 && people()?.1[0].decided.is_none()
+        // Asking again changes nothing, and turning them away ends it.
+        assert enters(mut h, "9", "Zork", 8000)?.1[0].contains("\"asked\":true") && heard(mut h, 0).is_empty()
+        assert h.decide("twitch", "zork", .TurnAway, 9000)? == "" && heard(mut h, 0) == ["{\"Asking\":{\"waiting\":0,\"name\":\"\"}}"]
+        assert enters(mut h, "9", "Zork", 14000)?.1[0].contains("\"asked\":false")
+        assert h.decide("twitch", "https://www.twitch.tv/Zork", .LetIn, 20000)? == ""
+        let (at, _) = enters(mut h, "9", "Zork", 21000)?
+        assert user_at(h, at) == "Zork"
+        let (members, guests) = people()?
+        assert guests.is_empty() && members.len() == 2 && members[1].name == "Zork" && !members[1].host && members[1].devices == 1
+        // Somebody who is here, and a name that can't be one.
+        assert h.decide("twitch", "zork", .LetIn, 30000)? == "zork is here already."
+        assert h.decide("twitch", "no name", .LetIn, 30000)? == "\"no name\" isn't a name on Twitch."
+    }
+}
+
+test "a login goes on after the app was away, also when it was decided meanwhile" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = open_hub()?
+        joined(mut h, "kaia", 1000)?
+        h.doors = Doors { platform: "twitch", login: "kaia" }
+        let at = at_door(mut h, "", 2000)?
+        let first = heard(mut h, at)[0].clone()
+        let key = cut(cut(first, "\"key\":\"").1, "\"").0
+        assert key.len() == 43 && h.is_entering(h.seats[at].id)
+        // The phone froze the app, and its connection is gone.
+        let _ = try h.seats.swap_remove(at)
+        let back = sit(mut h, 50)
+        h.ask(back, .Return { version: protocol.VERSION, key: key.clone() }, 9000)?
+        assert heard(mut h, back) == [first]
+        let _ = try h.seats.swap_remove(back)
+        h.tend(12000)?
+        done(mut h, as_twitch("7", "kaia"), 12000)?
+        let last = sit(mut h, 51)
+        h.ask(last, .Return { version: protocol.VERSION, key: key.clone() }, 13000)?
+        let got = heard(mut h, last)
+        assert got[0] == "{\"Claimed\":{\"token\":\"$key\"}}" && user_at(h, last) == "kaia"
+        // What went wrong waits too, once, and nobody else's key does anything.
+        let other = at_door(mut h, "", 20000)?
+        let other_key = cut(cut(heard(mut h, other)[0], "\"key\":\"").1, "\"").0
+        let _ = try h.seats.swap_remove(other)
+        done(mut h, as_twitch("9", "zork"), 25000)?
+        for (key, want) in [(other_key.clone(), "{\"Outside\":"), (other_key.clone(), "{\"LoginOver\":"), ("made up", "{\"LoginOver\":")] {
+            let next = sit(mut h, h.seats.len() + 60)
+            h.ask(next, .Return { version: protocol.VERSION, key: key.clone() }, 26000)?
+            assert heard(mut h, next)[0].starts_with(want) && user_at(h, next) == ""
+        }
+    }
+}
+
+test "a guest gives up, or takes too long, and there are never too many" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = open_hub()?
+        joined(mut h, "kaia", 1000)?
+        let at = at_door(mut h, "", 2000)?
+        h.ask(at, .StopLogin, 3000)?
+        assert h.logins.is_empty() && !h.is_entering(h.seats[at].id)
+        let slow = at_door(mut h, "", 4000)?
+        let _ = heard(mut h, slow)
+        h.tend(4000 + 1801000)?
+        assert heard(mut h, slow)[0].contains("LoginOver") && h.logins.is_empty()
+        for i in 0..MAX_GUESTS { let _ = at_door(mut h, "", 2000000)? }
+        let full = at_door(mut h, "", 2000000)?
+        assert heard(mut h, full) == ["{\"Refused\":{\"why\":\"TooManyTries\"}}"]
+        // One who went away makes room.
+        let _ = try h.seats.swap_remove(slow + 1)
+        let next = at_door(mut h, "", 2070000)?
+        assert heard(mut h, next)[0].contains("LoginCode") && h.guests_waiting() == MAX_GUESTS
+    }
+}
+
+test "Kick signs in too, and its page asks about the device" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = open_hub()?
+        h.doors = Doors { platform: "kick", login: "kaia_tv" }
+        let at = sit(mut h, 1)
+        h.ask(at, .Enter { version: protocol.VERSION, platform: "kick", device: "Kaia's phone" }, 1000)?
+        let told = heard(mut h, at)[0].clone()
+        let state = cut(cut(told, "&state=").1, "&").0
+        assert state.ends_with(GUEST_END) && url_safe(state, 45, 128)
+        h.came_back(state, "abc", 2000)
+        done(mut h, .Granted { grant: Grant { access: "t", refresh: "r", seconds: 7200, id: "3", login: "Kaia-TV", name: "Kaia-TV", mods: .None } }, 3000)?
+        assert user_at(h, at) == "Kaia-TV"
+        h.doors.shut = true
+        h.ask(sit(mut h, 2), .Knock { version: protocol.VERSION, code: "" }, 4000)?
+        assert heard(mut h, 1) == ["{\"Door\":{\"ways\":[],\"asks\":false,\"invited\":\"No\"}}"]
+        h.ask(1, .Enter { version: protocol.VERSION, platform: "kick", device: "x" }, 4000)?
+        assert heard(mut h, 1)[0].contains("LoginOver")
+    }
+}
+
+test "the first account signs in by itself, others when the user says so" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        assert ways_of(1)?.len() == 1 && ways_of(1)?[0].id == "7"
+        // A bot that both use.
+        for user in 1..3i64 { h.keep(user, "twitch", Grant { access: "b", refresh: "b$user", seconds: 7200, id: "77", login: "bot", name: "Bot", mods: .None }, 20000)? }
+        assert ways_of(1)?.len() == 1 && ways_of(2)?[0].id == "77"
+        let _ = heard(mut h, 0)
+        let bot = h.keys[1].account
+        h.ask(0, .AddWay { account: bot }, 21000)?
+        assert heard(mut h, 0)[0].contains("already signs in somebody else") && ways_of(1)?.len() == 1
+        h.ask(1, .RemoveWay { platform: "twitch", id: "77" }, 21000)?
+        h.ask(0, .AddWay { account: bot }, 22000)?
+        assert ways_of(1)?.len() == 2 && ways_of(2)?.is_empty()
+        // Logging out of an account ends what Coven does with it, and not the way in.
+        h.ask(0, .Logout { account: bot }, 23000)?
+        assert ways_of(1)?.len() == 2
+    }
+}
+
+test "removing a user leaves nothing of theirs" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        h.keep(2, "twitch", Grant { access: "b", refresh: "b2", seconds: 7200, id: "77", login: "zork", name: "Zork", mods: .None }, 20000)?
+        h.ask(1, .SetRules { rules: [protocol.Rule { text: "x" }] }, 20000)?
+        h.ask(1, .Add { platform: "kick", name: "xqc" }, 20000)?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.errands = []
+        assert h.remove_user(1, 21000)? == "The host can't be removed."
+        assert h.remove_user(2, 21000)? == ""
+        assert h.seats[1].leave && heard(mut h, 1) == ["{\"Refused\":{\"why\":\"BadToken\"}}"]
+        assert h.errands.len() == 1 && h.errands[0].task is .Revoke && h.keys.len() == 1
+        for table in sql.column<str>(sql"SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%user_id%' AND name NOT IN ('messages', 'youtube_bans')")? {
+            assert count_of(table, 2)? == 0
+        }
+        assert user_named("zork")?.is_none() && h.names.lookup("kick xqc").is_none() && h.names.lookup("twitch forsen").is_some()
+    }
+}
+
+/// How many rows of a table are a user's.
+fn count_of(table: str, user: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    match table {
+        "user_channels" => sql"SELECT count(*) FROM user_channels WHERE user_id = $user".scalar<i64>()?
+        "devices" => sql"SELECT count(*) FROM devices WHERE user_id = $user".scalar<i64>()?
+        "codes" => sql"SELECT count(*) FROM codes WHERE user_id = $user".scalar<i64>()?
+        "ways" => sql"SELECT count(*) FROM ways WHERE user_id = $user".scalar<i64>()?
+        "accounts" => sql"SELECT count(*) FROM accounts WHERE user_id = $user".scalar<i64>()?
+        "layouts" => sql"SELECT count(*) FROM layouts WHERE user_id = $user".scalar<i64>()?
+        "rules" => sql"SELECT count(*) FROM rules WHERE user_id = $user".scalar<i64>()?
+        "filters" | "ignores" | "looked" | "modding" | "notes" | "own_commands" | "picks" | "google_apps" | "plugins" | "unseen" | "themes" | "follows" | "languages" | "whispers" => 0
+        // A new table with a user in it: `Hub.remove_user` must empty it too, and then it belongs above.
+        _ => 1
+    }
+}
+
+test "accounts from before signed their users in by themselves" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate([m.clone() for m in migrations() if m.version < 25])?
+        for (id, name, host) in [(1i64, "old", 0i64), (2i64, "host", 1i64), (3i64, "late", 0i64)] { let _ = sql"INSERT INTO users(id, name, host, made_ms) VALUES($id, $name, $host, 1)".exec()? }
+        for (user, platform, id) in [(1i64, "twitch", "7"), (2i64, "twitch", "7"), (2i64, "twitch", "8"), (2i64, "youtube", "y"), (3i64, "twitch", "9"), (3i64, "kick", "3")] {
+            let _ = sql"INSERT INTO accounts(user_id, platform, platform_id, login, name, refresh) VALUES($user, $platform, $id, 'x', 'X', 'r')".exec()?
+        }
+        let _ = sql.migrate(migrations())?
+        assert ways_of(1)?.is_empty() && [w.id.clone() for w in ways_of(2)?] == ["7"] && [w.id.clone() for w in ways_of(3)?] == ["9", "3"]
+    }
+}
+
+test "the settings say who the host is and how people come in" {
+    let .Ok(plain) = read_setup("", "coven.toml") else { assert false; return }
+    let .Ok(d) = plain.doors() else { assert false; return }
+    assert d.login == "" && !d.asks && !d.shut
+    let .Ok(set) = read_setup("host = \"kick:Kaia-TV\"\njoin = \"ask\"\nsign_in = false", "coven.toml") else { assert false; return }
+    let .Ok(d2) = set.doors() else { assert false; return }
+    assert d2.platform == "kick" && d2.login == "kaia_tv" && d2.asks && d2.shut
+    assert read_host("Kaia") == .Some(("twitch", "kaia"))
+    for bad in ["host = \"0.0.0.0\"", "host = \"youtube:kaia\"", "join = \"open\"", "sign_in = \"yes\""] {
+        let .Ok(s) = read_setup(bad, "coven.toml") else { assert false; return }
+        assert s.doors().is_err()
+    }
+    let app = TwitchApp { id: "a", secret: "" }
+    let kick = KickApp { id: "", secret: "", back: "" }
+    assert Doors { platform: "twitch", login: "kaia" }.opens(app, kick) && !Doors { platform: "kick", login: "kaia" }.opens(app, kick) && !Doors {}.opens(app, kick)
+}

@@ -35,8 +35,10 @@ Everything Coven keeps for you moves along: channels, messages, themes and login
    ```
 
 3. Put `id = "g701dutqpfzcz6zgwutqsdlvzxs36h"` under `[twitch]` in the new server's `coven.toml`, without a secret. That is Coven's own Twitch app, which your login was made with. With another app you only have to log in again.
-4. Start the new server, and run `coven-server invite NAME` there (with Docker `docker compose exec coven coven-server invite NAME`) with the name that Settings, *Devices and invites* shows. It prints a link.
-5. In Coven, press *Sign out* under Settings, *Accounts*, and paste the link.
+4. Start the new server.
+5. In Coven, press *Sign out* under Settings, *Accounts*. Then type the new server's address and log in with the Twitch or Kick account you already used in Coven. It opens what you had.
+
+If you never logged in to Twitch or Kick in Coven, run `coven-server invite NAME` on the new server (with Docker `docker compose exec coven coven-server invite NAME`), with the name that Settings, *Devices*, shows. It prints a link to paste instead.
 
 ## Run a server and the app yourself, on one Mac
 
@@ -44,8 +46,8 @@ Everything Coven keeps for you moves along: channels, messages, themes and login
 git clone https://github.com/datagutt/coven && cd coven
 blood build coven_server.main --release -o coven-server
 blood build coven.main --release -o coven
-COVEN_URL=http://localhost:8080 ./coven-server   # prints an invite link
-./coven                                          # paste the link, pick a name
+COVEN_URL=http://localhost:8080 ./coven-server   # prints a link for its host
+./coven                                          # paste the link, and log in or pick a name
 ```
 
 `tools/bundle.sh` builds the app as `Coven.app`, with an icon and the server for *Use this computer* in it. Notifications work only from there. It is for this Mac: giving it to others needs a paid Apple developer account, as the script explains.
@@ -313,13 +315,29 @@ On a server of your own Coven is always on, and your phone and other computers r
 
 ```sh
 git clone https://github.com/datagutt/coven && cd coven
-cp config/coven.example.toml config/coven.toml   # change what you like, such as the Twitch app
+cp config/coven.example.toml config/coven.toml   # give it your name and a Twitch or Kick app, see below
 echo COVEN_HOST=chat.example.com > .env
 docker compose up -d
-docker compose logs coven                        # shows the first invite link
 ```
 
+In `coven.toml`, set `host` to your name on Twitch, or to `kick:NAME`. Then open Coven, type `chat.example.com` and log in with that account. That makes you the server's host. For this the server needs an app of yours at [Twitch](#sending-and-moderating) or [Kick](#kick-and-youtube). Without one, or without `host`, `docker compose logs coven` shows a link to paste into Coven instead.
+
 `compose.yaml` starts the image of the latest release, with Caddy in front, which gets a certificate for HTTPS by itself. To bring your messages and logins along from another computer, see [Moving to a server that is always on](#moving-to-a-server-that-is-always-on).
+
+### Who comes in
+
+Everybody signs in with their Twitch or Kick account, and the same account opens the same Coven on every device. Nobody comes in unless the host lets them. You do that in your browser, at `https://chat.example.com/admin` or with *Manage server* under Settings, *Accounts*. There you can:
+
+- let someone in by their name on Twitch or Kick, or make a link that works once
+- let anyone ask to come in, and answer them. The app tells you when somebody asks
+- see who has an account and when they last signed in, and remove them with all that is theirs
+- turn off signing in with Twitch and Kick, so that only links work
+
+Twitch's login shows a code. Somebody could send you such a code and ask you to allow it, and would then be signed in as you. So only allow one that your own Coven shows. Your other devices say when a new one signs in, and under Settings, *Devices*, you can remove it.
+
+People without such an account join with a link and a name. *Add a device* under Settings, *Devices*, then gives them a link for each further device, which a phone can scan.
+
+### Updating
 
 To update, run `git pull && docker compose pull && docker compose up -d`. App and server often need the same version, so update both. Before you do, take a copy of the database: it holds everything, logins too, and an older Coven can't read it afterwards. This stops the server, copies its folder to `backup`, and starts it again:
 

@@ -40,20 +40,47 @@ fn draw_phone(p: Phone, mut v: ui.View<Msg>) {
     if chat && p.tidings { v.key(.Escape, .{}, phone_msg("tidings")) } else if chat && p.server { v.key(.Escape, .{}, phone_msg("server")) } else if chat && p.list && !p.sheet() { v.key(.Escape, .{}, phone_msg("list")) }
 }
 
+/// Signing in, step by step as on a computer (`signing_in.blood`).
 fn draw_form(p: Phone, mut v: ui.View<Msg>) {
     let a = p.a
     let l = a.look
+    let at_door = a.arrival.door.is_some()
     v.col("form", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(20.0, 32.0) }) { mut v =>
-        say(mut v, "title", "Coven", 30.0, ui.FACE_BOLD, l.text)
-        say(mut v, "how", a.t("Paste the link you were given. A link from the host makes an account; a link from another of your devices signs this one in."), 15.0, ui.FACE_REGULAR, l.muted)
-        phone_entry(l, mut v, p.link, "link", a.t("Link"))
-        // Only an invite can make an account.
-        if p.link.value.contains("/i/") { phone_entry(l, mut v, p.name, "name", a.t("Your name, if this is a new account")) }
-        v.row("buttons", ui.Box { h: .Fixed(TOUCH), gap: 8.0, align: .Center }) { mut v =>
-            tap_button(mut v, "go", if a.busy { a.t("Connecting…") } else { a.t("Connect") }, 15.0, l.on_accent, .Some(l.accent), .SignIn)
-            if a.account.is_some() && !a.busy { tap_button(mut v, "retry", a.t("Try again without a link"), 15.0, l.text, .Some(l.raised), .Retry) }
+        say(mut v, "title", if at_door { a.arriving_at() } else { "Coven" }, if at_door { 22.0 } else { 30.0 }, ui.FACE_BOLD, l.text)
+        if a.arrival.door is .Some(d) { if a.arrival.way.is_empty() { draw_phone_door(p, mut v, d) } else { draw_phone_login(a, mut v) } } else {
+            say(mut v, "how", a.t("Type the address of your Coven server, or paste a link you were given."), 15.0, ui.FACE_REGULAR, l.muted)
+            phone_entry(l, mut v, p.link, "link", a.t("Address or link"))
+            v.row("buttons", ui.Box { h: .Fixed(TOUCH), gap: 8.0, align: .Center }) { mut v =>
+                tap_button(mut v, "go", if a.busy { a.t("Connecting…") } else { a.t("Continue") }, 15.0, l.on_accent, .Some(l.accent), .SignIn)
+                if a.account.is_some() && !a.busy { tap_button(mut v, "retry", a.t("Try again without a link"), 15.0, l.text, .Some(l.raised), .Retry) }
+            }
         }
+        if !a.outside_words().is_empty() { say(mut v, "outside", a.outside_words(), 15.0, ui.FACE_REGULAR, l.warn) }
         if !a.problem.is_empty() { say(mut v, "problem", a.known(a.problem), 15.0, ui.FACE_REGULAR, l.warn) }
+    }
+}
+
+fn draw_phone_door(p: Phone, mut v: ui.View<Msg>, d: Door) {
+    let a = p.a
+    let l = a.look
+    say(mut v, "how", a.door_words(d), 15.0, ui.FACE_REGULAR, l.muted)
+    if d.invited is .Back { .. } { v.row("as_row", ui.Box { h: .Fixed(TOUCH) }) { mut v => tap_button(mut v, "as", if a.busy { a.t("Connecting…") } else { a.t("Sign in") }, 15.0, l.on_accent, .Some(l.accent), arriving(.Claim)) } }
+    else { for w in d.ways { v.row("way $w", ui.Box { h: .Fixed(TOUCH) }) { mut v => tap_button(mut v, w, a.fill("Log in with {site}", [("site", .Text(protocol.platform_name(w)))]), 15.0, l.on_accent, .Some(l.accent), arriving(.Enter { platform: w.clone() })) } } }
+    if d.invited is .New {
+        if !d.ways.is_empty() { say(mut v, "bare", a.t("Or join without an account. Your other devices then need a link from this one."), 15.0, ui.FACE_REGULAR, l.muted) }
+        phone_entry(l, mut v, p.name, "name", a.t("Your name here"))
+        v.row("join_row", ui.Box { h: .Fixed(TOUCH) }) { mut v => tap_button(mut v, "join", if a.busy { a.t("Connecting…") } else { a.t("Join") }, 15.0, l.text, .Some(l.raised), arriving(.Claim)) }
+    }
+    v.row("else_row", ui.Box { h: .Fixed(TOUCH) }) { mut v => tap_button(mut v, "elsewhere", a.t("Use another address or link"), 15.0, l.accent, .None, arriving(.Elsewhere)) }
+}
+
+fn draw_phone_login(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "how", a.how_to_log_in(), 15.0, ui.FACE_REGULAR, l.muted)
+    if a.arrival.page is .Some(c) && !c.code.is_empty() { say(mut v, "code", c.code, 28.0, ui.FACE_MONO, l.text) }
+    v.row("buttons", ui.Box { h: .Fixed(TOUCH), gap: 8.0, align: .Center }) { mut v =>
+        if a.arrival.page is .Some(c) { tap_button(mut v, "open", a.fill("Open {site}", [("site", .Text(protocol.platform_name(a.arrival.way)))]), 15.0, l.on_accent, .Some(l.accent), .Browse { url: c.url.clone() }) }
+        tap_button(mut v, "cancel", a.t("Cancel"), 15.0, l.text, .Some(l.raised), arriving(.Stop))
     }
 }
 

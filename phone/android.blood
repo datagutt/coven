@@ -106,7 +106,7 @@ pub fn phone_open(snapshot: [u8]) -> u64 {
         p.a.tells = true
         p.a.speak_as_phone()
         if p.a.account is .Some(x) { p.a.screen = .Chat; p.a.typed = load_drafts(p.dir); p.a.tell.push(.SignIn { account: x.clone() }) }
-        else if std.sys.Env.var("COVEN_LINK") is .Some(link) { let n = link.len(); p.link.set(move link, n, n) }
+        else if std.sys.Env.var("COVEN_LINK") is .Some(link) { p.open(link) }
         if std.sys.Env.var("COVEN_GO") is .Some(n) { p.going = std.num.parse_i64(n) ?? 0 }
         if snapshot.len() == 16 { p.back_to = .Some((std.bytes.load_u64_le(snapshot, 0).to_i64(), std.bytes.load_u64_le(snapshot, 8).to_i64())) }
         let s = ui.android.Surface.new<Msg>(4096, .Dark)
@@ -188,10 +188,12 @@ fn Droid.event(mut d: Droid, handle: u64, e: ui.engine.HostEvent, text: [u8]) ->
     else if e.kind == ui.engine.EV_UP || e.kind == ui.engine.EV_SCROLL || e.kind == ui.engine.EV_BLUR || e.kind == ui.engine.EV_RESIZE { d.rests = .None }
     match e.kind {
         ui.android.EV_EXTERNAL => {
+            if e.a == AWAKE && d.p.a.account.is_none() && d.p.a.return_to_login() { d.send() }
             if e.a == AWAKE && d.p.a.account is .Some(x) && !d.p.a.busy { d.p.a.tell.push(.SignIn { account: x.clone() }); d.send() }
             // Nobody looks, and messages would only cost battery. What may be worth a notification is for the service.
             if e.a == LEFT && !d.p.a.busy { d.p.seen = 0; d.p.a.tell.push(.Leave); d.send() }
             if e.a == GO && text.len() == 8 { d.p.shut(); d.p.list = false; d.p.tidings = false; d.p.server = false; d.p.going = std.bytes.load_u64_le(text, 0).to_i64(); d.s.inner.window.invalidate() }
+            if e.a == OPEN { d.p.open(std.text.from_utf8_slice(text) ?? ""); d.send(); d.s.inner.window.invalidate() }
             if d.hear() { d.s.inner.window.invalidate() }
         }
         ui.android.EV_EDGES => if ui.android.Edges.decode(text) is .Some(all) { d.p.edges = all.combined(); d.s.inner.window.invalidate() }

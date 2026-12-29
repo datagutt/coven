@@ -13,6 +13,9 @@ const GOOGLE: u32 = 8
 const GOOGLE_YES: u32 = 9
 const LOCAL_ASK: u32 = 10
 const LOCAL_STOP: u32 = 11
+const ADMIN_PAGE: u32 = 12
+const ADMIN_DO: u32 = 13
+const ADMIN_LINK: u32 = 14
 
 /// Pictures are served by the workers in `pictures.blood`.
 pub const IMAGES: str = "/v1/image"
@@ -28,6 +31,9 @@ pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, local: Option<L
         b.add(.Post, TUBE_BACK, GOOGLE_YES)?
         if local.is_some() { b.add(.Get, "${protocol.LOCAL_PATH}/{key}", LOCAL_ASK)?; b.add(.Post, "${protocol.LOCAL_PATH}/{key}", LOCAL_STOP)? }
         b.add_with_plan(.Get, "$IMAGES/{secret}/{source}/{id}", PICTURE, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Get, ADMIN, ADMIN_PAGE, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Get, "$ADMIN/{code}", ADMIN_LINK, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, ADMIN, ADMIN_DO, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
         b.add(.Get, protocol.PATH, SOCKET, http.RoutePolicy { route_kind: .Upgrade })?
     }
 
@@ -35,8 +41,8 @@ pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, local: Option<L
         if http.unmatched_response(req) is .Some(r) { return .Reply(if r.status == 404 { plain_page(404, lost_poster(), LOST_WORDS) } else { r }) }
         match req.route_id {
             HOME => .Reply(plain_page(200, home_poster(), HOME_WORDS))
-            INVITE_LINK => .Reply(plain_page(200, invite_poster(), INVITE_WORDS))
-            DEVICE_LINK => .Reply(plain_page(200, device_poster(), DEVICE_WORDS))
+            INVITE_LINK => .Reply(send_page(200, link_page(invite_poster(), INVITE_WORDS, "i", req.param(0) ?? "", req.header("host") ?? "", req.header("user-agent") ?? "")))
+            DEVICE_LINK => .Reply(send_page(200, link_page(device_poster(), DEVICE_WORDS, "d", req.param(0) ?? "", req.header("host") ?? "", req.header("user-agent") ?? "")))
             KICK | KICK_YES => .Reply(login_page(req, "kick", KICK_BACK, hub, wake))
             GOOGLE | GOOGLE_YES => .Reply(login_page(req, "youtube", TUBE_BACK, hub, wake))
             LOCAL_ASK | LOCAL_STOP => .Reply(if local is .Some(l) { l.answer(stops, req) } else { http.Response.status(404) })
@@ -68,13 +74,45 @@ fn upgrade(req: http.Request) -> Option<http.Outcome> {
     .Some(.Upgrade { head })
 }
 
+/// How long the hub may take for a page.
+const ADMIN_WAIT_NS: u64 = 10000000000
+
+/// Has the hub answer a request for one of the host's pages. `safe` says that browsers come over https.
+fn ask_admin(req: http.Request, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, turns: std.sync.Shared<std.sync.Mutex<u64>>, desk: std.sync.Channel<AdminReply>, safe: bool) -> http.Response needs { std.sys.Net } {
+    let post = req.route_id == ADMIN_DO
+    let form: Vec<(str, str)> = if post { http.Form.parse(std.text.from_utf8_slice(req.body_bytes()) ?? "") } else { [] }
+    let cookie = http.Cookie.get(req.header("cookie") ?? "", ADMIN_COOKIE) ?? ""
+    let code = if req.route_id == ADMIN_LINK { req.param(0) ?? "" } else { "" }
+    let answer: Option<AdminReply> = .None
+    // One after the other, so that the next answer is ours, unless an earlier one came too late.
+    std.sync.Shared.with_mutex(turns) { mut turn =>
+        turn += 1
+        let ask = AdminAsk { turn, code: code.clone(), post, form: form.clone(), cookie: cookie.clone() }
+        match hub.send(.Asked { ask }) {
+            .Ok(()) => {
+                wake.wake()
+                while answer.is_none() { match desk.recv_timeout(ADMIN_WAIT_NS) { .Ok(r) => if r.turn == turn { answer = .Some(r) }, .Err(_) => break } }
+            }
+            .Err(e) => discard(move e)
+        }
+    }
+    let r = answer ?? return plain_page(503, sad_poster(), "<h1>Not now.</h1><p>The server is busy or about to stop. Try again in a moment.</p>")
+    let out = if r.go.is_empty() { send_page(r.status, r.page.clone()) } else { http.Response.status(r.status).with_header("Location", r.go).with_header("Cache-Control", "no-store") }
+    if r.wait { out = out.with_header("Refresh", "3") }
+    if r.cookie is .Some(value) {
+        let options = http.CookieOptions { path: ADMIN.clone(), max_age: .Some(if value.is_empty() { 0 } else { (ADMIN_MS / 1000).to_u64() }), same_site: .Lax, secure: safe, http_only: true }
+        out = out.with_header("Set-Cookie", http.Cookie.format(ADMIN_COOKIE, value, options) ?? "")
+    }
+    out
+}
+
 /// Lets go of what a stopped hub didn't take.
 fn discard(move e: std.sync.SendError<ToHub>) needs { std.sys.Net } {
     let item = match move e { .Closed { item } => item, .Full { item } => item }
-    match move item { .Socket { fd, .. } => std.sys.Net.close_quiet(move fd), .News(_) => {}, .Offered(_) => {}, .Ran(_) => {}, .CameBack { .. } => {}, .Overheard(_) => {}, .Worn(_) => {}, .Played(_) => {}, .Recalled(_) => {}, .Aired(_) => {}, .Learned(_) => {}, .Rendered(_) => {}, .Stop => {} }
+    match move item { .Socket { fd, .. } => std.sys.Net.close_quiet(move fd), .News(_) => {}, .Offered(_) => {}, .Ran(_) => {}, .CameBack { .. } => {}, .Asked { .. } => {}, .Overheard(_) => {}, .Worn(_) => {}, .Played(_) => {}, .Recalled(_) => {}, .Aired(_) => {}, .Learned(_) => {}, .Rendered(_) => {}, .Stop => {} }
 }
 
 /// Closes the hub's inbox and any connection still in it.
 fn empty(move hub: std.sync.Channel<ToHub>) needs { std.sys.Net } {
-    hub.close_drain() { move m => match move m { .Socket { fd, .. } => std.sys.Net.close_quiet(move fd), .News(_) => {}, .Offered(_) => {}, .Ran(_) => {}, .CameBack { .. } => {}, .Overheard(_) => {}, .Worn(_) => {}, .Played(_) => {}, .Recalled(_) => {}, .Aired(_) => {}, .Learned(_) => {}, .Rendered(_) => {}, .Stop => {} } }
+    hub.close_drain() { move m => match move m { .Socket { fd, .. } => std.sys.Net.close_quiet(move fd), .News(_) => {}, .Offered(_) => {}, .Ran(_) => {}, .CameBack { .. } => {}, .Asked { .. } => {}, .Overheard(_) => {}, .Worn(_) => {}, .Played(_) => {}, .Recalled(_) => {}, .Aired(_) => {}, .Learned(_) => {}, .Rendered(_) => {}, .Stop => {} } }
 }

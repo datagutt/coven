@@ -27,7 +27,7 @@ import org.bloodlang.ui.BloodView;
 
 /** What the app's own code (phone.c) asks of Android. Called from any thread. */
 final class Phone {
-    private static final int NEWS = 1, AWAKE = 2, LEFT = 3, GO = 4;
+    private static final int NEWS = 1, AWAKE = 2, LEFT = 3, GO = 4, OPEN = 5;
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final Runnable frame = () -> { BloodView v = Phone.view; if (v != null) v.requestFrame(); };
     static volatile BloodView view;
@@ -122,6 +122,12 @@ final class Phone {
     static void go(long channel) {
         BloodView v = view;
         if (v != null) v.postEvent(GO, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(channel).array());
+    }
+
+    /** Shows where a link leads, for whoever pressed it in the browser. */
+    static void open(String link) {
+        BloodView v = view;
+        if (v != null) v.postEvent(OPEN, link.getBytes(StandardCharsets.UTF_8));
     }
 
     /** Whether there are notifications while the app isn't on screen: 0 for no, 1 for yes, 2 when Android doesn't let them through. */

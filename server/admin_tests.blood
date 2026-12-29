@@ -1,0 +1,130 @@
+namespace coven_server
+
+/// A browser at `/admin`.
+struct Browser { cookie: str = "", page: str = "" }
+
+/// Follows where the server sends it, as browsers do.
+fn Browser.send(mut b: Browser, mut h: Hub, fields: Vec<(str, str)>, now: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let form = fields.clone()
+    if !form.is_empty() && b.page.contains("name=\"word\" value=\"") { form.push(("word", cut(cut(b.page, "name=\"word\" value=\"").1, "\"").0)) }
+    let r = h.admin_page(AdminAsk { post: !fields.is_empty(), form, cookie: b.cookie.clone() }, now)?
+    b.take(mut h, r, now)?
+}
+
+fn Browser.take(mut b: Browser, mut h: Hub, r: AdminReply, now: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    if r.cookie is .Some(c) { b.cookie = c.clone() }
+    if r.go.is_empty() { b.page = r.page.clone(); return }
+    let next = h.admin_page(AdminAsk { cookie: b.cookie.clone() }, now)?
+    b.page = next.page.clone()
+}
+
+fn does(what: str) -> (str, str) { ("do", what.clone()) }
+
+test "the host signs in to the pages with their account, and nobody else does" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        h.keep(2, "twitch", Grant { access: "b", refresh: "b2", seconds: 7200, id: "77", login: "zork", name: "Zork", mods: .None }, 20000)?
+        for (id, inside) in [("77", false), ("5", false), ("7", true)] {
+            h.errands = []
+            let b = Browser {}
+            b.send(mut h, [], 30000)?
+            assert b.page.contains("Log in with Twitch") && !b.page.contains("Kaia") && b.cookie.is_empty()
+            b.send(mut h, [does("login"), ("platform", "twitch")], 30000)?
+            assert b.cookie.len() == 43 && b.page.contains("One moment")
+            done(mut h, .Code { device: "d$id", code: "WXYZ", url: "https://www.twitch.tv/activate", seconds: 1800, every: 5 }, 30000)?
+            b.send(mut h, [], 31000)?
+            assert b.page.contains("WXYZ") && b.page.contains("https://www.twitch.tv/activate")
+            h.tend(36000)?
+            let users = sql"SELECT count(*) FROM users".scalar<i64>()?
+            let machines = sql"SELECT count(*) FROM devices".scalar<i64>()?
+            done(mut h, as_twitch(id, "n$id"), 36000)?
+            b.send(mut h, [], 37000)?
+            assert b.page.contains("Who is here") == inside && b.page.contains("n$id isn") == !inside
+            // Signing in there makes neither a user nor a device.
+            assert sql"SELECT count(*) FROM users".scalar<i64>()? == users && sql"SELECT count(*) FROM devices".scalar<i64>()? == machines
+        }
+    }
+}
+
+test "a new server's host can start on the pages" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = open_hub()?
+        h.doors = Doors { platform: "twitch", login: "kaia" }
+        let b = Browser {}
+        b.send(mut h, [does("login"), ("platform", "twitch")], 1000)?
+        done(mut h, .Code { device: "d", code: "WXYZ", url: "https://www.twitch.tv/activate", seconds: 1800, every: 5 }, 1000)?
+        h.tend(6000)?
+        done(mut h, as_twitch("7", "Kaia"), 6000)?
+        b.send(mut h, [], 7000)?
+        assert b.page.contains("<b>Kaia</b><i>host</i>") && b.page.contains("No device")
+        // After twelve hours they sign in again.
+        b.send(mut h, [], 7000 + ADMIN_MS)?
+        assert b.page.contains("Log in with Twitch")
+    }
+}
+
+test "the app opens the pages with a link that works once, soon" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(1, .Manage, 20000)?
+        assert heard(mut h, 1) == ["{\"Failed\":{\"what\":\"Only the host can do that.\"}}"]
+        h.ask(0, .Manage, 20000)?
+        let told = heard(mut h, 0)[0].clone()
+        let code = cut(cut(told, "$ADMIN/").1, "\"").0
+        let b = Browser {}
+        let r = h.admin_page(AdminAsk { code: code.clone() }, 21000)?
+        b.take(mut h, r, 21000)?
+        assert b.page.contains("Who is here")
+        assert h.admin_page(AdminAsk { code }, 21000)?.status == 404
+        h.ask(0, .Manage, 20000)?
+        let next = heard(mut h, 0)[0].clone()
+        let late = cut(cut(next, "$ADMIN/").1, "\"").0
+        assert h.admin_page(AdminAsk { code: late }, 20000 + ADMIN_LINK_MS)?.status == 404
+    }
+}
+
+test "the host decides on the pages, and only with a form of theirs" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        h.doors.url = "https://chat.example.com"
+        let b = Browser { cookie: h.admin_open(1, 1000)? }
+        b.send(mut h, [], 2000)?
+        // From another site, without the word.
+        let _ = h.admin_page(AdminAsk { post: true, form: [does("joining"), ("join", "ask"), ("sign_in", "true")], cookie: b.cookie.clone() }, 2000)?
+        assert !h.doors.asks
+        b.send(mut h, [does("joining"), ("join", "ask"), ("sign_in", "true")], 2000)?
+        assert h.doors.asks && !h.doors.shut && b.page.contains("Saved.")
+        b.send(mut h, [], 2000)?
+        assert !b.page.contains("Saved.")
+        let again = Hub.new()?
+        again.take_doors(Doors { login: "kaia" })?
+        assert again.doors.asks && again.doors.login == "kaia"
+        again.take_doors(Doors { fixed: ["join"] })?
+        assert !again.doors.asks
+        // Somebody asks, with a name that is no name for a page.
+        let _ = enters(mut h, "9", "abe", 3000)?
+        let _ = sql"UPDATE guests SET name = '<b>Abe'".exec()?
+        b.send(mut h, [], 9000)?
+        assert b.page.contains("&lt;b&gt;Abe") && b.page.contains("They want to come in")
+        b.send(mut h, [does("let_in"), ("platform", "twitch"), ("name", "abe")], 9000)?
+        assert b.page.contains("can come in now") && b.page.contains("may come in and hasn't yet")
+        b.send(mut h, [does("invite")], 9000)?
+        assert b.page.contains("https://chat.example.com/i/")
+        b.send(mut h, [does("back"), ("id", "2")], 9000)?
+        assert b.page.contains("signs in as zork")
+        // Removing takes two steps, and the host stays.
+        b.send(mut h, [does("remove"), ("id", "2")], 9000)?
+        assert b.page.contains("Erase their channels") && user_named("zork")?.is_some()
+        b.send(mut h, [does("remove_yes"), ("id", "2")], 9000)?
+        assert b.page.contains("zork is gone") && user_named("zork")?.is_none()
+        b.send(mut h, [does("remove_yes"), ("id", "1")], 9000)?
+        assert b.page.contains("The host can")
+        let was = b.cookie.clone()
+        b.send(mut h, [does("out")], 9000)?
+        assert b.cookie.is_empty() && h.admin_page(AdminAsk { cookie: was }, 9000)?.page.contains("Log in with Twitch")
+    }
+}

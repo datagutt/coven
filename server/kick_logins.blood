@@ -5,10 +5,12 @@
 ///   that user asks for a login, so nobody can put an account into somebody else's Coven.
 /// - The user who made it could still send the login page to somebody else and get *their* Kick
 ///   account. So the page the browser comes back to says who will get the account and waits for a
-///   click. The name is part of `state`, so changing it makes the login fail.
+///   click. The name is part of `state`, so changing it makes the login fail. For a guest it is their
+///   device's, and `state` ends in `.in`.
 namespace coven_server
 
 const KICK_LOGIN_MS: i64 = 600000
+const GUEST_END: str = ".in"
 /// Kick's longest timeout, 7 days, and its longest reason and message.
 const KICK_TIMEOUT: u64 = 604800
 const KICK_REASON: u64 = 100
@@ -19,19 +21,21 @@ fn url64(b: [u8]) -> str { std.enc.base64_str(b, .UrlNoPad) }
 fn Hub.log_in_to_kick(mut h: Hub, at: u64, user: i64, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
     let seat = h.seats[at].id
     if h.kick_page.is_empty() { h.tell_seat(seat, .LoginOver { problem: "The host hasn't given this server a Kick app yet. The README says how." }); return }
-    h.open_page(at, user, "kick", h.kick_page.clone(), now_ms)?
+    h.open_page(seat, user, "kick", h.kick_page.clone(), h.name_at(at), .None, now_ms)?
 }
 
-/// Starts a login on a platform's own page.
-fn Hub.open_page(mut h: Hub, at: u64, user: i64, platform: str, page: str, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
-    let seat = h.seats[at].id
-    let name = if h.seats[at].session is .Some(s) { s.user.clone() } else { "" }
-    let state = "${secret(32)?}.${url64(std.bytes.of_str(name))}"
+/// The name of the user at a seat.
+fn Hub.name_at(h: Hub, at: u64) -> str { if h.seats[at].session is .Some(s) { s.user.clone() } else { "" } }
+
+/// Starts a login on a platform's own page. `name` is who will get the account.
+fn Hub.open_page(mut h: Hub, seat: u64, user: i64, platform: str, page: str, name: str, guest: Option<Guest>, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
+    let end = if guest.is_some() { GUEST_END.clone() } else { "" }
+    let state = "${secret(32)?}.${url64(std.bytes.of_str(name))}$end"
     let verifier = secret(32)?
     let url = "$page&state=$state&code_challenge=${url64(std.crypto.sha256(verifier))}"
     h.stop_login(user)
-    h.logins.push(Login { platform: platform.clone(), user, seat, device: state, verifier, ends: now_ms + KICK_LOGIN_MS })
-    h.tell_seat(seat, .LoginCode { url, code: "", expires_ms: now_ms + KICK_LOGIN_MS })
+    h.logins.push(Login { platform: platform.clone(), user, seat, device: state, verifier, ends: now_ms + KICK_LOGIN_MS, url, guest: guest.clone() })
+    h.show_login(h.logins.len() - 1)
 }
 
 /// A browser came back from a platform with `code`, or with "" when the user said no.
@@ -39,7 +43,13 @@ pub fn Hub.came_back(mut h: Hub, state: str, code: str, now_ms: i64) {
     for i in 0..h.logins.len() {
         let l = h.logins[i].clone()
         if l.verifier.is_empty() || now_ms > l.ends || !std.crypto.ct_eq(l.device, state) { continue }
-        if code.is_empty() { h.stop_login(l.user); h.tell_seat(l.seat, .LoginOver { problem: "${protocol.platform_name(l.platform)} didn't get your permission. Start again if you want to log in." }); return }
+        if code.is_empty() {
+            let over = protocol.Event.LoginOver { problem: "${protocol.platform_name(l.platform)} didn't get your permission. Start again if you want to log in." }
+            if l.guest.is_some() { h.end_guest(i, over, now_ms); return }
+            h.stop_login(l.user)
+            h.tell_seat(l.seat, over)
+            return
+        }
         // Without its verifier the login can't be used again.
         h.logins[i].verifier = ""
         h.logins[i].ends = now_ms + 60000
@@ -95,7 +105,10 @@ fn login_page(req: http.Request, platform: str, back: str, hub: std.sync.Channel
     let fields = http.Form.parse(std.text.from_utf8_slice(req.query()) ?? "")
     let state = http.Form.get_cloned(fields, "state") ?? ""
     let code = http.Form.get_cloned(fields, "code") ?? ""
-    let name: Option<str> = try { std.text.from_utf8(std.enc.base64_decode_vec(std.bytes.of_str(cut(state, ".").1), .UrlNoPad)?)? }
+    let packed = cut(state, ".").1
+    let guest = packed.ends_with(GUEST_END)
+    if guest { packed = packed[0..packed.len() - GUEST_END.len()].clone() }
+    let name: Option<str> = try { std.text.from_utf8(std.enc.base64_decode_vec(std.bytes.of_str(packed), .UrlNoPad)?)? }
     let on = protocol.platform_name(platform)
     let nothing = !url_safe(state, 45, 128) || name.is_none() || !(code.is_empty() || url_safe(code.replace("/", ""), 1, 1024))
     let ends = req.method() == .Post || code.is_empty()
@@ -109,6 +122,16 @@ fn login_page(req: http.Request, platform: str, back: str, hub: std.sync.Channel
         if hub.send(.CameBack { state, code: code.clone() }) is .Err(e) { discard(move e) }
         wake.wake()
         page.raw_trusted(if code.is_empty() { "<h1>Not logged in.</h1><p>Coven didn't get your permission. You can close this page.</p>" } else { "<h1>Go back to Coven.</h1><p>The app says whether the login worked. You can close this page.</p>" })
+    } else if guest {
+        page.raw_trusted("<h1>Sign in to Coven with ")
+        page.text(on)
+        page.raw_trusted("?</h1><p>The device <b>")
+        page.text(name ?? "")
+        page.raw_trusted("</b> will open your Coven, and be able to write and moderate on ")
+        page.text(on)
+        page.raw_trusted(" as you. Go on only if that is your device, and you pressed the login button in Coven there yourself. If someone sent you here, close this page.</p><form method=\"post\" action=\"")
+        page.text("$back?state=$state&code=$code")
+        page.raw_trusted("\"><button class=\"pill\">Yes, sign in</button></form>")
     } else {
         page.raw_trusted("<h1>Let ")
         page.text(name ?? "")

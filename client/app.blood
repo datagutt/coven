@@ -87,6 +87,7 @@ pub struct App {
     /// The sign-in form, and whether its answer is awaited.
     link: str = ""
     name: str = ""
+    arrival: Arrival = Arrival {}
     busy: bool = false
     /// Why signing in failed.
     problem: str = ""
@@ -257,7 +258,11 @@ pub enum Msg {
     Settings
     Back
     AddDevice
-    Invite
+    Arrive { what: Arriving }
+    AddWay { account: i64 }
+    RemoveWay { platform: str, id: str }
+    /// Opens the host's pages.
+    Manage
     CopyCode
     Copy { text: str }
     OpenMenu { menu: Menu }
@@ -355,13 +360,13 @@ pub enum Msg {
 
 pub fn refusal(why: protocol.Refusal) -> str {
     match why {
-        .BadToken => words.mark("This device was signed out. Paste a new link to come back.")
+        .BadToken => words.mark("This device was signed out. Sign in again to come back.")
         .BadCode => words.mark("This link was already used or has expired. Ask for a new one.")
-        .NameNeeded => words.mark("Choose a name, up to 32 characters, for your new account.")
+        .NameNeeded => words.mark("Choose a name, up to 32 characters.")
         .NameTaken => words.mark("Someone already has that name. Choose another.")
         .OldClient => words.mark("This app is too old for the server. Update Coven.")
         .OldServer => words.mark("The server is older than this app. Ask its host to update it.")
-        .TooManyTries => words.mark("Too many wrong codes were tried. Wait a minute and try again.")
+        .TooManyTries => words.mark("Too many people try to sign in at once. Wait a minute and try again.")
     }
 }
 
@@ -377,6 +382,7 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
             a.ask_close = .None
             a.offline = why.clone()
             a.busy = false
+            if !again && !a.arrival.way.is_empty() { a.stop_arriving(.None) }
             if !again { a.problem = a.fill("Could not reach the server: {why}.", [("why", .Text(a.known(why)))]) }
             // The server may not have heard that this device goes.
             if a.leaving.waits { a.leave(!a.is_local()); return true }
@@ -402,12 +408,15 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
                 a.alerts.append_move(std.mem.replace(mut a.m.alerts, []))
                 return a.m.lit_of(ch) != was || a.m.mentions_wait() != waited
             }
+            if !a.m.online && a.hear_arrival(event) { return true }
+            if event is .ManageAt { path } { a.browse = "${a.own_pages()}${if path.starts_with("/admin/") { path[7..path.len()] } else { "" }}"; return true }
             if event is .Refused { why } {
                 if a.leaving.waits && !(why is .BadToken) { a.leave(!a.is_local()); return true }
                 a.m.lost()
                 a.ask_close = .None
                 a.busy = false
                 a.problem = refusal(why)
+                a.stop_arriving(.Some(why))
                 a.screen = .SignIn
                 if why is .BadToken && a.is_local() { a.leave_local() }
                 if why is .BadToken {
@@ -432,6 +441,7 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
                 a.offline = ""
                 a.link = ""
                 a.name = ""
+                a.arrival = Arrival {}
                 if a.screen is .SignIn { a.screen = .Chat }
                 // The phone lets go of the server while the app isn't on screen.
                 if a.leaving.waits && !a.ask_to_forget() { a.m.ask(.Devices) }
@@ -447,27 +457,18 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
     true
 }
 
-/// The link that carries a code to another device or person.
+/// The link that carries a code to another device.
 fn App.code_link(a: App) -> str {
     let c = match a.m.code { .Some(c) => c, .None => return "" }
     let s = match a.account { .Some(s) => s, .None => return "" }
-    let host = if s.local { a.local.address.clone() } else { s.host.clone() }
-    let port = if s.port == (if s.tls { 443 } else { 80 }) { "" } else { ":${s.port}" }
-    "${if s.tls { "https" } else { "http" }}://$host$port/${if c.invite { "i" } else { "d" }}/${c.text}"
+    "${a.server_url(s)}/d/${c.text}"
 }
 
-fn App.sign_in(mut a: App) {
-    if a.busy { return }
-    match protocol.parse_link(a.link) {
-        .Some(link) => {
-            a.busy = true
-            a.problem = ""
-            a.leaving = Leaving {}
-            a.tell.push(.Claim { link, user: a.name.trim().clone(), device: a.device.clone() })
-        }
-        .None => a.problem = words.mark("That isn't a Coven link. It looks like https://chat.example.com/i/… and comes from the server's host or from another of your devices.")
-    }
-}
+/// The address of the server, as other devices reach it.
+fn App.server_url(a: App, s: Account) -> str { "${if s.tls { "https" } else { "http" }}://${server_name(if s.local { a.local.address.clone() } else { s.host.clone() }, s.port, s.tls)}" }
+
+/// Where the host's own pages are, or "" when signed out. The server on this computer knows itself as localhost.
+fn App.own_pages(a: App) -> str { if a.account is .Some(s) { "${if s.local { "http://localhost:${s.port}" } else { a.server_url(s) }}/admin/" } else { "" } }
 
 fn App.pane(a: App, channel: i64) -> Option<u64> {
     for i in 0..a.panes.len() { if a.panes[i].frame.channel == channel || a.panes[i].also.contains(channel) { return .Some(i) } }
@@ -547,11 +548,15 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if a.m.failed.is_empty() { a.add = ""; a.adding = .None }
         }
         .SignIn => a.sign_in()
+        .Arrive { what } => a.on_arrive(what)
+        .AddWay { account } => a.m.ask(.AddWay { account })
+        .RemoveWay { platform, id } => a.m.ask(.RemoveWay { platform: platform.clone(), id: id.clone() })
+        .Manage => if a.m.online { a.m.ask(.Manage) } else { a.m.failed = words.mark("The server is out of reach.") }
         .Retry => if a.is_local() { a.on_local(.Use) } else if a.account is .Some(s) { a.busy = true; a.problem = ""; a.tell.push(.SignIn { account: s.clone() }) }
         .Settings => a.open_settings()
         .Back => if a.studio.open { a.studio.open = false } else { a.screen = .Chat; a.m.code = .None }
         .AddDevice => { a.copied = false; a.m.ask(.AddDevice) }
-        .Invite => { a.copied = false; a.m.ask(.Invite { user: "" }) }
+
         .Copy { text } => a.copy = text.clone()
         .OpenMenu { menu } => { let target = if protocol.is_activity(menu.pane) { menu.pane } else { menu.channel }; if a.pane(target) is .Some(i) { a.m.choose(a.panes[i].frame.channel) }; a.menu = .Some(a.on_emote(menu.clone())) }
         .CloseMenu => if a.speaks() { a.to_box = a.m.current }

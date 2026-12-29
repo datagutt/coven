@@ -1,13 +1,14 @@
 /// What Coven's server and clients say to each other: one JSON value per WebSocket text message.
 ///
-/// A client sends `Hello` or `Claim` first and nothing else until `Welcome` arrives.
+/// A client sends `Hello`, `Claim`, `Enter` or `Return` first and nothing else until `Welcome` arrives, except
+/// `Knock` before them and `StopLogin` after the last two.
 ///
 /// Every stored message has a `seq`, its place in history, and the server numbers every change with
 /// a rising `rev`. A client remembers the highest `rev` it has seen in a channel and sends it in
 /// `Open` after a reconnect, so it gets what it missed, later deletions included.
 namespace protocol
 
-pub const VERSION: u64 = 11
+pub const VERSION: u64 = 12
 /// Where the server accepts WebSockets.
 pub const PATH: str = "/v1/socket"
 /// Messages the server sends for a channel opened fresh, and at most in one `Older`.
@@ -315,6 +316,13 @@ pub enum Request {
     /// of what it needs to judge them. `rests` is for how many milliseconds it heard nothing, or 0 when it
     /// wants nothing from before.
     Hello { version: u64, token: str, rests: Option<i64> = .None }
+    /// Asks how one gets in here, with the link's `code` when there is one. `Door` answers.
+    Knock { version: u64, code: str = "" }
+    /// Signs this device in with the user's account on a platform. `LoginCode` answers, and later `Claimed`,
+    /// `Outside` or `LoginOver`. An invite's `code` lets in someone who is new.
+    Enter { version: u64, platform: str, device: str, code: str = "" }
+    /// Goes on with that after the connection was lost, with the `key` from `LoginCode`.
+    Return { version: u64, key: str }
     /// Trades an invite or a device code for a token. `user` names a new account.
     Claim { version: u64, code: str, user: str, device: str }
     /// Follows a channel from `after`, a `rev`; 0 starts afresh.
@@ -349,10 +357,13 @@ pub enum Request {
     SetModding { modding: Modding }
     /// Asks for a code that signs in another of this user's devices.
     AddDevice
-    /// Asks for an invite: to a new account, or for `user`, who lost every device. Host only.
-    Invite { user: str }
     Devices
     RemoveDevice { id: i64 }
+    /// Lets the user sign in with an account they are logged in to, or no longer with one. `Ways` answers.
+    AddWay { account: i64 }
+    RemoveWay { platform: str, id: str }
+    /// Asks for the address of the host's pages, which `ManageAt` answers. Host only.
+    Manage
     /// Starts a login on a platform; `LoginCode` answers.
     Login { platform: str }
     StopLogin
@@ -430,9 +441,32 @@ pub enum Request {
 @derive(std.Json, std.Eq, std.Show, Copy)
 pub enum Refusal { BadToken, BadCode, NameNeeded, NameTaken, OldClient, OldServer, TooManyTries }
 
+/// What a link is good for: a new user, or a new device of `user`. `Gone` ones were used, or are too old.
+@derive(std.Json, std.Eq, std.Show)
+pub enum Invited { No, New, Back { user: str }, Gone }
+
+/// An account on a platform that signs its owner in. `id` is the platform's number for it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Way { platform: str, id: str, login: str, name: str }
+
 /// Server to client.
 @derive(std.Json, std.Eq, std.Show)
 pub enum Event {
+    /// Answers `Knock`: the platforms one can sign in with, whether the host can be asked to let one in, and
+    /// what the link is good for.
+    Door { ways: Vec<str>, asks: bool, invited: Invited }
+    /// Answers `Enter` when the server doesn't know the account. With `asked` the host was told, and with
+    /// `hostless` there is nobody who could let them in.
+    Outside { platform: str, name: str, asked: bool, hostless: bool }
+    /// The accounts that sign the user in: after `Welcome`, and when that changed.
+    Ways { ways: Vec<Way> }
+    /// How many people wait for the host to let them in: after `Welcome` when there are any, and when that
+    /// changed. `name` is who asked just now, or "".
+    Asking { waiting: u64, name: str }
+    /// Where the host's pages are on this server. It works once, within a minute.
+    ManageAt { path: str }
+    /// Another device signed in as this user, with their account on a platform.
+    Joined { device: str, platform: str }
     /// Answers `Claim`. Keep the token: it is shown once.
     Claimed { token: str }
     /// `images` is the address, on this server, that every picture's address starts with. It
@@ -511,14 +545,14 @@ pub enum Event {
     /// There is no chat to receive until the channel streams again, which `Live` tells.
     Offline { channel: i64 }
     Read { channel: i64, seq: i64 }
-    /// A code for `AddDevice` (`invite` false) or `Invite`.
-    Code { code: str, invite: bool, expires_ms: i64 }
+    /// A code for `AddDevice`.
+    Code { code: str, expires_ms: i64 }
     Devices { devices: Vec<Device> }
     /// The user's logins on platforms, which only they hear about.
     Accounts { accounts: Vec<Account> }
     /// The user must open `url` and check that it shows `code`, which is "" on Kick and YouTube: they
-    /// have none.
-    LoginCode { url: str, code: str, expires_ms: i64 }
+    /// have none. `key` is for `Return`, and only comes after `Enter`.
+    LoginCode { url: str, code: str, expires_ms: i64, key: str = "" }
     /// Whether the host and the user have given the server a Google app, without which nobody can log
     /// in to YouTube, and the address such an app must send people back to.
     Google { host: bool, own: bool, back: str }
@@ -581,22 +615,30 @@ pub enum Event {
     Translated { id: i64, came: Came, language: str, text: str }
 }
 
-/// The part of an invite link or device code link a client needs to connect.
+/// The part of an invite link or device code link a client needs to connect. `code` is "" in a server's
+/// plain address.
 @derive(std.Eq, std.Show)
 pub struct Link { host: str, port: u64, tls: bool, code: str }
 
-/// Reads `https://chat.example.com/i/CODE`, or the same without the scheme. Plain `http` is only
+/// Reads `https://chat.example.com/i/CODE` or `chat.example.com`. Plain `http` is only
 /// for a server on this computer or in the same house, because codes and chat cross the network in the open.
 pub fn parse_link(text: str) -> Option<Link> {
     let rest = text.trim().clone()
+    let named = true
     let tls = true
     if rest.starts_with("https://") { rest = rest[8..rest.len()].clone() }
     else if rest.starts_with("http://") { rest = rest[7..rest.len()].clone(); tls = false }
-    let slash = rest.find("/") ?? return .None
+    else { named = false }
+    let slash = rest.find("/") ?? rest.len()
     let host = rest[0..slash].clone()
     let path = rest[slash..rest.len()].clone()
-    if path.len() < 4 || !(path.starts_with("/i/") || path.starts_with("/d/")) { return .None }
-    let code = path[3..path.len()].clone()
+    let plain = path.is_empty() || path == "/"
+    if !plain && (path.len() < 4 || !(path.starts_with("/i/") || path.starts_with("/d/"))) { return .None }
+    // One word is more likely the name of a channel than a server.
+    if plain && !host.contains(".") && !host.starts_with("localhost") { return .None }
+    let code = if plain { "" } else { path[3..path.len()].clone() }
+    // Servers in the house rarely have a certificate.
+    if !named && near(cut_port(host)) { tls = false }
     let port: u64 = if tls { 443 } else { 80 }
     if (try host.find(":")) is .Ok(at) {
         port = std.num.parse_u64(host[at + 1..host.len()]) ?? return .None
@@ -606,6 +648,8 @@ pub fn parse_link(text: str) -> Option<Link> {
     if !tls && !near(host) { return .None }
     .Some(Link { host: move host, port, tls, code: move code })
 }
+
+fn cut_port(host: str) -> str { host[0..host.find(":") ?? host.len()].clone() }
 
 fn valid_host(s: str) -> bool {
     if s.is_empty() || s.len() > 253 { return false }

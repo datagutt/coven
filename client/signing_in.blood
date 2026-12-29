@@ -1,0 +1,255 @@
+/// Signing in to a server: its address or a link, then how to get in there, then the login itself.
+///
+/// The server says how one gets in (`Door`) before anything is asked of the user. A login on a platform ends in
+/// a browser, and on a phone that stops the app. `key` takes the login up again.
+namespace coven
+
+pub struct Arrival {
+    link: Option<protocol.Link> = .None
+    door: Option<Door> = .None
+    /// The platform of the login that is going on, or "".
+    way: str = ""
+    page: Option<Coming> = .None
+    key: str = ""
+    /// The server didn't know who the user is.
+    outside: Option<Unknown> = .None
+}
+
+/// What the server said about getting in.
+pub struct Door { ways: Vec<str>, asks: bool, invited: protocol.Invited }
+
+pub struct Unknown { platform: str, name: str, asked: bool, hostless: bool }
+
+pub enum Arriving {
+    /// Logs in with an account on a platform.
+    Enter { platform: str }
+    /// Uses the link by itself: as a new user, or as the one it is for.
+    Claim
+    Stop
+    /// Back to where the address is typed.
+    Elsewhere
+}
+
+fn arriving(move what: Arriving) -> Msg { .Arrive { what: move what } }
+
+/// A server as people write it.
+fn server_name(host: str, port: u64, tls: bool) -> str { if port == (if tls { 443 } else { 80 }) { host.clone() } else { "$host:$port" } }
+
+/// Goes on from wherever the form is.
+fn App.sign_in(mut a: App) {
+    if a.busy || !a.arrival.way.is_empty() { return }
+    if a.arrival.door is .Some(d) { if d.invited is .New || d.invited is .Back { .. } { a.on_arrive(.Claim) }; return }
+    match protocol.parse_link(a.link) {
+        .Some(link) => {
+            a.busy = true
+            a.problem = ""
+            a.leaving = Leaving {}
+            a.arrival = Arrival { link: .Some(link.clone()) }
+            a.tell.push(.Knock { link })
+        }
+        .None => a.problem = words.mark("That isn't a Coven server's address or link. An address looks like chat.example.com, and links come from the server's host or from another of your devices.")
+    }
+}
+
+fn App.on_arrive(mut a: App, what: Arriving) {
+    match what {
+        .Elsewhere => { a.arrival = Arrival {}; a.link = ""; a.problem = ""; a.busy = false; a.tell.push(.GiveUp) }
+        .Stop => { a.arrival.way = ""; a.arrival.page = .None; a.arrival.key = ""; a.busy = false; a.tell.push(.GiveUp) }
+        .Enter { platform } => {
+            let link = a.arrival.link ?? return
+            if a.busy || !a.arrival.way.is_empty() { return }
+            a.problem = ""
+            a.arrival.outside = .None
+            a.arrival.way = platform.clone()
+            a.arrival.page = .None
+            a.arrival.key = ""
+            let going = link.clone()
+            // Only an invite helps somebody who logs in.
+            if !(a.arrival.door is .Some(d) && d.invited is .New) { going.code = "" }
+            a.busy = true
+            a.tell.push(.Enter { link: going, platform: platform.clone(), device: a.device.clone() })
+        }
+        .Claim => {
+            let link = a.arrival.link ?? return
+            if a.busy { return }
+            let new = a.arrival.door is .Some(d) && d.invited is .New
+            if new && a.name.trim().is_empty() { a.problem = refusal(.NameNeeded); return }
+            a.busy = true
+            a.problem = ""
+            a.tell.push(.Claim { link: link.clone(), user: if new { a.name.trim().clone() } else { "" }, device: a.device.clone() })
+        }
+    }
+}
+
+/// Takes what the server says while the user signs in; false when it is about something else.
+fn App.hear_arrival(mut a: App, e: protocol.Event) -> bool {
+    match e {
+        .Door { ways, asks, invited } => {
+            a.busy = false
+            if invited is .Gone { a.arrival = Arrival {}; a.problem = refusal(.BadCode); return true }
+            a.arrival.door = .Some(Door { ways: ways.clone(), asks, invited: invited.clone() })
+        }
+        .Outside { platform, name, asked, hostless } => {
+            a.busy = false
+            a.arrival.way = ""
+            a.arrival.page = .None
+            a.arrival.key = ""
+            a.arrival.outside = .Some(Unknown { platform: platform.clone(), name: name.clone(), asked, hostless })
+        }
+        .LoginCode { url, code, key, .. } if !a.arrival.way.is_empty() => {
+            a.busy = false
+            a.arrival.page = .Some(Coming { url: url.clone(), code: code.clone() })
+            a.arrival.key = key.clone()
+        }
+        .LoginOver { problem } if !a.arrival.way.is_empty() => {
+            a.busy = false
+            a.arrival.way = ""
+            a.arrival.page = .None
+            a.arrival.key = ""
+            a.problem = problem.clone()
+        }
+        _ => return false
+    }
+    true
+}
+
+/// The connection ended, or the server refused. A name can be tried again.
+fn App.stop_arriving(mut a: App, why: Option<protocol.Refusal>) {
+    a.arrival.way = ""
+    a.arrival.page = .None
+    a.arrival.key = ""
+    if why is .Some(w) && !(w is .NameNeeded || w is .NameTaken || w is .TooManyTries) { a.arrival = Arrival {} }
+}
+
+/// Takes up a login that the system interrupted.
+fn App.return_to_login(mut a: App) -> bool {
+    let link = a.arrival.link ?? return false
+    if a.arrival.key.is_empty() { return false }
+    a.tell.push(.Return { link: link.clone(), key: a.arrival.key.clone() })
+    true
+}
+
+/// The server that is being signed in to.
+fn App.arriving_at(a: App) -> str { if a.arrival.link is .Some(l) { server_name(l.host, l.port, l.tls) } else { "" } }
+
+/// Why the server didn't let the user in, and what they can do.
+fn App.outside_words(a: App) -> str {
+    let o = a.arrival.outside ?? return ""
+    let name = o.name.clone()
+    let site = protocol.platform_name(o.platform)
+    if o.hostless { a.fill("{server} has no host yet. If it is yours, put host = \"{name}\" in its coven.toml and restart it, or use the link in its log.", [("server", .Text(a.arriving_at())), ("name", .Text(if o.platform == "kick" { "kick:$name" } else { name }))]) }
+    else if o.asked { a.fill("The host of {server} now sees that {name} on {site} wants to come in. Log in again when they have let you in.", [("server", .Text(a.arriving_at())), ("name", .Text(name)), ("site", .Text(site))]) }
+    else { a.fill("{server} doesn't know {name} on {site}. Ask its host to let you in, or for an invite link.", [("server", .Text(a.arriving_at())), ("name", .Text(name)), ("site", .Text(site))]) }
+}
+
+/// What the user can do at the door, before the buttons.
+fn App.door_words(a: App, d: Door) -> str {
+    match d.invited {
+        .Back { user } => a.fill("This link signs in this device as {user}.", [("user", .Text(user.clone()))])
+        _ if d.ways.is_empty() => if d.invited is .New { a.t("You are invited. Choose a name, and you are in.") } else { a.t("This server lets people in only with a link. Get one from its host, or in the settings of Coven on another of your devices.") }
+        .New => a.t("You are invited. Log in, and you are in. The same account opens the same Coven on all your devices.")
+        _ => a.t("The same account opens the same Coven on all your devices.")
+    }
+}
+
+fn App.how_to_log_in(a: App) -> str {
+    let site = protocol.platform_name(a.arrival.way)
+    if a.arrival.page is .Some(c) {
+        if c.code.is_empty() { a.fill("Open {site} and allow Coven. A page from your Coven server then asks whether it was you. Say yes there and come back here.", [("site", .Text(site))]) }
+        else { a.fill("Open {site}, check that it shows this code, and allow Coven. Then come back here.", [("site", .Text(site))]) }
+    } else { a.fill("Asking {site} for a code…", [("site", .Text(site))]) }
+}
+
+fn draw_sign_in(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    if on_mac() {
+        v.row("bar", ui.Box { h: .Fixed(STRIP) }) { mut v => }
+        mac_title_drag(mut v)
+    }
+    v.col("sign_in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("form", ui.Box { w: .Fixed(std.f32.min(400.0, a.window_w - 32.0)), gap: 12.0 }) { mut v =>
+            say(mut v, "title", if a.arrival.door.is_some() { a.arriving_at() } else { "Coven" }, if a.arrival.door.is_some() { 20.0 } else { 30.0 }, ui.FACE_BOLD, l.text)
+            if a.arrival.door is .Some(d) { if a.arrival.way.is_empty() { draw_door(a, mut v, d) } else { draw_login(a, mut v) } } else { draw_where(a, mut v) }
+            if !a.outside_words().is_empty() { say(mut v, "outside", a.outside_words(), 13.0, ui.FACE_REGULAR, l.warn) }
+            if !a.problem.is_empty() { say(mut v, "problem", a.known(a.problem), 13.0, ui.FACE_REGULAR, l.warn) }
+        }
+    }
+}
+
+/// Asks for the server.
+fn draw_where(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    if a.local.offered { draw_use_local(a, mut v) }
+    say(mut v, "how", if a.local.offered { a.t("Or connect to a server. Type its address, or paste a link you were given.") } else { a.t("Type the address of your Coven server, or paste a link you were given.") }, 13.0, ui.FACE_REGULAR, l.muted)
+    field(a, mut v, "link", "chat.example.com", a.link, .Link, .SignIn)
+    v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        button(a, mut v, "go", if a.busy && !(a.local.offered && a.link.is_empty()) { a.t("Connecting…") } else { a.t("Continue") }, !a.local.offered || !a.link.is_empty(), .SignIn)
+        if a.account.is_some() && !a.busy { button(a, mut v, "retry", a.t("Try again without a link"), false, .Retry) }
+    }
+}
+
+/// The ways into the server.
+fn draw_door(a: App, mut v: ui.View<Msg>, d: Door) {
+    let l = a.look
+    say(mut v, "how", a.door_words(d), 13.0, ui.FACE_REGULAR, l.muted)
+    let back = d.invited is .Back { .. }
+    if back { v.row("as_row", ui.Box {}) { mut v => button(a, mut v, "as", if a.busy { a.t("Connecting…") } else { a.t("Sign in") }, true, arriving(.Claim)) } }
+    else if !d.ways.is_empty() {
+        v.row("ways", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            for w in d.ways { button(a, mut v, w, a.fill("Log in with {site}", [("site", .Text(protocol.platform_name(w)))]), true, arriving(.Enter { platform: w.clone() })) }
+        }
+    }
+    if d.invited is .New {
+        if !d.ways.is_empty() {
+            v.rect("or", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.line) }) })
+            say(mut v, "bare", a.t("Or join without an account. Your other devices then need a link from this one."), 13.0, ui.FACE_REGULAR, l.muted)
+        }
+        field(a, mut v, "name", a.t("Your name here"), a.name, .Name, .SignIn)
+        v.row("join_row", ui.Box {}) { mut v => button(a, mut v, "join", if a.busy { a.t("Connecting…") } else { a.t("Join") }, d.ways.is_empty(), arriving(.Claim)) }
+    }
+    v.row("else_row", ui.Box {}) { mut v => chip(a, mut v, "elsewhere", a.t("Use another address or link"), l.muted, arriving(.Elsewhere)) }
+}
+
+/// A login that the user finishes in a browser.
+fn draw_login(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
+    v.col("login", ui.Box { gap: 10.0, style: card }) { mut v =>
+        say(mut v, "how", a.how_to_log_in(), 13.0, ui.FACE_REGULAR, l.muted)
+        if a.arrival.page is .Some(c) && !c.code.is_empty() { say(mut v, "code", c.code, 24.0, ui.FACE_MONO, l.text) }
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            if a.arrival.page is .Some(c) { button(a, mut v, "open", a.fill("Open {site}", [("site", .Text(protocol.platform_name(a.arrival.way)))]), true, .Browse { url: c.url.clone() }) }
+            button(a, mut v, "cancel", a.t("Cancel"), false, arriving(.Stop))
+        }
+    }
+}
+
+/// The accounts that open this Coven, in the settings, and those that could.
+fn draw_ways(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    let more = [c.clone() for c in a.m.accounts if (c.platform == "twitch" || c.platform == "kick") && !c.broken && !a.m.ways.any({ w => w.platform == c.platform && w.login == c.login })]
+    if a.m.ways.is_empty() && more.is_empty() { return }
+    say(mut v, "ways_how", if a.m.ways.is_empty() { a.t("No account opens your Coven on another device yet.") } else { a.t("These accounts open your Coven on another device. Type the server's address there and log in.") }, 13.0, ui.FACE_REGULAR, l.muted)
+    for i in 0..a.m.ways.len() {
+        let w = a.m.ways[i].clone()
+        v.row_at("way", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            say(mut v, "name", a.fill("{name} on {site}", [("name", .Text(w.name.clone())), ("site", .Text(protocol.platform_name(w.platform)))]), 13.0, ui.FACE_REGULAR, l.text)
+            button(a, mut v, "stop", a.t("Stop"), false, .RemoveWay { platform: w.platform.clone(), id: w.id.clone() })
+        }
+    }
+    for c in more {
+        v.row_at("could", c.id.to_u64(), ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            say(mut v, "name", a.fill("{name} on {site}", [("name", .Text(c.name.clone())), ("site", .Text(protocol.platform_name(c.platform)))]), 13.0, ui.FACE_REGULAR, l.muted)
+            button(a, mut v, "use", a.t("Also use for signing in"), false, .AddWay { account: c.id })
+        }
+    }
+}
+
+/// Where the host runs the server from: its own pages.
+fn draw_manage(a: App, mut v: ui.View<Msg>) {
+    if !a.m.host || (a.is_local() && !a.local.choice.network) { return }
+    v.row("manage_row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        button(a, mut v, "manage", a.t("Manage server"), a.m.asking > 0, .Manage)
+        say(mut v, "manage_how", if a.m.asking > 0 { a.count(a.m.asking, "1 person wants to come in.", "{n} people want to come in.") } else { a.t("Invite people and decide who comes in, in your browser.") }, 13.0, ui.FACE_REGULAR, a.look.muted)
+    }
+}

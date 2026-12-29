@@ -1,0 +1,107 @@
+namespace coven
+
+fn door(ways: Vec<str>, invited: protocol.Invited) -> FromNet { .Heard { event: .Door { ways: ways.clone(), asks: false, invited: invited.clone() } } }
+
+fn at_server(typed: str, move says: FromNet) -> App {
+    let a = App { screen: .SignIn, device: "mac" }
+    a.link = typed.clone()
+    let _ = on(mut a, .SignIn, ui.Cmds.new<Msg>())
+    let _ = a.hear(move says)
+    a
+}
+
+fn arrive(mut a: App, move what: Arriving) { let _ = on(mut a, arriving(move what), ui.Cmds.new<Msg>()) }
+
+fn last(a: App) -> str { if a.tell.is_empty() { "" } else { match a.tell[a.tell.len() - 1] { .Knock { link } => "knock ${link.host} ${link.code}", .Enter { link, platform, device } => "enter ${link.host} ${link.code} $platform $device", .Return { link, key } => "return ${link.host} $key", .Claim { link, user, device } => "claim ${link.code} $user $device", .GiveUp => "give up", .Leave => "leave", .SignIn { .. } => "sign in", .Say { .. } => "say" } } }
+
+fn code() -> FromNet { .Heard { event: .LoginCode { url: "https://www.twitch.tv/activate", code: "ABCD", expires_ms: 0, key: "k1" } } }
+
+test "an address leads to the ways in, and an account signs in from there" {
+    let a = at_server("chat.example.com", door(["twitch", "kick"], .No))
+    assert last(a) == "knock chat.example.com " && !a.busy && a.arriving_at() == "chat.example.com" && a.arrival.door.is_some()
+    arrive(mut a, .Enter { platform: "twitch" })
+    assert last(a) == "enter chat.example.com  twitch mac" && a.busy && a.how_to_log_in().contains("Asking Twitch")
+    // Twice does nothing.
+    let n = a.tell.len()
+    arrive(mut a, .Enter { platform: "kick" })
+    assert a.tell.len() == n
+    let _ = a.hear(code())
+    assert !a.busy && a.how_to_log_in().contains("this code") && a.arrival.page is .Some(c) && c.code == "ABCD"
+    let _ = a.hear(.SignedIn { account: Account { host: "chat.example.com", port: 443, tls: true, token: "k1" } })
+    let _ = a.hear(.Heard { event: .Welcome { user: "kaia", host: false, channels: [], tabs: [], images: "" } })
+    assert a.screen is .Chat && a.arrival.link.is_none() && a.link.is_empty() && a.account.is_some()
+}
+
+test "a login goes on where it was, unless the user gave it up" {
+    let a = at_server("chat.example.com", door(["twitch"], .No))
+    assert !a.return_to_login()
+    arrive(mut a, .Enter { platform: "twitch" })
+    let _ = a.hear(code())
+    // The connection breaks and is tried again, and the page stays.
+    let _ = a.hear(.Lost { why: "gone", again: true })
+    assert a.arrival.page.is_some() && a.problem.is_empty()
+    assert a.return_to_login() && last(a) == "return chat.example.com k1"
+    arrive(mut a, .Stop)
+    assert last(a) == "give up" && !a.return_to_login() && a.arrival.door.is_some()
+    // Without a key it can't be taken up, so it is over.
+    arrive(mut a, .Enter { platform: "twitch" })
+    let _ = a.hear(.Lost { why: "gone", again: false })
+    assert a.arrival.way.is_empty() && a.problem.contains("gone")
+    arrive(mut a, .Elsewhere)
+    assert a.arrival.link.is_none() && a.problem.is_empty()
+}
+
+test "who isn't let in learns why, and can try again" {
+    let a = at_server("chat.example.com", door(["kick"], .No))
+    for (asked, hostless, says) in [(false, false, "doesn't know Kaia on Kick"), (true, false, "wants to come in"), (false, true, "host = \"kick:Kaia\"")] {
+        arrive(mut a, .Enter { platform: "kick" })
+        let _ = a.hear(.Heard { event: .Outside { platform: "kick", name: "Kaia", asked, hostless } })
+        assert a.outside_words().contains(says) && !a.busy && a.arrival.way.is_empty()
+    }
+    arrive(mut a, .Enter { platform: "kick" })
+    assert a.outside_words().is_empty()
+    let _ = a.hear(.Heard { event: .LoginOver { problem: "Kick said no." } })
+    assert a.problem == "Kick said no." && a.arrival.door.is_some()
+    let old = at_server("chat.example.com", .Heard { event: .Refused { why: .OldServer } })
+    assert old.arrival.door.is_none() && old.problem.contains("older than this app")
+}
+
+test "an invite works with an account or with a name, and a link for somebody just signs in" {
+    let a = at_server("https://chat.example.com/i/abc", door(["twitch"], .New))
+    arrive(mut a, .Claim)
+    assert a.problem.contains("Choose a name") && !a.busy
+    a.name = " Kaia "
+    let _ = on(mut a, .SignIn, ui.Cmds.new<Msg>())
+    assert last(a) == "claim abc Kaia mac"
+    let _ = a.hear(.Heard { event: .Refused { why: .NameTaken } })
+    assert a.arrival.door.is_some() && a.problem.contains("already has that name")
+    arrive(mut a, .Enter { platform: "twitch" })
+    assert last(a) == "enter chat.example.com abc twitch mac"
+    let b = at_server("chat.example.com/d/ABCD-EFGH", door(["twitch"], .Back { user: "kaia" }))
+    b.name = "somebody"
+    assert b.arrival.door is .Some(d) && b.door_words(d).contains("as kaia")
+    arrive(mut b, .Claim)
+    assert last(b) == "claim ABCD-EFGH  mac"
+    let c = at_server("https://chat.example.com/i/abc", door([], .Gone))
+    assert c.arrival.door.is_none() && c.problem.contains("already used")
+}
+
+test "the host goes to the server's own pages" {
+    let a = signed_in()
+    let _ = a.hear(.Heard { event: .ManageAt { path: "/admin/abc" } })
+    assert a.browse == "https://chat.example.com/admin/abc" && a.browse.starts_with(a.own_pages())
+    a.m.host = true
+    a.m.hear(.Asking { waiting: 2, name: "Zork" })
+    assert a.m.asking == 2 && a.m.done.contains("Zork wants to come in")
+}
+
+fn first_words(m: ToNet) -> str { if job_of(m) is .Some(j) { "${j.lasts()} ${std.json.encode(j.hello())}" } else { "" } }
+
+test "what the connection says first follows from what it is for" {
+    let link = protocol.Link { host: "a.example", port: 443, tls: true, code: "abc" }
+    assert first_words(.Knock { link: link.clone() }) == "false {\"Knock\":{\"version\":${protocol.VERSION},\"code\":\"abc\"}}"
+    assert first_words(.Enter { link: link.clone(), platform: "kick", device: "mac" }) == "false {\"Enter\":{\"version\":${protocol.VERSION},\"platform\":\"kick\",\"device\":\"mac\",\"code\":\"abc\"}}"
+    assert first_words(.Return { link: link.clone(), key: "k" }) == "true {\"Return\":{\"version\":${protocol.VERSION},\"key\":\"k\"}}"
+    assert first_words(.Claim { link: link.clone(), user: "kaia", device: "mac" }).starts_with("false {\"Claim\"")
+    assert first_words(.SignIn { account: Account { host: "a", port: 1, tls: true, token: "t" } }).starts_with("true {\"Hello\"")
+}

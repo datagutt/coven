@@ -104,6 +104,8 @@ pub struct Hub {
     suspects: Vec<protocol.Suspect> = []
     lingua: Lingua = Lingua {}
     visits: Visits = Visits {}
+    doors: Doors = Doors {}
+    admin: Admin = Admin {}
 }
 
 @derive(sql.Row) struct LostChat { id: i64, lost_ms: i64 }
@@ -215,6 +217,8 @@ fn Hub.welcome(mut h: Hub, at: u64, token: str, now_ms: i64) needs { sql.Db } fa
             h.show_charities(at, s.user_id)?
             let suspects = h.suspects_for(s.user_id)?
             if !suspects.is_empty() { h.seats[at].out.push(.Suspects { suspects }) }
+            h.seats[at].out.push(.Ways { ways: ways_of(s.user_id)? })
+            if s.host && asking()? > 0 { h.seats[at].out.push(.Asking { waiting: asking()?, name: "" }) }
             h.seats[at].session = .Some(move s)
         }
         .None => h.refuse(at, .BadToken)
@@ -234,7 +238,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
     let user = me.user_id
     if h.ask_whispers(at, user, r, now_ms)? { return }
     match move r {
-        .Hello { .. } | .Claim { .. } => h.refuse(at, .BadToken)
+        .Hello { .. } | .Claim { .. } | .Knock { .. } | .Enter { .. } | .Return { .. } => h.refuse(at, .BadToken)
         .Open { channel, after } => if has_channel(user, channel)? {
             let _ = h.seats[at].opened.insert(channel)
             h.seats[at].out.push(h.for_user(user, catch_up(channel, after)?)?)
@@ -284,14 +288,7 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         .SetModding { modding } => h.set_modding(at, user, modding)?
         .AddDevice => {
             let (code, expires_ms) = make_device_code(user, now_ms)?
-            h.seats[at].out.push(.Code { code, invite: false, expires_ms })
-        }
-        .Invite { user: name } => {
-            if !me.host { h.seats[at].out.push(.Failed { what: "Only the host can invite people." }); return }
-            let whom = if name.is_empty() { Option<i64>.None } else { user_named(name)? }
-            if whom.is_none() && !name.is_empty() { h.seats[at].out.push(.Failed { what: "Nobody here is called \"$name\"." }); return }
-            let (code, expires_ms) = make_invite(whom, false, now_ms)?
-            h.seats[at].out.push(.Code { code, invite: true, expires_ms })
+            h.seats[at].out.push(.Code { code, expires_ms })
         }
         .Devices => h.seats[at].out.push(.Devices { devices: devices(me)? })
         .RemoveDevice { id } => {
@@ -300,6 +297,9 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
             }
             if id != me.device_id { h.seats[at].out.push(.Devices { devices: devices(me)? }) }
         }
+        .AddWay { account } => h.add_way(at, user, account)?
+        .RemoveWay { platform, id } => h.remove_way(user, platform, id)?
+        .Manage => if me.host { h.manage(at, user, now_ms)? } else { h.seats[at].out.push(.Failed { what: "Only the host can do that." }) }
         .Login { platform } => h.log_in(at, user, platform, now_ms)?
         .SetGoogle { id, secret } => h.set_google(at, user, id, secret, now_ms)?
         .StopLogin => h.stop_login(user)
@@ -357,8 +357,7 @@ fn Hub.greet(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs {
         }
         .Claim { version, code, user, device } => {
             if wrong_version(version) is .Some(why) { h.refuse(at, why); return }
-            if now_ms - h.misses_since > 60000 { h.misses = 0; h.misses_since = now_ms }
-            if h.misses >= TRIES { h.refuse(at, .TooManyTries); return }
+            if !h.may_try(now_ms) { h.refuse(at, .TooManyTries); return }
             match claim(code, user, device, now_ms)? {
                 .Ok(token) => {
                     h.seats[at].out.push(.Claimed { token: token.clone() })
@@ -370,6 +369,10 @@ fn Hub.greet(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs {
                 }
             }
         }
+        .Knock { version, code } => if wrong_version(version) is .Some(why) { h.refuse(at, why) } else { h.knock(at, code, now_ms)? }
+        .Enter { version, platform, device, code } => if wrong_version(version) is .Some(why) { h.refuse(at, why) } else { h.enter(at, platform, device, code, now_ms)? }
+        .Return { version, key } => if wrong_version(version) is .Some(why) { h.refuse(at, why) } else { h.come_back(at, key, now_ms)? }
+        .StopLogin => h.stop_guest(h.seats[at].id)
         _ => h.refuse(at, .BadToken)
     }
 }

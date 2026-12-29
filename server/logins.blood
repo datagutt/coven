@@ -45,8 +45,8 @@ pub struct Key {
 
 /// A login being made. `device` is what the platform calls it: on Kick and YouTube the `state` we made up, with
 /// the `verifier` that proves it is ours until a browser has come back. A second login has the
-/// `account` it is for.
-pub struct Login { platform: str = "twitch", user: i64, seat: u64, device: str = "", verifier: str = "", account: i64 = 0, ends: i64, every: i64 = 5000, next_ask: i64 = 0, asking: bool = true }
+/// `account` it is for. `url` and `code` are what the user was sent to, and a `guest` has no user yet.
+pub struct Login { platform: str = "twitch", user: i64, seat: u64, device: str = "", verifier: str = "", account: i64 = 0, ends: i64, every: i64 = 5000, next_ask: i64 = 0, asking: bool = true, url: str = "", code: str = "", guest: Option<Guest> = .None }
 
 @derive(sql.Row) struct AccountRow { id: i64, user_id: i64, platform: str, platform_id: str, login: str, name: str, refresh: str, app: str }
 
@@ -339,7 +339,7 @@ pub fn Hub.tend(mut h: Hub, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     let over: Vec<Login> = []
     let going: Vec<Login> = []
     for l in std.mem.replace(mut h.logins, []) {
-        if now_ms > l.ends { over.push(l.clone()); continue }
+        if now_ms > l.ends { if !(l.guest is .Some(g) && g.answer.is_some()) { over.push(l.clone()) }; continue }
         let next = l.clone()
         if !next.asking && now_ms >= next.next_ask {
             next.asking = true
@@ -501,17 +501,27 @@ fn Hub.login_answered(mut h: Hub, r: Ran, now_ms: i64) needs { sql.Db } fails { 
             h.logins[i].ends = now_ms + seconds * 1000
             h.logins[i].every = std.num.max<i64>(every, 1) * 1000
             h.logins[i].next_ask = now_ms + h.logins[i].every
-            h.tell_seat(e.seat, .LoginCode { url: url.clone(), code: code.clone(), expires_ms: h.logins[i].ends })
+            h.logins[i].url = url.clone()
+            h.logins[i].code = code.clone()
+            h.show_login(i)
             return
         }
         .Pending => { h.logins[i].next_ask = now_ms + h.logins[i].every; return }
         .Unreached => if e.task is .Poll { .. } { h.logins[i].next_ask = now_ms + 2 * h.logins[i].every; return } else { "${protocol.platform_name(e.platform)} didn't answer. Try again." }
+        .Granted { grant } if h.logins[i].guest.is_some() => { h.admit(i, grant, now_ms)?; return }
         .Granted { grant } => if e.platform == TV { let l = h.logins[i].clone(); h.keep_second(l, grant, now_ms)? } else { h.keep(e.user, e.platform, grant, now_ms)?; "" }
         .Refused { why } => why.clone()
         _ => "Twitch didn't accept the login. The code may have expired. Start again."
     }
+    if h.logins[i].guest.is_some() { h.end_guest(i, .LoginOver { problem }, now_ms); return }
     h.stop_login(e.user)
     h.tell_seat(e.seat, .LoginOver { problem })
+}
+
+/// Sends the user to the page of their login.
+fn Hub.show_login(mut h: Hub, i: u64) {
+    let l = h.logins[i].clone()
+    h.tell_seat(l.seat, .LoginCode { url: l.url.clone(), code: l.code.clone(), expires_ms: l.ends, key: if l.guest is .Some(g) { g.key.clone() } else { "" } })
 }
 
 /// Stores a new login, or the renewal of one the user already had.
@@ -522,6 +532,7 @@ fn Hub.keep(mut h: Hub, user: i64, platform: str, g: Grant, now_ms: i64) needs {
     key.scopes = .Some(set_of(g.scopes))
     if h.key(account) is .Some(k) { key.subscribed = h.keys[k].subscribed.clone(); h.keys[k] = move key } else { h.keys.push(move key) }
     if platform == "twitch" { h.show_whispers(user)? }
+    h.know(user, platform, g)?
     h.tell_accounts(user)?
     h.relist = true
     if h.key(account) is .Some(k) { h.read_blocks(k, now_ms) }

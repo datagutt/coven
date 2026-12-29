@@ -1,9 +1,9 @@
 # Words we use
 
 - **Server:** the Coven program that owns connections, history, accounts and settings.
-- **Host:** the person who runs a server and invites others.
-- **User:** a person invited to a server. Not a chatter.
-- **Device:** one client a user has connected. Added by an invite link or a device code.
+- **Host:** the person who runs a server and decides who comes in.
+- **User:** a person with a place on a server. Not a chatter.
+- **Device:** one client a user has connected. Added by signing in with a Twitch or Kick account, or with a link.
 - **Client:** the app on a device.
 - **Platform:** Twitch, Kick, YouTube or TikTok.
 - **Account:** a user's login on a platform. A user can have several.

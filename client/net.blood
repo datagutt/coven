@@ -18,10 +18,18 @@ pub struct Account {
 /// Window to connection.
 pub enum ToNet {
     SignIn { account: Account }
+    /// Asks how one gets in at the server of `link`.
+    Knock { link: protocol.Link }
+    /// Signs in with an account on a platform, and goes on with that after the connection was closed.
+    Enter { link: protocol.Link, platform: str, device: str }
+    Return { link: protocol.Link, key: str }
     /// Trades the code in `link` for a token. `user` names a new account.
     Claim { link: protocol.Link, user: str, device: str }
     Say { request: protocol.Request }
+    /// Closes the connection. A login goes on without it.
     Leave
+    /// The same, and ends the login.
+    GiveUp
 }
 
 /// Connection to window.
@@ -36,13 +44,31 @@ pub enum FromNet {
     Local { state: Option<protocol.LocalState>, problem: str, address: str }
 }
 
-struct Job { account: Account, code: str = "", user: str = "", device: str = "" }
+/// With a `way` it is a login on that platform, and `key` goes on with it.
+struct Job { account: Account, code: str = "", user: str = "", device: str = "", knocks: bool = false, way: str = "", key: str = "" }
+
+/// Whether it can be tried again when the connection breaks. A code works once and we can't know whether it was
+/// used, so then the user decides.
+fn Job.lasts(j: Job) -> bool { !j.key.is_empty() || !j.account.token.is_empty() }
+
+fn Job.hello(j: Job) -> protocol.Request {
+    if !j.key.is_empty() { return .Return { version: protocol.VERSION, key: j.key.clone() } }
+    if j.knocks { return .Knock { version: protocol.VERSION, code: j.code.clone() } }
+    if !j.way.is_empty() { return .Enter { version: protocol.VERSION, platform: j.way.clone(), device: j.device.clone(), code: j.code.clone() } }
+    if !j.code.is_empty() { return .Claim { version: protocol.VERSION, code: j.code.clone(), user: j.user.clone(), device: j.device.clone() } }
+    .Hello { version: protocol.VERSION, token: j.account.token.clone() }
+}
+
+fn new_here(link: protocol.Link) -> Account { Account { host: link.host.clone(), port: link.port, tls: link.tls, token: "" } }
 
 fn job_of(m: ToNet) -> Option<Job> {
     match m {
         .SignIn { account } => .Some(Job { account: account.clone() })
-        .Claim { link, user, device } => .Some(Job { account: Account { host: link.host.clone(), port: link.port, tls: link.tls, token: "" }, code: link.code.clone(), user: user.clone(), device: device.clone() })
-        .Say { .. } | .Leave => .None
+        .Claim { link, user, device } => .Some(Job { account: new_here(link), code: link.code.clone(), user: user.clone(), device: device.clone() })
+        .Knock { link } => .Some(Job { account: new_here(link), code: link.code.clone(), knocks: true })
+        .Enter { link, platform, device } => .Some(Job { account: new_here(link), code: link.code.clone(), device: device.clone(), way: platform.clone() })
+        .Return { link, key } => .Some(Job { account: new_here(link), way: "again", key: key.clone() })
+        .Say { .. } | .Leave | .GiveUp => .None
     }
 }
 
@@ -94,7 +120,11 @@ fn talk(asked: std.sync.Channel<ToNet>, news: std.sync.Channel<FromNet>, wake: s
                 .Ok(m) => {
                     // Whatever was asked before the server knew us is too old to send.
                     if m is .Say { request } { if worked { c.send_text(std.json.encode(request), mask()?)? } }
-                    else { job = job_of(m); return }
+                    else {
+                        if m is .GiveUp && !worked { c.send_text(std.json.encode(protocol.Request.StopLogin), mask()?)?; flush(w, mut c)? }
+                        job = job_of(m)
+                        return
+                    }
                 }
                 .Err(.Closed) => { job = .None; return }
                 .Err(_) => break
@@ -114,9 +144,7 @@ fn talk(asked: std.sync.Channel<ToNet>, news: std.sync.Channel<FromNet>, wake: s
         for e in events {
             match e {
                 .Opened { .. } => {
-                    let hello = if me.code.is_empty() { protocol.Request.Hello { version: protocol.VERSION, token: me.account.token.clone() } }
-                        else { protocol.Request.Claim { version: protocol.VERSION, code: me.code.clone(), user: me.user.clone(), device: me.device.clone() } }
-                    c.send_text(std.json.encode(hello), mask()?)?
+                    c.send_text(std.json.encode(me.hello()), mask()?)?
                 }
                 .Message(.Text(text)) => {
                     // An event this version doesn't know is one it can do without.
@@ -128,6 +156,10 @@ fn talk(asked: std.sync.Channel<ToNet>, news: std.sync.Channel<FromNet>, wake: s
                             job = .Some(Job { account: account.clone() })
                             tell(news, wake, .SignedIn { account })
                         }
+                        .Door { .. } | .Outside { .. } | .LoginOver { .. } if !worked => { job = .None; tell(news, wake, .Heard { event }); return }
+                        .LoginCode { key, .. } if !worked => { if job is .Some(j) { let going = j.clone(); going.key = key.clone(); job = .Some(going) }; tell(news, wake, .Heard { event }) }
+                        // Servers from before one could knock.
+                        .Failed { .. } if !worked => { job = .None; tell(news, wake, .Heard { event: .Refused { why: .OldServer } }); return }
                         .Refused { .. } => { job = .None; tell(news, wake, .Heard { event }); return }
                         .Welcome { .. } => {
                             // Drop what was asked while signing in, before anyone hears we are ready.
@@ -167,8 +199,7 @@ pub fn run_net(asked: std.sync.Channel<ToNet>, news: std.sync.Channel<FromNet>, 
             _ => words.mark("it sent something that isn't Coven's protocol")
         }
         if why.is_empty() { continue }
-        // A code works once and we can't know whether it was used, so the user decides.
-        let again = if job is .Some(j) { j.code.is_empty() } else { false }
+        let again = if job is .Some(j) { j.lasts() } else { false }
         if !again { job = .None }
         tell(news, wake, .Lost { why, again })
         if !again { continue }

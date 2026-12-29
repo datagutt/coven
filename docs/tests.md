@@ -1292,3 +1292,16 @@ Run on 29 December 2026 on an M3 Pro, with `tools/try` at 1000x720 and with "Cov
 - The phone did the first two from *Server* above the list of channels.
 
 Not covered: a real window, a real phone, Windows and Linux.
+
+## Signing in with Twitch or Kick, and the host's own pages: passed, against made-up platforms
+
+Run on 29 December 2026 on an M3 Pro, with `tools/try/try.sh DIR new` at 1000x720, headless Chrome for the pages, and "Coven dev" on an emulator with Android 16. The server, Twitch and Kick were the made-up ones.
+
+- A new server with `host` in its settings said in its log where to go. In an app that knew nothing, the address and *Log in with Twitch* made that account the host.
+- *Manage server* opened the host's pages, already signed in. The first try found that the app refused to open them, because they weren't on its list of addresses. Signing in there with Twitch, without the app, worked too.
+- With `join = "ask"`, somebody unknown logged in with Kick and was told that the host sees them. The host's page listed them, *Let in* let them in, and the same login then made them a user. A form with a wrong secret word changed nothing.
+- After signing out, the app said that the same account leads back.
+- The code to scan was read by Apple's reader (`CIDetector`) for links of 1, 35, 38 and 90 letters.
+- On the phone, a login was finished while Android had the app frozen in the background, and the app was signed in when it came back. A link for a device opened in Chrome, and *Open in Coven* there led to the question whether to sign in as that user.
+
+Not covered: the real Twitch and Kick, a server over https behind a proxy, a phone's own camera, a real window, a real phone, Windows and Linux.

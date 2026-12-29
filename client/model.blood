@@ -40,7 +40,7 @@ pub struct Change { reset: bool = false, sifted: bool = false, older: u64 = 0, a
 
 pub fn Change.is_empty(c: Change) -> bool { !c.reset && !c.sifted && c.older == 0 && c.added == 0 && c.edited.is_empty() }
 
-pub struct Code { text: str, invite: bool, expires_ms: i64 }
+pub struct Code { text: str, expires_ms: i64 }
 
 /// A login the user has to finish in a browser.
 pub struct Coming { url: str, code: str }
@@ -123,6 +123,10 @@ pub struct Model {
     /// The platform of the login that is going on, or was last.
     login_on: str = "twitch"
     coming: Option<Coming> = .None
+    /// The accounts that open this Coven on a new device.
+    ways: Vec<protocol.Way> = []
+    /// How many people wait for the host to let them in.
+    asking: u64 = 0
     google: Googles = Googles {}
     /// Why the last login failed.
     login_problem: str = ""
@@ -557,7 +561,10 @@ fn Model.messages(mut m: Model, i: u64, rev: i64, fresh: bool, move messages: Ve
 
 pub fn Model.hear(mut m: Model, move e: protocol.Event) {
     match move e {
-        .Claimed { .. } | .Refused { .. } => {}
+        .Claimed { .. } | .ManageAt { .. } | .Refused { .. } | .Door { .. } | .Outside { .. } => {}
+        .Ways { ways } => m.ways = ways
+        .Asking { waiting, name } => { m.asking = waiting; if !name.is_empty() { m.done = m.words.fill("{name} wants to come in to your server. Decide in Settings, Accounts, Manage server.", [("name", .Text(name))]) } }
+        .Joined { device, platform } => m.done = m.words.fill("A new device signed in as you with {site}: {device}. If that wasn't you, remove it in Settings, Devices.", [("site", .Text(protocol.platform_name(platform))), ("device", .Text(device))])
         .Welcome { user, host, channels, tabs, images } => {
             m.images = images
             m.user = user
@@ -611,7 +618,7 @@ pub fn Model.hear(mut m: Model, move e: protocol.Event) {
         .Live { channel, live } => { if m.at(channel) is .Some(i) { m.rooms[i].info.live = live; m.rooms[i].info.offline = false } }
         .Offline { channel } => { if m.at(channel) is .Some(i) { m.rooms[i].info.live = false; m.rooms[i].info.offline = true } }
         .Read { channel, seq } => { if channel == protocol.MENTIONS { m.feed.read = std.num.max<i64>(m.feed.read, seq) } else if m.at(channel) is .Some(i) { m.rooms[i].info.read = std.num.max<i64>(m.rooms[i].info.read, seq) } }
-        .Code { code, invite, expires_ms } => m.code = .Some(Code { text: code, invite, expires_ms })
+        .Code { code, expires_ms } => m.code = .Some(Code { text: code, expires_ms })
         .Devices { devices } => m.devices = devices
         .Paints { paints, wearers } => m.wardrobe.take(paints, wearers)
         .Failed { what } => { if !m.used(what) { m.failed = what }; m.adding = ""; m.adding_plugin = false; m.closing.lost() }

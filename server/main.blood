@@ -18,9 +18,9 @@ fn print_invite(name: str, url: str) needs { sql.Db, std.sys.Clock, std.sys.Rand
 }
 
 /// Runs the hub and says why it ended, or "" when it was told to stop.
-fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, plugged: std.sync.Channel<ToSockets>, earlier: std.sync.Channel<Asked>, air: std.sync.Channel<Rooms>, abouts: std.sync.Channel<Curious>, pleas: std.sync.Channel<Plea>, can_log_in: bool, extras: bool, kick_page: str, google_app: Google, google_back: str, images: str, keep: Option<i64>, recent: bool, translates: bool) -> str
+fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Waker>, reader: std.sync.Channel<Wanted>, tube: std.sync.Channel<Wanted>, kick_chat: std.sync.Channel<Wanted>, lists: std.sync.Channel<Rooms>, quick: std.sync.Channel<Errand>, slow: std.sync.Channel<Errand>, kick: std.sync.Channel<Errand>, extra: std.sync.Channel<Errand>, google: std.sync.Channel<Errand>, ears: std.sync.Channel<Ears>, halls: std.sync.Channel<Halls>, plugins: std.sync.Channel<Job>, letters: std.sync.Shared<std.sync.Mutex<Vec<Letter>>>, plugged: std.sync.Channel<ToSockets>, earlier: std.sync.Channel<Asked>, air: std.sync.Channel<Rooms>, abouts: std.sync.Channel<Curious>, pleas: std.sync.Channel<Plea>, can_log_in: bool, extras: bool, kick_page: str, google_app: Google, google_back: str, images: str, keep: Option<i64>, recent: bool, translates: bool, doors: Doors, desk: std.sync.Channel<AdminReply>) -> str
     needs { sql.Db, wire.NativeWire, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    try { run_hub(inbox, wakes, reader, tube, kick_chat, lists, quick, slow, kick, extra, google, ears, halls, plugins, letters, plugged, earlier, air, abouts, pleas, can_log_in, extras, kick_page, google_app, google_back, images, keep, recent, translates)?; "" } catch {
+    try { run_hub(inbox, wakes, reader, tube, kick_chat, lists, quick, slow, kick, extra, google, ears, halls, plugins, letters, plugged, earlier, air, abouts, pleas, can_log_in, extras, kick_page, google_app, google_back, images, keep, recent, translates, doors, desk)?; "" } catch {
         std.sys.IoError { kind, .. } => "network: ${kind.message()}"
         std.os.Errno { .. } => "no random numbers from the system"
         sql.Error.Busy => "another program is using the database"
@@ -29,11 +29,13 @@ fn hub_task(inbox: std.sync.Channel<ToHub>, wakes: std.sync.Channel<std.sys.Wake
     }
 }
 
-fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, kick_app: KickApp, google_app: Google, google_site: GoogleSite, kick_site: KickSite, private: bool, keep: Option<i64>, recent: bool, interpreter: Option<Interpreter>, local: Option<Local>, stops: std.sync.Channel<()>) -> u8
+fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, kick_app: KickApp, google_app: Google, google_site: GoogleSite, kick_site: KickSite, private: bool, keep: Option<i64>, recent: bool, interpreter: Option<Interpreter>, doors: Doors, local: Option<Local>, stops: std.sync.Channel<()>) -> u8
     needs { sql.Db, wire.NativeWire, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Env }
     fails { sql.Error, std.sys.IoError, std.os.Errno, http.RouteConflict } {
     std.sys.Fs.make_dir_all(pictures)?
-    if local.is_none() && is_new()? { print_invite("", url)? }
+    let doors = doors.clone()
+    doors.url = url.clone()
+    if local.is_none() && is_new()? { if doors.opens(app, kick_app) { log(doors.welcome(url)) } else { print_invite("", url)? } }
     let signals = std.sys.Signals.open([.Term, .Int])?
     defer std.sys.Signals.close(move signals)?
     let config = http.ServerConfig { port, addr: if everywhere { http.ANY_ADDR } else { http.LOOPBACK } }
@@ -66,12 +68,14 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     let air = std.sync.Channel.unbounded<Rooms>()
     let abouts = std.sync.Channel.unbounded<Curious>()
     let pleas = std.sync.Channel.unbounded<Plea>()
+    let desk = std.sync.Channel.unbounded<AdminReply>()
+    let turns = std.sync.Shared.new_mutex<u64>(0)
     let can_log_in = !app.id.is_empty()
     let wakes = std.sync.Channel.new<std.sys.Waker>(1)
     log("listening on port ${handle.port()}")
     let failed: str = scope {
         // Without its hub the server is no use, so it stops and Docker starts it again.
-        let hub = fork { let why = hub_task(to_hub, wakes, to_reader, to_tube, to_kick, to_lists, quick, slow, kick, extra, google, ears, halls, plugins, letters, plugged, earlier, air, abouts, pleas, can_log_in, private && can_log_in && !app.secret.is_empty(), kick_app.page(), google_app, google_site.back, images, keep, recent, interpreter.is_some()); wakes.close(); handle.shutdown(); why }
+        let hub = fork { let why = hub_task(to_hub, wakes, to_reader, to_tube, to_kick, to_lists, quick, slow, kick, extra, google, ears, halls, plugins, letters, plugged, earlier, air, abouts, pleas, can_log_in, private && can_log_in && !app.secret.is_empty(), kick_app.page(), google_app, google_site.back, images, keep, recent, interpreter.is_some(), doors, desk); wakes.close(); handle.shutdown(); why }
         match (try wakes.recv()) {
             .Err(_) => { server.close(); hub.join_ok() }
             .Ok(wake) => {
@@ -96,7 +100,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 let looker = fork { find_out(abouts, to_hub, wake, pictures, url) }
                 let helper = fork { interpret(interpreter, pleas, to_hub, wake) }
                 let guard = fork { if mine is .Some(l) { l.guard(stops, handle) } }
-                let workers = fork { provide { http.SseHub.None, Pictures(pictures, words) } { pool.run() } }
+                let workers = fork { provide { http.SseHub.None, Pictures(pictures, words, to_hub, wake, turns, desk, url.starts_with("https://")) } { pool.run() } }
                 let web = try {
                     provide { Web(to_hub, wake, mine, stops), http.Ticker.None, http.SseHub.None, http.WorkerLane.FromPool(pool), http.PipeLane.None } { server.run_on_signals(signals)?; "" }
                 } catch {
@@ -121,6 +125,7 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
                 air.close()
                 abouts.close()
                 pleas.close()
+                desk.close()
                 if to_hub.send(.Stop) is .Err(e) { discard(move e) }
                 wake.wake()
                 reader.join_ok()
@@ -167,6 +172,8 @@ fn serve(port: u16, everywhere: bool, url: str, pictures: str, app: TwitchApp, k
     air.release()
     abouts.release()
     pleas.release()
+    desk.release()
+    std.sync.Shared.release_mutex(move turns)
     std.sync.Shared.release_mutex(move letters)
     plugged.close_drain() { move m => ToSockets.discard(move m) }
     wakes.close_drain() { move w => w.release() }
@@ -187,6 +194,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, std.os.Errno, http.Route
         let port = match set.port() { .Ok(p) => p, .Err(why) => { log(why); return 2 } }
         let keep = match set.keep_days() { .Ok(k) => k, .Err(why) => { log(why); return 2 } }
         let recent = match set.recent() { .Ok(on) => on, .Err(why) => { log(why); return 2 } }
+        let doors = match set.doors() { .Ok(d) => d, .Err(why) => { log(why); return 2 } }
         let interpreter = match set.interpreter() { .Ok(i) => i, .Err(why) => { log(why); return 2 } }
         let url = set.get("url", "http://localhost:$port")
         let db = set.get("db", "coven.db")
@@ -200,7 +208,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, std.os.Errno, http.Route
                 if !set.from.is_empty() { log("settings from ${set.from}") }
                 let stops = std.sync.Channel.unbounded<()>()
                 defer stops.release()
-                return serve(port, set.get("bind", "127.0.0.1") == "any", url, pictures, TwitchApp { id: set.get("twitch.id", ""), secret: set.get("twitch.secret", "") }, KickApp { id: set.get("kick.id", ""), secret: set.get("kick.secret", ""), back: "$url$KICK_BACK", stream: set.get("kick.stream", "false") == "true" }, Google { id: set.get("google.id", ""), secret: set.get("google.secret", "") }, GoogleSite { back: "$url$TUBE_BACK" }, KickSite { chat: set.get("kick.chat", KICK_CHAT) }, set.get("twitch.private", "true") != "false" && set.get("twitch.private", "true") != "off", keep, recent, interpreter, .None, stops)?
+                return serve(port, set.get("bind", "127.0.0.1") == "any", url, pictures, TwitchApp { id: set.get("twitch.id", ""), secret: set.get("twitch.secret", "") }, KickApp { id: set.get("kick.id", ""), secret: set.get("kick.secret", ""), back: "$url$KICK_BACK", stream: set.get("kick.stream", "false") == "true" }, Google { id: set.get("google.id", ""), secret: set.get("google.secret", "") }, GoogleSite { back: "$url$TUBE_BACK" }, KickSite { chat: set.get("kick.chat", KICK_CHAT) }, set.get("twitch.private", "true") != "false" && set.get("twitch.private", "true") != "off", keep, recent, interpreter, doors, .None, stops)?
             }
             if args[0] != "invite" || args.len() > 2 { log("usage: coven-server [invite [NAME]]"); return 2 }
             print_invite(if args.len() > 1 { args[1] } else { "" }, url)?

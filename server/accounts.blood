@@ -71,6 +71,20 @@ pub fn claim(code: str, user: str, device: str, now_ms: i64) -> Result<str, prot
     }?
 }
 
+/// What a code is good for now.
+pub fn what_is(code: str, now_ms: i64) -> protocol.Invited needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT user_id, host FROM codes WHERE hash IN (${hash(code)}, ${hash(upper(code))}) AND expires_ms > $now_ms".query_opt<CodeRow>()? ?? return .Gone
+    let id = row.user_id ?? return .New
+    .Back { user: sql"SELECT name FROM users WHERE id = $id".scalar_opt<str>()? ?? return .Gone }
+}
+
+/// Uses up an invite for someone new, and says whether they become the host. None when it isn't one.
+fn use_invite(code: str, now_ms: i64) -> Option<bool> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT user_id, host FROM codes WHERE hash = ${hash(code)} AND user_id IS NULL AND expires_ms > $now_ms".query_opt<CodeRow>()? ?? return .None
+    let _ = sql"DELETE FROM codes WHERE hash = ${hash(code)}".exec()?
+    .Some(row.host && is_new()?)
+}
+
 fn upper(s: str) -> str {
     let out = std.bytes.Bytes.new()
     for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 'a' && b <= 'z' { b - 32 } else { b }) }

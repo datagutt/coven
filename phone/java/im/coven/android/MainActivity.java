@@ -28,12 +28,9 @@ public final class MainActivity extends Activity {
         else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
         if (Build.VERSION.SDK_INT < 35) { getWindow().setStatusBarColor(0); getWindow().setNavigationBarColor(0); }
         getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        // A link to sign in with can be given to a build for testing, as typing one is slow.
-        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
-            String link = getIntent().getStringExtra("link");
-            try { if (link != null) Os.setenv("COVEN_LINK", link, true); } catch (android.system.ErrnoException no) { throw new RuntimeException(no); }
-        }
-        // Opened by a notification. When Android brings an old window back it repeats what that was opened with.
+        // When Android brings an old window back it repeats what that was opened with.
+        try { Os.setenv("COVEN_LINK", state == null ? link(getIntent()) : "", true); } catch (android.system.ErrnoException no) { throw new RuntimeException(no); }
+        // Opened by a notification.
         try { Os.setenv("COVEN_GO", Long.toString(state == null ? getIntent().getLongExtra("channel", 0) : 0), true); } catch (android.system.ErrnoException no) { throw new RuntimeException(no); }
         // With Android's own way of blending, as the emotes' makers saw them.
         BloodView view = new BloodView(this, BloodView.Blending.SRGB);
@@ -53,6 +50,16 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent now) {
         super.onNewIntent(now);
         if (now.hasExtra("channel")) Phone.go(now.getLongExtra("channel", 0));
+        String link = link(now);
+        if (!link.isEmpty()) Phone.open(link);
+    }
+
+    /** The link to a server that the app was opened with, or "". A build for testing also takes it from adb, as typing one is slow. */
+    private String link(Intent now) {
+        String all = now.getDataString();
+        if (all != null && all.startsWith("coven://")) return all.substring(8);
+        String given = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 ? now.getStringExtra("link") : null;
+        return given == null ? "" : given;
     }
 
     private Network net;

@@ -1,6 +1,6 @@
 # Coven
 
-Coven is a private, invite-only chat server that runs in Docker. It stays connected to the chat platforms, keeps history and owns everyone's logins and settings. Clients connect to it from any device.
+Coven is a chat server that runs in Docker, for its host and the people they let in. It stays connected to the chat platforms, keeps history and owns everyone's logins and settings. Clients connect to it from any device.
 
 ## Version 1
 

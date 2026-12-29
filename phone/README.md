@@ -2,7 +2,7 @@
 
 It is new, and does less than the app for computers. [docs/android.md](../docs/android.md) says what comes next, and [docs/tests.md](../docs/tests.md) what was tried. It needs a phone with Android 9 or later, a 64-bit ARM processor and Vulkan 1.1, and a Coven server that the phone can reach.
 
-It signs in with a link, lists the channels, and shows one live chat at a time that you can write in. Swipe sideways or use the list to change channel. Press a message for a while to answer it, copy it, or, for moderators, delete it or time out and ban who wrote it; the last two ask for a second press. Tap a name for the user card, and a link to open it. *Notifications*, in the list of channels, has a switch for telling of mentions and the like while the app isn't on screen; [docs/android.md](../docs/android.md#how-notifications-work) says how that works. Nothing else is there.
+It signs in with your Twitch or Kick account at your server's address, or with a link that you scan from Coven on a computer. It lists the channels, and shows one live chat at a time that you can write in. Swipe sideways or use the list to change channel. Press a message for a while to answer it, copy it, or, for moderators, delete it or time out and ban who wrote it; the last two ask for a second press. Tap a name for the user card, and a link to open it. *Notifications*, in the list of channels, has a switch for telling of mentions and the like while the app isn't on screen; [docs/android.md](../docs/android.md#how-notifications-work) says how that works. Nothing else is there.
 
 ## Build
 

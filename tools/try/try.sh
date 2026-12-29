@@ -4,6 +4,8 @@
 #   try.sh DIR build              builds both, changed for testing, into DIR
 #   try.sh DIR build app          the same, but leaves the server that was built before
 #   try.sh DIR up                 starts Twitch, a fresh server and the app on ports chosen by `build`
+#   try.sh DIR new [HOST]         starts them as when both are new: nobody is signed in, and HOST (a Twitch name such as
+#                                 coventester, or kick:Coven_Tester) is the server's host. JOIN=ask as in coven.toml
 #   try.sh DIR alone              starts them and the app as somebody has it who just downloaded it: the
 #                                 server is beside it, for "Use this computer". `alone again` leaves
 #                                 what the app and its server had. DIR/home/server is the server's folder
@@ -112,7 +114,7 @@ build)
     rm -f "$dir/coven-server"; cp "$dir/server" "$dir/coven-server"
   fi
   blood build coven.main --release -o "$dir/app" 2>&1 | grep -v '^  ' ;;
-up|alone)
+up|alone|new)
   "$here/try.sh" "$dir" down; ports; cd "$dir" || exit 1
   [ "${3:-}" = again ] || rm -rf chat.db* token home *.log; mkdir -p home
   IRC_PORT=$irc API_PORT=$api node "$here/twitch.mjs" > twitch.log 2>&1 & echo $! >> pids
@@ -125,11 +127,12 @@ up|alone)
   TRANSLATOR_PORT=$translator node "$here/translator.mjs" > translator.log 2>&1 & echo $! >> pids
   nomac=${TRANSLATE:-}; [ "$nomac" = both ] && nomac=
   case ${TRANSLATE:-} in true|both) lt=http://localhost:$translator;; http*) lt=$TRANSLATE;; *) lt=;; esac
-  if [ "$2" = up ]; then COVEN_TRANSLATE_URL=$lt COVEN_TWITCH_RECENT_MESSAGES=${RECENT:-} COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret COVEN_KICK_ID=kickid COVEN_KICK_SECRET=kicksecret COVEN_GOOGLE_ID=${GOOGLE-111-host.apps.googleusercontent.com} COVEN_GOOGLE_SECRET=${GOOGLE-GOCSPX-host} ./server > server.log 2>&1 & echo $! >> pids; fi
+  host=; [ "$2" = new ] && host=${3:-}
+  if [ "$2" != alone ]; then COVEN_HOST_ACCOUNT=$host COVEN_JOIN=${JOIN:-} COVEN_TRANSLATE_URL=$lt COVEN_TWITCH_RECENT_MESSAGES=${RECENT:-} COVEN_PORT=$port COVEN_DB=chat.db COVEN_TWITCH_ID=fakeid COVEN_TWITCH_SECRET=fakesecret COVEN_KICK_ID=kickid COVEN_KICK_SECRET=kicksecret COVEN_GOOGLE_ID=${GOOGLE-111-host.apps.googleusercontent.com} COVEN_GOOGLE_SECRET=${GOOGLE-GOCSPX-host} ./server > server.log 2>&1 & echo $! >> pids; fi
   WEB_PORT=$web node "$here/web.mjs" > web.log 2>&1 & echo $! >> pids
   TUBE_PORT=$tube node "$here/youtube.mjs" > youtube.log 2>&1 & echo $! >> pids
+  if [ "$2" != alone ]; then for _ in $(seq 40); do grep -q listening server.log && break; sleep 0.25; done; fi
   if [ "$2" = up ]; then
-  for _ in $(seq 40); do grep -q listening server.log && break; sleep 0.25; done
   node "$here/join.mjs" "$port" "$(sed -n 's#.*/i/\([^ ]*\).*#\1#p' server.log | head -1)" ${CHANNELS:-modded other https://kick.com/kicker} || exit 1
   (umask 077; python3 -c "import json; json.dump({'host':'localhost','port':$port,'tls':False,'token':open('token').read()},open('home/account.json','w'))")
   fi
