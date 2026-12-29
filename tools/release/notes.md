@@ -17,7 +17,7 @@ Coven isn't signed, so Windows warns about it when you open the file you downloa
 The app is new and does less than the one for computers. It needs a Coven server that the phone can reach: it can't read chats by itself.
 
 1. Open the `.apk` file on the phone. Android asks whether your browser may install apps: allow it, and go back.
-2. In Coven on your computer, open Settings, *Devices and invites*, and press *Add a device*. Open the link on the phone and copy it into Coven.
+2. Open Coven, type your server's address and log in with the Twitch or Kick account you use there. Or press *Add a device* under Settings, *Devices*, in Coven on your computer, scan the code with the phone's camera and press *Open in Coven*.
 
 ## Checking a file
 
