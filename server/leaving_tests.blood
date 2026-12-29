@@ -1,0 +1,153 @@
+namespace coven_server
+
+fn all_faded(mut h: Hub, now: i64) needs { sql.Db } fails { sql.Error } {
+    h.faded_ms = 0
+    let _ = h.tend_fading(now)?
+    while h.fading { h.faded_ms = 0; let _ = h.tend_fading(now)? }
+}
+
+/// How many messages of channel 1 the index has for a word, also those that are erased.
+fn indexed_as(word: str) -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM words_0 WHERE words_0 MATCH ${"c1z$word"}".scalar<i64>()? }
+
+test "what somebody wrote is erased, and the index forgets it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = hub_with([(1, 1), (1, 2)])?
+        for (id, platform) in [(1i64, "twitch"), (2i64, "kick")] { let _ = sql"INSERT OR REPLACE INTO channels(id, platform, name) VALUES($id, $platform, 'c')".exec()? }
+        let batch: Vec<Incoming> = [wrote(1, "ada", "a", "quick fox"), wrote(2, "ada", "b", "quick hen"), wrote(1, "bo", "c", "quick dog")]
+        for i in 0..250u64 { batch.push(wrote(1, "ada", "n$i", "many words")) }
+        let _ = record(batch, DAY)?
+        assert find_all(mut h, 0, "quick", 0)? == "2:quick hen | 1:quick dog | 1:quick fox" && indexed_as("many")? == 250
+        // Who has that number on Kick is somebody else.
+        assert h.leave_out("twitch", "ada", "Ada", DAY)? == 251 && h.fading && is_left_out("twitch", "ada")? && !is_left_out("kick", "ada")?
+        h.faded_ms = 0
+        let _ = h.tend_fading(DAY)?
+        assert h.fading && sql"SELECT count(*) FROM messages".scalar<i64>()? == 153
+        all_faded(mut h, DAY)?
+        assert sql"SELECT count(*) FROM messages".scalar<i64>()? == 2 && indexed_as("many")? == 0 && indexed_as("fox")? == 0 && indexed_as("quick")? == 1
+        assert find_all(mut h, 0, "quick", 0)? == "2:quick hen | 1:quick dog"
+        // What comes later is seen, and goes within the hour.
+        let _ = record([wrote(1, "ada", "later", "quick cat"), wrote(2, "ada", "k", "quick ant")], DAY)?
+        all_faded(mut h, DAY + FADE_MS - 1)?
+        assert find_all(mut h, 0, "quick", 1)? == "1:quick cat | 1:quick dog"
+        all_faded(mut h, DAY + FADE_MS)?
+        assert find_all(mut h, 0, "quick", 0)? == "2:quick ant | 2:quick hen | 1:quick dog" && indexed_as("cat")? == 0
+        take_back("twitch", "ada")?
+        let _ = record([wrote(1, "ada", "back", "quick elk")], DAY)?
+        all_faded(mut h, DAY * 2)?
+        assert find_all(mut h, 0, "quick", 1)? == "1:quick elk | 1:quick dog"
+    }
+}
+
+test "answers no longer quote who is left out" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = in_forsen()?
+        h.hear(lines([threaded_line("a", "ada", "secret"), threaded_line("c", "bo", "two", "a", "ada"), threaded_line("d", "cy", "three", "a", "bo")]), DAY)?
+        while list_old()? {}
+        assert sql"SELECT count(*) FROM messages WHERE reply LIKE '%\"text\":\"y\"%' AND tags LIKE '%reply-parent-msg-body=y%'".scalar<i64>()? == 2
+        assert h.leave_out("twitch", "ada", "ada", DAY)? == 1
+        all_faded(mut h, DAY)?
+        // The answer to somebody else in the same thread keeps its quote.
+        assert sql"SELECT count(*) FROM messages WHERE reply LIKE '%\"text\":\"y\"%' AND tags LIKE '%reply-parent-msg-body=y%'".scalar<i64>()? == 1
+        assert thread_text(mut h, 0, 2)?.contains("two three")
+        let (all, _) = page(1, 99)?
+        assert all[0].reply is .Some(r) && r.text == "…" && r.name == "ada" && r.thread != 0
+    }
+}
+
+test "a browser shows who it is, and only then says what to do" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        h.errands = []
+        let users = sql"SELECT count(*) FROM users".scalar<i64>()?
+        let b = Leaver {}
+        b.send(mut h, [], 20000)?
+        assert b.page.contains("I write on Twitch") && !b.page.contains("I write on Kick") && b.cookie.is_empty()
+        b.send(mut h, [does("login"), ("platform", "twitch")], 20000)?
+        // Twitch is asked for nothing but who it is.
+        assert h.errands.len() == 1 && h.errands[0].bare
+        done(mut h, .Code { device: "d", code: "WXYZ", url: "https://www.twitch.tv/activate", seconds: 1800, every: 5 }, 20000)?
+        b.send(mut h, [], 21000)?
+        assert b.page.contains("WXYZ") && b.page.contains("action=\"/leave-me-out\"")
+        h.tend(26000)?
+        assert h.errands[0].task is .Poll { .. } && h.errands[0].bare
+        done(mut h, as_twitch("9", "<i>spam"), 26000)?
+        assert h.errands.any({ e => e.task is .Revoke && e.token == "t9" }) && !h.logins.any({ l => l.guest.is_some() })
+        b.send(mut h, [], 27000)?
+        assert b.page.contains("Leave you out?") && b.page.contains("&lt;i&gt;spam") && !b.page.contains("<i>")
+        // It opens nothing at /admin, and makes no user.
+        assert h.admin_page(AdminAsk { cookie: b.cookie.clone() }, 27000)?.page.contains("Log in with Twitch") && sql"SELECT count(*) FROM users".scalar<i64>()? == users
+        // A form from elsewhere does nothing.
+        let _ = h.admin_page(AdminAsk { leaves: true, post: true, form: [does("leave")], cookie: b.cookie.clone() }, 27000)?
+        assert !is_left_out("twitch", "9")?
+        b.send(mut h, [does("leave")], 27000)?
+        assert is_left_out("twitch", "9")? && b.page.contains("You are left out.") && b.page.contains("2 messages of yours are being erased")
+        all_faded(mut h, 27000)?
+        assert sql"SELECT count(*) FROM messages WHERE user_id = '9'".scalar<i64>()? == 0
+        b.send(mut h, [does("back")], 28000)?
+        assert !is_left_out("twitch", "9")? && b.page.contains("Leave you out?")
+        b.send(mut h, [does("out")], 28000)?
+        assert b.page.contains("I write on Twitch")
+        // Refusing brings them back to the start.
+        b.send(mut h, [does("login"), ("platform", "youtube")], 28000)?
+        assert b.page.contains("I write on Twitch") && !h.logins.any({ l => l.guest.is_some() })
+    }
+}
+
+/// A browser at `/leave-me-out`.
+struct Leaver { cookie: str = "", page: str = "" }
+
+fn Leaver.send(mut b: Leaver, mut h: Hub, fields: Vec<(str, str)>, now: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let form = fields.clone()
+    if !form.is_empty() && b.page.contains("name=\"word\" value=\"") { form.push(("word", cut(cut(b.page, "name=\"word\" value=\"").1, "\"").0)) }
+    let r = h.admin_page(AdminAsk { leaves: true, post: !fields.is_empty(), form, cookie: b.cookie.clone() }, now)?
+    if r.cookie is .Some(c) { b.cookie = c.clone() }
+    if r.go.is_empty() { b.page = r.page.clone(); return }
+    assert r.go == LEAVE
+    b.page = h.admin_page(AdminAsk { leaves: true, cookie: b.cookie.clone() }, now)?.page
+}
+
+test "Kick is asked for nothing but who it is" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = on_kick()?
+        let b = Leaver {}
+        b.send(mut h, [], 3000)?
+        assert b.page.contains("I write on Kick") && !b.page.contains("I write on Twitch")
+        b.send(mut h, [does("login"), ("platform", "kick")], 3000)?
+        let to = cut(cut(b.page, "https://id.kick.com/").1, "\"").0
+        assert to.contains("scope=user%3Aread&") && !to.contains("chat")
+        let state = cut(cut(to, "state=").1, "&").0
+        assert state.ends_with(LEAVE_END)
+        // Only the browser that began it ends it.
+        h.came_back(state, "abc", 4000, "other")
+        assert h.errands.is_empty()
+        h.came_back(state, "abc", 4000, b.cookie)
+        assert h.errands.len() == 1
+        done(mut h, grant_of("9"), 5000)?
+        assert h.errands.any({ e => e.task is .Revoke && e.platform == "kick" && e.token == "r1" })
+        b.send(mut h, [], 6000)?
+        assert b.page.contains("wrote on Kick")
+        b.send(mut h, [does("leave")], 6000)?
+        assert is_left_out("kick", "9")? && !is_left_out("twitch", "9")?
+        all_faded(mut h, 6000)?
+        assert sql"SELECT count(*) FROM messages WHERE user_id = '9'".scalar<i64>()? == 0
+    }
+}
+
+test "the host leaves somebody out by the name they write under" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        let b = Browser { cookie: h.admin_open(1, 20000)? }
+        b.send(mut h, [], 20000)?
+        b.send(mut h, [does("leave_out"), ("platform", "twitch"), ("name", "buy")], 20000)?
+        assert b.page.contains("Nobody called") && !h.fading
+        b.send(mut h, [does("leave_out"), ("platform", "kick"), ("name", "spam")], 20000)?
+        assert b.page.contains("Nobody called")
+        b.send(mut h, [does("leave_out"), ("platform", "twitch"), ("name", "@Spam")], 20000)?
+        assert b.page.contains("is left out from now on") && is_left_out("twitch", "9")? && b.page.contains("Keep again")
+        b.send(mut h, [does("take_back"), ("platform", "twitch"), ("id", "9")], 20000)?
+        assert !is_left_out("twitch", "9")? && !b.page.contains("Keep again")
+    }
+}

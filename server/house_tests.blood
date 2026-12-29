@@ -1,0 +1,145 @@
+namespace coven_server
+
+test "an open server lets anyone in while there is room, and then they can ask" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let h = open_hub()?
+        assert h.doors.take("join", "open") == "" && h.doors.take("most_users", "2") == ""
+        // Without a host nobody could look after it.
+        assert enters(mut h, "9", "zork", 1000)?.1[0].contains("\"hostless\":true") && !h.front()?.open
+        joined(mut h, "kaia", 2000)?
+        let _ = sql"UPDATE users SET host = 1".exec()?
+        assert h.front()?.open
+        assert h.decide("twitch", "bad", .TurnAway, 3000)? == ""
+        assert enters(mut h, "6", "bad", 4000)?.1[0].contains("\"asked\":false")
+        let (zork, _) = enters(mut h, "9", "zork", 10000)?
+        assert user_at(h, zork) == "zork" && sql"SELECT host FROM users WHERE name = 'zork'".scalar<i64>()? == 0
+        let _ = heard(mut h, 0)
+        assert !h.front()?.open && h.front()?.asks
+        let at = sit(mut h, 90)
+        h.ask(at, .Knock { version: protocol.VERSION, code: "" }, 20000)?
+        assert heard(mut h, at)[0].contains("\"asks\":true,\"invited\":\"No\",\"open\":false")
+        assert enters(mut h, "5", "late", 21000)?.1[0].contains("\"asked\":true")
+        // Who is here already still gets in, and with room so does the other.
+        assert user_at(h, enters(mut h, "9", "zork", 30000)?.0) == "zork"
+        assert h.doors.take("most_users", "0") == ""
+        assert user_at(h, enters(mut h, "5", "late", 40000)?.0) == "late" && people()?.1.any({ g => g.login == "late" }) == false
+        // Whom the host removes stays away, also under another name, until the host lets them in.
+        let id = sql"SELECT id FROM users WHERE name = 'zork'".scalar<i64>()?
+        assert h.remove_user(id, 50000)? == ""
+        assert enters(mut h, "9", "zork_two", 51000)?.1[0].contains("\"asked\":false")
+        assert h.decide("twitch", "zork", .LetIn, 60000, "9")? == "" && user_at(h, enters(mut h, "9", "zork_two", 61000)?.0) == "zork_two"
+    }
+}
+
+test "a user has as many channels as the host allows, and the host as many as they like" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        assert h.doors.take("channels_each", "1") == ""
+        for at in 0..2u64 { let _ = heard(mut h, at) }
+        h.ask(1, .Add { platform: "twitch", name: "xqc" }, 20000)?
+        assert heard(mut h, 1) == ["{\"Failed\":{\"what\":\"You can have 1 channel on this server. Remove one first.\"}}"]
+        // One they have already is only opened again.
+        h.ask(1, .Add { platform: "twitch", name: "Forsen" }, 21000)?
+        assert !std.text.join(heard(mut h, 1), "").contains("Failed")
+        h.ask(0, .Add { platform: "twitch", name: "xqc" }, 22000)?
+        assert !std.text.join(heard(mut h, 0), "").contains("Failed") && has_named(1, "twitch", "xqc")?
+    }
+}
+
+test "where searching is off only the host and moderators look up what was said" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        for (search, open, may) in [("", false, true), ("", true, false), ("true", true, true), ("false", false, false)] {
+            h.doors.open = open
+            assert h.doors.take("search", search) == ""
+            assert h.doors.searchable() == may && h.may_look_up(1, 1)? && h.may_look_up(2, 1)? == may
+        }
+        for (at, sees) in [(0u64, true), (1u64, false)] {
+            let _ = heard(mut h, at)
+            h.ask(at, .Card { channel: 1, user_id: "9" }, 20000)?
+            let card = std.text.join(heard(mut h, at), "")
+            assert card.contains("Card") && card.contains("buy") == sees
+            assert find_all(mut h, at, "buy", 0)?.contains("buy") == sees
+        }
+        assert find_all(mut h, 1, "buy", 0)? == "note"
+        // Zork moderates it from now on.
+        h.keep(2, "twitch", Grant { access: "b", refresh: "b2", seconds: 7200, id: "22484632", login: "forsen", name: "Forsen", mods: .Some([]) }, 20000)?
+        assert h.may_look_up(2, 1)? && !h.may_look_up(2, 5)? && find_all(mut h, 1, "buy", 0)?.contains("buy")
+    }
+}
+
+test "each setting is checked, and an open server's own limits hold where the host says nothing" {
+    let d = Doors {}
+    assert d.searchable() && d.user_limit() == 0 && d.channel_limit() == 0
+    for (name, value) in [("join", "maybe"), ("sign_in", "x"), ("search", "x"), ("most_users", "-1"), ("most_users", "100001"), ("channels_each", "ten"), ("keep_days", "40000"), ("name", "a\nb"), ("name", "x".repeat(61)), ("about", "x".repeat(1001)), ("rules", "x".repeat(3001)), ("privacy", "x".repeat(3001)), ("contact", "x".repeat(201))] {
+        assert !d.take(name, value).is_empty()
+    }
+    assert d.house.name.is_empty() && d.house.rules.is_empty() && d.house.most_users.is_none() && d.house.keep == .Some(90) && d.house.search.is_none() && !d.open && !d.shut
+    assert d.take("join", "open") == "" && d.asks && !d.searchable() && d.user_limit() == OPEN_USERS && d.channel_limit() == OPEN_CHANNELS
+    assert d.take("most_users", "0") == "" && d.user_limit() == 0
+    assert d.take("join", "invite") == "" && !d.open && !d.asks
+    assert d.take("rules", " One.\r\nTwo.\u{7} ") == "" && d.house.rules == "One.\nTwo."
+}
+
+test "the front page says what the host wrote, as text" {
+    let f = Front {}
+    // Without anything set it stays the short page.
+    assert f.page("chat.example.com", "").contains("A coven meets here.") && !f.page("chat.example.com", "").contains("<h2>") && f.page("x", "").contains("noindex")
+    f.ways = ["twitch", "kick"]
+    f.asks = true
+    f.leave = true
+    f.house = House { name: "<i>Night", about: "One & all.\n\nTwo.", rules: "Be kind.\n<script>", contact: "host@example.com", privacy: "Kept & read by me.", keep: .Some(1) }
+    let page = f.page("chat.example.com", "Mozilla (Android 16)")
+    for part in ["<title>&lt;i&gt;Night</title>", "<h1>&lt;i&gt;Night</h1>", "<p>One &amp; all.</p><p>Two.</p>", "<li>Be kind.</li><li>&lt;script&gt;</li>", "href=\"mailto:host@example.com\"", "<h2>Privacy</h2><p>Kept &amp; read by me.</p>", "the host decides", "Twitch or Kick", "class=\"address\">chat.example.com<", "coven://chat.example.com", "href=\"/leave-me-out\"", "noindex"] { assert page.contains(part) }
+    assert !page.contains("<script>") && !page.contains("<i>")
+    f.open = true
+    f.house.privacy = ""
+    let open = f.page("chat.example.com", "Mozilla (Macintosh)")
+    assert open.contains("Anyone can join.") && !open.contains("coven://") && !open.contains("noindex")
+    // What the host doesn't say about it, nobody does.
+    assert !open.contains("Privacy") && !open.contains("kept") && !open.contains("search")
+    // The address is what the browser says, so one that isn't an address isn't shown.
+    let odd = f.page("\"><script>", "Android")
+    assert !odd.contains("<script>") && odd.contains("the one of this page") && !odd.contains("coven://")
+    for (contact, link) in [("https://example.com/me", "href=\"https://example.com/me\""), ("javascript:alert(1)", ""), ("@kaia on Twitch", ""), ("http://example.com", ""), ("https://a\" onclick=\"x", "")] {
+        f.house.contact = contact.clone()
+        let shown = cut(cut(f.page("x", ""), "<h2>Contact</h2>").1, "</p>").0
+        assert shown.contains("href") == !link.is_empty() && shown.contains(link)
+    }
+}
+
+test "the host changes all of it on the pages, but not what the file sets" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let h = logged_in([])?
+        h.doors.fixed = ["contact"]
+        h.doors.house.contact = "kept"
+        h.doors.moved = false
+        let b = Browser { cookie: h.admin_open(1, 1000)? }
+        b.send(mut h, [], 2000)?
+        b.send(mut h, [does("house"), ("name", "Night"), ("about", "Hello."), ("rules", "Be kind."), ("privacy", "Mine."), ("contact", "other")], 2000)?
+        assert b.page.contains("Saved.") && b.page.contains("is kept for 90 days. People here can search it.") && h.doors.house.privacy == "Mine." && h.doors.moved && h.doors.house.name == "Night" && h.doors.house.contact == "kept" && h.front()?.house.rules == "Be kind."
+        // Nothing of a form is taken when a part of it is wrong.
+        b.send(mut h, [does("house"), ("name", "Day"), ("about", "x".repeat(1001)), ("rules", "")], 2000)?
+        assert b.page.contains("The description can be") && h.doors.house.name == "Night"
+        b.send(mut h, [does("joining"), ("join", "open"), ("sign_in", "true"), ("most_users", "0"), ("channels_each", "0")], 2000)?
+        assert h.doors.open && h.doors.user_limit() == OPEN_USERS && b.page.contains("Twitch doesn't allow public collections")
+        // Keeping less needs a second yes, and keeping more doesn't.
+        assert h.doors.house.keep == .Some(90)
+        b.send(mut h, [does("keeping"), ("keep_days", "7")], 2000)?
+        assert b.page.contains("Erase all messages older than 7 days?") && h.doors.house.keep == .Some(90) && !h.expire_now
+        b.send(mut h, [does("keep_yes"), ("keep_days", "7")], 2000)?
+        assert h.doors.house.keep == .Some(7) && h.expire_now && h.earlier.keep == .Some(7)
+        h.expire_now = false
+        b.send(mut h, [does("keeping"), ("keep_days", "0"), ("search", "true")], 2000)?
+        assert h.doors.house.keep.is_none() && !h.expire_now && h.doors.searchable()
+        b.send(mut h, [does("keeping"), ("keep_days", "0")], 2000)?
+        assert !h.doors.searchable()
+        // It is all there after a restart.
+        let again = Hub.new()?
+        again.take_doors(Doors { fixed: ["keep_days"] })?
+        assert again.doors.open && again.doors.house.name == "Night" && !again.doors.searchable() && again.doors.house.keep == .Some(90)
+    }
+}

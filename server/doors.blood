@@ -47,6 +47,8 @@ pub struct Doors {
     login: str = ""
     /// Someone new may ask the host.
     asks: bool = false
+    /// Someone new may just come in, while there is room. Then `asks` is true too, for when there is none.
+    open: bool = false
     /// Accounts on platforms sign nobody in.
     shut: bool = false
     /// Guests get numbers below 0, which no user has.
@@ -57,6 +59,9 @@ pub struct Doors {
     fixed: Vec<str> = []
     /// The server's address, for links.
     url: str = ""
+    house: House = House {}
+    /// The front page must be written again.
+    moved: bool = true
 }
 
 enum Decision { LetIn, TurnAway, Forget }
@@ -74,9 +79,9 @@ pub fn Hub.take_doors(mut h: Hub, set: Doors) needs { sql.Db } fails { sql.Error
     h.doors = set.clone()
     for s in sql"SELECT name, value FROM settings".query_as<SettingRow>()? {
         if set.is_fixed(s.name) { continue }
-        if s.name == "join" { h.doors.asks = s.value == "ask" }
-        if s.name == "sign_in" { h.doors.shut = s.value == "false" }
+        if door_settings().contains(s.name) { let _ = h.doors.take(s.name, s.value) }
     }
+    h.earlier.keep = h.doors.house.keep
 }
 
 fn store_setting(name: str, value: str) needs { sql.Db } fails { sql.Error } { let _ = sql"INSERT INTO settings(name, value) VALUES($name, $value) ON CONFLICT(name) DO UPDATE SET value = excluded.value".exec()? }
@@ -90,8 +95,8 @@ fn Doors.welcome(d: Doors, url: str) -> str {
 }
 
 /// Who a login is for before there is a user: a device, or with `web` a browser at `/admin`. `answer` is what they
-/// still have to hear.
-pub struct Guest { device: str, key: str, code: str = "", web: bool = false, answer: Option<protocol.Event> = .None, since: i64 = 0 }
+/// still have to hear. With `leaves` a browser only shows who it belongs to, for `leaving.blood`.
+pub struct Guest { device: str, key: str, code: str = "", web: bool = false, leaves: bool = false, answer: Option<protocol.Event> = .None, since: i64 = 0 }
 
 @derive(sql.Row) struct WayRow { platform: str, platform_id: str, user_id: i64, login: str, name: str }
 @derive(sql.Row) struct GuestRow { platform: str, platform_id: str, login: str, name: str, how: i64, since_ms: i64 }
@@ -130,7 +135,8 @@ fn Hub.knock(mut h: Hub, at: u64, code: str, now_ms: i64) needs { sql.Db } fails
         if invited is .Gone { h.misses += 1 }
     }
     let ways = h.door_ways()
-    h.seats[at].out.push(.Door { ways, asks: h.doors.asks, invited })
+    let (open, asks) = h.lets_in()?
+    h.seats[at].out.push(.Door { ways, asks, invited, open, name: h.doors.house.name.clone(), rules: !h.doors.house.rules.is_empty() })
 }
 
 fn Hub.enter(mut h: Hub, at: u64, platform: str, device: str, code: str, now_ms: i64) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
@@ -147,17 +153,17 @@ fn Hub.enter(mut h: Hub, at: u64, platform: str, device: str, code: str, now_ms:
 }
 
 /// Starts a guest's login and gives its number, or none when there are too many.
-fn Hub.begin_guest(mut h: Hub, seat: u64, platform: str, device: str, code: str, web: bool, now_ms: i64) -> Option<i64> needs { std.sys.Random } fails { std.os.Errno } {
+fn Hub.begin_guest(mut h: Hub, seat: u64, platform: str, device: str, code: str, web: bool, now_ms: i64, leaves: bool = false) -> Option<i64> needs { std.sys.Random } fails { std.os.Errno } {
     if now_ms - h.doors.since > 60000 { h.doors.knocks = 0; h.doors.since = now_ms }
     if h.guests_waiting() >= MAX_GUESTS { h.drop_guest(now_ms) }
     if h.guests_waiting() >= MAX_GUESTS || h.doors.knocks >= MAX_KNOCKS { return .None }
     h.doors.knocks += 1
     h.doors.last -= 1
     let user = h.doors.last
-    let guest = Guest { device: if valid_user_name(device) { device.clone() } else { "Unnamed device" }, key: secret(32)?, code: code.clone(), web, since: now_ms }
-    if platform == "kick" { h.open_page(seat, user, "kick", h.kick_page.clone(), guest.device.clone(), .Some(guest), now_ms)?; return .Some(user) }
+    let guest = Guest { device: if valid_user_name(device) { device.clone() } else { "Unnamed device" }, key: secret(32)?, code: code.clone(), web, leaves, since: now_ms }
+    if platform == "kick" { h.open_page(seat, user, "kick", if leaves { only_who(h.kick_page) } else { h.kick_page.clone() }, guest.device.clone(), .Some(guest), now_ms)?; return .Some(user) }
     h.logins.push(Login { user, seat, ends: now_ms + 60000, guest: .Some(guest) })
-    h.errands.push(Errand { task: .Begin, user, seat, born: now_ms })
+    h.errands.push(Errand { task: .Begin, user, seat, born: now_ms, bare: leaves })
     .Some(user)
 }
 
@@ -219,6 +225,12 @@ fn Hub.end_guest(mut h: Hub, i: u64, move e: protocol.Event, now_ms: i64) {
 fn Hub.admit(mut h: Hub, i: u64, grant: Grant, now_ms: i64) needs { sql.Db } fails { sql.Error } {
     let l = h.logins[i].clone()
     let g = l.guest ?? return
+    if g.leaves {
+        h.errands.push(Errand { task: .Revoke, platform: l.platform.clone(), token: if l.platform == "twitch" { grant.access.clone() } else { grant.refresh.clone() }, user: l.user, seat: 0, born: now_ms })
+        h.stop_login(l.user)
+        h.leave_known(l.user, l.platform, grant)
+        return
+    }
     match h.whose(l.platform, grant, g, now_ms)? {
         .Err(e) => {
             // Coven has no use for the login of someone who isn't here.
@@ -228,6 +240,7 @@ fn Hub.admit(mut h: Hub, i: u64, grant: Grant, now_ms: i64) needs { sql.Db } fai
         }
         .Ok(user) => {
             h.stop_login(l.user)
+            h.doors.moved = true
             let _ = sql"INSERT OR IGNORE INTO ways(platform, platform_id, user_id, login, name) VALUES(${l.platform}, ${grant.id}, $user, ${grant.login}, ${grant.name})".exec()?
             h.tell_user(user, .Joined { device: g.device.clone(), platform: l.platform.clone() })
             if g.web { h.admin_admit(l.user, user); h.keep(user, l.platform, grant, now_ms)?; return }
@@ -267,6 +280,8 @@ fn Hub.whose(mut h: Hub, platform: str, g: Grant, guest: Guest, now_ms: i64) -> 
     let how = sql"SELECT how FROM guests WHERE platform = $platform AND (platform_id = ${g.id} OR (platform_id = '' AND login = $login AND (how != 1 OR since_ms > $oldest))) ORDER BY platform_id DESC LIMIT 1".scalar_opt<i64>()?
     if how == .Some(1) { forget_guest(platform, login, g.id)?; return .Ok(new_user(g.login, false, now_ms)?) }
     let hostless = !has_host()?
+    // Whom the host turned away stays out.
+    if h.doors.open && how != .Some(2) && !hostless && h.has_room()? { forget_guest(platform, login, g.id)?; return .Ok(new_user(g.login, false, now_ms)?) }
     let asked = how == .Some(0)
     if how.is_none() && h.doors.asks && !hostless && sql"SELECT count(*) FROM guests WHERE how = 0".scalar<i64>()? < MAX_ASKING {
         let _ = sql"INSERT INTO guests(platform, login, name, how, since_ms, platform_id) VALUES($platform, $login, ${g.name}, 0, $now_ms, ${g.id})".exec()?
@@ -368,13 +383,22 @@ fn Hub.decide(mut h: Hub, platform: str, typed: str, what: Decision, now_ms: i64
 }
 
 /// Everything the server has of a user goes. The chat of their channels stays for as long as chat is kept, as it does
-/// when someone removes a channel. Gives why it can't be done, or "".
+/// when someone removes a channel. From an open server they stay away, unless the host lets them in or invites them.
+/// Gives why it can't be done, or "".
 fn Hub.remove_user(mut h: Hub, id: i64, now_ms: i64) -> str needs { sql.Db } fails { sql.Error } {
     let host = sql"SELECT host FROM users WHERE id = $id".scalar_opt<i64>()? ?? return "There is nobody to remove."
     if host != 0 { return "The host can't be removed." }
+    h.doors.moved = true
     // First, so that nothing of what follows is sent to them.
     for i in 0..h.seats.len() { if h.seats[i].session is .Some(s) && s.user_id == id { h.seats[i].session = .None; h.seats[i].opened = Set.new(); h.refuse(i, .BadToken) } }
     h.stop_login(id)
+    if h.doors.open {
+        for w in ways_of(id)? {
+            let login = door_name(w.platform, w.login)
+            forget_guest(w.platform, login, w.id)?
+            let _ = sql"INSERT INTO guests(platform, login, name, how, since_ms, platform_id) VALUES(${w.platform}, $login, ${w.name}, 2, $now_ms, ${w.id})".exec()?
+        }
+    }
     let accounts: Vec<i64> = []
     for k in h.keys { if k.user == id && k.platform != TV { accounts.push(k.account) } }
     for a in accounts { h.log_out(id, a, now_ms)? }

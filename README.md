@@ -204,6 +204,8 @@ They are in a file called `coven.toml`. Copy [the example](config/coven.example.
 
 Messages are kept for 90 days. `keep_days = 0` keeps everything anyone said; then watch the disk, because the database only grows. Every setting can also be an environment variable, such as `COVEN_KEEP_DAYS` or `COVEN_TWITCH_ID`, and then that wins.
 
+You can change who comes in, the front page, how long messages are kept and who may search while the server runs, at `/admin` on it. What `coven.toml` or the environment sets is shown there, but can't be changed there.
+
 ### Messages from before Coven was reading
 
 Coven has what was sent while it was reading a channel. For Twitch it can also fetch what was sent before you added the channel, and while the server was off or cut off. Those messages come from [recent-messages.robotty.de](https://recent-messages.robotty.de/), which isn't part of Coven or Twitch, and which then learns which Twitch channels your server reads. So this is off, and nothing is sent there until you turn it on: with `recent_messages = true` under `[twitch]`, with `COVEN_TWITCH_RECENT_MESSAGES=true`, or, for Coven on your own computer, under Settings, **This computer**.
@@ -326,7 +328,7 @@ In `coven.toml`, set `host` to your name on Twitch, or to `kick:NAME`. Then open
 
 ### Who comes in
 
-Everybody signs in with their Twitch or Kick account, and the same account opens the same Coven on every device. Nobody comes in unless the host lets them. You do that in your browser, at `https://chat.example.com/admin` or with *Manage server* under Settings, *Accounts*. There you can:
+Everybody signs in with their Twitch or Kick account, and the same account opens the same Coven on every device. Nobody comes in unless the host lets them, or [opens the server to anyone](#a-server-for-everyone). You do that in your browser, at `https://chat.example.com/admin` or with *Manage server* under Settings, *Accounts*. There you can:
 
 - let someone in by their name on Twitch or Kick, which counts for 30 days, or make a link that works once
 - let anyone ask to come in, and answer them. The app tells you when somebody asks
@@ -336,6 +338,26 @@ Everybody signs in with their Twitch or Kick account, and the same account opens
 Twitch's login shows a code. Somebody could send you such a code and ask you to allow it, and would then be signed in as you. So only allow one that your own Coven shows. Your other devices say when a new one signs in, and under Settings, *Devices*, you can remove it. *Stop* there ends signing in with an account, for example when it was stolen. For the host both also end what was open in a browser.
 
 People without such an account join with a link and a name. *Add a device* under Settings, *Devices*, then gives them a link for each further device, which a phone can scan.
+
+### A server for everyone
+
+The front page of your server, at its address, says what you want people to know before they join: a name, a description, your rules, what you keep and who can read it, and how to reach you. All of that is up to you, and what you leave out isn't mentioned. Coven adds how one joins. You write it at `/admin` or in `coven.toml`.
+
+With `join = "open"`, or *Anyone with a Twitch or Kick account can join*, nobody waits for you. An open server differs in these ways, until you choose otherwise:
+
+- It takes 50 users with 30 channels each. When it is full, others can ask, as with `join = "ask"`.
+- Only you can search what was said and see a person's earlier messages, and moderators in their own channels.
+- Somebody you remove can't join again until you let them in.
+
+Everybody still sees only the channels they added themselves. The host can read everything that is on the server. `/admin` shows what is true with your settings, to help you write about privacy.
+
+Twitch's [developer agreement](https://legal.twitch.com/en/legal/developer-agreement/) forbids public collections of its chat. Keep the chat of an open server for a few days at most and leave searching off.
+
+### Who doesn't want to be kept
+
+At `/leave-me-out` on your server, people who write in chats can say that it mustn't keep what they write. They show who they are with a login on Twitch or Kick, which gives Coven nothing but their name. The server then erases what it has of theirs, also where an answer quotes it, and erases what they write later within an hour. Until then it is shown, so that moderators can do their work.
+
+If somebody asks you instead, do it for them under *Left out* at `/admin`, by the name they write under. On YouTube that is the only way. A backup you made still has their messages, and so do apps that are open, until they load the chat again. The lines that tell what a moderator did to them stay.
 
 ### Updating
 

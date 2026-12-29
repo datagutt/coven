@@ -14,7 +14,10 @@ Settled on 23 and 24 December 2026.
 | The host registers the platform apps | No third-party login service sees anyone's tokens. |
 | No passwords: people sign in with their Twitch or Kick account, and the same account opens the same Coven everywhere | Decided by the owner, after two devices had ended up as two users. Links and codes for devices stay as another way in, also for who has no such account. |
 | A new server knows its host by their name on Twitch or Kick, in `coven.toml` | Decided by the owner. Until then a link in the log was the only way. |
-| People join by invite, or ask and are let in. How much of the history they may read will be up to the host | Decided by the owner. |
+| People join by invite, or ask and are let in. How much of the history they may read is up to the host | Decided by the owner. |
+| A server can be open to anyone, with a front page, rules and limits, and its host decides how long chat is kept and who may search it | Agreed with the owner. Twitch forbids public collections of its chat, so an open server doesn't let everybody search unless the host turns it on. |
+| What a server says about the chat it keeps is written by its host. Coven only shows the host what is true with their settings | Decided by the owner. |
+| Who writes in a chat can have a server keep nothing of theirs, at `/leave-me-out` | Agreed with the owner. Twitch wants people to be able to opt out. Their messages stay for an hour, because moderators need them. |
 | The host runs the server from its own pages at `/admin`, and not from the app | The owner found it odd to have an administrator's tasks in a chat app. The app has a button that opens them, and tells the host when somebody asks to come in. |
 | YouTube: private API to read, official API to send and moderate | The default quota allows about 500 messages or 50 bans a day for the whole server. Users can add their own Google app. |
 | MIT licence, Blood pinned to 0.0.26 | Moltorino is MIT. Blood changes without backward compatibility. We take ideas from Crypt but no code, because it has no licence. |

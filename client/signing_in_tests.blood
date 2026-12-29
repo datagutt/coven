@@ -1,6 +1,6 @@
 namespace coven
 
-fn door(ways: Vec<str>, invited: protocol.Invited) -> FromNet { .Heard { event: .Door { ways: ways.clone(), asks: false, invited: invited.clone() } } }
+fn door(ways: Vec<str>, invited: protocol.Invited) -> FromNet { .Heard { event: .Door { ways: ways.clone(), asks: false, invited: invited.clone(), open: false, name: "", rules: false } } }
 
 fn at_server(typed: str, move says: FromNet) -> App {
     let a = App { screen: .SignIn, device: "mac" }
@@ -105,3 +105,17 @@ test "what the connection says first follows from what it is for" {
     assert first_words(.Claim { link: link.clone(), user: "kaia", device: "mac" }).starts_with("false {\"Claim\"")
     assert first_words(.SignIn { account: Account { host: "a", port: 1, tls: true, token: "t" } }).starts_with("true {\"Hello\"")
 }
+
+test "a server says what it is called, who can join and that it has rules" {
+    let a = at_server("chat.example.com", open_door(false, true))
+    assert a.arriving_name() == "Night" && a.arriving_at() == "chat.example.com" && a.arriving_page() == "https://chat.example.com/"
+    assert a.arrival.door is .Some(d) && a.door_words(d).contains("Anyone can ask to join") && d.rules
+    let b = at_server("http://localhost:8080", open_door(true, true))
+    assert b.arrival.door is .Some(d2) && b.door_words(d2).contains("Anyone can join.") && b.arriving_page() == "http://localhost:8080/"
+    // Only that page, and only while signing in there.
+    assert b.may_browse("http://localhost:8080/") && !b.may_browse("http://localhost:8080/x") && !b.may_browse("https://example.com/") && !App {}.may_browse("")
+    let c = at_server("chat.example.com", door(["twitch"], .No))
+    assert c.arriving_name() == "chat.example.com" && c.arrival.door is .Some(d3) && !c.door_words(d3).contains("Anyone")
+}
+
+fn open_door(open: bool, asks: bool) -> FromNet { .Heard { event: .Door { ways: ["twitch"], asks, invited: .No, open, name: "Night", rules: true } } }

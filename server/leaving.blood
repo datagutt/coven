@@ -1,0 +1,224 @@
+/// People who don't want this server to keep what they write in chat. They say so at `/leave-me-out`, where they
+/// log in to show who they are, and Coven asks the platform for nothing but that.
+///
+/// Their messages still appear, since those who watch and moderate a chat need them, and are erased within the hour.
+/// `left_out` has who they are and `fading` the messages that go. With a message goes what answers to it quote.
+namespace coven_server
+
+pub const LEAVE: str = "/leave-me-out"
+const LEAVING: str = """
+CREATE TABLE left_out(platform TEXT NOT NULL, platform_id TEXT NOT NULL, name TEXT NOT NULL, since_ms INTEGER NOT NULL, PRIMARY KEY(platform, platform_id));
+CREATE TABLE fading(seq INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL);
+CREATE INDEX fading_at ON fading(at_ms);
+"""
+/// How long their messages stay for those who moderate.
+const FADE_MS: i64 = 3600000
+/// Messages erased at a time, so that chat goes first.
+const FADE_STEP: i64 = 100
+const FADE_EVERY_MS: i64 = 200
+
+@derive(sql.Row, std.Eq, std.Show) struct LeftOut { platform: str, platform_id: str, name: str, since_ms: i64 }
+@derive(sql.Row) struct Faded { seq: i64, channel_id: i64, kind: i64, login: str, name: str, text: str, notice: str, platform_id: Option<str>, reply: str, tags: str }
+@derive(sql.Row) struct Quoting { seq: i64, reply: str, tags: str }
+
+/// The platforms where somebody can show who they are.
+fn Hub.leave_ways(h: Hub) -> Vec<str> { [p.clone() for p in DOOR_WAYS if (if p == "kick" { !h.kick_page.is_empty() } else { h.can_log_in })] }
+
+/// Notes that a message just stored must go soon, if its author is left out.
+fn fade_later(tx: sql.Tx, seq: i64, channel: i64, m: protocol.Message) needs { sql.Db } fails { sql.Error } {
+    if m.user_id.is_empty() || m.kind == .System { return }
+    let platform = tx.scalar_opt<str>(sql"SELECT l.platform FROM left_out l JOIN channels c ON c.platform = l.platform WHERE l.platform_id = ${m.user_id} AND c.id = $channel")?
+    if platform.is_some() { let _ = tx.exec(sql"INSERT OR IGNORE INTO fading(seq, at_ms) VALUES($seq, ${m.sent_ms + FADE_MS})")? }
+}
+
+/// Leaves somebody out from now on, with all they wrote so far. Gives how many messages that is.
+fn Hub.leave_out(mut h: Hub, platform: str, id: str, name: str, now_ms: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO left_out(platform, platform_id, name, since_ms) VALUES($platform, $id, $name, $now_ms) ON CONFLICT(platform, platform_id) DO UPDATE SET name = excluded.name".exec()?
+    let all: i64 = 0
+    for c in sql.column<i64>(sql"SELECT id FROM channels WHERE platform = $platform")? {
+        all += sql"SELECT count(*) FROM messages WHERE channel_id = $c AND user_id = $id AND kind < 3".scalar<i64>()?
+        let _ = sql"INSERT OR REPLACE INTO fading(seq, at_ms) SELECT seq, 0 FROM messages WHERE channel_id = $c AND user_id = $id AND kind < 3".exec()?
+    }
+    h.fading = true
+    all
+}
+
+fn take_back(platform: str, id: str) needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM left_out WHERE platform = $platform AND platform_id = $id".exec()? }
+
+fn is_left_out(platform: str, id: str) -> bool needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM left_out WHERE platform = $platform AND platform_id = $id".scalar<i64>()? > 0 }
+
+/// Erases some of what must go. Returns how many nanoseconds the hub may sleep.
+pub fn Hub.tend_fading(mut h: Hub, now_ms: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    if now_ms - h.faded_ms < (if h.fading { FADE_EVERY_MS } else { 60000 }) { return if h.fading { FADE_EVERY_MS.to_u64() * 1000000 } else { 1000000000 } }
+    h.faded_ms = now_ms
+    h.fading = erase_faded(now_ms)?
+    if h.fading { FADE_EVERY_MS.to_u64() * 1000000 } else { 1000000000 }
+}
+
+/// Erases a step of the messages whose time has come; false when none are left.
+fn erase_faded(now_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let step = sql.column<i64>(sql"SELECT seq FROM fading WHERE at_ms <= $now_ms ORDER BY at_ms LIMIT $FADE_STEP")?
+    if step.is_empty() { return false }
+    let at = sql"SELECT low, high FROM indexed".query_one<Range>()?
+    let parts = sql.column<i64>(sql"SELECT part FROM parts")?
+    sql.tx_write() { mut tx: sql.Tx =>
+        for seq in step {
+            let _ = tx.exec(sql"DELETE FROM fading WHERE seq = $seq")?
+            let m = tx.query_opt<Faded>(sql"SELECT seq, channel_id, kind, login, name, text, notice, platform_id, reply, tags FROM messages WHERE seq = $seq")? ?? continue
+            // The index can only forget what it is told again, word for word.
+            if parts.contains(seq / PART) && seq >= at.low && seq < at.high {
+                let table = sql.frag("words_${seq / PART}")
+                let _ = tx.exec(sql"INSERT INTO $table($table, rowid, text) VALUES('delete', $seq, ${entry(Spoken { seq, channel_id: m.channel_id, kind: m.kind, login: m.login.clone(), name: m.name.clone(), text: m.text.clone(), notice: m.notice.clone() })})")?
+            }
+            forget_quotes(tx, m)?
+            let _ = tx.exec(sql"DELETE FROM messages WHERE seq = $seq")?
+            let _ = tx.exec(sql"DELETE FROM answers WHERE seq = $seq")?
+            let _ = tx.exec(sql"DELETE FROM activity WHERE seq = $seq")?
+        }
+    }?
+    true
+}
+
+/// Takes what a message said out of the answers to it. They are in its thread.
+fn forget_quotes(tx: sql.Tx, m: Faded) needs { sql.Db } fails { sql.Error } {
+    let mine = m.platform_id ?? ""
+    let thread = if reply_of(m.reply, m.tags) is .Some(r) && r.thread != 0 { r.thread } else { thread_number(mine) }
+    if thread == 0 { return }
+    for a in tx.query_as<Quoting>(sql"SELECT m.seq AS seq, m.reply AS reply, m.tags AS tags FROM answers a JOIN messages m ON m.seq = a.seq WHERE a.channel_id = ${m.channel_id} AND a.thread = $thread AND a.seq > ${m.seq}")? {
+        let r = reply_of(a.reply, a.tags) ?? continue
+        if r.name != m.name { continue }
+        r.text = "…"
+        let tags = std.text.join([p.clone() for p in a.tags.split(";") if !p.starts_with("reply-parent-msg-body=")], ";")
+        let _ = tx.exec(sql"UPDATE messages SET reply = ${std.json.encode(r)}, tags = $tags WHERE seq = ${a.seq}")?
+    }
+}
+
+/// Answers a browser at `/leave-me-out`. It has a session as at `/admin`, which opens nothing there.
+fn Hub.leave_page(mut h: Hub, q: AdminAsk, now_ms: i64) -> AdminReply needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let does = if q.post { q.field("do") } else { "" }
+    let s = match h.admin_session(q.cookie) {
+        .Some(s) => s
+        .None => {
+            if does != "login" { return AdminReply { page: h.leave_door("") } }
+            let cookie = h.admin_open(0, now_ms)?
+            h.leave_enter(h.admin.sessions.len() - 1, q.field("platform"), now_ms)?
+            return AdminReply { status: 303, go: LEAVE.clone(), cookie: .Some(cookie) }
+        }
+    }
+    if q.post {
+        // Signing in changes nothing yet. Everything else needs a form of this session.
+        if does == "login" { h.stop_login(h.admin.sessions[s].guest); h.leave_enter(s, q.field("platform"), now_ms)? }
+        else if std.crypto.ct_eq(q.field("word"), h.admin.sessions[s].word) {
+            let whom = h.admin.sessions[s].whom.clone()
+            if does == "out" {
+                h.stop_login(h.admin.sessions[s].guest)
+                h.admin.sessions[s].guest = 0
+                h.admin.sessions[s].whom = .None
+            } else if whom is .Some(w) {
+                if does == "leave" { h.admin.sessions[s].gone = h.leave_out(w.platform, w.platform_id, w.name, now_ms)? }
+                if does == "back" { take_back(w.platform, w.platform_id)?; h.admin.sessions[s].gone = 0 }
+            }
+        }
+        return AdminReply { status: 303, go: LEAVE.clone() }
+    }
+    if h.admin.sessions[s].whom is .Some(w) { return AdminReply { page: h.leave_choice(s, w)? } }
+    if h.admin.sessions[s].guest == 0 || !h.admin.sessions[s].leaves { return AdminReply { page: h.leave_door("") } }
+    h.admin_waiting(s)
+}
+
+fn Hub.leave_enter(mut h: Hub, s: u64, platform: str, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
+    h.admin.sessions[s].whom = .None
+    h.admin.sessions[s].leaves = true
+    h.admin.sessions[s].guest = if h.leave_ways().contains(platform) { h.begin_guest(0, platform, "Web browser", "", true, now_ms, true)? ?? 0 } else { 0 }
+}
+
+/// The platform said who the browser belongs to.
+fn Hub.leave_known(mut h: Hub, guest: i64, platform: str, g: Grant) {
+    for i in 0..h.admin.sessions.len() {
+        if h.admin.sessions[i].guest != guest { continue }
+        h.admin.sessions[i].guest = 0
+        h.admin.sessions[i].gone = 0
+        h.admin.sessions[i].whom = .Some(LeftOut { platform: platform.clone(), platform_id: g.id.clone(), name: g.name.clone(), since_ms: 0 })
+    }
+}
+
+fn Hub.leave_door(h: Hub, problem: str) -> str {
+    let p = sad_poster()
+    let page = start_page(p)
+    page.raw_trusted("<h1>Leave me out.</h1>")
+    if !problem.is_empty() { page.raw_trusted("<p><b>"); page.text(problem); page.raw_trusted("</b></p>") }
+    page.raw_trusted("<p>This server keeps the chat of some channels. If you don't want it to keep what you write, show which account is yours. Coven then erases what it has, and from then on everything new within an hour.</p>")
+    let ways = h.leave_ways()
+    if ways.is_empty() { page.raw_trusted("<p>Nobody can log in here now, so write to the host of this server.</p>") } else {
+        page.raw_trusted("<div class=\"does\">")
+        for w in ways { page.raw_trusted("<form method=\"post\" action=\"$LEAVE\"><input type=\"hidden\" name=\"do\" value=\"login\"><button class=\"pill\" name=\"platform\" value=\"$w\">I write on ${protocol.platform_name(w)}</button></form> ") }
+        page.raw_trusted("</div><p class=\"after\">For YouTube, write to the host of this server.</p>")
+    }
+    if !h.doors.house.contact.is_empty() { page.raw_trusted("<p>The host: "); contact_link(mut page, h.doors.house.contact); page.raw_trusted("</p>") }
+    finish_page(move page, p)
+}
+
+fn Hub.leave_choice(h: Hub, s: u64, w: LeftOut) -> str needs { sql.Db } fails { sql.Error } {
+    let out = is_left_out(w.platform, w.platform_id)?
+    let p = if out { lost_poster() } else { sad_poster() }
+    let on = protocol.platform_name(w.platform)
+    let gone = h.admin.sessions[s].gone
+    let page = start_page(p)
+    page.raw_trusted(if out { "<h1>You are left out.</h1><p>" } else { "<h1>Leave you out?</h1><p>" })
+    if out {
+        if gone > 0 { page.raw_trusted("$gone ${if gone == 1 { "message" } else { "messages" }} of yours ${if gone == 1 { "is" } else { "are" }} being erased. ") }
+        page.raw_trusted("What <b>")
+        page.text(w.name)
+        page.raw_trusted("</b> writes on $on is erased here within an hour. People who watch a chat still see it live. The notes that moderators' own actions leave stay.</p>")
+    } else {
+        page.raw_trusted("Everything <b>")
+        page.text(w.name)
+        page.raw_trusted("</b> wrote on $on is erased from this server, for good, and what comes later within an hour.</p>")
+    }
+    page.raw_trusted("<form class=\"does\" method=\"post\" action=\"$LEAVE\"><input type=\"hidden\" name=\"word\" value=\"${h.admin.sessions[s].word}\">")
+    page.raw_trusted(if out { "<button class=\"quiet\" name=\"do\" value=\"back\">Keep what I write again</button>" } else { "<button class=\"pill\" name=\"do\" value=\"leave\">Erase it and leave me out</button>" })
+    page.raw_trusted("<button class=\"quiet\" name=\"do\" value=\"out\">${if out { "Done" } else { "Cancel" }}</button></form>")
+    finish_page(move page, p)
+}
+
+/// The number on a platform of somebody the host names, from what they wrote. YouTube has no other way here.
+fn Hub.find_writer(h: Hub, platform: str, name: str) -> Option<LeftOut> needs { sql.Db } fails { sql.Error } {
+    let wanted = std.text.lower(name.trim())
+    if wanted.starts_with("@") { wanted = wanted[1..wanted.len()].clone() }
+    for _ in 0..3u64 { if !add_new(1)? { break } }
+    for c in sql.column<i64>(sql"SELECT id FROM channels WHERE platform = $platform")? {
+        for part in sql.column<i64>(sql"SELECT part FROM parts ORDER BY part DESC")? {
+            let table = sql.frag("words_$part")
+            for seq in sql.column<i64>(sql"SELECT rowid FROM $table WHERE $table MATCH ${"\"${name_word(wanted, c)}\""} ORDER BY rowid DESC LIMIT 20")? {
+                let m = sql"SELECT ${sql.frag(COLUMNS)} FROM messages WHERE seq = $seq".query_opt<Stored>()? ?? continue
+                if !m.user_id.is_empty() && m.kind < 3 && (std.text.lower(m.login) == wanted || std.text.lower(m.name) == wanted) { return .Some(LeftOut { platform: platform.clone(), platform_id: m.user_id.clone(), name: m.name.clone(), since_ms: 0 }) }
+            }
+        }
+    }
+    .None
+}
+
+/// Who is left out, for the host.
+fn Hub.leave_section(h: Hub, mut page: html.Buffer, word: str, now_ms: i64) needs { sql.Db } fails { sql.Error } {
+    let all = sql"SELECT platform, platform_id, name, since_ms FROM left_out ORDER BY since_ms DESC LIMIT 100".query_as<LeftOut>()?
+    page.raw_trusted("<section><h2>Left out</h2><p>People can say at <a href=\"$LEAVE\">")
+    page.text("${h.doors.url}$LEAVE")
+    page.raw_trusted("</a> that this server mustn't keep what they write in chat. If somebody asks you instead, do it for them here. It erases all they wrote.</p>")
+    admin_form(mut page, word, [])
+    page.raw_trusted("<input name=\"name\" required maxlength=\"60\" aria-label=\"Name\" placeholder=\"Name\" autocomplete=\"off\"><select name=\"platform\" aria-label=\"Platform\"><option value=\"twitch\">Twitch</option><option value=\"kick\">Kick</option><option value=\"youtube\">YouTube</option></select>")
+    admin_button(mut page, "leave_out", "Leave out")
+    page.raw_trusted("</form>")
+    if !all.is_empty() {
+        page.raw_trusted("<ul>")
+        for p in all {
+            page.raw_trusted("<li><div><b>")
+            page.text(p.name)
+            page.raw_trusted("</b><span>on ${protocol.platform_name(p.platform)}, ${ago(p.since_ms, now_ms)}</span></div>")
+            admin_form(mut page, word, [("platform", p.platform.clone()), ("id", p.platform_id.clone())])
+            admin_button(mut page, "take_back", "Keep again")
+            page.raw_trusted("</form></li>")
+        }
+        page.raw_trusted("</ul>")
+    }
+    page.raw_trusted("</section>")
+}

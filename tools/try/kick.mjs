@@ -9,7 +9,7 @@ if (process.argv[2] === 'browse') {
   if (process.argv[4] === 'no') back.searchParams.set('error', 'access_denied');
   else back.searchParams.set('code', await (await fetch(`http://localhost:${port}/allow?${q}`, post)).text());
   back.searchParams.set('state', q.get('state'));
-  const show = async r => { const t = await r.text(); console.log(r.status, t.replace(/<style>.*<\/style>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()); return t };
+  const show = async r => { const t = await r.text(); console.log(r.status, t.replace(/<style>[^]*<\/style>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()); return t };
   const button = /action="([^"]+)"/.exec(await show(await fetch(back, { headers })));
   if (button) await show(await fetch(new URL(button[1].replaceAll('&amp;', '&'), back), post));
   process.exit(0);

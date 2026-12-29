@@ -16,11 +16,13 @@ const LOCAL_STOP: u32 = 11
 const ADMIN_PAGE: u32 = 12
 const ADMIN_DO: u32 = 13
 const ADMIN_LINK: u32 = 14
+const LEAVE_PAGE: u32 = 15
+const LEAVE_DO: u32 = 16
 
 /// Pictures are served by the workers in `pictures.blood`.
 pub const IMAGES: str = "/v1/image"
 
-pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, local: Option<Local>, stops: std.sync.Channel<()>): http.Exchange needs { std.sys.Net } {
+pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, local: Option<Local>, stops: std.sync.Channel<()>, front: std.sync.Shared<std.sync.Mutex<Front>>): http.Exchange needs { std.sys.Net } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", HOME)?
         b.add(.Get, "/i/{code}", INVITE_LINK)?
@@ -33,14 +35,20 @@ pub layer Web(hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, local: Option<L
         b.add_with_plan(.Get, "$IMAGES/{secret}/{source}/{id}", PICTURE, http.BodyPlan.Worker {})?
         b.add_with_plan(.Get, ADMIN, ADMIN_PAGE, http.BodyPlan.Worker {})?
         b.add_with_plan(.Get, "$ADMIN/{code}", ADMIN_LINK, http.BodyPlan.Worker {})?
-        b.add_with_plan(.Post, ADMIN, ADMIN_DO, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Post, ADMIN, ADMIN_DO, http.BodyPlan.Worker { max_bytes: .Some(32768) })?
+        b.add_with_plan(.Get, LEAVE, LEAVE_PAGE, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, LEAVE, LEAVE_DO, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
         b.add(.Get, protocol.PATH, SOCKET, http.RoutePolicy { route_kind: .Upgrade })?
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if http.unmatched_response(req) is .Some(r) { return .Reply(if r.status == 404 { plain_page(404, lost_poster(), LOST_WORDS) } else { r }) }
         match req.route_id {
-            HOME => .Reply(plain_page(200, home_poster(), HOME_WORDS))
+            HOME => {
+                let now = Front {}
+                std.sync.Shared.with_mutex(front) { mut f => now = f.clone() }
+                .Reply(send_page(200, now.page(req.header("host") ?? "", req.header("user-agent") ?? "")))
+            }
             INVITE_LINK => .Reply(send_page(200, link_page(invite_poster(), INVITE_WORDS, "i", req.param(0) ?? "", req.header("host") ?? "", req.header("user-agent") ?? "")))
             DEVICE_LINK => .Reply(send_page(200, link_page(device_poster(), DEVICE_WORDS, "d", req.param(0) ?? "", req.header("host") ?? "", req.header("user-agent") ?? "")))
             KICK | KICK_YES => .Reply(login_page(req, "kick", KICK_BACK, hub, wake))
@@ -79,7 +87,8 @@ const ADMIN_WAIT_NS: u64 = 10000000000
 
 /// Has the hub answer a request for one of the host's pages. `safe` says that browsers come over https.
 fn ask_admin(req: http.Request, hub: std.sync.Channel<ToHub>, wake: std.sys.Waker, turns: std.sync.Shared<std.sync.Mutex<u64>>, desk: std.sync.Channel<AdminReply>, safe: bool) -> http.Response needs { std.sys.Net } {
-    let post = req.route_id == ADMIN_DO
+    let post = req.route_id == ADMIN_DO || req.route_id == LEAVE_DO
+    let leaves = req.route_id == LEAVE_PAGE || req.route_id == LEAVE_DO
     // Another site can't read an answer, but what it sends would still sign the host out. Browsers say who sends.
     let from = req.header("sec-fetch-site") ?? ""
     if post && !(from.is_empty() || from == "same-origin" || from == "none") { return plain_page(403, lost_poster(), "<h1>Not from there.</h1><p>Open this server's own page to do that.</p>") }
@@ -90,7 +99,7 @@ fn ask_admin(req: http.Request, hub: std.sync.Channel<ToHub>, wake: std.sys.Wake
     // One after the other, so that the next answer is ours, unless an earlier one came too late.
     std.sync.Shared.with_mutex(turns) { mut turn =>
         turn += 1
-        let ask = AdminAsk { turn, code: code.clone(), post, form: form.clone(), cookie: cookie.clone() }
+        let ask = AdminAsk { turn, code: code.clone(), post, form: form.clone(), cookie: cookie.clone(), leaves }
         match hub.send(.Asked { ask }) {
             .Ok(()) => {
                 wake.wake()

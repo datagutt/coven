@@ -1,0 +1,247 @@
+/// What a server is to people who come to it: its name and rules, how one joins, and how long chat is kept.
+/// The front page says it, the app asks for it before signing in, and the host sets it at `/admin`.
+namespace coven_server
+
+const MOST_NAME: u64 = 60
+const MOST_ABOUT: u64 = 1000
+const MOST_RULES: u64 = 3000
+const MOST_PRIVACY: u64 = 3000
+const MOST_CONTACT: u64 = 200
+/// What an open server allows when its host says nothing about it.
+const OPEN_USERS: u64 = 50
+const OPEN_CHANNELS: u64 = 30
+const MOST_COUNT: u64 = 100000
+
+pub struct House {
+    name: str = ""
+    about: str = ""
+    rules: str = ""
+    contact: str = ""
+    /// What the host says about the chat that is kept. Coven writes nothing about it by itself.
+    privacy: str = ""
+    /// How many users there may be, and how many channels each may have. 0 is no limit, and none is what fits.
+    most_users: Option<u64> = .None
+    channels_each: Option<u64> = .None
+    /// How many days messages are kept, or none for ever.
+    keep: Option<i64> = .Some(90)
+    /// Everybody may search and see what somebody said before. None is what fits.
+    search: Option<bool> = .None
+}
+
+/// All the front page needs. The hub writes it down for the web server when it changes.
+pub struct Front { house: House = House {}, ways: Vec<str> = [], asks: bool = false, open: bool = false, leave: bool = false }
+
+/// An open server is like a public place, where what people said weeks ago shouldn't be looked up by anyone.
+fn Doors.searchable(d: Doors) -> bool { d.house.search ?? !d.open }
+fn Doors.user_limit(d: Doors) -> u64 { d.house.most_users ?? (if d.open { OPEN_USERS } else { 0 }) }
+fn Doors.channel_limit(d: Doors) -> u64 { d.house.channels_each ?? (if d.open { OPEN_CHANNELS } else { 0 }) }
+
+/// Text the host wrote, for others to read: no control characters but line ends.
+fn plain_text(text: str) -> str {
+    let out = ""
+    for c in text.replace("\r\n", "\n").chars() { if c == '\n' || c >= ' ' && c != 127 { std.text.push_scalar(mut out, c) } }
+    out.trim()
+}
+
+/// Takes one setting as it is written in the file, a form or the database, or says what is wrong with it.
+pub fn Doors.take(mut d: Doors, name: str, value: str) -> str {
+    let text = plain_text(value)
+    match name {
+        "name" => { if text.len() > MOST_NAME || text.contains("\n") { return "The name can be $MOST_NAME characters long, on one line." }; d.house.name = text }
+        "about" => { if text.len() > MOST_ABOUT { return "The description can be $MOST_ABOUT characters long." }; d.house.about = text }
+        "rules" => { if text.len() > MOST_RULES { return "The rules can be $MOST_RULES characters long." }; d.house.rules = text }
+        "privacy" => { if text.len() > MOST_PRIVACY { return "The text on privacy can be $MOST_PRIVACY characters long." }; d.house.privacy = text }
+        "contact" => { if text.len() > MOST_CONTACT || text.contains("\n") { return "The contact can be $MOST_CONTACT characters long, on one line." }; d.house.contact = text }
+        "join" => match text { "invite" => { d.asks = false; d.open = false }, "ask" => { d.asks = true; d.open = false }, "open" => { d.asks = true; d.open = true }, _ => return "join must be \"invite\", \"ask\" or \"open\"." }
+        "sign_in" => match text { "true" | "on" => d.shut = false, "false" | "off" => d.shut = true, _ => return "sign_in must be true or false." }
+        "search" => match text { "true" | "on" => d.house.search = .Some(true), "false" | "off" => d.house.search = .Some(false), "" => d.house.search = .None, _ => return "search must be true or false." }
+        "most_users" | "channels_each" => {
+            let n: Option<u64> = if text.is_empty() { .None } else { try std.num.parse_u64(text) }
+            if (n.is_none() && !text.is_empty()) || (n ?? 0) > MOST_COUNT { return "$name must be a number up to $MOST_COUNT, or 0 for no limit." }
+            if name == "most_users" { d.house.most_users = n } else { d.house.channels_each = n }
+        }
+        "keep_days" => match std.num.parse_u64(text) ?? MOST_DAYS + 1 {
+            0 => d.house.keep = .None
+            days if days <= MOST_DAYS => d.house.keep = .Some(days.to_i64())
+            _ => return "keep_days must be a number of days up to $MOST_DAYS, or 0 to keep everything."
+        }
+        _ => {}
+    }
+    ""
+}
+
+/// The settings the host can also choose at `/admin`.
+fn door_settings() -> Vec<str> { ["name", "about", "rules", "privacy", "contact", "join", "sign_in", "most_users", "channels_each", "keep_days", "search"] }
+
+fn count_users() -> u64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM users".scalar<i64>()?.to_u64() }
+
+/// Whether an open server has room for one more.
+fn Hub.has_room(h: Hub) -> bool needs { sql.Db } fails { sql.Error } { h.doors.user_limit() == 0 || count_users()? < h.doors.user_limit() }
+
+/// Why a user can't have one more channel, or "".
+fn Hub.channels_full(h: Hub, user: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let most = h.doors.channel_limit()
+    if most == 0 || sql"SELECT host FROM users WHERE id = $user".scalar_opt<i64>()? != .Some(0) || sql"SELECT count(*) FROM user_channels WHERE user_id = $user".scalar<i64>()?.to_u64() < most { return "" }
+    "You can have $most ${if most == 1 { "channel" } else { "channels" }} on this server. Remove one first."
+}
+
+fn has_named(user: i64, platform: str, name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let login = protocol.channel_name(platform, name) ?? return false
+    sql"SELECT count(*) FROM user_channels u JOIN channels c ON c.id = u.channel_id WHERE u.user_id = $user AND c.platform = $platform AND c.name = $login".scalar<i64>()? > 0
+}
+
+/// Whether a user may look up what was said: everybody where the host allows it, else the host, and whoever
+/// moderates the channel.
+fn Hub.may_look_up(h: Hub, user: i64, channel: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if h.doors.searchable() || sql"SELECT host FROM users WHERE id = $user".scalar_opt<i64>()? == .Some(1) { return true }
+    let room = h.room(channel)
+    h.keys.any({ k => k.user == user && k.can_moderate(room) }) && has_channel(user, channel)?
+}
+
+/// Whether someone new just comes in, or can ask. Neither works before there is a host.
+fn Hub.lets_in(h: Hub) -> (bool, bool) needs { sql.Db } fails { sql.Error } {
+    let asks = h.doors.asks && !h.door_ways().is_empty() && has_host()?
+    (asks && h.doors.open && h.has_room()?, asks)
+}
+
+fn Hub.front(h: Hub) -> Front needs { sql.Db } fails { sql.Error } {
+    let (open, asks) = h.lets_in()?
+    Front { house: h.doors.house.clone(), asks, open, leave: !h.leave_ways().is_empty(), ways: h.door_ways() }
+}
+
+/// Writes text with its line ends, each line as a paragraph.
+fn paragraphs(mut page: html.Buffer, text: str) {
+    for line in text.split("\n") { if !line.trim().is_empty() { page.raw_trusted("<p>"); page.text(line.trim()); page.raw_trusted("</p>") } }
+}
+
+/// A web address or an e-mail address is a link, and anything else is text.
+fn contact_link(mut page: html.Buffer, contact: str) {
+    let (name, at) = cut(contact, "@")
+    let mail = !name.is_empty() && at.contains(".") && made_of(contact, 3, MOST_CONTACT, { b => is_word(b) || b == '.' || b == '-' || b == '+' || b == '@' }) && !at.contains("@")
+    let web = contact.starts_with("https://") && !contact.contains(" ")
+    if !mail && !web { page.text(contact); return }
+    page.raw_trusted("<a rel=\"noreferrer nofollow\" href=\"")
+    page.text(if mail { "mailto:$contact" } else { contact.clone() })
+    page.raw_trusted("\">")
+    page.text(if web { contact[8..contact.len()].clone() } else { contact.clone() })
+    page.raw_trusted("</a>")
+}
+
+/// What is so with the settings as they are, for the host to say in their own words.
+fn Doors.kept(d: Doors) -> str {
+    let long = match d.house.keep { .Some(1) => "for one day", .Some(days) => "for $days days", .None => "without an end date" }
+    "The chat of the channels people here add is kept $long. ${if d.searchable() { "People here can search it." } else { "Only the host can search it, and moderators in their own channels." }} The host can read what is kept."
+}
+
+/// The front page. `host` is the address the browser used, and `agent` what it calls itself.
+pub fn Front.page(f: Front, host: str, agent: str) -> str {
+    let p = home_poster()
+    let plain = f.house.name.is_empty() && f.house.about.is_empty() && f.house.rules.is_empty() && f.house.privacy.is_empty() && f.house.contact.is_empty() && !f.asks
+    let page = start_named(p, if f.house.name.is_empty() { "Coven" } else { f.house.name }, f.open, !plain)
+    if plain { page.raw_trusted(HOME_WORDS) } else {
+        page.raw_trusted("<h1>")
+        page.text(if f.house.name.is_empty() { "A coven meets here." } else { f.house.name })
+        page.raw_trusted("</h1>")
+        if f.house.about.is_empty() { page.raw_trusted("<p>A Coven server. It reads Twitch, Kick and YouTube chat day and night for its people.</p>") } else { paragraphs(mut page, f.house.about) }
+        page.raw_trusted("<h2>Join</h2>")
+        if f.asks {
+            let there = protocol.parse_link(host).is_some()
+            page.raw_trusted(if f.open { "<p>Anyone can join.</p>" } else { "<p>Anyone can ask to join, and the host decides.</p>" })
+            page.raw_trusted("<ol><li><a href=\"https://coven.im\">Get Coven</a> for your computer or Android phone.</li><li>Type this address into it: <b class=\"address\">")
+            page.text(if there { host } else { "the one of this page" })
+            page.raw_trusted("</b></li><li>Log in with ${std.text.join([protocol.platform_name(w) for w in f.ways], " or ")}.${if f.open { "" } else { " Log in again once the host has let you in." }}</li></ol>")
+            if there && agent.contains("Android") { page.raw_trusted("<p><a class=\"pill\" href=\"coven://"); page.text(host); page.raw_trusted("\">Open in Coven</a></p>") }
+        } else { page.raw_trusted("<p>Only people the host invites can join.</p>") }
+        if !f.house.rules.is_empty() {
+            page.raw_trusted("<h2>Rules</h2><ul>")
+            for line in f.house.rules.split("\n") { if !line.trim().is_empty() { page.raw_trusted("<li>"); page.text(line.trim()); page.raw_trusted("</li>") } }
+            page.raw_trusted("</ul>")
+        }
+        if !f.house.privacy.is_empty() { page.raw_trusted("<h2>Privacy</h2>"); paragraphs(mut page, f.house.privacy) }
+        if !f.house.contact.is_empty() { page.raw_trusted("<h2>Contact</h2><p>"); contact_link(mut page, f.house.contact); page.raw_trusted("</p>") }
+    }
+    page.raw_trusted("<p class=\"small\">")
+    if f.leave { page.raw_trusted("<a href=\"$LEAVE\">Don't keep what I write in chat</a>") }
+    page.raw_trusted("<a href=\"$ADMIN\">For the host</a><a href=\"https://coven.im\">What is Coven?</a></p>")
+    finish_page(move page, p)
+}
+
+/// The host's settings for all of this, in the panel at `/admin`.
+fn Hub.house_sections(h: Hub, mut page: html.Buffer, word: str, sure: Option<i64>) {
+    let d = h.doors.clone()
+    let y = d.house.clone()
+    page.raw_trusted("<section><h2>Your front page</h2><p>What people see at <a href=\"/\">")
+    page.text(if h.doors.url.is_empty() { "this server's address" } else { h.doors.url })
+    page.raw_trusted("</a>.</p>")
+    admin_form(mut page, word, [])
+    admin_text(mut page, d, "name", "Name", y.name, false)
+    admin_text(mut page, d, "about", "What it is for", y.about, true)
+    admin_text(mut page, d, "rules", "Rules, one on each line", y.rules, true)
+    admin_text(mut page, d, "privacy", "Privacy: what you keep, for how long and who can read it", y.privacy, true)
+    if !d.is_fixed("privacy") { page.raw_trusted("<p>With your settings as they are, this is true: \u{201c}${d.kept()}\u{201d} It is on the page only if you write it.</p>") }
+    admin_text(mut page, d, "contact", "Contact, such as an e-mail address or a web page", y.contact, false)
+    admin_fixed(mut page, d, ["name", "about", "rules", "privacy", "contact"])
+    if ["name", "about", "rules", "privacy", "contact"].any({ k => !d.is_fixed(k) }) { admin_button(mut page, "house", "Save", "pill") }
+    page.raw_trusted("</form></section><section><h2>Joining</h2>")
+    admin_form(mut page, word, [])
+    let join = d.is_fixed("join")
+    admin_choice(mut page, "join", "invite", "Only people you let in or send a link", !d.asks, join)
+    admin_choice(mut page, "join", "ask", "Others can ask, and you decide here", d.asks && !d.open, join)
+    admin_choice(mut page, "join", "open", "Anyone with a Twitch or Kick account can join", d.open, join)
+    page.raw_trusted("<label><input type=\"checkbox\" name=\"sign_in\" value=\"true\"${if d.shut { "" } else { " checked" }}${if d.is_fixed("sign_in") { " disabled" } else { "" }}> People sign in with their Twitch or Kick account</label>")
+    admin_number(mut page, d, "most_users", "Most people, or 0 for no limit. After that others can only ask.", d.user_limit())
+    admin_number(mut page, d, "channels_each", "Most channels for each person, or 0 for no limit", d.channel_limit())
+    admin_fixed(mut page, d, ["join", "sign_in", "most_users", "channels_each"])
+    if ["join", "sign_in", "most_users", "channels_each"].any({ k => !d.is_fixed(k) }) { admin_button(mut page, "joining", "Save", "pill") }
+    page.raw_trusted("</form></section><section><h2>What is kept</h2>")
+    if d.open { page.raw_trusted("<p>Anyone can join this server. Twitch doesn't allow public collections of its chat, so keep it for a few days at most and leave searching off.</p>") }
+    admin_form(mut page, word, [])
+    admin_number(mut page, d, "keep_days", "Days that messages are kept, or 0 to keep everything", (y.keep ?? 0).to_u64())
+    page.raw_trusted("<label><input type=\"checkbox\" name=\"search\" value=\"true\"${if d.searchable() { " checked" } else { "" }}${if d.is_fixed("search") { " disabled" } else { "" }}> Everybody can search the chat of their channels and see what somebody said before. Without this only you can, and moderators in their own channels.</label>")
+    admin_fixed(mut page, d, ["keep_days", "search"])
+    if sure is .Some(days) {
+        page.raw_trusted("</form>")
+        admin_form(mut page, word, [("keep_days", "$days")])
+        page.raw_trusted("<b>Erase all messages older than $days ${if days == 1 { "day" } else { "days" }}? They can't be brought back.</b>")
+        admin_button(mut page, "keep_yes", "Erase them", "pill")
+        admin_button(mut page, "no", "Cancel")
+    } else if !(d.is_fixed("keep_days") && d.is_fixed("search")) { admin_button(mut page, "keeping", "Save", "pill") }
+    page.raw_trusted("</form></section>")
+}
+
+fn admin_text(mut page: html.Buffer, d: Doors, name: str, words: str, value: str, long: bool) {
+    let off = if d.is_fixed(name) { " disabled" } else { "" }
+    page.raw_trusted("<label class=\"tall\"><span>$words</span>")
+    if long { page.raw_trusted("<textarea name=\"$name\" rows=\"${if name == "rules" { "6" } else { "3" }}\"$off>\n"); page.text(value); page.raw_trusted("</textarea></label>") }
+    else { page.raw_trusted("<input name=\"$name\" autocomplete=\"off\"$off value=\""); page.text(value); page.raw_trusted("\"></label>") }
+}
+
+fn admin_number(mut page: html.Buffer, d: Doors, name: str, words: str, value: u64) {
+    page.raw_trusted("<label><input class=\"count\" type=\"number\" min=\"0\" max=\"${if name == "keep_days" { MOST_DAYS } else { MOST_COUNT }}\" name=\"$name\" value=\"$value\"${if d.is_fixed(name) { " disabled" } else { "" }}> $words</label>")
+}
+
+fn admin_fixed(mut page: html.Buffer, d: Doors, names: Vec<str>) {
+    let some = [n.clone() for n in names if d.is_fixed(n)]
+    if !some.is_empty() { page.raw_trusted("<p>What is grey here is set elsewhere: in coven.toml or the environment, or for a server in the app under its settings.</p>") }
+}
+
+/// Saves what a form of the panel has of `names`. Gives what is wrong, or "", and then nothing was saved.
+fn Hub.save_doors(mut h: Hub, q: AdminAsk, names: Vec<str>) -> str needs { sql.Db } fails { sql.Error } {
+    let next = h.doors.clone()
+    let kept: Vec<(str, str)> = []
+    for name in names {
+        if next.is_fixed(name) { continue }
+        // A browser says nothing about a box that isn't ticked.
+        let value = if name == "sign_in" || name == "search" { if q.field(name) == "true" { "true" } else { "false" } } else { plain_text(q.field(name)) }
+        // What fits a kind of server stays that way until the host wants something else.
+        let same = match name { "search" => (value == "true") == h.doors.searchable(), "most_users" => value == "${h.doors.user_limit()}", "channels_each" => value == "${h.doors.channel_limit()}", _ => false }
+        if same { continue }
+        let why = next.take(name, value)
+        if !why.is_empty() { return why }
+        kept.push((name.clone(), value))
+    }
+    h.doors = move next
+    for (name, value) in kept { store_setting(name, value)? }
+    h.doors.moved = true
+    ""
+}

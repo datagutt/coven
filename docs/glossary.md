@@ -2,6 +2,8 @@
 
 - **Server:** the Coven program that owns connections, history, accounts and settings.
 - **Host:** the person who runs a server and decides who comes in.
+- **Open server:** one that anybody with a Twitch or Kick account can join.
+- **Left out:** a chatter whose messages a server erases within an hour, because they asked for it.
 - **User:** a person with a place on a server. Not a chatter.
 - **Device:** one client a user has connected. Added by signing in with a Twitch or Kick account, or with a link.
 - **Client:** the app on a device.

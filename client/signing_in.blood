@@ -15,8 +15,8 @@ pub struct Arrival {
     outside: Option<Unknown> = .None
 }
 
-/// What the server said about getting in.
-pub struct Door { ways: Vec<str>, asks: bool, invited: protocol.Invited }
+/// What the server said about getting in, and what it calls itself. Its rules are on its front page.
+pub struct Door { ways: Vec<str>, asks: bool, invited: protocol.Invited, open: bool, name: str, rules: bool }
 
 pub struct Unknown { platform: str, name: str, asked: bool, hostless: bool }
 
@@ -84,10 +84,10 @@ fn App.on_arrive(mut a: App, what: Arriving) {
 /// Takes what the server says while the user signs in; false when it is about something else.
 fn App.hear_arrival(mut a: App, e: protocol.Event) -> bool {
     match e {
-        .Door { ways, asks, invited } => {
+        .Door { ways, asks, invited, open, name, rules } => {
             a.busy = false
             if invited is .Gone { a.arrival = Arrival {}; a.problem = refusal(.BadCode); return true }
-            a.arrival.door = .Some(Door { ways: ways.clone(), asks, invited: invited.clone() })
+            a.arrival.door = .Some(Door { ways: ways.clone(), asks, invited: invited.clone(), open, name: name.clone(), rules })
         }
         .Outside { platform, name, asked, hostless } => {
             a.busy = false
@@ -132,6 +132,14 @@ fn App.return_to_login(mut a: App) -> bool {
 /// The server that is being signed in to.
 fn App.arriving_at(a: App) -> str { if a.arrival.link is .Some(l) { server_name(l.host, l.port, l.tls) } else { "" } }
 
+/// What the page to sign in is called: as the server calls itself, and else its address.
+fn App.arriving_name(a: App) -> str { if a.arrival.door is .Some(d) { if d.name.is_empty() { a.arriving_at() } else { d.name.clone() } } else { "Coven" } }
+
+fn App.arriving_page(a: App) -> str { if a.arrival.link is .Some(l) { "${if l.tls { "https" } else { "http" }}://${server_name(l.host, l.port, l.tls)}/" } else { "" } }
+
+/// Whether the app opens a page for its own purposes: one it knows, or one of the user's server.
+fn App.may_browse(a: App, url: str) -> bool { may_open(url) || !a.own_pages().is_empty() && url.starts_with(a.own_pages()) || !url.is_empty() && url == a.arriving_page() }
+
 /// Why the server didn't let the user in, and what they can do.
 fn App.outside_words(a: App) -> str {
     let o = a.arrival.outside ?? return ""
@@ -148,6 +156,8 @@ fn App.door_words(a: App, d: Door) -> str {
         .Back { user } => a.fill("This link signs in this device as {user}.", [("user", .Text(user.clone()))])
         _ if d.ways.is_empty() => if d.invited is .New { a.t("You are invited. Choose a name, and you are in.") } else { a.t("This server lets people in only with a link. Get one from its host, or in the settings of Coven on another of your devices.") }
         .New => a.t("You are invited. Log in, and you are in. The same account opens the same Coven on all your devices.")
+        _ if d.open => a.t("Anyone can join. Log in, and you are in. The same account opens the same Coven on all your devices.")
+        _ if d.asks => a.t("Anyone can ask to join. Log in, and if you are new here the host decides. The same account opens the same Coven on all your devices.")
         _ => a.t("The same account opens the same Coven on all your devices.")
     }
 }
@@ -168,7 +178,7 @@ fn draw_sign_in(a: App, mut v: ui.View<Msg>) {
     }
     v.col("sign_in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("form", ui.Box { w: .Fixed(std.f32.min(400.0, a.window_w - 32.0)), gap: 12.0 }) { mut v =>
-            say(mut v, "title", if a.arrival.door.is_some() { a.arriving_at() } else { "Coven" }, if a.arrival.door.is_some() { 20.0 } else { 30.0 }, ui.FACE_BOLD, l.text)
+            say(mut v, "title", a.arriving_name(), if a.arrival.door.is_some() { 20.0 } else { 30.0 }, ui.FACE_BOLD, l.text)
             if a.arrival.door is .Some(d) { if a.arrival.way.is_empty() { draw_door(a, mut v, d) } else { draw_login(a, mut v) } } else { draw_where(a, mut v) }
             if !a.outside_words().is_empty() { say(mut v, "outside", a.outside_words(), 13.0, ui.FACE_REGULAR, l.warn) }
             if !a.problem.is_empty() { say(mut v, "problem", a.known(a.problem), 13.0, ui.FACE_REGULAR, l.warn) }
@@ -191,6 +201,7 @@ fn draw_where(a: App, mut v: ui.View<Msg>) {
 /// The ways into the server.
 fn draw_door(a: App, mut v: ui.View<Msg>, d: Door) {
     let l = a.look
+    if !d.name.is_empty() { say(mut v, "at", a.arriving_at(), 13.0, ui.FACE_MEDIUM, l.text) }
     say(mut v, "how", a.door_words(d), 13.0, ui.FACE_REGULAR, l.muted)
     let back = d.invited is .Back { .. }
     if back { v.row("as_row", ui.Box {}) { mut v => button(a, mut v, "as", if a.busy { a.t("Connecting…") } else { a.t("Sign in") }, true, arriving(.Claim)) } }
@@ -207,7 +218,10 @@ fn draw_door(a: App, mut v: ui.View<Msg>, d: Door) {
         field(a, mut v, "name", a.t("Your name here"), a.name, .Name, .SignIn)
         v.row("join_row", ui.Box {}) { mut v => button(a, mut v, "join", if a.busy { a.t("Connecting…") } else { a.t("Join") }, d.ways.is_empty(), arriving(.Claim)) }
     }
-    v.row("else_row", ui.Box {}) { mut v => chip(a, mut v, "elsewhere", a.t("Use another address or link"), l.muted, arriving(.Elsewhere)) }
+    v.row("else_row", ui.Box { gap: 8.0 }) { mut v =>
+        if d.rules { chip(a, mut v, "rules", a.t("Read this server's rules"), l.text, .Browse { url: a.arriving_page() }) }
+        chip(a, mut v, "elsewhere", a.t("Use another address or link"), l.muted, arriving(.Elsewhere))
+    }
 }
 
 /// A login that the user finishes in a browser.

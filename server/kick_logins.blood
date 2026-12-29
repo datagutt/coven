@@ -6,11 +6,12 @@
 /// - The user who made it could still send the login page to somebody else and get *their* Kick
 ///   account. So the page the browser comes back to says who will get the account and waits for a
 ///   click. The name is part of `state`, so changing it makes the login fail. For a guest it is their
-///   device's, and `state` ends in `.in`.
+///   device's, and `state` ends in `.in`, or in `.me` when they only show who they are (leaving.blood).
 namespace coven_server
 
 const KICK_LOGIN_MS: i64 = 600000
 const GUEST_END: str = ".in"
+const LEAVE_END: str = ".me"
 /// Kick's longest timeout, 7 days, and its longest reason and message.
 const KICK_TIMEOUT: u64 = 604800
 const KICK_REASON: u64 = 100
@@ -29,7 +30,7 @@ fn Hub.name_at(h: Hub, at: u64) -> str { if h.seats[at].session is .Some(s) { s.
 
 /// Starts a login on a platform's own page. `name` is who will get the account.
 fn Hub.open_page(mut h: Hub, seat: u64, user: i64, platform: str, page: str, name: str, guest: Option<Guest>, now_ms: i64) needs { std.sys.Random } fails { std.os.Errno } {
-    let end = if guest.is_some() { GUEST_END.clone() } else { "" }
+    let end = match guest { .Some(g) => if g.leaves { LEAVE_END.clone() } else { GUEST_END.clone() }, .None => "" }
     let state = "${secret(32)?}.${url64(std.bytes.of_str(name))}$end"
     let verifier = secret(32)?
     let url = "$page&state=$state&code_challenge=${url64(std.crypto.sha256(verifier))}"
@@ -110,7 +111,8 @@ fn login_page(req: http.Request, platform: str, back: str, hub: std.sync.Channel
     let code = http.Form.get_cloned(fields, "code") ?? ""
     let packed = cut(state, ".").1
     let guest = packed.ends_with(GUEST_END)
-    if guest { packed = packed[0..packed.len() - GUEST_END.len()].clone() }
+    let leaves = packed.ends_with(LEAVE_END)
+    if guest || leaves { packed = packed[0..packed.len() - GUEST_END.len()].clone() }
     let name: Option<str> = try { std.text.from_utf8(std.enc.base64_decode_vec(std.bytes.of_str(packed), .UrlNoPad)?)? }
     let on = protocol.platform_name(platform)
     let nothing = !url_safe(state, 45, 128) || name.is_none() || !(code.is_empty() || url_safe(code.replace("/", ""), 1, 1024))
@@ -124,7 +126,13 @@ fn login_page(req: http.Request, platform: str, back: str, hub: std.sync.Channel
     } else if ends {
         if hub.send(.CameBack { state, code: code.clone(), cookie: http.Cookie.get(req.header("cookie") ?? "", admin_cookie(true)) ?? http.Cookie.get(req.header("cookie") ?? "", admin_cookie(false)) ?? "" }) is .Err(e) { discard(move e) }
         wake.wake()
-        page.raw_trusted(if code.is_empty() { "<h1>Not logged in.</h1><p>Coven didn't get your permission. You can close this page.</p>" } else { "<h1>Go back to Coven.</h1><p>The app says whether the login worked. You can close this page.</p>" })
+        page.raw_trusted(if code.is_empty() { "<h1>Not logged in.</h1><p>Coven didn't get your permission. You can close this page.</p>" } else if leaves { "<h1>Go back.</h1><p>The other page now goes on. You can close this one.</p>" } else { "<h1>Go back to Coven.</h1><p>The app says whether the login worked. You can close this page.</p>" })
+    } else if leaves {
+        page.raw_trusted("<h1>Is this you?</h1><p>This server learns which account on ")
+        page.text(on)
+        page.raw_trusted(" is yours, and nothing else. You then choose whether it keeps what you write in chat. If someone sent you here, close this page.</p><form method=\"post\" action=\"")
+        page.text("$back?state=$state&code=$code")
+        page.raw_trusted("\"><button class=\"pill\">Yes, that is me</button></form>")
     } else if guest {
         page.raw_trusted("<h1>Sign in to Coven with ")
         page.text(on)

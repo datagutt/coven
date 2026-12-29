@@ -1306,3 +1306,16 @@ Run on 29 December 2026 on an M3 Pro, with `tools/try/try.sh DIR new` at 1000x72
 - On the phone, a login was finished while Android had the app frozen in the background, and the app was signed in when it came back. A link for a device opened in Chrome, and *Open in Coven* there led to the question whether to sign in as that user.
 
 Not covered: the real Twitch and Kick, a server over https behind a proxy, a phone's own camera, a real window, a real phone, Windows and Linux.
+
+## Servers for everyone, and leaving people out: passed, against made-up platforms
+
+Run on 29 December 2026 on an M3 Pro, with `tools/try/try.sh DIR new` at 1000x720 and headless Chrome for the pages. The server, Twitch and Kick were the made-up ones.
+
+- Before a new server had a host, its front page and the app let nobody join or ask, whatever `join` said. After the host had signed in, both said who can join.
+- The app showed the server's name, its address and a button for the rules. The first try found that the button did nothing for `localhost`, because the app opened only addresses that look public.
+- The host wrote a name, rules and a text on privacy at `/admin`, and the front page had them at once. What the environment set was grey there and stayed as it was.
+- At `/leave-me-out`, a login with Kick asked for `user:read` only. The form worked from that browser, and one sent from another site was refused.
+- The pages were seen at 390 and at 1000 to 1440 points wide. Nothing was cut or wider than the window.
+- Tests cover the limits on users and channels, who may search, the second question before chat is erased, who was removed coming back, and that the search index and the answers of others forget who is left out.
+
+Not covered: the real Twitch and Kick, the phone app's page to sign in on a phone, how long erasing takes in a large database, Windows and Linux.

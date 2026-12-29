@@ -73,6 +73,11 @@ pub struct Hub {
     relisten: bool = false
     /// Searches under way, and whether the index lags behind.
     searches: Vec<Search> = []
+    /// Messages wait to be erased (leaving.blood), and when that was last looked at.
+    fading: bool = false
+    faded_ms: i64 = 0
+    /// The host wants less kept.
+    expire_now: bool = false
     indexing: bool = false
     indexed_ms: i64 = 0
     lookouts: Vec<Lookout> = []
@@ -257,6 +262,8 @@ pub fn Hub.ask(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs
         }
         .Add { platform, name } => {
             if !READS.contains(platform) { h.seats[at].out.push(.Failed { what: "Coven can't read ${protocol.platform_name(platform)} yet." }); return }
+            let full = h.channels_full(user)?
+            if !full.is_empty() && !has_named(user, platform, name)? { h.seats[at].out.push(.Failed { what: full }); return }
             match protocol.channel_name(platform, name) {
                 // What people paste rarely says which channel it is, so YouTube is asked first.
                 .Some(typed) if platform == "youtube" => { h.looks.push(Look { user, seat: h.seats[at].id, typed }); h.rejoin = true }
@@ -361,6 +368,7 @@ fn Hub.greet(mut h: Hub, at: u64, move r: protocol.Request, now_ms: i64) needs {
         .Claim { version, code, user, device } => {
             if wrong_version(version) is .Some(why) { h.refuse(at, why); return }
             if !h.may_try(now_ms) { h.refuse(at, .TooManyTries); return }
+            h.doors.moved = true
             match claim(code, user, device, now_ms)? {
                 .Ok(token) => {
                     h.seats[at].out.push(.Claimed { token: token.clone() })
@@ -476,6 +484,7 @@ pub fn Hub.hear(mut h: Hub, move n: News, now_ms: i64) needs { sql.Db } fails { 
             if look.watch { if why.is_empty() { h.visit(look.user, "youtube", name, now_ms)? } }
             else if !why.is_empty() { h.tell_seat(look.seat, .Failed { what: why }) }
             else if h.names.lookup("youtube $name") is .Some(id) && owns_channel(look.user, id)? { h.tell_seat(look.seat, .Failed { what: "You already have $name." }) }
+            else if !h.channels_full(look.user)?.is_empty() { h.tell_seat(look.seat, .Failed { what: h.channels_full(look.user)? }) }
             else { h.join(look.user, "youtube", name, now_ms)? }
         }
         .Lost { platform, name, why: _, ago_ms } => {

@@ -2,7 +2,7 @@
 /// `twitch.id` in the file is `COVEN_TWITCH_ID` there. `config/coven.example.toml` explains them all.
 namespace coven_server
 
-fn setting_names() -> Vec<str> { ["url", "host", "join", "sign_in", "port", "bind", "db", "pictures", "keep_days", "twitch.id", "twitch.secret", "twitch.private", "twitch.recent_messages", "kick.id", "kick.secret", "kick.chat", "kick.stream", "google.id", "google.secret", "translate.url", "translate.key"] }
+fn setting_names() -> Vec<str> { ["url", "host", "name", "about", "rules", "privacy", "contact", "join", "sign_in", "most_users", "channels_each", "keep_days", "search", "port", "bind", "db", "pictures", "twitch.id", "twitch.secret", "twitch.private", "twitch.recent_messages", "kick.id", "kick.secret", "kick.chat", "kick.stream", "google.id", "google.secret", "translate.url", "translate.key"] }
 /// Where the file is looked for when `COVEN_CONFIG` doesn't say. The second is for Docker.
 fn setup_places() -> Vec<str> { if std.os.target() is .Windows { ["coven.toml"] } else { ["coven.toml", "/etc/coven/coven.toml"] } }
 const MOST_DAYS: u64 = 36500
@@ -24,15 +24,6 @@ pub fn Setup.port(s: Setup) -> Result<u16, str> {
     if port == 0 || port > 65535 { .Err("port must be 1 to 65535.") } else { .Ok(port.to_u16()) }
 }
 
-/// How many days messages are kept, or none for ever.
-pub fn Setup.keep_days(s: Setup) -> Result<Option<i64>, str> {
-    match std.num.parse_u64(s.get("keep_days", "90")) ?? MOST_DAYS + 1 {
-        0 => .Ok(.None)
-        days if days <= MOST_DAYS => .Ok(.Some(days.to_i64()))
-        _ => .Err("keep_days must be a number of days up to $MOST_DAYS, or 0 to keep everything.")
-    }
-}
-
 /// Whether recent-messages.robotty.de may be asked. A typing error must not pass for a yes or a no.
 pub fn Setup.recent(s: Setup) -> Result<bool, str> {
     match s.get("twitch.recent_messages", "false") {
@@ -47,17 +38,13 @@ pub fn Setup.doors(s: Setup) -> Result<Doors, str> {
     let d = Doors {}
     let name = s.get("host", "")
     if !name.is_empty() { match read_host(name) { .Some((platform, login)) => { d.platform = platform; d.login = login }, .None => return .Err("host must be your name on Twitch, or kick:NAME.") } }
-    match s.get("join", "invite") {
-        "invite" => {}
-        "ask" => d.asks = true
-        _ => return .Err("join must be \"invite\" or \"ask\".")
+    for key in door_settings() {
+        let value = s.get(key, "")
+        if value.is_empty() { continue }
+        let why = d.take(key, value)
+        if !why.is_empty() { return .Err(why) }
+        d.fixed.push(key.clone())
     }
-    match s.get("sign_in", "true") {
-        "true" | "on" => {}
-        "false" | "off" => d.shut = true
-        _ => return .Err("sign_in must be true or false.")
-    }
-    for key in ["join", "sign_in"] { if !s.get(key, "").is_empty() { d.fixed.push(key.clone()) } }
     .Ok(d)
 }
 

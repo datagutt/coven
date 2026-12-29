@@ -73,6 +73,8 @@ pub struct Errand {
     born: i64
     /// Has been tried with an old token.
     again: bool = false
+    /// The login asks for nothing but who it is.
+    bare: bool = false
     /// What to give back when it fails; `typed` is "" for a button.
     typed: str = ""
     channel: i64 = 0
@@ -251,14 +253,14 @@ fn lacks_secret(r: fetch.Reply) -> bool { body_of(r).contains("client secret") }
 fn Desk.run(mut d: Desk, e: Errand) -> Answer needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault, std.json.Bad } {
     match e.task {
         .Begin => {
-            let r = d.sign_in("/oauth2/device", form([("client_id", d.app.id.clone()), ("scopes", SCOPES.clone())]))?
+            let r = d.sign_in("/oauth2/device", form([("client_id", d.app.id.clone()), ("scopes", if e.bare { "" } else { SCOPES.clone() })]))?
             if r.status != 200 { return if r.status >= 500 { .Unreached } else { .Refused { why: "Twitch didn't accept this server's Twitch app. Ask the host to check it." } } }
             let c = std.json.decode<CodeBody>(body_of(r))?
             if !c.verification_uri.starts_with("https://www.twitch.tv/") { fail wire.Fault.Failed }
             .Code { device: c.device_code.clone(), code: c.user_code.clone(), url: c.verification_uri.clone(), seconds: c.expires_in, every: c.interval }
         }
         .Poll { device } => {
-            let r = d.sign_in("/oauth2/token", d.app.signed([("scopes", SCOPES.clone()), ("device_code", device.clone()), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")]))?
+            let r = d.sign_in("/oauth2/token", d.app.signed([("scopes", if e.bare { "" } else { SCOPES.clone() }), ("device_code", device.clone()), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")]))?
             if r.status == 200 { return d.grant(r)? }
             if r.status >= 500 || r.status == 429 { return .Unreached }
             if lacks_secret(r) { return .Refused { why: "Twitch wants this server's Twitch app to have a secret. Ask the host to add it." } }
