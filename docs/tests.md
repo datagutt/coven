@@ -1317,5 +1317,6 @@ Run on 29 December 2026 on an M3 Pro, with `tools/try/try.sh DIR new` at 1000x72
 - At `/leave-me-out`, a login with Kick asked for `user:read` only. The form worked from that browser, and one sent from another site was refused.
 - The pages were seen at 390 and at 1000 to 1440 points wide. Nothing was cut or wider than the window.
 - Tests cover the limits on users and channels, who may search, the second question before chat is erased, who was removed coming back, and that the search index and the answers of others forget who is left out.
+- The Android app, built from the same code, signed in on an emulator with Android's own browser. The front page and `/admin` fit the phone.
 
-Not covered: the real Twitch and Kick, the phone app's page to sign in on a phone, how long erasing takes in a large database, Windows and Linux.
+Not covered: the real Twitch and Kick, how long erasing takes in a large database, Windows and Linux.
