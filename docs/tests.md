@@ -1279,3 +1279,16 @@ What is known to be so:
 - When a message stops the fetching of earlier ones, none of that answer are shown.
 
 Not covered: Windows; a reader that hangs instead of stopping.
+
+## Signing out of the server: passed in the scripted app and on an emulator
+
+Run on 29 December 2026 on an M3 Pro, with `tools/try` at 1000x720 and with "Coven dev" on an emulator with Android 16. The server and Twitch were the made-up ones.
+
+- With the server up, *Sign out* asked first. The server then forgot the device, and the app its sign-in.
+- With the server stopped, the app forgot its sign-in alone and said that the server may still list the device. When the server came back, the app stayed signed out.
+- An app that started while its server was away had *Use another server* in the empty window, which led to the question.
+- A link from `coven-server invite NAME` signed the same app in to the same account again.
+- Signing out of the server on this computer stopped it. *Use this computer* brought it back.
+- The phone did the first two from *Server* above the list of channels.
+
+Not covered: a real window, a real phone, Windows and Linux.

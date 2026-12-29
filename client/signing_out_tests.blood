@@ -1,0 +1,82 @@
+namespace coven
+
+fn signed_in() -> App {
+    let a = talking()
+    a.screen = .Chat
+    a.account = .Some(Account { host: "chat.example.com", port: 443, tls: true, token: "key" })
+    a.m.devices = [protocol.Device { id: 3, name: "phone", seen_ms: 0, this: false }, protocol.Device { id: 4, name: "mac", seen_ms: 0, this: true }]
+    a
+}
+
+fn out(mut a: App, move what: SigningOut) { let _ = on(mut a, signing_out(move what), ui.Cmds.new<Msg>()) }
+
+fn gone(a: App) -> bool { a.account.is_none() && a.save && a.screen is .SignIn && a.m.rooms.is_empty() && !a.m.online }
+
+test "signing out asks first, and then the server forgets this device and no other" {
+    let a = signed_in()
+    a.m.host = true
+    a.m.user = "kaia"
+    out(mut a, .Ask)
+    assert a.leaving.asked && a.m.out.is_empty() && a.way_back() == "coven-server invite kaia"
+    out(mut a, .No)
+    assert !a.leaving.asked && a.account.is_some()
+    out(mut a, .Yes)
+    out(mut a, .Yes)
+    assert a.leaving.waits && a.m.out == [.RemoveDevice { id: 4 }] && a.account.is_some()
+    let _ = a.hear(.Heard { event: .Refused { why: .BadToken } })
+    assert gone(a) && a.problem.is_empty() && a.tell.is_empty() && !a.leaving.waits
+}
+
+test "without an answer the app forgets the server alone, and says so" {
+    let a = signed_in()
+    let _ = a.hear(.Lost { why: "gone", again: true })
+    out(mut a, .Ask)
+    assert a.sign_out_words().contains("doesn't answer")
+    out(mut a, .Yes)
+    assert gone(a) && a.tell.len() == 1 && a.tell[0] is .Leave && a.problem.contains("remove it there")
+    // It may have been let in again just before.
+    let _ = a.hear(.Heard { event: .Welcome { user: "kaia", host: false, channels: [], tabs: [], images: "" } })
+    assert gone(a)
+    a.link = "https://new.example.com/i/ABCD"
+    a.sign_in()
+    let _ = a.hear(.SignedIn { account: Account { host: "new.example.com", port: 443, tls: true, token: "new" } })
+    assert a.account is .Some(s) && s.host == "new.example.com"
+}
+
+test "a server that goes before it answers, or that has to be asked who this is, is left too" {
+    let a = signed_in()
+    out(mut a, .Yes)
+    let _ = a.hear(.Lost { why: "gone", again: true })
+    assert gone(a) && a.tell[0] is .Leave
+    let b = signed_in()
+    let all = std.mem.replace(mut b.m.devices, [])
+    out(mut b, .Yes)
+    assert b.m.out == [.Devices]
+    b.m.out = []
+    let _ = b.hear(.Heard { event: .Devices { devices: all } })
+    assert b.m.out == [.RemoveDevice { id: 4 }]
+}
+
+test "signing out of this computer stops Coven on it, also while it doesn't run" {
+    let a = at_home()
+    a.m.online = false
+    out(mut a, .Yes)
+    assert gone(a) && a.local.orders.len() == 1 && !a.local.orders[0].choice.on && a.problem.is_empty()
+    tap(mut a, .Use)
+    let _ = a.hear(.Local { state: served(5), problem: "", address: "" })
+    assert a.is_local()
+}
+
+test "the question goes when another page is opened, and comes with the button for another server" {
+    let a = signed_in()
+    out(mut a, .Open)
+    assert a.leaving.asked && a.screen is .Settings && a.pages.at == ACCOUNTS
+    page(mut a, .Open { page: CHAT })
+    assert !a.leaving.asked
+    a.pages.at = ACCOUNTS
+    a.leaving.asked = true
+    a.m.user = "kaia"
+    a.typed.insert(1, "half")
+    a.say_with(words.made_up())
+    for host in [true, false] { for online in [true, false] { a.m.host = host; a.m.online = online; assert !left_plain(a, "signing out").any({ x => !x.contains("coven-server invite") }) } }
+}

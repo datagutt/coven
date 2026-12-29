@@ -92,6 +92,7 @@ pub struct App {
     problem: str = ""
     /// Why the connection is down.
     offline: str = ""
+    leaving: Leaving = Leaving {}
     add: str = ""
     copied: bool = false
     /// What is being written in each channel, and what it answers.
@@ -262,6 +263,7 @@ pub enum Msg {
     OpenMenu { menu: Menu }
     CloseMenu
     RemoveDevice { id: i64 }
+    SignOut { what: SigningOut }
     /// Something done in a message box.
     Box { channel: i64, stroke: Stroke, ns: u64 }
     Emotes { what: Picking }
@@ -365,6 +367,7 @@ pub fn refusal(why: protocol.Refusal) -> str {
 
 /// Handles what the connection reports; false means nothing on screen changes.
 pub fn App.hear(mut a: App, move n: FromNet) -> bool {
+    if a.leaving.left && !(n is .Local { .. }) { return false }
     match move n {
         .Joining => {}
         .Local { state, problem, address } => a.hear_local(state, problem, address)
@@ -375,6 +378,8 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
             a.offline = why.clone()
             a.busy = false
             if !again { a.problem = a.fill("Could not reach the server: {why}.", [("why", .Text(a.known(why)))]) }
+            // The server may not have heard that this device goes.
+            if a.leaving.waits { a.leave(!a.is_local()); return true }
             if a.is_local() { a.keep_local(false) }
         }
         .Heard { event } => {
@@ -398,17 +403,24 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
                 return a.m.lit_of(ch) != was || a.m.mentions_wait() != waited
             }
             if event is .Refused { why } {
+                if a.leaving.waits && !(why is .BadToken) { a.leave(!a.is_local()); return true }
                 a.m.lost()
                 a.ask_close = .None
                 a.busy = false
                 a.problem = refusal(why)
                 a.screen = .SignIn
                 if why is .BadToken && a.is_local() { a.leave_local() }
-                if why is .BadToken { a.account = .None; a.save = true; a.m = Model { words: a.words.clone() }; a.typed = Map.new(); a.quotes = Map.new(); a.writings = []; a.panes = []; a.ink.tongue.forget() }
+                if why is .BadToken {
+                    // Whoever just signed out needs no reason.
+                    if a.leaving.waits { a.problem = "" }
+                    a.leaving = Leaving {}
+                    a.forget()
+                }
                 return true
             }
             let is_welcome = event is .Welcome { .. }
             let is_accounts = event is .Accounts { .. }
+            let is_devices = event is .Devices { .. }
             let is_google = event is .Google { .. }
             let google_own = event is .Google { own: true, .. }
             let is_plugins = event is .Plugins { .. }
@@ -421,7 +433,10 @@ pub fn App.hear(mut a: App, move n: FromNet) -> bool {
                 a.link = ""
                 a.name = ""
                 if a.screen is .SignIn { a.screen = .Chat }
+                // The phone lets go of the server while the app isn't on screen.
+                if a.leaving.waits && !a.ask_to_forget() { a.m.ask(.Devices) }
             }
+            else if is_devices { if a.leaving.waits { let _ = a.ask_to_forget() } }
             // They follow every sign-in, and a new login may see more.
             else if is_accounts { a.inspect() }
             else if is_google { if google_own { a.google = .None } }
@@ -447,6 +462,7 @@ fn App.sign_in(mut a: App) {
         .Some(link) => {
             a.busy = true
             a.problem = ""
+            a.leaving = Leaving {}
             a.tell.push(.Claim { link, user: a.name.trim().clone(), device: a.device.clone() })
         }
         .None => a.problem = words.mark("That isn't a Coven link. It looks like https://chat.example.com/i/… and comes from the server's host or from another of your devices.")
@@ -541,6 +557,7 @@ pub fn on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .CloseMenu => if a.speaks() { a.to_box = a.m.current }
         .CopyCode => { a.copy = a.code_link(); a.copied = true }
         .RemoveDevice { id } => a.m.ask(.RemoveDevice { id })
+        .SignOut { what } => a.on_sign_out(what)
         .Box { channel, stroke, ns } => a.stroke(channel, stroke, ns)
         .Suggest { what } => a.on_suggest(what, mut cmds)
         .Own { what } => a.on_own(what)

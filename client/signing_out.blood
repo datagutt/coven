@@ -1,0 +1,123 @@
+/// Signing out of the server, also of one that no longer answers.
+///
+/// While it answers, it is asked to forget this device and its answer signs the app out, as when another
+/// device does it. Otherwise the app only forgets the server.
+namespace coven
+
+pub struct Leaving {
+    /// The question is on screen.
+    asked: bool = false
+    /// The user said yes, and the server hasn't answered.
+    waits: bool = false
+    /// The connection was told to stop. What it said before that no longer counts.
+    left: bool = false
+}
+
+pub enum SigningOut {
+    /// Shows the question where it always is, from somewhere else.
+    Open
+    Ask
+    No
+    Yes
+}
+
+fn signing_out(move what: SigningOut) -> Msg { .SignOut { what: move what } }
+
+fn App.on_sign_out(mut a: App, what: SigningOut) {
+    match what {
+        .Open => { a.open_settings(); a.turn_to(ACCOUNTS); a.leaving.asked = true }
+        .Ask => a.leaving.asked = true
+        .No => a.leaving.asked = false
+        .Yes => {
+            a.leaving.asked = false
+            if a.account.is_none() || a.leaving.waits { return }
+            if a.m.online { a.leaving.waits = true; if !a.ask_to_forget() { a.m.ask(.Devices) } } else { a.leave(!a.is_local()) }
+        }
+    }
+}
+
+/// Asks the server to forget this device; false while the app doesn't know which of the devices it is.
+fn App.ask_to_forget(mut a: App) -> bool {
+    for d in a.m.devices { if d.this { a.m.ask(.RemoveDevice { id: d.id }); return true } }
+    false
+}
+
+/// Forgets the server without its answer. `listed` says that it may go on listing this device.
+fn App.leave(mut a: App, listed: bool) {
+    if a.is_local() { a.leave_local() }
+    a.forget()
+    a.tell.push(.Leave)
+    a.screen = .SignIn
+    a.busy = false
+    a.offline = ""
+    a.problem = if listed { words.mark("This device is signed out. The server didn't answer, so it may still list it. You can remove it there from another device.") } else { "" }
+    a.leaving = Leaving { left: true }
+}
+
+/// Forgets who the user is and all that came from the server.
+fn App.forget(mut a: App) {
+    a.account = .None
+    a.save = true
+    a.m = Model { words: a.words.clone() }
+    a.typed = Map.new()
+    a.quotes = Map.new()
+    a.writings = []
+    a.panes = []
+    a.ink.tongue.forget()
+}
+
+/// Where the user is signed in, and as whom once the server said so.
+fn App.signed_in_words(a: App) -> str {
+    let s = a.account ?? return ""
+    if s.local { return a.t("Signed in to Coven on this computer.") }
+    let server = if s.port == (if s.tls { 443 } else { 80 }) { s.host.clone() } else { "${s.host}:${s.port}" }
+    if a.m.user.is_empty() { a.fill("Signed in to {server}.", [("server", .Text(server))]) }
+    else if a.m.host { a.fill("Signed in to {server} as {user}, the host.", [("server", .Text(server)), ("user", .Text(a.m.user.clone()))]) }
+    else { a.fill("Signed in to {server} as {user}.", [("server", .Text(server)), ("user", .Text(a.m.user.clone()))]) }
+}
+
+/// What the user should know before saying yes.
+fn App.sign_out_words(a: App) -> str {
+    if a.is_local() { return a.t("Signing out this computer also stops Coven on it; what it has stays.") }
+    let out = if a.m.host { a.t("To come back you need a new link, from another of your devices or from the command below, run on the server.") } else { a.t("To come back you need a new link, from another of your devices or from the server's host.") }
+    if !a.m.online { out = "$out ${a.t("The server doesn't answer now, so it may go on listing this device.")}" }
+    if !a.drafts().is_empty() { out = "$out ${a.t("Messages you haven't sent are lost.")}" }
+    out
+}
+
+/// What makes the host a way back in, or nothing for somebody else.
+fn App.way_back(a: App) -> str { if a.m.host && !a.is_local() { "coven-server invite ${if a.m.user.contains(" ") { "\"${a.m.user}\"" } else { a.m.user.clone() }}" } else { "" } }
+
+/// The part of the settings about the server this app uses.
+fn draw_server(a: App, mut v: ui.View<Msg>) {
+    let l = a.look
+    say(mut v, "server", a.t("Your Coven server"), 15.0, ui.FACE_SEMIBOLD, l.text)
+    if a.account.is_none() { return }
+    v.row("server_row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        say(mut v, "where", a.signed_in_words(), 13.0, ui.FACE_REGULAR, l.text)
+        if !a.leaving.asked { button(a, mut v, "out", if a.leaving.waits { a.t("Signing out…") } else { a.t("Sign out") }, false, signing_out(.Ask)) }
+    }
+    draw_sign_out(a, mut v)
+}
+
+/// The question, once it was asked for.
+fn draw_sign_out(a: App, mut v: ui.View<Msg>) {
+    if !a.leaving.asked { return }
+    let l = a.look
+    let card = v.style(ui.Style { bg: .Some(l.side), radius: 9.0, pad: ui.Insets.all(14.0) })
+    v.col("sign_out", ui.Box { gap: 10.0, style: card }) { mut v =>
+        say(mut v, "what", a.sign_out_words(), 13.0, ui.FACE_REGULAR, l.text)
+        if !a.way_back().is_empty() { say(mut v, "command", a.way_back(), 13.0, ui.FACE_MONO, l.text) }
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            button(a, mut v, "yes", a.t("Sign out"), true, signing_out(.Yes))
+            button(a, mut v, "no", a.t("Cancel"), false, signing_out(.No))
+        }
+    }
+}
+
+/// Instead of an empty window when the server was away from the start: a way to another one.
+fn draw_no_server(a: App, mut v: ui.View<Msg>) {
+    if a.is_local() || a.offline.is_empty() { return }
+    v.text("hint", a.t("Coven can't reach your server."), v.style(ui.Style { font: ui.Font.sized(14.0, 0), color: .Some(a.look.muted) }))
+    v.row("other", ui.Box { w: .Hug }) { mut v => button(a, mut v, "leave", a.t("Use another server"), false, signing_out(.Open)) }
+}

@@ -183,7 +183,7 @@ fn Droid.event(mut d: Droid, handle: u64, e: ui.engine.HostEvent, text: [u8]) ->
     if e.kind == ui.engine.EV_DOWN {
         let y = e.b.to_f32() / 16.0
         let top = d.p.edges.top + TOUCH
-        if d.p.a.screen is .Chat && !d.p.list && !d.p.tidings && !d.p.sheet() && y > top && y < top + d.p.room() { d.rests = .Some((e.a, e.b, std.sys.Clock.now())); NativePhone.later(HOLD_MS) }
+        if d.p.a.screen is .Chat && !d.p.list && !d.p.tidings && !d.p.server && !d.p.sheet() && y > top && y < top + d.p.room() { d.rests = .Some((e.a, e.b, std.sys.Clock.now())); NativePhone.later(HOLD_MS) }
     }
     else if e.kind == ui.engine.EV_UP || e.kind == ui.engine.EV_SCROLL || e.kind == ui.engine.EV_BLUR || e.kind == ui.engine.EV_RESIZE { d.rests = .None }
     match e.kind {
@@ -191,7 +191,7 @@ fn Droid.event(mut d: Droid, handle: u64, e: ui.engine.HostEvent, text: [u8]) ->
             if e.a == AWAKE && d.p.a.account is .Some(x) && !d.p.a.busy { d.p.a.tell.push(.SignIn { account: x.clone() }); d.send() }
             // Nobody looks, and messages would only cost battery. What may be worth a notification is for the service.
             if e.a == LEFT && !d.p.a.busy { d.p.seen = 0; d.p.a.tell.push(.Leave); d.send() }
-            if e.a == GO && text.len() == 8 { d.p.shut(); d.p.list = false; d.p.tidings = false; d.p.going = std.bytes.load_u64_le(text, 0).to_i64(); d.s.inner.window.invalidate() }
+            if e.a == GO && text.len() == 8 { d.p.shut(); d.p.list = false; d.p.tidings = false; d.p.server = false; d.p.going = std.bytes.load_u64_le(text, 0).to_i64(); d.s.inner.window.invalidate() }
             if d.hear() { d.s.inner.window.invalidate() }
         }
         ui.android.EV_EDGES => if ui.android.Edges.decode(text) is .Some(all) { d.p.edges = all.combined(); d.s.inner.window.invalidate() }
@@ -208,7 +208,7 @@ fn Droid.event(mut d: Droid, handle: u64, e: ui.engine.HostEvent, text: [u8]) ->
         }
         ui.android.EV_EDIT | ui.android.EV_EDITOR_HEIGHT => if d.edited(e, text) { d.s.inner.window.invalidate() }
         ui.android.EV_SUBMIT => { if d.s.inner.window.focused() == phone_field("words") { d.p.send() } else { d.p.sign_in() }; d.send(); d.s.inner.window.invalidate() }
-        ui.engine.EV_SCROLL if d.p.a.screen is .Chat && !d.p.list && !d.p.tidings && !d.p.sheet() => {
+        ui.engine.EV_SCROLL if d.p.a.screen is .Chat && !d.p.list && !d.p.tidings && !d.p.server && !d.p.sheet() => {
             let phase = std.num.max<u32>((e.mods >> 16) & 7, (e.mods >> 19) & 7)
             let gliding = (e.mods >> 19) & 7 != 0
             ui.android.cancel(mut d.s.inner.window)
@@ -228,7 +228,7 @@ fn Droid.event(mut d: Droid, handle: u64, e: ui.engine.HostEvent, text: [u8]) ->
             d.send()
         }
     }
-    if (d.p.list || d.p.tidings || d.p.sheet()) && d.p.a.screen is .Chat { more = more | ui.android.REQ_BACK }
+    if (d.p.list || d.p.tidings || d.p.server || d.p.sheet()) && d.p.a.screen is .Chat { more = more | ui.android.REQ_BACK }
     d.s.requests(editing, false) | more
 }
 
@@ -267,6 +267,8 @@ fn Droid.hear(mut d: Droid) -> bool needs { std.sys.Clock } {
     let (news, got) = std.sync.Shared.with_mutex<Mail, (Vec<FromNet>, Vec<Got>)>(d.mail, |mut m: Mail| -> (Vec<FromNet>, Vec<Got>) { (std.mem.replace(mut m.news, []), std.mem.replace(mut m.got, [])) })
     for n in move news { if d.p.a.hear(move n) { changed = true } }
     for g in move got { d.p.a.gallery.take(move g, now); changed = true }
+    // The next time there is a form, or a chat, it starts afresh.
+    if !(d.p.a.screen is .Chat) { d.p.list = false; d.p.tidings = false; d.p.server = false } else if !d.p.link.value.is_empty() { d.p.link.set("", 0, 0); d.p.name.set("", 0, 0) }
     changed
 }
 

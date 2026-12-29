@@ -36,7 +36,7 @@ Everything Coven keeps for you moves along: channels, messages, themes and login
 
 3. Put `id = "g701dutqpfzcz6zgwutqsdlvzxs36h"` under `[twitch]` in the new server's `coven.toml`, without a secret. That is Coven's own Twitch app, which your login was made with. With another app you only have to log in again.
 4. Start the new server, and run `coven-server invite NAME` there (with Docker `docker compose exec coven coven-server invite NAME`) with the name that Settings, *Devices and invites* shows. It prints a link.
-5. In Coven, sign out under *Devices and invites* and paste the link.
+5. In Coven, press *Sign out* under Settings, *Accounts*, and paste the link.
 
 ## Run a server and the app yourself, on one Mac
 
