@@ -1,0 +1,260 @@
+/// What follows the visitor around: eyes, keys, sound, the tab's name, the secrets, and what falls from the sky.
+namespace page
+
+const SECRETS: u64 = 9u64
+fn secret(i: u64) -> (str, str) {
+    let all: [(str, str); 9] = [
+        ("hat", "Knock the hat right off"), ("stare", "Win a staring contest"), ("dog", "Say the wrong animal"),
+        ("meow", "Speak its language, anywhere"), ("tail", "Pull the tail once too often"), ("door", "Know the password"),
+        ("ghost", "Open the unlucky jar"), ("poke", "Send the cat off the scale"), ("konami", "Up, up, down, down…"),
+    ]
+    let (name, says) = all[i]
+    (name.clone(), says.clone())
+}
+fn is_secret(name: str) -> bool { for i in 0..SECRETS { let (n, _) = secret(i); if n == name { return true } }; false }
+
+/// The names of the pairs of pupils, from the top of the page down.
+const PAIRS: u64 = 7u64
+fn pair(i: u64) -> str { let all = ["window", "attract", "hatch", "bouncer", "jar", "keeper", "scale"]; all[i].clone() }
+
+const TITLE: str = "Coven: one cat reads all your chats"
+const KONAMI: str = "ArrowUp ArrowUp ArrowDown ArrowDown ArrowLeft ArrowRight ArrowLeft ArrowRight b a"
+const ASK_EYES: u32 = 10u32
+const ASK_FOUND: u32 = 11u32
+const ASK_CHARM: u32 = 12u32
+const ASK_KEYS: u32 = 13u32
+const ASK_PAIRS: u32 = 14u32
+const ASK_AWAY: u32 = 15u32
+/// From here on: the toast with this number has been up long enough.
+const ASK_TOAST: u32 = 1000u32
+/// The sounds take turns with so many numbers.
+const VOICES: u32 = 24u32
+const PURR: u32 = 99u32
+
+struct Bit { x: f64, y: f64, vx: f64, vy: f64, r: f64, vr: f64, s: f64, kind: u64, color: u64 }
+struct Fall { kinds: str, n: u64, x: f64 = 0.0, y: f64 = 0.0, thrown: bool = false }
+
+pub struct Familiar {
+    dice: Dice = Dice {}
+    calm: bool = false
+    loud: bool = false
+    voice: u32 = 0u32
+    purrs: bool = false
+    found: Vec<str> = []
+    latest: str = ""
+    toasts: u32 = 0u32
+    waiting: Vec<Fall> = []
+    bits: Vec<Bit> = []
+    falling: bool = false
+    charmed: str = ""
+    frame: web.FrameEvent = web.FrameEvent { now_ms: 0.0, dt_ms: 0.0, dpr: 1.0, vw: 0.0, vh: 0.0, scroll_y: 0.0 }
+    ex: f64 = 0.0
+    ey: f64 = 0.0
+    looking: bool = false
+    typed: str = ""
+    keys: Vec<str> = []
+    away: bool = false
+    unread: u64 = 0u64
+}
+
+fn Familiar.init(mut s: Familiar, mut c: web.Cmds<Msg>) {
+    let _ = s
+    c.match_media(ASK_CALM, "(prefers-reduced-motion: reduce)")
+    c.storage_get(ASK_FOUND, "coven-secrets")
+    c.subscribe(ASK_KEYS, "keydown")
+    c.subscribe(ASK_AWAY, "visibility")
+    c.clock(ASK_SIZE)
+}
+
+fn Familiar.draw(s: Familiar, mut v: web.View<Msg>) {
+    v.canvas { v => v.class("falling"); v.aria_hidden() }
+    v.button { v => v.type_attr("button"); v.class("bell"); v.attr("aria-pressed", if s.loud { "true" } else { "false" }); v.on_click(.Bell); v.text(if s.loud { "Sound on" } else { "Sound off" }) }
+    v.p { v =>
+        v.class("whisper"); v.role("status")
+        if s.latest.is_empty() { return }
+        v.attr("data-on", s.latest)
+        for i in 0..SECRETS { let (name, says) = secret(i); if name == s.latest { v.text("Secret found: $says") } }
+    }
+}
+
+fn Familiar.play(mut s: Familiar, name: str, n: f64, mut c: web.Cmds<Msg>) {
+    if !s.loud { return }
+    s.voice = s.voice % VOICES + 1u32
+    let all = sound(name, n, mut s.dice)
+    let out = web.AudioBuf.new()
+    out.load_pcm_f32(s.voice, 48000u32, 1u16, all)
+    out.play(s.voice, s.voice, 1.0f32, 1.0f32, 0.0f32, false, 0.0f32)
+    c.audio_owned(out.to_vec())
+}
+fn Familiar.ring(mut s: Familiar, mut c: web.Cmds<Msg>) {
+    s.loud = !s.loud
+    let out = web.AudioBuf.new()
+    out.unlock()
+    out.set_master_gain(0.5f32)
+    out.set_muted(!s.loud)
+    if s.loud && !s.purrs {
+        s.purrs = true
+        out.load_pcm_f32(PURR, 48000u32, 1u16, purring(mut s.dice))
+        out.play(PURR, PURR, 0.0f32, 1.0f32, 0.0f32, true, 0.0f32)
+    }
+    c.audio_owned(out.to_vec())
+    c.broadcast("loud", if s.loud { "1" } else { "0" })
+    s.play("meow", 0.0, mut c)
+}
+
+fn Familiar.find(mut s: Familiar, name: str, mut c: web.Cmds<Msg>) -> bool {
+    if s.found.contains(name) || !is_secret(name) { return false }
+    s.found.push(name.clone())
+    s.latest = name.clone()
+    s.toasts += 1u32
+    c.storage_set("coven-secrets", "[\"${std.text.join(s.found, "\",\"")}\"]")
+    c.broadcast_sticky("found", std.text.join(s.found, ","))
+    c.timeout(ASK_TOAST + s.toasts, 4200u32)
+    s.play("ding", 0.0, mut c)
+    true
+}
+fn Familiar.charm(mut s: Familiar, name: str, ms: u32, mut c: web.Cmds<Msg>) {
+    if !s.charmed.is_empty() { return }
+    s.charmed = name.clone()
+    // It turns around the middle of what is on screen, so ask where that is.
+    c.measure(ASK_BOX, "window")
+    c.timeout(ASK_CHARM, if s.calm { std.num.min(ms, 1500u32) } else { ms })
+}
+fn Familiar.drop(mut s: Familiar, move f: Fall, mut c: web.Cmds<Msg>) {
+    if s.calm || s.waiting.len() > 20u64 { return }
+    s.waiting.push(move f)
+    if !s.falling { s.falling = true; c.raf(ASK_FRAME) }
+}
+fn Familiar.pour(mut s: Familiar) {
+    let all: Vec<Fall> = []
+    std.mem.swap(mut all, mut s.waiting)
+    for f in all {
+        for _ in 0..f.n {
+            if s.bits.len() > 400u64 { return }
+            let kind = (f.kinds.byte(s.dice.of(f.kinds.len())) - '0').to_u64()
+            let color = s.dice.of(6u64)
+            if f.thrown {
+                let (a, k) = (s.dice.next() * 6.28, 3.0 + s.dice.next() * 9.0)
+                s.bits.push(Bit { x: f.x, y: f.y, vx: std.f64.cos(a) * k, vy: std.f64.sin(a) * k - 5.0, r: a, vr: s.dice.side() * 0.4, s: 0.5 + s.dice.next() * 0.6, kind, color })
+            } else {
+                s.bits.push(Bit { x: s.dice.next() * s.frame.vw, y: -60.0 - s.dice.next() * s.frame.vh * 1.3, vx: s.dice.side() * 2.0, vy: 2.0 + s.dice.next() * 3.0, r: s.dice.next() * 6.0, vr: s.dice.side() * 0.14, s: 0.7 + s.dice.next() * 0.8, kind, color })
+            }
+        }
+    }
+}
+fn Familiar.fall(mut s: Familiar, mut c: web.Cmds<Msg>) {
+    s.pour()
+    let k = clamp(s.frame.dt_ms / 16.67, 0.3, 3.0)
+    let shapes = [
+        outline("M-28 0C-30 -10 -30 -20 -29 -27Q-28 -29 -26 -27L-12 -17H12L26 -27Q28 -29 29 -27C30 -20 30 -10 28 0C29 14 17 21 0 21C-17 21 -29 14 -28 0Z"),
+        outline("M-34 12Q0 2 34 12Q36 18 30 18H-30Q-36 18 -34 12ZM-20 8C-10 -8 -8 -24 2 -32C8 -36 16 -34 26 -28L14 -25C15 -12 18 0 22 8Z"),
+        outline("M-26 0C-14 -16 10 -14 18 -2L30 -12V12L18 2C10 14 -14 16 -26 0Z"),
+    ]
+    let colors = [ORANGE, PINK, YELLOW, TEAL, PAPER, "#8a4fd0"]
+    let p = Pen.new()
+    p.sheet(s.frame.vw, s.frame.vh, std.f64.min(1.5, s.frame.dpr))
+    p.soft()
+    let left: Vec<Bit> = []
+    let old: Vec<Bit> = []
+    std.mem.swap(mut old, mut s.bits)
+    for b in move old {
+        b.vy += 0.16 * k; b.x += b.vx * k; b.y += b.vy * k; b.r += b.vr * k
+        if b.y > s.frame.vh + 90.0 { continue }
+        p.save(); p.shift(b.x, b.y); p.turn(b.r); p.zoom(b.s, b.s)
+        let color = colors[b.color]
+        if b.kind < 3u64 { p.begin(); p.trace(shapes[b.kind], 0.0, 0.0, 1.0); p.stroke(INK, 5.0); p.fill(color) } else { p.c.fill_style(color); p.c.fill_rect(-9.0f32, -5.0f32, 18.0f32, 10.0f32) }
+        if b.kind == 0u64 { p.begin(); p.oval(-11.0, 0.0, 3.0, 6.0); p.fill(INK); p.begin(); p.oval(11.0, 0.0, 3.0, 6.0); p.fill(INK) }
+        p.back()
+        left.push(move b)
+    }
+    s.bits = move left
+    p.done(mut c, ".falling")
+    s.falling = !s.bits.is_empty()
+    if s.falling { c.raf(ASK_FRAME) }
+}
+
+fn Familiar.key(mut s: Familiar, k: web.KeyEvent, mut c: web.Cmds<Msg>) -> bool {
+    s.keys.push(k.key.clone())
+    if s.keys.len() > 10u64 { s.keys = s.keys.slice(s.keys.len() - 10u64, s.keys.len()) }
+    let shown = false
+    if std.text.join(s.keys, " ") == KONAMI {
+        shown = s.find("konami", mut c)
+        s.charm("negative", 9000u32, mut c)
+        s.drop(Fall { kinds: "1", n: 80u64 }, mut c)
+        s.play("meow", 0.0, mut c)
+    }
+    if k.in_editable || k.key.len() != 1u64 { return shown }
+    s.typed = lower("${s.typed}${k.key}")
+    if s.typed.ends_with("meow") {
+        s.typed = ""
+        shown = s.find("meow", mut c)
+        s.drop(Fall { kinds: "0", n: 60u64 }, mut c)
+        s.play("meow", 0.0, mut c)
+    } else if s.typed.len() > 8u64 { s.typed = s.typed[s.typed.len() - 4u64..s.typed.len()].clone() }
+    shown
+}
+
+fn Familiar.told(mut s: Familiar, topic: str, data: str, mut c: web.Cmds<Msg>) -> bool {
+    let w = data.split(" ")
+    if topic == "look" && w.len() == 2u64 {
+        s.ex = read_num(w[0]); s.ey = read_num(w[1])
+        if !s.looking { s.looking = true; c.raf(ASK_EYES) }
+        return false
+    }
+    if topic == "play" { s.play(w[0], if w.len() > 1u64 { read_num(w[1]) } else { 0.0 }, mut c); return false }
+    if topic == "purr" {
+        let out = web.AudioBuf.new()
+        out.set_voice_gain(PURR, if data == "1" { 1.6f32 } else { 0.0f32 }, 0.3f32)
+        c.audio_owned(out.to_vec())
+        return false
+    }
+    if topic == "find" { return s.find(data, mut c) }
+    if topic == "rain" && w.len() == 2u64 { s.drop(Fall { kinds: w[0].clone(), n: read_num(w[1]).to_u64() }, mut c); return false }
+    if topic == "burst" && w.len() == 3u64 { s.drop(Fall { kinds: "3", n: read_num(w[2]).to_u64(), x: read_num(w[0]), y: read_num(w[1]), thrown: true }, mut c); return false }
+    if topic == "charm" && w.len() == 2u64 { s.charm(w[0], read_num(w[1]).to_u32(), mut c); return false }
+    if topic == "shake" { if !s.calm { s.charm("shake", 500u32, mut c) }; s.play("hiss", 0.0, mut c) }
+    false
+}
+
+fn Familiar.heard(mut s: Familiar, ev: web.HostEvent, mut c: web.Cmds<Msg>) -> bool {
+    match ev {
+        .Broadcast(m) => s.told(m.topic, m.data, mut c),
+        .Media(_, on) => { s.calm = on; false }
+        .Clock(_, at) => { s.dice.stir(at.epoch_ms); false }
+        .Frame(ASK_EYES, f) => { s.frame = f; s.looking = false; c.measure_all(ASK_PAIRS, "doc:[data-pupils]"); false }
+        .Frame(_, f) => { s.frame = f; s.fall(mut c); false }
+        .MeasureAll(_, all) => {
+            let rows = all.split("\n")
+            for i in 0..std.num.min(rows.len(), PAIRS) {
+                let r = web.Rect.parse(rows[i])
+                if r.width == 0.0 || r.top + r.height < -50.0 || r.top > s.frame.vh + 50.0 { continue }
+                let (x, y) = (s.ex - r.left - r.width / 2.0, s.ey - r.top - r.height / 2.0)
+                let d = std.f64.max(60.0, std.f64.hypot(x, y))
+                c.set_attr_sel("[data-pupils=${pair(i)}]", "transform", "translate(${num(x / d * 7.0)} ${num(y / d * 4.0)})")
+            }
+            false
+        }
+        .Storage(_, all) => {
+            for part in all.split("\"") { if is_secret(part) && !s.found.contains(part) { s.found.push(part.clone()) } }
+            if !s.found.is_empty() { c.broadcast_sticky("found", std.text.join(s.found, ",")) }
+            false
+        }
+        .Measure(ASK_BOX, r) => { c.set_style_sel("#page", "transform-origin", "50% ${num(r.top + r.height / 2.0)}px"); c.set_attr_sel("#page", "data-charm", s.charmed); false }
+        .WindowKey(_, k) => s.key(k, mut c),
+        // The cat keeps reading in a tab nobody looks at, too.
+        .Visibility(on) => {
+            s.away = !on
+            if on { c.set_title(TITLE) } else { s.unread = 0u64; c.timeout(ASK_AWAY, 1600u32) }
+            false
+        }
+        .Timeout(ASK_AWAY) => {
+            if s.away { s.unread += 1u64 + s.dice.of(3u64); c.set_title("(${s.unread}) The cat is still reading"); c.timeout(ASK_AWAY, 1600u32) }
+            false
+        }
+        .Timeout(ASK_CHARM) => { s.charmed = ""; c.remove_attr_sel("#page", "data-charm"); c.set_style_sel("#page", "transform-origin", ""); false }
+        .Timeout(n) => { if n == ASK_TOAST + s.toasts { s.latest = ""; true } else { false } }
+        _ => false,
+    }
+}
+
+fn lower(s: str) -> str { std.text.ascii_lower_str(s) }

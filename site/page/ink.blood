@@ -1,0 +1,163 @@
+/// Shapes as distances. The poster's bands and the pinball's walls need to know how far every point is from an edge.
+namespace page
+
+/// How much of each point is covered by what was drawn.
+struct Sheet { w: u64, h: u64, sums: Vec<f32> }
+fn Sheet.new(w: u64, h: u64) -> Sheet { Sheet { w, h, sums: Vec.filled<f32>((w + 2u64) * h, 0.0f32) } }
+
+/// Adds one straight edge. What lies outside the sheet counts at its border, so that the inside stays the inside.
+fn Sheet.edge(mut s: Sheet, x0: f64, y0: f64, x1: f64, y1: f64) {
+    let w = s.w.to_f64()
+    for border in [0.0f64, w] {
+        if (x0 < border && x1 > border) || (x0 > border && x1 < border) {
+            let y = y0 + (y1 - y0) * (border - x0) / (x1 - x0)
+            s.edge(x0, y0, border, y)
+            s.edge(border, y, x1, y1)
+            return
+        }
+    }
+    if y0 == y1 { return }
+    let dir: f64 = if y0 < y1 { 1.0 } else { -1.0 }
+    let (ax, ay, bx, by) = if y0 < y1 { (clamp(x0, 0.0, w), y0, clamp(x1, 0.0, w), y1) } else { (clamp(x1, 0.0, w), y1, clamp(x0, 0.0, w), y0) }
+    let high = s.h.to_f64()
+    if by <= 0.0 || ay >= high { return }
+    let slope = (bx - ax) / (by - ay)
+    let x = if ay < 0.0 { ax - ay * slope } else { ax }
+    let from_ = std.f64.max(ay, 0.0)
+    let last = std.num.min(s.h, std.f64.ceil(by).to_u64())
+    for row in std.f64.floor(from_).to_u64()..last {
+        let at = row * (s.w + 2u64)
+        let top = row.to_f64()
+        let dy = std.f64.min(top + 1.0, by) - std.f64.max(top, from_)
+        let next = clamp(x + slope * dy, 0.0, w)
+        let d = dy * dir
+        let (l, r) = if x < next { (x, next) } else { (next, x) }
+        let lf = std.f64.floor(l)
+        let li = lf.to_u64()
+        let ri = std.f64.ceil(r).to_u64()
+        if ri <= li + 1u64 {
+            let mid = 0.5 * (x + next) - lf
+            s.sums[at + li] += (d - d * mid).to_f32()
+            s.sums[at + li + 1u64] += (d * mid).to_f32()
+        } else {
+            let k = 1.0 / (r - l)
+            let a = l - lf
+            let first_ = 0.5 * k * (1.0 - a) * (1.0 - a)
+            let b = r - ri.to_f64() + 1.0
+            let end = 0.5 * k * b * b
+            s.sums[at + li] += (d * first_).to_f32()
+            if ri == li + 2u64 { s.sums[at + li + 1u64] += (d * (1.0 - first_ - end)).to_f32() } else {
+                let one = k * (1.5 - a)
+                s.sums[at + li + 1u64] += (d * (one - first_)).to_f32()
+                for i in li + 2u64..ri - 1u64 { s.sums[at + i] += (d * k).to_f32() }
+                let two_ = one + (ri - li - 3u64).to_f64() * k
+                s.sums[at + ri - 1u64] += (d * (1.0 - two_ - end)).to_f32()
+            }
+            s.sums[at + ri] += (d * end).to_f32()
+        }
+        x = next
+    }
+}
+
+/// Draws an outline, with every point sent through `place`. `fine` is the longest straight piece, before that.
+fn Sheet.draw(mut s: Sheet, all: [Step], fine: f64, place: (f64, f64) -> (f64, f64)) {
+    let (px, py): (f64, f64) = (0.0, 0.0)
+    let (sx, sy): (f64, f64) = (0.0, 0.0)
+    let (ox, oy): (f64, f64) = (0.0, 0.0)
+    for q in all {
+        if q.op == 'M' {
+            px = q.x; py = q.y; sx = px; sy = py
+            let (a, b) = place(px, py); ox = a; oy = b
+            continue
+        }
+        let (tx, ty) = if q.op == 'Z' { (sx, sy) } else { (q.x, q.y) }
+        let long = std.f64.hypot(tx - px, ty - py)
+        let parts = std.f64.ceil(long / fine)
+        let least: f64 = if q.op == 'Q' || q.op == 'C' { 12.0 } else { 1.0 }
+        let n = clamp(parts, least, 200.0).to_u64()
+        for i in 1..=n {
+            let t = i.to_f64() / n.to_f64()
+            let u = 1.0 - t
+            let (x, y) = if q.op == 'Q' { (u * u * px + 2.0 * u * t * q.a + t * t * tx, u * u * py + 2.0 * u * t * q.b + t * t * ty) }
+                else if q.op == 'C' { (u * u * u * px + 3.0 * u * u * t * q.a + 3.0 * u * t * t * q.p + t * t * t * tx, u * u * u * py + 3.0 * u * u * t * q.b + 3.0 * u * t * t * q.q + t * t * t * ty) }
+                else { (px + (tx - px) * t, py + (ty - py) * t) }
+            let (a, b) = place(x, y)
+            s.edge(ox, oy, a, b)
+            ox = a; oy = b
+        }
+        px = tx; py = ty
+    }
+}
+
+/// How much of each point is covered, from 0 to 1.
+fn Sheet.cover(s: Sheet) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(s.w * s.h)
+    for y in 0..s.h {
+        let sum: f32 = 0.0f32
+        let at = y * (s.w + 2u64)
+        for x in 0..s.w {
+            sum += s.sums[at + x]
+            let v = if sum < 0.0f32 { 0.0f32 - sum } else { sum }
+            out.push(if v > 1.0f32 { 1.0f32 } else { v })
+        }
+    }
+    out
+}
+
+struct Lines { f: Vec<f32>, v: Vec<u32>, z: Vec<f32>, d: Vec<f32> }
+/// One row of Felzenszwalb and Huttenlocher's distance transform.
+fn Lines.run(mut l: Lines, len: u64) {
+    let big: f32 = 1.0e12f32
+    let k: u64 = 0u64
+    l.v[0] = 0u32; l.z[0] = 0.0f32 - big; l.z[1] = big
+    for q in 1..len {
+        let x = q.to_f32()
+        let fq = l.f[q] + x * x
+        let s: f32 = 0.0f32
+        for _ in 0..len {
+            let r = l.v[k].to_f32()
+            s = (fq - l.f[l.v[k].to_u64()] - r * r) / (2.0f32 * (x - r))
+            if s > l.z[k] || k == 0u64 { break }
+            k -= 1u64
+        }
+        if s > l.z[k] { k += 1u64 } else { s = 0.0f32 - big }
+        l.v[k] = q.to_u32(); l.z[k] = s; l.z[k + 1u64] = big
+    }
+    k = 0u64
+    for q in 0..len {
+        let x = q.to_f32()
+        for _ in 0..len { if l.z[k + 1u64] < x { k += 1u64 } else { break } }
+        let dr = x - l.v[k].to_f32()
+        l.d[q] = dr * dr + l.f[l.v[k].to_u64()]
+    }
+}
+fn spread(mut g: Vec<f32>, w: u64, h: u64) {
+    let n = std.num.max(w, h) + 1u64
+    let l = Lines { f: Vec.filled<f32>(n, 0.0f32), v: Vec.filled<u32>(n, 0u32), z: Vec.filled<f32>(n + 1u64, 0.0f32), d: Vec.filled<f32>(n, 0.0f32) }
+    for x in 0..w {
+        for y in 0..h { l.f[y] = g[y * w + x] }
+        l.run(h)
+        for y in 0..h { g[y * w + x] = l.d[y] }
+    }
+    for y in 0..h {
+        for x in 0..w { l.f[x] = g[y * w + x] }
+        l.run(w)
+        for x in 0..w { g[y * w + x] = l.d[x] }
+    }
+}
+
+/// The distance from each point to the edge of what is covered: negative inside.
+fn field(cover: [f32], w: u64, h: u64) -> Vec<f32> {
+    let far: f32 = 1.0e9f32
+    let out: Vec<f32> = Vec.with_capacity<f32>(w * h)
+    let inn: Vec<f32> = Vec.with_capacity<f32>(w * h)
+    for on in cover {
+        let e = on - 0.5f32
+        out.push(if on > 0.5f32 { 0.0f32 } else if on > 0.02f32 { e * e } else { far })
+        inn.push(if on < 0.5f32 { 0.0f32 } else if on < 0.98f32 { e * e } else { far })
+    }
+    spread(mut out, w, h)
+    spread(mut inn, w, h)
+    for i in 0..out.len() { out[i] = std.f32.sqrt(out[i]) - std.f32.sqrt(inn[i]) }
+    out
+}

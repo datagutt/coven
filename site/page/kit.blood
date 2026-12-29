@@ -1,0 +1,188 @@
+/// What every part of the page shares: colours, chance, time, the pen, and how parts talk to each other.
+namespace page
+
+const INK: str = "#0b090d"
+const ORANGE: str = "#ff5a1f"
+const PINK: str = "#ff4c93"
+const YELLOW: str = "#ffd21f"
+const TEAL: str = "#009e8f"
+const PAPER: str = "#ffe3bd"
+const VIOLET: str = "#4a1270"
+
+fn clamp(v: f64, a: f64, b: f64) -> f64 { if v < a { a } else if v > b { b } else { v } }
+fn unit(v: f64) -> f64 { clamp(v, 0.0, 1.0) }
+
+/// A number as a stylesheet wants it, without needless digits.
+fn num(v: f64) -> str {
+    let n = std.f64.round(v * 100.0)
+    if n == 0.0 || !std.f64.is_finite(n) { return "0" }
+    let whole = n.to_i64()
+    let sign = if whole < 0i64 { "-" } else { "" }
+    let size = if whole < 0i64 { 0i64 - whole } else { whole }
+    let (a, b) = (size / 100i64, size % 100i64)
+    if b == 0i64 { return "$sign$a" }
+    if b < 10i64 { return "$sign$a.0$b" }
+    if b % 10i64 == 0i64 { return "$sign$a.${b / 10i64}" }
+    "$sign$a.$b"
+}
+fn read_num(s: str) -> f64 { std.num.parse_f64(s.trim()) ?? 0.0 }
+/// Two figures, for a clock.
+fn two(n: i64) -> str { if n < 10i64 { "0$n" } else { "$n" } }
+
+/// Chance. WebAssembly has none of its own, so it starts from the time of the first frame.
+struct Dice { at: u64 = 0u64 }
+
+@overflow(wrap)
+fn Dice.next(mut d: Dice) -> f64 {
+    d.at += 0x9e3779b97f4a7c15u64
+    let z = d.at
+    z = (z ^ (z >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27u64)) * 0x94d049bb133111ebu64
+    z = z ^ (z >> 31u64)
+    (z >> 11u64).to_f64() / 9007199254740992.0
+}
+@overflow(wrap)
+fn Dice.stir(mut d: Dice, by: f64) { d.at = d.at * 31u64 + (std.f64.max(0.0, by) * 1000.0).to_u64() }
+/// A number from 0 up to `n`.
+fn Dice.of(mut d: Dice, n: u64) -> u64 { std.num.min((d.next() * n.to_f64()).to_u64(), n - 1u64) }
+/// As far to one side as to the other, half at most.
+fn Dice.side(mut d: Dice) -> f64 { d.next() - 0.5 }
+
+const ASK_CALM: u32 = 1u32
+const ASK_SEEN: u32 = 2u32
+const ASK_FRAME: u32 = 3u32
+const ASK_REST: u32 = 4u32
+const ASK_SIZE: u32 = 5u32
+const ASK_BOX: u32 = 6u32
+
+/// Time for a part that moves. It runs only while the part is on screen, and stands still for those who want that.
+struct Beat {
+    calm: bool = false
+    seen: bool = false
+    asked: bool = false
+    resting: bool = false
+    frame: web.FrameEvent = web.FrameEvent { now_ms: 0.0, dt_ms: 0.0, dpr: 1.0, vw: 0.0, vh: 0.0, scroll_y: 0.0 }
+}
+
+fn Beat.start(b: Beat, mut c: web.Cmds<Msg>, sel: str) {
+    let _ = b
+    c.match_media(ASK_CALM, "(prefers-reduced-motion: reduce)")
+    c.observe_visible(ASK_SEEN, sel)
+}
+fn Beat.wake(mut b: Beat, mut c: web.Cmds<Msg>) {
+    if b.asked || b.resting || !b.seen { return }
+    b.asked = true
+    c.raf(ASK_FRAME)
+}
+/// The seconds to move on by, when it is time to draw. With reduced motion that is 0, once a second.
+fn Beat.tick(mut b: Beat, ev: web.HostEvent, mut c: web.Cmds<Msg>) -> Option<f64> {
+    match ev {
+        .Media(ASK_CALM, on) => { b.calm = on; .None }
+        .Visible(ASK_SEEN, at) => { b.seen = at.visible; b.wake(mut c); .None }
+        .Timeout(ASK_REST) => { b.resting = false; b.wake(mut c); .None }
+        .Frame(ASK_FRAME, f) => {
+            b.asked = false
+            b.frame = f
+            if !b.seen { return .None }
+            if b.calm { b.resting = true; c.timeout(ASK_REST, 1000u32); return .Some(0.0) }
+            b.wake(mut c)
+            .Some(if f.dt_ms <= 0.0 { 0.016 } else { std.f64.min(0.05, f.dt_ms / 1000.0) })
+        }
+        _ => .None,
+    }
+}
+
+// Parts talk by broadcasts, and the familiar does what they ask of the whole page.
+fn play(mut c: web.Cmds<Msg>, sound: str) { c.broadcast("play", sound) }
+fn find(mut c: web.Cmds<Msg>, secret: str) { c.broadcast("find", secret) }
+/// Rains cats (0), hats (1), fish (2) or confetti (3) from above.
+fn rain(mut c: web.Cmds<Msg>, kinds: str, n: u64) { c.broadcast("rain", "$kinds $n") }
+/// Throws them from a point on the screen.
+fn burst(mut c: web.Cmds<Msg>, x: f64, y: f64, n: u64) { c.broadcast("burst", "${num(x)} ${num(y)} $n") }
+/// Something that happens to the whole page, see page.css.
+fn charm(mut c: web.Cmds<Msg>, name: str, ms: u32) { c.broadcast("charm", "$name $ms") }
+/// Tells where the pointer is, for the eyes.
+fn look(mut c: web.Cmds<Msg>, ev: web.Event) {
+    let at = web.PointerEvent.parse(ev.value)
+    c.broadcast("look", "${num(at.client_x)} ${num(at.client_y)}")
+}
+
+/// One step of an outline.
+@derive(Copy)
+struct Step { op: u8, a: f64 = 0.0, b: f64 = 0.0, p: f64 = 0.0, q: f64 = 0.0, x: f64 = 0.0, y: f64 = 0.0 }
+
+/// Reads an outline as SVG writes it: M, L, H, V, Q, C and Z, in absolute numbers.
+fn outline(d: str) -> Vec<Step> {
+    let all: Vec<Step> = []
+    let n: [f64; 6] = [0.0; 6]
+    let have: u64 = 0u64
+    let op: u8 = 0u8
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let i: u64 = 0u64
+    let end = d.len()
+    for _ in 0..end * 2u64 {
+        if i >= end { break }
+        let b = d.byte(i)
+        if b == 'Z' || b == 'z' { all.push(Step { op: 'Z' }); i += 1u64; have = 0u64; continue }
+        if b >= 'A' && b <= 'Z' { op = b; have = 0u64; i += 1u64; continue }
+        if b == ' ' || b == ',' { i += 1u64; continue }
+        let minus = b == '-'
+        if minus { i += 1u64 }
+        let v: f64 = 0.0
+        let part: f64 = 0.0
+        for _ in i..end {
+            if i >= end { break }
+            let e = d.byte(i)
+            if e == '.' { if part > 0.0 { break }; part = 1.0; i += 1u64; continue }
+            if e < '0' || e > '9' { break }
+            let digit = (e - '0').to_f64()
+            if part > 0.0 { part *= 0.1; v += digit * part } else { v = v * 10.0 + digit }
+            i += 1u64
+        }
+        n[have] = if minus { 0.0 - v } else { v }
+        have += 1u64
+        let want = if op == 'C' { 6u64 } else if op == 'Q' { 4u64 } else if op == 'H' || op == 'V' { 1u64 } else { 2u64 }
+        if have < want { continue }
+        have = 0u64
+        if op == 'H' { x = n[0] } else if op == 'V' { y = n[0] } else { x = n[want - 2u64]; y = n[want - 1u64] }
+        all.push(Step { op: if op == 'H' || op == 'V' { 'L' } else { op }, a: n[0], b: n[1], p: n[2], q: n[3], x, y })
+        if op == 'M' { op = 'L' }
+    }
+    all
+}
+
+/// Draws on a canvas, in its own pixels.
+struct Pen { c: web.Canvas2d }
+fn Pen.new() -> Pen { Pen { c: web.Canvas2d.new() } }
+fn Pen.sheet(mut p: Pen, w: f64, h: f64, dpr: f64) {
+    p.c.size(w.to_f32(), h.to_f32(), dpr.to_f32())
+    p.c.clear_rect(0.0, 0.0, w.to_f32(), h.to_f32())
+}
+fn Pen.begin(mut p: Pen) { p.c.begin_path() }
+fn Pen.to(mut p: Pen, x: f64, y: f64) { p.c.move_to(x.to_f32(), y.to_f32()) }
+fn Pen.line(mut p: Pen, x: f64, y: f64) { p.c.line_to(x.to_f32(), y.to_f32()) }
+fn Pen.bend(mut p: Pen, a: f64, b: f64, x: f64, y: f64) { p.c.quad_to(a.to_f32(), b.to_f32(), x.to_f32(), y.to_f32()) }
+fn Pen.round(mut p: Pen, x: f64, y: f64, r: f64) { p.c.arc(x.to_f32(), y.to_f32(), r.to_f32(), 0.0, 6.2831855, false) }
+fn Pen.oval(mut p: Pen, x: f64, y: f64, w: f64, h: f64) { p.c.ellipse(x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32(), 0.0, 0.0, 6.2831855, false) }
+fn Pen.fill(mut p: Pen, color: str) { p.c.fill_style(color); p.c.fill() }
+fn Pen.stroke(mut p: Pen, color: str, wide: f64) { p.c.stroke_style(color); p.c.line_width(wide.to_f32()); p.c.stroke() }
+fn Pen.shift(mut p: Pen, x: f64, y: f64) { p.c.translate(x.to_f32(), y.to_f32()) }
+fn Pen.turn(mut p: Pen, r: f64) { p.c.rotate(r.to_f32()) }
+fn Pen.zoom(mut p: Pen, x: f64, y: f64) { p.c.scale(x.to_f32(), y.to_f32()) }
+fn Pen.save(mut p: Pen) { p.c.save() }
+fn Pen.back(mut p: Pen) { p.c.restore() }
+/// Round ends and corners.
+fn Pen.soft(mut p: Pen) { p.c.line_cap(1u8); p.c.line_join(1u8) }
+fn Pen.write(mut p: Pen, text: str, x: f64, y: f64, color: str) { p.c.fill_style(color); p.c.fill_text(text, x.to_f32(), y.to_f32()) }
+/// Adds an outline to the path, moved and scaled.
+fn Pen.trace(mut p: Pen, all: [Step], x: f64, y: f64, by: f64) {
+    for s in all {
+        if s.op == 'M' { p.to(x + s.x * by, y + s.y * by) }
+        else if s.op == 'L' { p.line(x + s.x * by, y + s.y * by) }
+        else if s.op == 'Q' { p.bend(x + s.a * by, y + s.b * by, x + s.x * by, y + s.y * by) }
+        else if s.op == 'C' { p.c.bezier_to((x + s.a * by).to_f32(), (y + s.b * by).to_f32(), (x + s.p * by).to_f32(), (y + s.q * by).to_f32(), (x + s.x * by).to_f32(), (y + s.y * by).to_f32()) }
+        else { p.c.close_path() }
+    }
+}
+fn Pen.done(p: Pen, mut c: web.Cmds<Msg>, sel: str) { c.canvas2d_owned(sel, p.c.to_vec()) }

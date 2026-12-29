@@ -1,0 +1,136 @@
+/// The page's parts, each an island of its own in the page, all in one file.
+namespace page
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Nothing
+    Look
+    Bell
+    HeroMove, HeroLeave, HeroPress, Food, Feed
+    NightMove, TailDown, TailUp, TailLose, Tug, PlugKey
+    Pour(u64), RainMove, RainLeave, RainPress
+    ClawDown, ClawMove, ClawUp, ClawLose, ClawLeave, ClawKey(u64), ClawStart
+    Wear(u64), Conjure
+    Open(u64), CastAt, Cast
+    Knock, Name, Enter, NoInvite
+    Search, Word(u64), Jar(u64)
+    Lift(u64), Drag(u64), Drop(u64)
+    Poke
+    Pick, Get, Copy, Release
+}
+
+/// Which part of the page an island is.
+@derive(Copy, Eq, Show)
+pub enum Kind { Familiar, Hero, Night, Rain, Claws, Wardrobe, Spells, Door, Cellar, Stickers, Scale, Adopt }
+
+/// One island. It has room for every part and uses the one it is, because a match can't change what is inside an enum.
+pub struct Part {
+    kind: Kind
+    familiar: Familiar
+    hero: Hero
+    night: Night
+    rain: Rain
+    claws: Claws
+    wardrobe: Wardrobe
+    spells: Spells
+    door: Door
+    cellar: Cellar
+    stickers: Stickers
+    scale: Scale
+    adopt: Adopt
+}
+
+fn kind_of(name: str) -> Kind {
+    if name == "hero" { return .Hero }
+    if name == "night" { return .Night }
+    if name == "rain" { return .Rain }
+    if name == "claws" { return .Claws }
+    if name == "wardrobe" { return .Wardrobe }
+    if name == "spells" { return .Spells }
+    if name == "door" { return .Door }
+    if name == "cellar" { return .Cellar }
+    if name == "stickers" { return .Stickers }
+    if name == "scale" { return .Scale }
+    if name == "adopt" { return .Adopt }
+    .Familiar
+}
+/// A part as it is before anything has happened. `told` is what the page says to it: the version, for `adopt`.
+pub fn part(name: str, told: str) -> Part {
+    let kind = kind_of(name)
+    Part {
+        kind, familiar: Familiar {}, hero: Hero {}, night: Night { lines: first(if kind == Kind.Night { 9u64 } else { 0u64 }) },
+        rain: Rain { lines: first(if kind == Kind.Rain { 4u64 } else { 0u64 }) }, claws: Claws {}, wardrobe: Wardrobe { look: worn(0u64) },
+        spells: Spells {}, door: Door {}, cellar: Cellar {}, stickers: Stickers.new(), scale: Scale {}, adopt: Adopt { version: told.clone() },
+    }
+}
+fn init(mut p: Part, mut c: web.Cmds<Msg>) {
+    match p.kind {
+        .Familiar => p.familiar.init(mut c), .Hero => p.hero.init(mut c), .Night => p.night.init(mut c), .Rain => p.rain.init(mut c), .Claws => p.claws.init(mut c), .Wardrobe => p.wardrobe.init(mut c),
+        .Stickers => p.stickers.init(mut c), .Scale => p.scale.init(mut c), .Adopt => p.adopt.init(mut c), .Spells | .Door | .Cellar => (),
+    }
+}
+/// Draws a part, both when the page is built and in the browser.
+pub fn draw(p: Part, mut v: web.View<Msg>) {
+    match p.kind {
+        .Familiar => p.familiar.draw(mut v), .Hero => p.hero.draw(mut v), .Night => p.night.draw(mut v), .Rain => p.rain.draw(mut v), .Claws => p.claws.draw(mut v), .Wardrobe => p.wardrobe.draw(mut v),
+        .Spells => p.spells.draw(mut v), .Door => p.door.draw(mut v), .Cellar => p.cellar.draw(mut v), .Stickers => p.stickers.draw(mut v), .Scale => p.scale.draw(mut v), .Adopt => p.adopt.draw(mut v),
+    }
+}
+/// Something the visitor did. True when the part looks different after it.
+fn on(mut p: Part, move m: Msg, ev: web.Event, mut c: web.Cmds<Msg>) -> bool {
+    if m == Msg.Nothing { return false }
+    if m == Msg.Look { look(mut c, ev); return false }
+    match p.kind {
+        .Familiar => { if m == Msg.Bell { p.familiar.ring(mut c); true } else { false } }
+        .Hero => p.hero.on(m, ev, mut c), .Night => p.night.on(m, ev, mut c), .Rain => p.rain.on(m, ev, mut c), .Claws => p.claws.on(m, ev, mut c), .Wardrobe => p.wardrobe.on(m, mut c),
+        .Spells => p.spells.on(m, ev, mut c), .Door => p.door.on(m, ev, mut c), .Cellar => p.cellar.on(m, ev, mut c), .Stickers => p.stickers.on(m, ev, mut c), .Scale => p.scale.on(m, mut c), .Adopt => p.adopt.on(m, ev, mut c),
+    }
+}
+/// Something the page did: time passed, a size changed, another part spoke.
+fn notify(mut p: Part, kind: u32, ask: u32, data: str, mut c: web.Cmds<Msg>) -> bool {
+    let ev = web.HostEvent.decode(kind, ask, data)
+    match p.kind {
+        .Familiar => p.familiar.heard(ev, mut c), .Hero => p.hero.heard(ev, mut c), .Night => p.night.heard(ev, mut c), .Rain => p.rain.heard(ev, mut c), .Claws => p.claws.heard(ev, mut c), .Wardrobe => p.wardrobe.heard(ev, mut c),
+        .Spells => p.spells.heard(ev, mut c), .Door => p.door.heard(ev, mut c), .Cellar => false, .Stickers => p.stickers.heard(ev, mut c), .Scale => p.scale.heard(ev, mut c), .Adopt => p.adopt.heard(ev, mut c),
+    }
+}
+
+fn open(name: str, told: str) -> u64 { std.hot.box_new<web.IslandHost<Part, Msg>>(web.IslandHost.new<Part, Msg>(part(name, told))) }
+fn with(handle: u64, act: (mut web.IslandHost<Part, Msg>) -> u32) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<Part, Msg>>(handle) else { return 0u32 }
+    let n = act(mut h)
+    let _ = std.hot.try_box_put<web.IslandHost<Part, Msg>>(handle, move h)
+    n
+}
+fn commit(mut h: web.IslandHost<Part, Msg>, changed: bool, mut out: [u8]) -> u32 {
+    if !changed { return h.emit_cmds_only(mut out) }
+    let v = web.View.new<Msg>()
+    draw(h.state, mut v)
+    h.commit(move v, mut out)
+}
+
+// What blood-dom.js calls.
+@export("bw_open_entry")
+pub fn bw_open_entry(name: [u8], told: [u8]) -> u64 { open(std.text.from_utf8_lossy(name), std.text.from_utf8_lossy(told)) }
+@export("bw_close")
+pub fn bw_close(handle: u64) -> u32 { if std.hot.try_box_drop<web.IslandHost<Part, Msg>>(handle) { 1u32 } else { 0u32 } }
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    with(handle) { h => init(mut h.state, mut h.cmds); let v = web.View.new<Msg>(); draw(h.state, mut v); h.mount(move v, mut out) }
+}
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 {
+    with(handle) { h => init(mut h.state, mut h.cmds); let v = web.View.new<Msg>(); draw(h.state, mut v); h.resume(move v, mut out) }
+}
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, data: [u8], mut out: [u8]) -> u32 {
+    with(handle) { h => h.dispatch(slot, std.text.from_utf8_lossy(data), on, draw, mut out) }
+}
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, ask: u32, data: [u8], mut out: [u8]) -> u32 {
+    with(handle) { h => h.cmds.clear(); let changed = notify(mut h.state, kind, ask, std.text.from_utf8_lossy(data), mut h.cmds); commit(mut h, changed, mut out) }
+}
+@export("bw_flush")
+pub fn bw_flush(handle: u64, mut out: [u8]) -> u32 { with(handle) { h => h.flush(mut out) } }
+@export("bw_root")
+pub fn root(_flag: u32) -> u32 { 0x4257_4f50u32 }

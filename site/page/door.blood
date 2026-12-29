@@ -1,0 +1,101 @@
+/// The door, and who gets in.
+namespace page
+
+@derive(Copy, Eq)
+enum Stage { Shut, Asked, Open, No }
+fn Stage.name(s: Stage) -> str { match s { .Shut => "shut", .Asked => "asked", .Open => "open", .No => "no" } }
+const ASK_ANSWER: u32 = 10u32
+const ASK_AGAIN: u32 = 11u32
+const ASK_PARTY: u32 = 12u32
+
+pub struct Door { stage: Stage = Stage.Shut, name: str = "", typed: str = "", x: f64 = 0.0, y: f64 = 0.0 }
+
+fn Door.draw(s: Door, mut v: web.View<Msg>) {
+    let guest = if s.name.is_empty() { "Nobody" } else { s.name.clone() }
+    v.section { v =>
+        v.class("door"); v.on_pointer_move(.Look)
+        v.div { v =>
+            v.class("cols")
+            v.div { v =>
+                v.class("words")
+                title(mut v, "It only lets in friends", ["It only lets", "in friends"], 740.0, [PINK, INK, YELLOW, VIOLET])
+                v.p { v => v.text("No sign-ups and no passwords. You let people in by their Twitch or Kick name, or send a link that works once. Everyone’s logins stay on your server, so no company in the middle holds the keys.") }
+                v.form { v =>
+                    v.on_submit(.Enter); v.data("step", s.stage.name())
+                    if s.stage == Stage.Shut { button(mut v, "pill dark", "Knock", Msg.Knock) }
+                    if s.stage == Stage.Asked {
+                        v.label { v => v.text("Your name"); v.input { v => v.name_attr("guest"); v.attr("maxlength", "12"); v.attr("autocomplete", "off"); v.placeholder("Or the password"); v.prop_str("value", s.typed); v.on_input(.Name) } }
+                        v.button { v => v.class("pill dark"); v.text("Show your invite") }
+                        button(mut v, "plain", "I don’t have one", Msg.NoInvite)
+                    }
+                    if s.stage == Stage.Open { button(mut v, "pill dark", "Shut the door", Msg.Knock) }
+                }
+            }
+            v.div { v =>
+                v.class("porch"); v.data("step", s.stage.name())
+                v.div { v => v.class("lamp"); v.aria_hidden() }
+                v.div { v =>
+                    v.class("frame")
+                    let letters: u64 = 0u64
+                    for _ in guest.chars() { letters += 1u64 }
+                    v.div { v => v.class("party"); v.aria_hidden(); ring(mut v, [guest.clone()], [YELLOW, TEAL, INK, ORANGE, VIOLET, PINK, YELLOW, INK, TEAL, ORANGE, INK, PINK], Ring { wide: 300.0, middle: true, size: std.f64.min(64.0, 420.0 / std.f64.max(5.0, letters.to_f64())), count: 34u64, step: 15.0, grow: 1.03 }) }
+                    v.button { v =>
+                        v.type_attr("button"); v.class("slab"); v.on_click(.Knock); v.aria_label(if s.stage == Stage.Open { "Shut the door" } else { "Knock on the door" })
+                        v.span { v =>
+                            v.class("hatch")
+                            picture(mut v, "-40 -14 80 28") { v => v.aria_hidden(); dot(mut v, "-16", "0", "10", "#ffe9a8"); dot(mut v, "16", "0", "10", "#ffe9a8"); pupils(mut v, "hatch") { v => oval(mut v, "-16", "0", "3.5", "8", INK); oval(mut v, "16", "0", "3.5", "8", INK) } }
+                        }
+                        v.span { v => v.class("knob") }
+                    }
+                }
+                v.p { v => v.class("says"); v.role("status"); v.text(match s.stage { .Shut => "Members only.", .Asked => "Who sent you?", .Open => "In you go, $guest.", .No => "Then no." }) }
+                picture(mut v, "-70 -110 140 270") { v =>
+                    v.class("bouncer"); v.aria_hidden()
+                    shape(mut v, "M-34 30C-46 70 -56 120 -50 158H50C56 120 46 70 34 30Z", INK)
+                    shape(mut v, "M-36 58L0 74L36 58L33 38L0 54L-33 38Z", ORANGE)
+                    head(mut v, Face { eyes: "bouncer", shut: s.stage == Stage.Open })
+                }
+            }
+        }
+    }
+}
+
+fn Door.on(mut s: Door, m: Msg, ev: web.Event, mut c: web.Cmds<Msg>) -> bool {
+    match m {
+        .Name => { s.typed = ev.value.clone(); false }
+        .Knock => {
+            if s.stage == Stage.Open { s.stage = .Shut; s.name = ""; s.typed = ""; play(mut c, "bonk 2"); return true }
+            play(mut c, "knock")
+            c.timeout(ASK_ANSWER, 520u32)
+            false
+        }
+        .NoInvite => { s.stage = .No; play(mut c, "hiss"); c.timeout(ASK_AGAIN, 2200u32); true }
+        .Enter => {
+            let name = s.typed.trim().clone()
+            if name.is_empty() || s.stage != Stage.Asked { return false }
+            s.stage = .Open
+            play(mut c, "creak")
+            if lower(name) == "meow" { find(mut c, "door"); rain(mut c, "02", 60u64) }
+            s.name = move name
+            c.measure(ASK_BOX, ".slab")
+            c.timeout(ASK_PARTY, 420u32)
+            true
+        }
+        _ => false,
+    }
+}
+fn Door.heard(mut s: Door, ev: web.HostEvent, mut c: web.Cmds<Msg>) -> bool {
+    match ev {
+        .Measure(_, r) => { s.x = r.left + r.width / 2.0; s.y = r.top + r.height / 2.0; false }
+        .Timeout(ASK_PARTY) => { burst(mut c, s.x, s.y, 50u64); false }
+        .Timeout(ASK_AGAIN) => { if s.stage != Stage.No { return false }; s.stage = .Shut; true }
+        .Timeout(ASK_ANSWER) => {
+            if s.stage == Stage.Open || s.stage == Stage.Asked { return false }
+            s.stage = .Asked
+            play(mut c, "creak")
+            c.focus_sel_no_scroll(".door input")
+            true
+        }
+        _ => false,
+    }
+}

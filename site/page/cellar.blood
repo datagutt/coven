@@ -1,0 +1,91 @@
+/// Ninety jars, one for each day, and a search through them.
+namespace page
+
+const JARS: u64 = 90u64
+struct Bottle { day: u64, who: str, text: str }
+fn bottle(i: u64) -> Bottle {
+    let who = ["moth_mom", "dreng", "Lena K", "pixelprest", "bakafisk", "tinfoiltom", "Olu", "sir_hops", "Marit", "gg_greta", "quietkid"]
+    let what = ["what is the song name?", "pizza tonight or tacos?", "I still think about that jump", "the bridge level again, oh no", "who left the frog in the kitchen", "the song from yesterday was better", "raid incoming, hide the snacks", "is the bridge out or are you just bad", "my cat is asleep on the router", "chat, we need more pizza", "that frog deserves a raise", "new hat? good hat", "clip the frog please", "remember when the lights went out", "I fell asleep and woke up to a raid", "tacos won the poll", "you said one more game three games ago", "the router cat is back", "best song yet", "who bets on the frog", "can we name the bridge", "hat on or no deal", "goodnight chat, love you", "pizza has arrived, brb"]
+    Bottle { day: i + 1u64, who: who[(i * 7u64 + 3u64) % 11u64].clone(), text: if i == 12u64 { "you shouldn’t have opened this one" } else { what[(i * 13u64 + (i * i) % 7u64) % 24u64].clone() } }
+}
+fn shelf_spot(i: u64) -> (u64, u64) { (40u64 + (i % 18u64) * 40u64, 84u64 + i / 18u64 * 74u64) }
+fn ago(n: u64) -> str { if n == 1u64 { "Yesterday" } else { "$n days ago" } }
+fn chip(i: u64) -> str { let all = ["pizza", "song", "bridge", "Olu"]; all[i].clone() }
+
+pub struct Cellar { word: str = "frog", open: u64 = 0u64 }
+
+/// Text with what was searched for marked in it.
+fn marked(mut v: web.View<Msg>, t: str, q: str) {
+    let at = if q.is_empty() { t.len() } else { lower(t).find(q) ?? t.len() }
+    if at == t.len() { v.text(t); return }
+    v.text(t[0u64..at].clone())
+    v.el("mark") { v => v.text(t[at..at + q.len()].clone()) }
+    v.text(t[at + q.len()..t.len()].clone())
+}
+
+fn Cellar.draw(s: Cellar, mut v: web.View<Msg>) {
+    let q = lower(s.word.trim())
+    let all = [bottle(i) for i in 0..JARS]
+    let hits: Vec<u64> = []
+    for j in all { if !q.is_empty() && j.day != 13u64 && lower("${j.who} ${j.text}").contains(q) { hits.push(j.day) } }
+    let at = if s.open > 0u64 { s.open } else if hits.is_empty() { 1u64 } else { hits[0] }
+    v.section { v =>
+        v.class("cellar"); v.on_pointer_move(.Look)
+        v.div { v =>
+            v.class("cellar-top")
+            title(mut v, "It never forgets", ["It never", "forgets"], 560.0, [PINK, INK, TEAL, VIOLET])
+            v.div { v =>
+                v.class("words")
+                v.p { v => v.text("Every message is bottled for 90 days, or as long as you say. Search them all, from who said it to exactly what they said.") }
+                v.label { v => v.text("What are you looking for?"); v.input { v => v.prop_str("value", s.word); v.attr("maxlength", "24"); v.attr("autocomplete", "off"); v.on_input(.Search) } }
+                v.div { v => v.class("row"); for i in 0..4u64 { button(mut v, "chip", chip(i), Msg.Word(i)) } }
+            }
+        }
+        v.svg_el("svg") { v =>
+            v.class("shelves"); v.attr("viewBox", "0 0 760 412"); v.role("img"); v.aria_label("Shelves with 90 jars, one for each day. ${hits.len()} of them glow.")
+            for r in 0..5u64 { let y = 88u64 + r * 74u64; rule(mut v, "M14 ${y}Q380 ${y + 5u64} 746 $y", "#6b2fa0", "9") }
+            for i in 0..JARS {
+                let day = i + 1u64
+                let (x, y) = shelf_spot(i)
+                let on = if s.open > 0u64 { s.open == day } else { hits.contains(day) }
+                let colors = ["#8a4fd0", TEAL, PINK, ORANGE]
+                group(mut v, "translate($x $y)") { v =>
+                    v.class("jar"); if on { v.attr("data-lit", "") }; v.on_click(.Jar(day))
+                    v.svg_el("title") { v => v.text(ago(day)) }
+                    shape(mut v, "M-15 -46H15V0H-15Z", "transparent")
+                    v.svg_el("path") { v => v.attr("d", "M-13 -34Q-13 -38 -9 -38H9Q13 -38 13 -34V-4Q13 0 9 0H-9Q-13 0 -13 -4Z"); v.attr("fill", "#1d1030"); v.attr("stroke", "#c9a2ff"); v.attr("stroke-width", "2") }
+                    shape(mut v, "M-10 -${26u64 - (i * 5u64) % 12u64}q5 -4 10 0t10 0V-3H-10Z", if on { YELLOW } else { colors[(i * 7u64 + i / 4u64) % 4u64] })
+                    shape(mut v, "M-10 -46H10V-39H-10Z", if day == 13u64 { ORANGE } else { "#c9a2ff" })
+                    if day == 13u64 { pupils(mut v, "jar") { v => dot(mut v, "-4", "-14", "2.2", INK); dot(mut v, "4", "-14", "2.2", INK) } }
+                }
+            }
+            let (x, y) = shelf_spot(at - 1u64)
+            v.svg_el("g") { v => v.class("keeper"); v.style_attr("transform:translate(${x}px,${y.to_i64() - 66i64}px)"); group(mut v, "scale(.5)") { v => head(mut v, Face { eyes: "keeper" }) } }
+        }
+        v.div { v =>
+            v.class("found"); v.role("status")
+            v.h3 { v => v.text(if s.open > 0u64 { ago(s.open) } else if q.is_empty() { "Type something, or tap a jar" } else { "${hits.len()} jar${if hits.len() == 1u64 { "" } else { "s" }} with “${s.word.trim()}”" }) }
+            v.ul { v =>
+                let shown: Vec<u64> = if s.open > 0u64 { [s.open] } else { hits.slice(0u64, std.num.min(4u64, hits.len())) }
+                for day in shown {
+                    let j = all[day - 1u64].clone()
+                    let mark_ = if s.open > 0u64 { "" } else { q.clone() }
+                    v.li { v => v.key("$day"); v.el("time") { v => v.text(ago(day)) }; v.el("b") { v => marked(mut v, j.who, mark_) }; v.text(" "); marked(mut v, j.text, mark_) }
+                }
+            }
+        }
+    }
+}
+fn Cellar.on(mut s: Cellar, m: Msg, ev: web.Event, mut c: web.Cmds<Msg>) -> bool {
+    match m {
+        .Search => { s.word = ev.value.clone(); s.open = 0u64; true }
+        .Word(i) => { s.word = chip(i); s.open = 0u64; play(mut c, "pop 2"); true }
+        .Jar(day) => {
+            s.open = day
+            play(mut c, "pop ${num(day.to_f64() / 20.0)}")
+            if day == 13u64 { find(mut c, "ghost"); rain(mut c, "0", 13u64); play(mut c, "hiss") }
+            true
+        }
+        _ => false,
+    }
+}

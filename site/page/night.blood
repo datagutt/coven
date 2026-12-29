@@ -1,0 +1,320 @@
+/// The night: a town, a chat that goes on, and the cat's tail, which is also the cable.
+namespace page
+
+const START: f64 = 1421.0
+const END: f64 = 1872.0
+fn clock(m: f64) -> str { let n = m.to_i64(); "${two(n / 60i64 % 24i64)}:${two(n % 60i64)}" }
+
+struct Joint { x: f64, y: f64, px: f64, py: f64 }
+const JOINTS: u64 = 26u64
+
+pub struct Night {
+    beat: Beat = Beat {}
+    dice: Dice = Dice {}
+    lines: Vec<Line> = []
+    late: Vec<Line> = []
+    next: u64 = 100u64
+    on: bool = true
+    waiting: u64 = 0u64
+    minute: f64 = START
+    pulls: u64 = 0u64
+    soon: f64 = 0.6
+    tick: f64 = 0.0
+    // The tail.
+    w: f64 = 0.0
+    h: f64 = 0.0
+    dpr: f64 = 1.0
+    slim: bool = false
+    seg: f64 = 10.0
+    time: f64 = 0.0
+    flick: bool = false
+    from_x: f64 = 0.0
+    from_y: f64 = 0.0
+    to_x: f64 = 0.0
+    to_y: f64 = 0.0
+    tail: Vec<Joint> = []
+    held: bool = false
+    hx: f64 = 0.0
+    hy: f64 = 0.0
+    sx: f64 = 0.0
+    sy: f64 = 0.0
+    reach: f64 = 0.0
+}
+
+fn Night.init(mut s: Night, mut c: web.Cmds<Msg>) {
+    s.beat.start(mut c, ".night")
+    c.clock(ASK_SIZE)
+    c.observe_resize(ASK_SIZE, ".night")
+}
+
+// Houses along the bottom, with the windows that are lit. The server's is the last to go dark, which it never does.
+fn houses() -> [(f64, f64, f64); 8] { [(0.0, 210.0, 90.0), (205.0, 170.0, 130.0), (370.0, 240.0, 70.0), (604.0, 150.0, 150.0), (748.0, 230.0, 104.0), (972.0, 160.0, 168.0), (1126.0, 200.0, 84.0), (1320.0, 190.0, 126.0)] }
+fn town(minute: f64, mut v: web.View<Msg>) {
+    let all = houses()
+    for i in 0..8u64 {
+        let (x, w, h) = all[i]
+        let (k, tall) = ((i % 3u64).to_f64() * 0.16 + 0.3, (i % 2u64).to_f64() * 24.0)
+        shape(mut v, "M${num(x)} 262V${num(262.0 - h)}L${num(x + w * k)} ${num(204.0 - h - tall)}L${num(x + w)} ${num(274.0 - h)}V262Z", if i % 2u64 == 1u64 { INK } else { "#150f1c" })
+    }
+    for n in 0..24u64 {
+        let (i, k) = (n / 3u64, n % 3u64)
+        let mine = i == 3u64 && k == 1u64
+        if !mine && n % 3u64 == 2u64 { continue }
+        let (x, w, h) = all[i]
+        let (lx, ly) = (num(x + 26.0 + k.to_f64() * ((w - 60.0) / 2.4)), num(294.0 - h + ((i + k) % 2u64).to_f64() * 26.0))
+        if mine {
+            group(mut v, "translate($lx $ly)") { v => shape(mut v, "M-6 -6H52V48H-6Z", YELLOW); group(mut v, "translate(23 32) scale(.34)") { v => head(mut v, Face { eyes: "window", hat: false }) } }
+        } else {
+            let off = START + 20.0 + ((i * 53u64 + k * 97u64) % 260u64).to_f64()
+            v.svg_el("path") { v => v.attr("d", "M$lx ${ly}h20v26h-20z"); v.attr("fill", YELLOW); v.attr("opacity", if minute < off { ".85" } else { ".07" }) }
+        }
+    }
+}
+
+fn Night.draw(s: Night, mut v: web.View<Msg>) {
+    let through = (s.minute - START) / (END - START)
+    let pull = if s.on { "Pull its tail" } else { "Plug it back in" }
+    v.section { v =>
+        v.class("night"); v.id("night"); v.on_pointer_move(.NightMove)
+        v.style_attr("--dawn:${num(unit((through - 0.7) / 0.3))};--through:${num(through)}")
+        v.div { v => v.class("dawn"); v.aria_hidden() }
+        v.div { v => v.class("stars"); v.aria_hidden() }
+        v.canvas { v => v.class("sun"); v.aria_hidden() }
+        v.canvas { v => v.class("moon"); v.aria_hidden() }
+        v.svg_el("svg") { v => v.class("town"); v.attr("viewBox", "0 0 1440 260"); v.attr("preserveAspectRatio", "xMidYMax slice"); v.aria_hidden(); town(s.minute, mut v) }
+        v.div { v =>
+            v.class("cols")
+            v.div { v =>
+                v.class("words")
+                title(mut v, "It stays up all night", ["It stays up", "all night"], 740.0, [YELLOW, ORANGE, INK, TEAL])
+                v.p { v => v.text("Coven runs on a server of yours. Shut your laptop and the cat reads on. Open it again and everything you missed is there, in order.") }
+                v.div { v =>
+                    v.class("row")
+                    button(mut v, "pill yellow", pull, Msg.Tug)
+                    v.span { v => v.class("count"); v.role("status"); v.text(if s.on { "Reading along" } else { "The cat has ${s.waiting} for you" }) }
+                }
+            }
+            v.div { v =>
+                v.class("mac")
+                v.div { v =>
+                    v.class("screen")
+                    if !s.on { v.attr("data-off", "") }
+                    v.div { v => v.class("screen-top"); v.el("b") { v => v.text("Your Mac") }; v.span { v => v.text(if s.on { "Connected" } else { "Asleep" }) }; v.el("time") { v => v.text(clock(s.minute)) } }
+                    v.div { v =>
+                        v.class("chat")
+                        for l in s.lines {
+                            v.p { v =>
+                                v.key("${l.id}")
+                                if l.note { v.class("note"); v.text(l.text); return }
+                                v.el("b") { v => v.style_attr("color:${l.of.color()}"); v.text(l.name) }
+                                v.text(" ${l.text}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.canvas { v => v.class("rope"); v.aria_hidden() }
+        v.button { v => v.type_attr("button"); v.class("plug"); v.aria_label(pull); v.on_pointer_down(.TailDown); v.on_pointer_up(.TailUp); v.on_pointer_cancel(.TailLose); v.on_keydown(.PlugKey) }
+    }
+}
+
+fn Night.fresh(mut s: Night) -> Line { let l = line(s.next); s.next += 1u64; l }
+fn Night.set(mut s: Night, on: bool, mut c: web.Cmds<Msg>) -> bool {
+    if on == s.on { return false }
+    s.on = on
+    play(mut c, if on { "ding" } else { "zap" })
+    if on {
+        s.late = [Line { id: 90000u64 + s.pulls, of: .Twitch, name: "", text: "Good ${if s.minute > 1740.0 { "morning" } else { "to see you" }}. Caught up on ${s.waiting} message${if s.waiting == 1u64 { "" } else { "s" }}.", note: true }]
+        for _ in 0..std.num.min(8u64, s.waiting) { let l = s.fresh(); s.late.push(move l) }
+        s.waiting = 0u64
+    } else {
+        s.pulls += 1u64
+        s.flick = true
+        if s.minute >= END { s.minute = START }
+        if s.pulls == 5u64 { find(mut c, "tail"); c.broadcast("shake", "") } else if s.pulls > 1u64 { play(mut c, "meow") }
+    }
+    s.settle(mut c)
+    true
+}
+
+fn Night.on(mut s: Night, m: Msg, ev: web.Event, mut c: web.Cmds<Msg>) -> bool {
+    match m {
+        .Tug => s.set(!s.on, mut c),
+        .PlugKey => { let k = web.KeyEvent.parse(ev.value); if (k.key == "Enter" || k.key == " ") && !k.repeat { s.set(!s.on, mut c) } else { false } }
+        .TailDown => {
+            let at = web.PointerEvent.parse(ev.value)
+            if s.tail.is_empty() { return false }
+            let end = s.tail.len() - 1u64
+            s.held = true; s.reach = 0.0
+            s.hx = s.tail[end].x - 32.0 + at.x; s.hy = s.tail[end].y - 32.0 + at.y
+            s.sx = s.hx; s.sy = s.hy
+            c.pointer_capture_sel(".plug", at.pointer_id, true)
+            false
+        }
+        .TailLose => { s.held = false; false }
+        .NightMove => {
+            look(mut c, ev)
+            if !s.held { return false }
+            let at = web.PointerEvent.parse(ev.value)
+            s.hx = at.x; s.hy = at.y
+            s.reach = std.f64.max(s.reach, std.f64.hypot(at.x - s.sx, at.y - s.sy))
+            let d = std.f64.hypot(at.x - s.to_x, at.y - s.to_y)
+            let changed = if s.on && d > 80.0 { s.set(false, mut c) } else if !s.on && s.reach > 70.0 && d < 36.0 { s.held = false; s.set(true, mut c) } else { false }
+            s.settle(mut c)
+            changed
+        }
+        .TailUp => {
+            if !s.held { return false }
+            s.held = false
+            let changed = if s.reach < 6.0 { s.flick = s.on; s.set(!s.on, mut c) } else if !s.on && std.f64.hypot(s.hx - s.to_x, s.hy - s.to_y) < 90.0 { s.set(true, mut c) } else { false }
+            s.settle(mut c)
+            changed
+        }
+        _ => false,
+    }
+}
+
+fn Night.heard(mut s: Night, ev: web.HostEvent, mut c: web.Cmds<Msg>) -> bool {
+    match ev {
+        .Clock(_, at) => { s.dice.stir(at.epoch_ms + 2.0); return false }
+        .Resize(_, r) => { s.dpr = std.f64.min(2.0, r.dpr); c.measure_all(ASK_BOX, ".night, .sun, .moon, .screen"); return false }
+        .MeasureAll(_, all) => { s.measured(all, mut c); return false }
+        _ => (),
+    }
+    let .Some(dt) = s.beat.tick(ev, mut c) else { return false }
+    if dt > 0.0 { s.swing(); s.paint(mut c) }
+    let step = if dt > 0.0 { dt } else { 1.0 }
+    s.soon -= step; s.tick += step
+    if s.on {
+        if s.soon > 0.0 { return false }
+        let l = if s.late.is_empty() { s.fresh() } else {
+            let old: Vec<Line> = []
+            std.mem.swap(mut old, mut s.late)
+            let head_: Option<Line> = .None
+            for l in move old { if head_.is_none() { head_ = .Some(move l) } else { s.late.push(move l) } }
+            let .Some(l) = head_ else { return false }
+            l
+        }
+        s.lines.push(move l)
+        keep_last(mut s.lines, 22u64)
+        s.soon = if s.late.is_empty() { 0.5 + s.dice.next() * 1.1 } else { 0.07 }
+        return true
+    }
+    if s.tick <= 0.08 { return false }
+    let past = s.tick
+    s.tick = 0.0
+    let was = s.minute
+    if s.minute < END { s.minute = std.f64.min(END, s.minute + past * 46.0) }
+    let add = if s.minute < END { s.dice.of(5u64) } else if s.dice.next() < 0.06 { 1u64 } else { 0u64 }
+    s.waiting += add
+    add > 0u64 || s.minute != was
+}
+
+fn Night.measured(mut s: Night, all: str, mut c: web.Cmds<Msg>) {
+    let r = all.split("\n")
+    if r.len() < 4u64 { return }
+    let (box, sun, moon, win) = (web.Rect.parse(r[0]), web.Rect.parse(r[1]), web.Rect.parse(r[2]), web.Rect.parse(r[3]))
+    if box.width < 1.0 { return }
+    s.halftone(".moon", moon, 9.0, false, mut c)
+    s.halftone(".sun", sun, 12.0, true, mut c)
+    s.w = box.width; s.h = box.height; s.slim = s.w < 860.0
+    let (x, y) = (win.left - box.left, win.top - box.top)
+    s.to_x = x + win.width + 6.0; s.to_y = y + win.height * 0.62
+    if s.slim { s.from_x = s.w + 40.0; s.from_y = y - 40.0 } else { s.from_x = std.f64.min(s.w - 60.0, s.to_x + 130.0); s.from_y = -24.0 }
+    s.seg = (std.f64.hypot(s.from_x - s.to_x, s.from_y - s.to_y) + (if s.slim { 60.0 } else { 80.0 })) / (JOINTS - 1u64).to_f64()
+    if s.tail.is_empty() {
+        for i in 0..JOINTS {
+            let t = i.to_f64() / (JOINTS - 1u64).to_f64()
+            let (a, b) = (s.from_x + (s.to_x - s.from_x) * t + std.f64.sin(t * std.f64.PI) * 120.0, s.from_y + (s.to_y - s.from_y) * t)
+            s.tail.push(Joint { x: a, y: b, px: a, py: b })
+        }
+    }
+    for _ in 0..200u64 { s.swing() }
+    s.paint(mut c)
+}
+/// A moon or sun of dots, bigger where there is more light.
+fn Night.halftone(s: Night, sel: str, r: web.Rect, pitch: f64, day: bool, mut c: web.Cmds<Msg>) {
+    let p = Pen.new()
+    p.sheet(r.width, r.height, s.dpr)
+    p.begin()
+    let y: f64 = 0.0
+    let row: u64 = 1u64
+    for _ in 0..400u64 {
+        if y >= r.height + pitch { break }
+        let x = if row % 2u64 == 0u64 { pitch * 0.5 } else { 0.0 }
+        for _ in 0..400u64 {
+            if x >= r.width + pitch { break }
+            let (a, b) = (x / r.width * 2.0 - 1.0, y / r.height * 2.0 - 1.0)
+            let d = std.f64.hypot(a, b)
+            let v = if day { if d > 0.98 { 0.0 } else if d < 0.62 { 1.0 } else { 1.0 - (d - 0.62) * 2.2 } } else if d > 0.96 { 0.0 } else { unit(0.95 - std.f64.hypot(a + 0.42, b + 0.3) * 0.62) }
+            if v > 0.03 { let q = std.f64.min(1.0, v) * pitch * 0.62; p.to(x + q, y); p.round(x, y, q) }
+            x += pitch
+        }
+        y += pitch * 0.86; row += 1u64
+    }
+    p.fill(if day { YELLOW } else { PAPER })
+    p.done(mut c, sel)
+}
+
+/// Keeps two joints that are `k` apart at least so far from each other, which makes the tail stiff.
+fn Night.stiff(mut s: Night, i: u64, k: u64, least: f64, give: f64) {
+    let (dx, dy) = (s.tail[i + k].x - s.tail[i].x, s.tail[i + k].y - s.tail[i].y)
+    let d = std.f64.max(0.001, std.f64.hypot(dx, dy))
+    if d >= least { return }
+    let f = (d - least) / d * give
+    s.tail[i].x += dx * f; s.tail[i].y += dy * f; s.tail[i + k].x -= dx * f; s.tail[i + k].y -= dy * f
+}
+fn Night.swing(mut s: Night) {
+    let n = s.tail.len()
+    if n == 0u64 { return }
+    let end = n - 1u64
+    let fixed = s.on && !s.held
+    let free = !fixed && !s.held
+    s.time += 0.016
+    if s.flick { s.tail[end].px = s.tail[end].x - 16.0; s.tail[end].py = s.tail[end].y + 10.0; s.flick = false }
+    let time = s.time
+    let i: u64 = 0u64
+    for p in mut s.tail {
+        let (vx, vy, q) = ((p.x - p.px) * 0.97, (p.y - p.py) * 0.97, i.to_f64() / n.to_f64())
+        p.px = p.x; p.py = p.y
+        p.x += vx + (if free { std.f64.sin(time * 2.1 - q * 4.0) * 0.9 * q * q } else { 0.0 })
+        p.y += vy + (if free { 0.4 - q * 0.42 } else { 0.4 })
+        i += 1u64
+    }
+    for _ in 0..12u64 {
+        s.tail[0].x = s.from_x; s.tail[0].y = s.from_y
+        s.tail[1].x = if s.slim { s.from_x - s.seg } else { s.from_x }
+        s.tail[1].y = if s.slim { s.from_y } else { s.from_y + s.seg }
+        if fixed { s.tail[end].x = s.to_x; s.tail[end].y = s.to_y; s.tail[end - 1u64].x = s.to_x + s.seg; s.tail[end - 1u64].y = s.to_y } else if s.held { s.tail[end].x = s.hx; s.tail[end].y = s.hy }
+        for i in 0..end {
+            let (dx, dy) = (s.tail[i + 1u64].x - s.tail[i].x, s.tail[i + 1u64].y - s.tail[i].y)
+            let d = std.f64.max(0.001, std.f64.hypot(dx, dy))
+            let f = (d - s.seg) / d / 2.0
+            s.tail[i].x += dx * f; s.tail[i].y += dy * f; s.tail[i + 1u64].x -= dx * f; s.tail[i + 1u64].y -= dy * f
+        }
+        let seg = s.seg
+        for i in 0..n - 2u64 { s.stiff(i, 2u64, seg * 1.94, 0.4) }
+        for i in 0..n - 5u64 { s.stiff(i, 5u64, seg * 3.6, 0.3) }
+        for i in 4u64..n { s.tail[i].x = clamp(s.tail[i].x, 22.0, std.f64.max(22.0, s.w - 24.0)); s.tail[i].y = std.f64.min(s.h - 24.0, s.tail[i].y) }
+    }
+}
+fn Night.paint(s: Night, mut c: web.Cmds<Msg>) {
+    let n = s.tail.len()
+    if n == 0u64 { return }
+    let p = Pen.new()
+    p.sheet(s.w, s.h, s.dpr)
+    p.soft(); p.begin(); p.to(s.tail[0].x, s.tail[0].y)
+    for i in 1u64..n - 1u64 { let (a, b) = (s.tail[i], s.tail[i + 1u64]); p.bend(a.x, a.y, (a.x + b.x) / 2.0, (a.y + b.y) / 2.0) }
+    let last = s.tail[n - 1u64]
+    p.line(last.x, last.y)
+    for (color, wide) in [(INK, 50.0f64), (ORANGE, 40.0), (PINK, 30.0), (YELLOW, 20.0), (INK, 10.0)] { p.stroke(color, wide) }
+    p.done(mut c, ".rope")
+    c.set_style_sel(".plug", "transform", "translate(${num(last.x - 32.0)}px,${num(last.y - 32.0)}px)")
+}
+/// With reduced motion the tail goes straight to where it ends up.
+fn Night.settle(mut s: Night, mut c: web.Cmds<Msg>) {
+    if !s.beat.calm { return }
+    for _ in 0..200u64 { s.swing() }
+    s.paint(mut c)
+}

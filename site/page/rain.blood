@@ -1,0 +1,278 @@
+/// Three chats rain down on the words and run into one.
+namespace page
+
+struct Ball { x: f64, y: f64, vx: f64, vy: f64, r: f64, a: f64 = 0.0, of: From, face: str, stuck: f64 = 0.0 }
+fn pipe(i: u64) -> From { if i == 0u64 { .Twitch } else if i == 1u64 { .Kick } else { .YouTube } }
+
+pub struct Rain {
+    beat: Beat = Beat {}
+    dice: Dice = Dice {}
+    lines: Vec<Line> = []
+    next: u64 = 100u64
+    balls: Vec<Ball> = []
+    pouring: Vec<(u64, f64)> = []
+    w: f64 = 0.0
+    h: f64 = 0.0
+    dpr: f64 = 1.0
+    sizes: u32 = 0u32
+    // The walls, as the distance from each point, `k` points to the pixel.
+    k: f64 = 0.5
+    cols: u64 = 0u64
+    rows: u64 = 0u64
+    wall: Vec<f32> = []
+    soon: f64 = 0.0
+    loud: bool = false
+    bonks: u64 = 0u64
+    mx: f64 = -999.0
+    my: f64 = -999.0
+    mvx: f64 = 0.0
+    mvy: f64 = 0.0
+}
+
+fn Rain.init(mut s: Rain, mut c: web.Cmds<Msg>) {
+    s.beat.start(mut c, ".sluice")
+    c.clock(ASK_SIZE)
+    c.observe_resize(ASK_SIZE, ".sluice")
+}
+
+fn mark(of: From, mut v: web.View<Msg>) { picture(mut v, "0 0 24 24") { v => v.aria_hidden(); v.svg_el("path") { v => v.attr("d", of.mark()) } } }
+
+fn Rain.draw(s: Rain, mut v: web.View<Msg>) {
+    v.section { v =>
+        v.class("rain"); v.on_pointer_move(.Look)
+        v.div { v =>
+            v.class("pipes")
+            for i in 0..3u64 { let of = pipe(i); v.button { v => v.type_attr("button"); v.on_click(.Pour(i)); v.style_attr("--c:${of.color()}"); mark(of, mut v); v.span { v => v.text(of.name()) } } }
+        }
+        v.h2 { v => v.class("unseen"); v.text("Three chats, one cat") }
+        v.div { v => v.class("sluice"); v.on_pointer_move(.RainMove); v.on_pointer_leave(.RainLeave); v.on_pointer_down(.RainPress); v.canvas { v => v.class("balls"); v.aria_hidden() } }
+        v.div { v =>
+            v.class("pool")
+            v.div { v =>
+                v.class("eared")
+                v.div { v =>
+                    v.class("chat"); v.aria_label("The merged chat")
+                    for l in s.lines {
+                        v.p { v =>
+                            v.key("${l.id}")
+                            v.el("i") { v => v.style_attr("background:${l.of.color()}"); v.attr("title", l.of.name()); mark(l.of, mut v) }
+                            v.el("b") { v => v.style_attr("color:${l.of.color()}"); v.text(l.name) }
+                            v.text(" ${l.text}")
+                        }
+                    }
+                }
+            }
+            v.p { v => v.text("Live in three places at once? Merge the chats into one. Answer anyone, and your reply goes back to where they wrote. Or keep them apart in tabs and splits, as many as fit your screen.") }
+        }
+    }
+}
+
+fn Rain.on(mut s: Rain, m: Msg, ev: web.Event, mut c: web.Cmds<Msg>) -> bool {
+    match m {
+        .Pour(i) => { for n in 0..9u64 { s.pouring.push((i, n.to_f64() * 0.07)) }; play(mut c, "pop ${i * 2u64}") }
+        .RainLeave => { s.mx = -999.0; s.my = -999.0; s.mvx = 0.0; s.mvy = 0.0 }
+        .RainMove => {
+            look(mut c, ev)
+            let at = web.PointerEvent.parse(ev.value)
+            s.mvx = (at.x - s.mx) * 6.0; s.mvy = (at.y - s.my) * 6.0
+            if s.mvx > 900.0 || s.mvx < -900.0 { s.mvx = 0.0 }
+            s.mx = at.x; s.my = at.y
+        }
+        .RainPress => {
+            let at = web.PointerEvent.parse(ev.value)
+            for b in mut s.balls {
+                let (dx, dy) = (b.x - at.x, b.y - at.y)
+                let d = std.f64.max(1.0, std.f64.hypot(dx, dy))
+                if d < 260.0 { b.vx += dx / d * (300.0 - d) * 4.0; b.vy += dy / d * (300.0 - d) * 4.0 - 240.0 }
+            }
+            play(mut c, "bonk 2")
+        }
+        _ => (),
+    }
+    false
+}
+
+fn Rain.heard(mut s: Rain, ev: web.HostEvent, mut c: web.Cmds<Msg>) -> bool {
+    match ev {
+        .Clock(_, at) => { s.dice.stir(at.epoch_ms + 3.0); return false }
+        .Broadcast(m) => { if m.topic == "loud" { s.loud = m.data == "1" }; return false }
+        .Resize(_, r) => {
+            s.sizes += 1u32
+            if s.wall.is_empty() { s.build(r, mut c) } else if r.width != s.w || r.height != s.h { c.timeout(1000u32 + s.sizes, 120u32) }
+            return false
+        }
+        .Timeout(n) => if n >= 1000u32 { if n == 1000u32 + s.sizes { c.measure(ASK_BOX, ".sluice") }; return false },
+        .Measure(_, r) => { s.build(web.ResizeEvent { width: r.width, height: r.height, dpr: r.dpr }, mut c); return false }
+        _ => (),
+    }
+    let .Some(dt) = s.beat.tick(ev, mut c) else { return false }
+    if s.wall.is_empty() { return false }
+    let changed = false
+    if dt > 0.0 {
+        s.soon -= dt
+        if s.soon < 0.0 { let i = s.dice.of(3u64); s.drop(i); s.soon = 0.06 + s.dice.next() * 0.16 }
+        let later: Vec<(u64, f64)> = []
+        let now: Vec<u64> = []
+        for (i, wait) in s.pouring { if wait <= dt { now.push(i) } else { later.push((i, wait - dt)) } }
+        s.pouring = move later
+        for i in now { s.drop(i) }
+        s.bonks = 0u64
+        changed = s.step(dt / 2.0, mut c)
+        changed = s.step(dt / 2.0, mut c) || changed
+    } else if s.balls.is_empty() {
+        for i in 0..24u64 { s.drop(i % 3u64) }
+        for _ in 0..90u64 { changed = s.step(0.016, mut c) || changed }
+    }
+    s.paint(mut c)
+    changed
+}
+
+/// Lays the words and the floor, once as distances to bounce off and once as a picture.
+fn Rain.build(mut s: Rain, r: web.ResizeEvent, mut c: web.Cmds<Msg>) {
+    if r.width < 1.0 || r.height < 1.0 { return }
+    s.w = r.width; s.h = r.height; s.dpr = std.f64.min(2.0, r.dpr)
+    let (w, h) = (s.w, s.h)
+    s.k = std.f64.min(0.5, 620.0 / w)
+    let k = s.k
+    s.cols = std.f64.ceil(w * k).to_u64(); s.rows = std.f64.ceil(h * k).to_u64()
+    let slim = w < 760.0
+    let rows = if slim { ["Three", "chats,", "one cat"][..] } else { ["Three chats,", "one cat"][..] }
+    let room = w - (if slim { 108.0 } else { 150.0 })
+    let widest: f64 = 0.0
+    for row in rows { widest = std.f64.max(widest, said_width(row)) }
+    let size = std.f64.min(room / widest * 1000.0, h * 0.6 / rows.len().to_f64() / 1.02)
+    let top = h * 0.2 + size * 0.8
+    let words = Sheet.new(s.cols, s.rows)
+    let p = Pen.new()
+    p.c.offscreen_begin(0u32, std.f64.round(w * s.dpr).to_u32(), std.f64.round(h * s.dpr).to_u32())
+    p.c.set_transform(s.dpr.to_f32(), 0.0f32, 0.0f32, s.dpr.to_f32(), 0.0f32, 0.0f32)
+    p.c.clear_rect(0.0f32, 0.0f32, w.to_f32(), h.to_f32())
+    p.soft(); p.begin()
+    let by = size / 1000.0
+    for i in 0..rows.len() {
+        let x = w / 2.0 - said_width(rows[i]) * by / 2.0
+        let y = top + i.to_f64() * size * 1.03
+        for ch in rows[i].chars() {
+            let (wide, d) = letter(ch)
+            let all = outline(d)
+            words.draw(all, 400.0) { (a: f64, b: f64) -> (f64, f64) => ((x + a * by) * k, (y + b * by) * k) }
+            p.trace(all, x, y, by)
+            x += wide * by
+        }
+    }
+    p.stroke(INK, size * 0.13); p.stroke(PINK, size * 0.075); p.fill(INK)
+    // The floor runs to a hole in the middle.
+    let neck = std.f64.max(46.0, std.f64.min(70.0, w * 0.05))
+    let floor = Sheet.new(s.cols, s.rows)
+    let slope = num(h - std.f64.min(170.0, w * 0.13))
+    for m in [-1.0f64, 1.0] {
+        let d = "M${across(w, m, neck)} ${num(h + 9.0)}L${across(w, m, neck)} ${num(h - 34.0)}Q${across(w, m, neck + 10.0)} ${num(h - 58.0)} ${across(w, m, neck + 60.0)} ${num(h - 66.0)}L${across(w, m, w / 2.0 + 30.0)} ${slope}L${across(w, m, w / 2.0 + 30.0)} ${num(h + 9.0)}Z"
+        let all = outline(d)
+        floor.draw(all, 400.0) { (a: f64, b: f64) -> (f64, f64) => (a * k, b * k) }
+        p.begin(); p.trace(all, 0.0, 0.0, 1.0); p.fill(INK)
+    }
+    p.c.offscreen_end()
+    p.done(mut c, ".balls")
+    let (a, b) = (field(words.cover(), s.cols, s.rows), field(floor.cover(), s.cols, s.rows))
+    let thick = (size * 0.065 * k).to_f32()
+    let wall: Vec<f32> = Vec.with_capacity<f32>(a.len())
+    for i in 0..a.len() { let v = a[i] - thick; wall.push(if v < b[i] { v } else { b[i] }) }
+    s.wall = move wall
+    let kept: Vec<Ball> = []
+    let old: Vec<Ball> = []
+    std.mem.swap(mut old, mut s.balls)
+    for q in move old { if q.x < w { kept.push(move q) } }
+    s.balls = move kept
+}
+/// A place so far from the middle, on one side of it.
+fn across(w: f64, side: f64, x: f64) -> str { num(w / 2.0 + side * x) }
+/// How wide words are in Chango, 1000 to the em.
+fn said_width(s: str) -> f64 { let all: f64 = 0.0; for ch in s.chars() { let (w, _) = letter(ch); all += w }; all }
+
+fn Rain.dist(s: Rain, x: f64, y: f64) -> f64 {
+    let (cx, cy) = (clamp(std.f64.round(x * s.k), 0.0, (s.cols - 1u64).to_f64()), clamp(std.f64.round(y * s.k), 0.0, (s.rows - 1u64).to_f64()))
+    s.wall[cy.to_u64() * s.cols + cx.to_u64()].to_f64() / s.k
+}
+fn Rain.drop(mut s: Rain, i: u64) {
+    if s.balls.len() > 110u64 { return }
+    let faces = ["gg", "W", "?!", "lol", "hi", "F", "<3", "!!", "ok", "no", ":3", "L"]
+    let x = s.w * (0.17 + i.to_f64() * 0.33)
+    let face = if s.dice.next() < 0.5 { "" } else { faces[s.dice.of(12u64)].clone() }
+    s.balls.push(Ball { x: x + s.dice.side() * 20.0, y: -26.0, vx: s.dice.side() * 160.0, vy: 120.0, r: if s.w < 760.0 { 15.0 + s.dice.next() * 4.0 } else { 19.0 + s.dice.next() * 7.0 }, of: pipe(i), face })
+}
+
+fn Rain.step(mut s: Rain, dt: f64, mut c: web.Cmds<Msg>) -> bool {
+    let n = s.balls.len()
+    for i in 0..n {
+        let b = s.balls[i].clone()
+        b.vy += 1050.0 * dt; b.vx *= 0.999
+        let (mx, my) = (b.x - s.mx, b.y - s.my)
+        let md = std.f64.hypot(mx, my)
+        if md < 80.0 && md > 1.0 { let f = (80.0 - md) * 26.0 * dt; b.vx += mx / md * f * 6.0 + s.mvx * 0.12; b.vy += my / md * f * 6.0 + s.mvy * 0.12 }
+        b.x += b.vx * dt; b.y += b.vy * dt; b.a += b.vx / b.r * dt
+        if b.x < b.r { b.x = b.r; if b.vx < 0.0 { b.vx *= -0.5 } }
+        if b.x > s.w - b.r { b.x = s.w - b.r; if b.vx > 0.0 { b.vx *= -0.5 } }
+        let d = if b.y > 0.0 { s.dist(b.x, b.y) } else { 99.0 }
+        if d < b.r {
+            let (nx, ny) = (s.dist(b.x + 3.0, b.y) - s.dist(b.x - 3.0, b.y), s.dist(b.x, b.y + 3.0) - s.dist(b.x, b.y - 3.0))
+            let l = std.f64.hypot(nx, ny)
+            if l > 0.0 { nx /= l; ny /= l }
+            b.x += nx * (b.r - d); b.y += ny * (b.r - d)
+            let v = b.vx * nx + b.vy * ny
+            if v < 0.0 {
+                if v < -320.0 && s.loud && s.bonks < 2u64 { s.bonks += 1u64; play(mut c, "bonk ${num(std.f64.min(1.0, (0.0 - v) / 900.0))}") }
+                b.vx -= 1.42 * v * nx; b.vy -= 1.42 * v * ny; b.vx += s.dice.side() * 24.0
+            }
+            b.stuck = if std.f64.hypot(b.vx, b.vy) < 34.0 { b.stuck + dt } else { 0.0 }
+            // Letters have places to get stuck in.
+            if b.stuck > 1.2 { b.vy = -330.0 - s.dice.next() * 160.0; b.vx = s.dice.side() * 420.0; b.stuck = 0.0 }
+        }
+        s.balls[i] = move b
+    }
+    for i in 0..n {
+        for j in i + 1u64..n {
+            let (dx, dy) = (s.balls[j].x - s.balls[i].x, s.balls[j].y - s.balls[i].y)
+            let r = s.balls[i].r + s.balls[j].r
+            let q = dx * dx + dy * dy
+            if q >= r * r || q <= 0.01 { continue }
+            let d = std.f64.sqrt(q)
+            let (nx, ny, f) = (dx / d, dy / d, (r - d) / 2.0)
+            let v = (s.balls[j].vx - s.balls[i].vx) * nx + (s.balls[j].vy - s.balls[i].vy) * ny
+            s.balls[i].x -= nx * f; s.balls[i].y -= ny * f; s.balls[j].x += nx * f; s.balls[j].y += ny * f
+            if v < 0.0 { s.balls[i].vx += nx * v * 0.6; s.balls[i].vy += ny * v * 0.6; s.balls[j].vx -= nx * v * 0.6; s.balls[j].vy -= ny * v * 0.6 }
+        }
+    }
+    s.mvx *= 0.8; s.mvy *= 0.8
+    let through = false
+    let left: Vec<Ball> = []
+    let old: Vec<Ball> = []
+    std.mem.swap(mut old, mut s.balls)
+    for b in move old {
+        if b.y <= s.h + b.r { left.push(move b); continue }
+        through = true
+        for _ in 0..TALKS { let l = line(s.next); s.next += 1u64; if l.of == b.of { s.lines.push(move l); break } }
+    }
+    s.balls = move left
+    keep_last(mut s.lines, 9u64)
+    through
+}
+
+fn Rain.paint(s: Rain, mut c: web.Cmds<Msg>) {
+    let p = Pen.new()
+    p.sheet(s.w, s.h, s.dpr)
+    let marks = [outline(TWITCH_SHAPE), outline(KICK_SHAPE), outline(YOUTUBE_SHAPE)]
+    p.c.text_align(1u8); p.c.text_baseline(2u8)
+    for b in s.balls {
+        let r = b.r
+        p.save(); p.shift(b.x, b.y); p.turn(b.a)
+        p.begin(); p.round(0.0, 0.0, r); p.to(0.0 - r * 0.9, r * 0.3); p.line(0.0 - r * 1.05, r * 1.05); p.line(0.0 - r * 0.1, r * 0.95); p.fill(INK)
+        p.begin(); p.round(0.0, 0.0, r - 3.5); p.fill(b.of.color())
+        if b.face.is_empty() {
+            let k = r * 1.08 / 24.0
+            p.begin(); p.trace(marks[if b.of == From.Twitch { 0u64 } else if b.of == From.Kick { 1u64 } else { 2u64 }], -12.0 * k, -12.0 * k, k); p.fill(INK)
+        } else { p.c.font("700 ${num(r * 0.86)}px $FONT"); p.write(b.face, 0.0, 1.0, INK) }
+        p.back()
+    }
+    p.c.draw_offscreen(0u32, 0.0f32, 0.0f32, s.w.to_f32(), s.h.to_f32())
+    p.done(mut c, ".balls")
+}

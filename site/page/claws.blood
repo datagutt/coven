@@ -1,0 +1,247 @@
+/// A game: scratch out what doesn't belong. The three lengths are the app's own way to delete, time out and ban.
+namespace page
+
+struct Row { id: u64, name: str, text: str, bad: bool, gone: str = "", over: f64 = 0.0, y: f64 }
+struct Scar { x: f64, y: f64, to: f64, n: u64, age: f64 = 0.0 }
+const LONG: f64 = 30.0
+const TALL: f64 = 48.0
+
+fn chatter(bad: bool, i: u64) -> (str, str) {
+    let trolls: [(str, str); 8] = [("viewbot_4000", "CHEAP VIEWERS >> bigfollows dot biz"), ("xX_heckler_Xx", "you are bad at this game"), ("free_skins", "click here for FREE SKINS"), ("capslock_carl", "UNINSTALL UNINSTALL UNINSTALL"), ("cryptoknut", "I made 40k from my sofa, ask me how"), ("spoilerspeider", "the wizard dies at the end btw"), ("definitely_mod", "I am a mod, send me your password"), ("selfpromo_sven", "come watch MY stream instead")]
+    let friends: [(str, str); 9] = [("quietkid", "first time here, love it"), ("moth_mom", "drink some water, chat"), ("pixelprest", "that was so clean"), ("gg_greta", "gg"), ("Olu", "hello from Lagos"), ("dreng", "run it back!"), ("Lena K", "what song is this?"), ("bakafisk", "clip that please"), ("Marit", "my dog says hi")]
+    let (name, text) = if bad { trolls[i] } else { friends[i] }
+    (name.clone(), text.clone())
+}
+fn act_name(n: u64) -> str { if n == 1u64 { "Deleted" } else if n == 2u64 { "10 minutes" } else { "Banned" } }
+/// How far a scratch went: not at all, delete, time out or ban.
+fn reach(f: f64) -> u64 { let a = if f < 0.0 { 0.0 - f } else { f }; if a < 0.05 { 0u64 } else if a < 0.3 { 1u64 } else if a < 0.58 { 2u64 } else { 3u64 } }
+fn verdict(n: i64) -> str { if n < 0i64 { "You banned your friends." } else if n < 15i64 { "A kitten could do that. One did." } else if n < 40i64 { "Sharp. Chat feels safer." } else if n < 65i64 { "The cat is taking notes." } else { "The cat would like its job back." } }
+
+pub struct Claws {
+    beat: Beat = Beat {}
+    dice: Dice = Dice {}
+    rows: Vec<Row> = []
+    ids: u64 = 0u64
+    playing: bool = false
+    left: f64 = LONG
+    score: i64 = 0i64
+    best: i64 = 0i64
+    says: str = "Scratch out the trolls. Leave the friends."
+    soon: f64 = 0.0
+    speed: f64 = 34.0
+    aim: u64 = 0u64
+    aimed: u64 = 0u64
+    w: f64 = 0.0
+    h: f64 = 0.0
+    dpr: f64 = 1.0
+    // The claw, while it is out.
+    out: bool = false
+    x: f64 = 0.0
+    y: f64 = 0.0
+    to: f64 = 0.0
+    on_row: u64 = 0u64
+    by: u32 = 0u32
+    hover: f64 = -1.0
+    scars: Vec<Scar> = []
+    dirty: bool = false
+}
+
+fn Claws.init(mut s: Claws, mut c: web.Cmds<Msg>) {
+    s.beat.start(mut c, ".crt")
+    c.clock(ASK_SIZE)
+    c.storage_get(ASK_SIZE, "coven-claws")
+    c.observe_resize(ASK_SIZE, ".crt")
+}
+
+fn Claws.draw(s: Claws, mut v: web.View<Msg>) {
+    v.section { v =>
+        v.class("claws"); v.on_pointer_move(.Look)
+        v.div { v =>
+            v.class("cabinet")
+            v.div { v => v.class("marquee"); v.h2 { v => v.text("It has claws") } }
+            v.div { v =>
+                v.class("crt"); v.on_pointer_down(.ClawDown); v.on_pointer_move(.ClawMove); v.on_pointer_up(.ClawUp); v.on_pointer_cancel(.ClawLose); v.on_pointer_leave(.ClawLeave)
+                for r in s.rows {
+                    let aim = if s.aim == r.id { s.aimed } else { 0u64 }
+                    v.button { v =>
+                        v.key("${r.id}"); v.id("foe-${r.id}"); v.type_attr("button"); v.class("foe"); v.on_keydown(.ClawKey(r.id))
+                        if !r.gone.is_empty() { v.attr("data-gone", r.gone) }
+                        if s.aim == r.id { v.attr("data-aim", "$aim") }
+                        v.aria_label("${r.name}: ${r.text}. Press 1 to delete, 2 for a timeout, 3 to ban.")
+                        v.el("b") { v => v.text(r.name) }
+                        v.text(" ${r.text}")
+                        if !r.gone.is_empty() { v.em { v => v.text(r.gone) } } else if aim > 0u64 { v.em { v => v.text(if aim == 1u64 { "Delete" } else if aim == 2u64 { "10 minutes" } else { "Ban" }) } }
+                    }
+                }
+                v.canvas { v => v.key("cut"); v.class("cut"); v.aria_hidden() }
+                v.div { v =>
+                    v.key("attract"); v.class("attract"); v.on_pointer_down(.Nothing)
+                    if s.playing { v.style_attr("display:none") }
+                    picture(mut v, "-66 -108 132 156") { v => v.aria_hidden(); head(mut v, Face { eyes: "attract", fur: ORANGE }) }
+                    v.button { v => v.type_attr("button"); v.on_click(.ClawStart); v.text(if s.score != 0i64 || s.best != 0i64 { "Play again" } else { "Press to play" }) }
+                }
+            }
+            v.div { v =>
+                v.class("panel")
+                v.span { v => v.text("Score ${s.score}") }
+                v.span { v => v.role("status"); v.text(s.says) }
+                v.span { v => v.text(if s.playing { "Time ${std.f64.ceil(std.f64.max(0.0, s.left)).to_i64()}" } else { "Best ${s.best}" }) }
+            }
+        }
+        v.div { v =>
+            v.class("manual")
+            v.p { v => v.text("In the app it works the same way: drag a message to the right. A little deletes it, more gives a timeout, and holding it at the far end bans. It works on Twitch and Kick.") }
+            v.ul { v =>
+                for (wide, says) in [("22%", "Short scratch: delete, 1 point"), ("52%", "Longer: 10 minute timeout, 2 points"), ("88%", "All the way: ban, 3 points")] { v.li { v => v.el("i") { v => v.style_attr("width:$wide") }; v.text(says) } }
+                v.li { v => v.text("Scratching a friend: minus 5") }
+                v.li { v => v.text("Letting a troll slip by: minus 1") }
+            }
+        }
+    }
+}
+
+fn Claws.at(s: Claws, id: u64) -> Option<u64> { for i in 0..s.rows.len() { if s.rows[i].id == id { return .Some(i) } }; .None }
+fn Claws.act(mut s: Claws, id: u64, n: u64, mut c: web.Cmds<Msg>) -> bool {
+    let .Some(i) = s.at(id) else { return false }
+    if n == 0u64 || !s.rows[i].gone.is_empty() { return false }
+    play(mut c, "scratch")
+    s.rows[i].gone = act_name(n)
+    if !s.playing { return true }
+    let name = s.rows[i].name.clone()
+    if s.rows[i].bad { s.score += n.to_i64(); s.says = "${act_name(n)}: $name" } else { s.score -= 5i64; s.says = "Ouch. $name was a friend."; play(mut c, "buzz") }
+    true
+}
+/// Rows are quick and hands aren't, so a scratch takes the row that was nearest a moment ago.
+fn Claws.nearest(s: Claws, y: f64) -> u64 {
+    let id: u64 = 0u64
+    let best: f64 = 56.0
+    for r in s.rows {
+        if !r.gone.is_empty() { continue }
+        let d = r.y + TALL / 2.0 + (if s.out { 0.0 } else { s.speed * 0.14 }) - y
+        let a = if d < 0.0 { 0.0 - d } else { d }
+        if a < best { best = a; id = r.id }
+    }
+    id
+}
+fn Claws.take(mut s: Claws, id: u64, n: u64) -> bool { if s.aim == id && s.aimed == n { return false }; s.aim = id; s.aimed = n; true }
+
+fn Claws.on(mut s: Claws, m: Msg, ev: web.Event, mut c: web.Cmds<Msg>) -> bool {
+    match m {
+        .ClawStart => {
+            s.playing = true; s.left = LONG; s.score = 0i64; s.soon = 0.0; s.rows = []; s.says = "Go!"
+            play(mut c, "meow")
+            true
+        }
+        .ClawKey(id) => { let k = web.KeyEvent.parse(ev.value).key; s.act(id, if k == "1" { 1u64 } else if k == "2" { 2u64 } else if k == "3" { 3u64 } else { 0u64 }, mut c) }
+        .ClawLeave => { s.hover = -1.0; if s.out { false } else { s.take(0u64, 0u64) } }
+        .ClawLose => { s.out = false; s.take(0u64, 0u64) }
+        .ClawDown => {
+            let p = web.PointerEvent.parse(ev.value)
+            // The screen has a frame of 10 pixels.
+            let (x, y) = (p.x - 10.0, p.y - 10.0)
+            s.on_row = s.nearest(y)
+            s.y = y
+            if s.at(s.on_row) is .Some(i) { s.y = s.rows[i].y + TALL / 2.0 }
+            s.out = true; s.x = x; s.to = x; s.by = p.pointer_id
+            c.pointer_capture_sel(".crt", p.pointer_id, true)
+            s.take(s.on_row, 0u64)
+        }
+        .ClawMove => {
+            look(mut c, ev)
+            let p = web.PointerEvent.parse(ev.value)
+            let (x, y) = (p.x - 10.0, p.y - 10.0)
+            if !s.out { s.hover = y; return false }
+            if p.pointer_id != s.by { return false }
+            if s.on_row == 0u64 { s.on_row = s.nearest(y); s.y = y }
+            s.to = x
+            s.take(s.on_row, reach((s.to - s.x) / std.f64.max(1.0, s.w)))
+        }
+        .ClawUp => {
+            if !s.out { return false }
+            s.out = false
+            let n = reach((s.to - s.x) / std.f64.max(1.0, s.w))
+            let changed = s.take(0u64, 0u64)
+            if n == 0u64 { return changed }
+            s.scars.push(Scar { x: s.x, y: s.y, to: s.to, n })
+            s.act(s.on_row, n, mut c) || changed
+        }
+        _ => false,
+    }
+}
+
+fn Claws.heard(mut s: Claws, ev: web.HostEvent, mut c: web.Cmds<Msg>) -> bool {
+    match ev {
+        .Clock(_, at) => { s.dice.stir(at.epoch_ms + 4.0); return false }
+        .Storage(_, v) => { s.best = std.num.parse_i64(v) ?? 0i64; return s.best != 0i64 }
+        .Resize(_, r) => { s.w = r.width; s.h = r.height; s.dpr = std.f64.min(2.0, r.dpr); return false }
+        .Measure(_, r) => { burst(mut c, r.left + r.width / 2.0, r.top + 80.0, 90u64); return false }
+        _ => (),
+    }
+    let .Some(dt) = s.beat.tick(ev, mut c) else { return false }
+    if s.h == 0.0 { return false }
+    let changed = false
+    let step = if dt > 0.0 { dt } else { 0.9 }
+    // Everyone holds their breath while the claw is out.
+    let flow = if s.out { 0.1 } else { 1.0 }
+    s.speed = if s.playing { 74.0 + (LONG - s.left) * 3.4 } else { 34.0 }
+    s.soon -= step * flow
+    if s.soon <= 0.0 && s.rows.len() < 14u64 {
+        let bad = s.dice.next() < 0.52
+        let (name, text) = chatter(bad, s.dice.of(if bad { 8u64 } else { 9u64 }))
+        s.ids += 1u64
+        s.rows.push(Row { id: s.ids, name, text, bad, y: s.h + 4.0 })
+        s.soon = 62.0 / s.speed + s.dice.next() * 0.25
+        changed = true
+    }
+    let kept: Vec<Row> = []
+    let old: Vec<Row> = []
+    std.mem.swap(mut old, mut s.rows)
+    for r in move old {
+        r.y -= s.speed * step * flow
+        if !r.gone.is_empty() { r.over += step; if r.over > 0.52 { changed = true; continue } }
+        if r.y < -60.0 && r.gone.is_empty() { if r.bad && s.playing { s.score -= 1i64 }; changed = true; continue }
+        c.set_style_sel("#foe-${r.id}", "transform", "translateY(${num(r.y)}px)")
+        kept.push(move r)
+    }
+    s.rows = move kept
+    if s.playing {
+        let was = std.f64.ceil(s.left)
+        s.left -= step
+        if std.f64.ceil(s.left) != was { changed = true }
+        if s.left <= 0.0 {
+            s.playing = false; s.says = verdict(s.score)
+            play(mut c, "meow")
+            if s.score > s.best { s.best = s.score }
+            c.storage_set("coven-claws", "${s.best}")
+            if s.score >= 15i64 { c.measure(ASK_BOX, ".crt") }
+        }
+    }
+    if s.out && s.at(s.on_row) is .Some(i) { s.y = s.rows[i].y + TALL / 2.0 }
+    if !s.out && s.hover >= 0.0 { let id = s.nearest(s.hover); changed = s.take(id, 0u64) || changed }
+    s.scratch(dt, mut c)
+    changed
+}
+
+fn Claws.scratch(mut s: Claws, dt: f64, mut c: web.Cmds<Msg>) {
+    let drawn = s.out || !s.scars.is_empty()
+    if !drawn && !s.dirty { return }
+    let p = Pen.new()
+    p.sheet(s.w, s.h, s.dpr)
+    let left: Vec<Scar> = []
+    for q in s.scars {
+        let age = q.age + (if dt > 0.0 { dt } else { 0.3 })
+        claw(mut p, q.x, q.y, q.to, q.n, unit(1.0 - age * 1.9))
+        if age < 0.52 { left.push(Scar { x: q.x, y: q.y, to: q.to, n: q.n, age }) }
+    }
+    s.scars = move left
+    if s.out { claw(mut p, s.x, s.y, s.to, std.num.max(1u64, reach((s.to - s.x) / std.f64.max(1.0, s.w))), 1.0) }
+    s.dirty = drawn
+    p.done(mut c, ".cut")
+}
+fn claw(mut p: Pen, x: f64, y: f64, to: f64, n: u64, fade: f64) {
+    for i in 0..n {
+        let yy = y + (i.to_f64() - (n - 1u64).to_f64() / 2.0) * 15.0
+        let mid = x + (to - x) * 0.5
+        for (color, k) in [(YELLOW, 1.9f64), (ORANGE, 1.3), (INK, 0.75)] { let open = 6.0 * fade * k; p.begin(); p.to(x, yy); p.bend(mid, yy - open, to, yy - 4.0); p.bend(mid, yy + open, x, yy); p.fill(color) }
+    }
+}

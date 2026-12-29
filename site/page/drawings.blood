@@ -1,0 +1,97 @@
+/// The cat, its lettering and the seams between the parts, as SVG.
+namespace page
+
+fn shape(mut v: web.View<Msg>, d: str, fill: str) { v.svg_el("path") { v => v.attr("d", d); v.attr("fill", fill) } }
+fn rule(mut v: web.View<Msg>, d: str, color: str, wide: str) {
+    v.svg_el("path") { v => v.attr("d", d); v.attr("fill", "none"); v.attr("stroke", color); v.attr("stroke-width", wide); v.attr("stroke-linecap", "round") }
+}
+fn dot(mut v: web.View<Msg>, x: str, y: str, r: str, fill: str) { v.svg_el("circle") { v => v.attr("cx", x); v.attr("cy", y); v.attr("r", r); v.attr("fill", fill) } }
+fn oval(mut v: web.View<Msg>, x: str, y: str, rx: str, ry: str, fill: str) { v.svg_el("ellipse") { v => v.attr("cx", x); v.attr("cy", y); v.attr("rx", rx); v.attr("ry", ry); v.attr("fill", fill) } }
+fn group(mut v: web.View<Msg>, place: str, inside: (mut web.View<Msg>) -> ()) { v.svg_el("g") { v => v.attr("transform", place); inside(mut v) } }
+fn picture(mut v: web.View<Msg>, box: str, inside: (mut web.View<Msg>) -> ()) { v.svg_el("svg") { v => v.attr("viewBox", box); inside(mut v) } }
+
+/// Pupils that follow the pointer. Every pair on the page has a name in `PAIRS`, in the order they stand there.
+fn pupils(mut v: web.View<Msg>, name: str, inside: (mut web.View<Msg>) -> ()) { v.svg_el("g") { v => v.attr("data-pupils", name); inside(mut v) } }
+
+struct Face { eyes: str, fur: str = INK, hat: bool = true, shut: bool = false }
+/// The cat's head, 116 wide around the middle of its eyes.
+fn head(mut v: web.View<Msg>, f: Face) {
+    let eye = "#ffe9a8"
+    shape(mut v, "M-56 0C-60 -20 -61 -40 -58 -54Q-57 -58 -53 -55L-24 -34H24L53 -55Q57 -58 58 -54C61 -40 60 -20 56 0C58 28 34 42 0 42C-34 42 -58 28 -56 0Z", f.fur)
+    if f.shut { rule(mut v, "M-36 0q13 9 26 0M10 0q13 9 26 0", eye, "4") } else { dot(mut v, "-23", "0", "14", eye); dot(mut v, "23", "0", "14", eye) }
+    pupils(mut v, f.eyes) { v => if !f.shut { oval(mut v, "-23", "0", "4.8", "11", INK); oval(mut v, "23", "0", "4.8", "11", INK) } }
+    shape(mut v, "M-6 16h12l-6 6z", ORANGE)
+    rule(mut v, "M0 22q-1 8 -9 7M0 22q1 8 9 7", eye, "2.5")
+    if !f.hat { return }
+    shape(mut v, "M-30 -36C-20 -58 -16 -82 0 -98C8 -106 20 -104 38 -92L18 -88C20 -68 26 -50 32 -38Z", "#6b2fa0")
+    shape(mut v, "M-26 -47Q2 -38 28 -49L32 -38Q2 -30 -30 -36Z", YELLOW)
+    v.svg_el("ellipse") { v => v.attr("cy", "-35"); v.attr("rx", "54"); v.attr("ry", "8"); v.attr("fill", "#6b2fa0"); v.attr("transform", "rotate(-4 0 -35)") }
+}
+
+struct Ring { wide: f64, step: f64 = 12.0, grow: f64 = 1.0, count: u64 = 0u64, middle: bool = false, size: f64 = 100.0 }
+/// Lettering with bands echoing out from it, like the poster's. `count` repeats the bands until they fill the place.
+fn ring(mut v: web.View<Msg>, lines: [str], bands: [str], r: Ring) {
+    let count = if r.count == 0u64 { bands.len() } else { r.count }
+    let widths: Vec<f64> = []
+    let (sum, step): (f64, f64) = (0.0, r.step)
+    for _ in 0..count { sum += step; step *= r.grow; widths.push(std.f64.round(sum)) }
+    let high = std.f64.round(r.size * (lines.len().to_f64() * 1.03 + 0.08))
+    let x = if r.middle { num(r.wide / 2.0) } else { "0" }
+    picture(mut v, "0 0 ${num(r.wide)} ${num(high)}") { v =>
+        v.aria_hidden(); v.attr("overflow", "visible")
+        v.svg_el("g") { v =>
+            v.attr("font-family", "Chango, Impact, sans-serif"); v.attr("font-size", num(r.size)); v.attr("text-anchor", if r.middle { "middle" } else { "start" }); v.attr("stroke-linejoin", "round")
+            for n in 0..count + 1u64 {
+                v.svg_el("g") { v =>
+                    if n < count {
+                        let i = count - 1u64 - n
+                        let color = bands[i % bands.len()]
+                        v.attr("fill", color); v.attr("stroke", color); v.attr("stroke-width", num(widths[i]))
+                    } else { v.attr("fill", INK) }
+                    for i in 0..lines.len() { v.svg_el("text") { v => v.attr("x", x); v.attr("y", num(r.size * 0.88 + i.to_f64() * r.size * 1.03)); v.text(lines[i]) } }
+                }
+            }
+        }
+    }
+}
+/// A heading in that lettering, with its words for those who can't see it.
+fn title(mut v: web.View<Msg>, say: str, lines: [str], wide: f64, bands: [str]) {
+    v.h2 { v => v.class("title"); v.span { v => v.class("unseen"); v.text(say) }; ring(mut v, lines, bands, Ring { wide }) }
+}
+
+/// The seam between two parts: bands in a wave.
+pub fn edge(mut v: web.View<Msg>, from_color: str, into: str, bands: [str], flip: bool) {
+    let d = "M-20 60C160 0 300 130 520 80S900 10 1080 70S1340 130 1460 50"
+    v.svg_el("svg") { v =>
+        v.class("edge"); v.attr("viewBox", "0 0 1440 150"); v.attr("preserveAspectRatio", "none"); v.aria_hidden()
+        v.style_attr(if flip { "background:$from_color;transform:scaleX(-1)" } else { "background:$from_color" })
+        shape(mut v, "${d}V170H-20Z", into)
+        for i in 0..bands.len() { v.svg_el("path") { v => v.attr("d", d); v.attr("fill", "none"); v.attr("stroke", bands[i]); v.attr("stroke-width", "${(bands.len() - i) * 16u64}") } }
+        v.svg_el("path") { v => v.attr("d", "${d}V170H-20Z"); v.attr("fill", into); v.attr("transform", "translate(0 8)") }
+    }
+}
+
+/// Text with *slanted*, `code` and [links](address) in it, and **bold**.
+fn say(mut v: web.View<Msg>, s: str) {
+    let rest = s.clone()
+    for _ in 0..s.len() {
+        if rest.is_empty() { return }
+        let at = rest.len()
+        for i in 0..rest.len() { let b = rest.byte(i); if b == '*' || b == '`' || b == '[' { at = i; break } }
+        if at > 0u64 { v.text(rest[0u64..at].clone()) }
+        if at == rest.len() { return }
+        let tail = rest[at..rest.len()].clone()
+        let mark = if tail.starts_with("**") { "**" } else if tail.starts_with("*") { "*" } else if tail.starts_with("`") { "`" } else { "](" }
+        let from_ = if mark == "](" { 1u64 } else { mark.len() }
+        let end = tail.find_from(mark, from_) ?? { v.text(tail); return }
+        let inner = tail[from_..end].clone()
+        let next = end + mark.len()
+        if mark == "](" {
+            let close = tail.find_from(")", next) ?? { v.text(tail); return }
+            v.a(tail[next..close].clone()) { v => v.text(inner) }
+            next = close + 1u64
+        } else { v.el(if mark == "**" { "b" } else if mark == "*" { "i" } else { "code" }) { v => v.text(inner) } }
+        rest = tail[next..tail.len()].clone()
+    }
+}
+fn button(mut v: web.View<Msg>, class: str, word: str, move msg: Msg) { v.button { v => v.type_attr("button"); v.class(class); v.on_click(move msg); v.text(word) } }

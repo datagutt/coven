@@ -1,0 +1,132 @@
+/// Everything else it does, on stickers that can be picked up and thrown.
+namespace page
+
+const STICKERS: u64 = 18u64
+fn sticker(i: u64) -> (str, str, str, f64) {
+    let all: [(str, str, str, f64); 18] = [
+        ("AutoMod queue", "burst", YELLOW, -8.0), ("Polls and predictions", "ticket", INK, 5.0), ("7TV, BTTV and FFZ emotes", "blob", PINK, -4.0), ("Raids and shoutouts", "arrow", TEAL, 7.0),
+        ("User cards", "square", PAPER, -11.0), ("7TV paints on names", "pill", VIOLET, 4.0), ("Replies", "bubble", YELLOW, 9.0), ("Mention alerts", "burst", PINK, 12.0),
+        ("Splits and tabs", "square", TEAL, 6.0), ("Works in OBS", "circle", INK, -9.0), ("Kick badges, all of them", "ticket", PAPER, -5.0), ("Unban requests", "pill", YELLOW, -3.0),
+        ("Shield Mode", "shield", PINK, 8.0), ("Several accounts", "blob", PAPER, 5.0), ("Animated emotes", "circle", YELLOW, -12.0), ("Subs, gifts and Kicks", "bubble", VIOLET, -6.0),
+        ("Its own API, not IRC", "arrow", PAPER, -7.0), ("Translation on your Mac", "pill", TEAL, 10.0),
+    ]
+    let (text, form, color, turn) = all[i]
+    (text.clone(), form.clone(), color.clone(), turn)
+}
+
+@derive(Copy)
+struct Loose { x: f64 = 0.0, y: f64 = 0.0, r: f64, vx: f64 = 0.0, vy: f64 = 0.0, held: bool = false, glides: bool = false, by_x: f64 = 0.0, by_y: f64 = 0.0, min_x: f64 = -99999.0, max_x: f64 = 99999.0, min_y: f64 = -99999.0, max_y: f64 = 99999.0 }
+
+pub struct Stickers { all: Vec<Loose>, top: u64 = 1u64, px: f64 = 0.0, py: f64 = 0.0, up: u64 = 0u64, running: bool = false, calm: bool = false }
+fn Stickers.new() -> Stickers { Stickers { all: [Loose { r: turn_of(i) } for i in 0..STICKERS] } }
+fn turn_of(i: u64) -> f64 { let (_, _, _, r) = sticker(i); r }
+
+fn Stickers.init(mut s: Stickers, mut c: web.Cmds<Msg>) { let _ = s; c.match_media(ASK_CALM, "(prefers-reduced-motion: reduce)") }
+fn Stickers.draw(s: Stickers, mut v: web.View<Msg>) {
+    let _ = s
+    v.section { v =>
+        v.class("stickers"); v.on_pointer_move(.Look)
+        v.h2 { v => v.text("And it does"); v.el("br") { _v => () }; v.text("all of this") }
+        v.ul { v =>
+            for i in 0..STICKERS {
+                let (text, form, color, turn) = sticker(i)
+                let light = color == YELLOW || color == PAPER || color == PINK
+                v.li { v =>
+                    v.id("sticker-$i"); v.data("shape", form); v.style_attr("--c:$color;--t:${if light { INK } else { "#fff4e2" }};transform:rotate(${num(turn)}deg)")
+                    v.on_pointer_down(.Lift(i)); v.on_pointer_move(.Drag(i)); v.on_pointer_up(.Drop(i)); v.on_pointer_cancel(.Drop(i))
+                    v.span { v => v.text(text) }
+                }
+            }
+        }
+    }
+}
+
+fn Stickers.put(s: Stickers, i: u64, mut c: web.Cmds<Msg>) {
+    let q = s.all[i]
+    c.set_style_sel("#sticker-$i", "transform", "translate(${num(q.x)}px,${num(q.y)}px) rotate(${num(q.r)}deg) scale(${if q.held { "1.12" } else { "1" }})")
+}
+fn Stickers.on(mut s: Stickers, m: Msg, ev: web.Event, mut c: web.Cmds<Msg>) -> bool {
+    let at = web.PointerEvent.parse(ev.value)
+    match m {
+        .Lift(i) => {
+            s.px = at.client_x; s.py = at.client_y; s.up = i
+            s.top += 1u64
+            let q = s.all[i]
+            q.held = true; q.glides = false; q.vx = 0.0; q.vy = 0.0; q.by_x = 0.0; q.by_y = 0.0
+            s.all[i] = q
+            // How far it can fly before it hits the edge.
+            c.measure_all(ASK_BOX, ".stickers ul, .stickers li")
+            c.pointer_capture_sel("#sticker-$i", at.pointer_id, true)
+            c.set_style_sel("#sticker-$i", "z-index", "${s.top}")
+            c.set_attr_sel("#sticker-$i", "data-up", "")
+            play(mut c, "pop 3")
+            s.put(i, mut c)
+            s.run(mut c)
+        }
+        .Drag(i) => {
+            look(mut c, ev)
+            let q = s.all[i]
+            if !q.held { return false }
+            let (dx, dy) = (at.client_x - s.px, at.client_y - s.py)
+            s.px = at.client_x; s.py = at.client_y
+            q.x += dx; q.y += dy; q.by_x += dx; q.by_y += dy
+            q.r += dx * dy * -0.004 + dx * 0.05
+            s.all[i] = q
+            s.put(i, mut c)
+        }
+        .Drop(i) => {
+            let q = s.all[i]
+            if !q.held { return false }
+            q.held = false; q.glides = !s.calm
+            s.all[i] = q
+            c.remove_attr_sel("#sticker-$i", "data-up")
+            play(mut c, "bonk 1")
+            s.put(i, mut c)
+            s.run(mut c)
+        }
+        _ => (),
+    }
+    false
+}
+fn Stickers.run(mut s: Stickers, mut c: web.Cmds<Msg>) { if !s.running { s.running = true; c.raf(ASK_FRAME) } }
+fn Stickers.heard(mut s: Stickers, ev: web.HostEvent, mut c: web.Cmds<Msg>) -> bool {
+    match ev {
+        .Media(_, on) => s.calm = on,
+        .MeasureAll(_, all) => {
+            let r = all.split("\n")
+            if r.len() < STICKERS + 1u64 { return false }
+            let (b, q) = (web.Rect.parse(r[0]), web.Rect.parse(r[s.up + 1u64]))
+            let one = s.all[s.up]
+            one.min_x = one.x + b.left - q.left; one.max_x = one.x + b.left + b.width - q.left - q.width
+            one.min_y = one.y + b.top - q.top; one.max_y = one.y + b.top + b.height - q.top - q.height
+            s.all[s.up] = one
+        }
+        .Frame(_, f) => {
+            s.running = false
+            let ms = clamp(f.dt_ms, 4.0, 50.0)
+            let k = ms / 16.67
+            let more = false
+            for i in 0..STICKERS {
+                let q = s.all[i]
+                if q.held {
+                    q.vx = q.vx * 0.5 + q.by_x / ms * 8.0; q.vy = q.vy * 0.5 + q.by_y / ms * 8.0
+                    q.by_x = 0.0; q.by_y = 0.0
+                    s.all[i] = q
+                    more = true
+                } else if q.glides {
+                    let slow = std.f64.pow(0.94, k)
+                    q.x += q.vx * k; q.y += q.vy * k; q.r += q.vx * 0.25 * k; q.vx *= slow; q.vy *= slow
+                    if (q.x < q.min_x && q.vx < 0.0) || (q.x > q.max_x && q.vx > 0.0) { q.vx *= -0.8; play(mut c, "bonk .6") }
+                    if (q.y < q.min_y && q.vy < 0.0) || (q.y > q.max_y && q.vy > 0.0) { q.vy *= -0.8; play(mut c, "bonk .6") }
+                    q.glides = std.f64.hypot(q.vx, q.vy) > 0.2
+                    s.all[i] = q
+                    s.put(i, mut c)
+                    more = more || q.glides
+                }
+            }
+            if more { s.run(mut c) }
+        }
+        _ => (),
+    }
+    false
+}

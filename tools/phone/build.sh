@@ -42,7 +42,7 @@ export PATH=$JAVA_HOME/bin:/usr/bin:$HOME/.blood/toolchains/v$version:$PATH BLOO
 
 echo "== the workspace"
 src=$dir/src; mkdir -p "$src"
-rsync -a --delete --exclude .git --exclude .blood --exclude /spikes --exclude /server --exclude /vendor --exclude /phone --exclude /package.lock --exclude /client/android --exclude '/client/ui_*' --exclude /client/mac "$root/" "$src/"
+rsync -a --delete --exclude .git --exclude .blood --exclude /spikes --exclude /server --exclude /vendor --exclude /site --exclude /target --exclude /phone --exclude /package.lock --exclude /client/android --exclude '/client/ui_*' --exclude /client/mac "$root/" "$src/"
 rsync -a "$root"/phone/*.blood "$src/client/"; rsync -a "$root/phone/native/" "$src/client/native/"
 /usr/bin/python3 -I - "$src" <<'PY'
 import pathlib, sys
@@ -53,7 +53,7 @@ def change(name, *pairs):
         if a not in s: sys.exit(f'build.sh: {name} no longer has: {a}')
         s = s.replace(a, b)
     p.write_text(s)
-change('workspace.blood', (', "spikes/*"', ''), ('"server", ', ''), (', "vendor/*"', ''), ('        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }\n', ''))
+change('workspace.blood', (', "spikes/*"', ''), ('"server", ', ''), ('"site/page", "site/build", ', ''), (', "vendor/*"', ''), ('        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }\n', ''))
 PY
 
 echo "== Blood's part for Android"

@@ -43,5 +43,6 @@ Settled on 23 and 24 December 2026.
 | The host's settings are in a file, `coven.toml` | Asked for by the owner: a file is nicer than environment variables, which still work and win. |
 | The name, the cat, the icon and the emotes are not under MIT, but under [a licence of their own](../brand/LICENSE) | Asked for by the owner: a published fork must rebrand. |
 | The website looks like a blacklight concert poster: the cat fills the page and eats the chat | Picked by the owner from three mockups. |
-| The website is React made into plain files with Bun, in `site/`, and is on Vercel under LEKANGER SOLUTIONS | The owner asked for what anomalyco uses for its sites, and for that Vercel team. |
+| The website and the server's pages are written in Blood with [blood-web](https://github.com/anomalyco/blood-web) | Asked for by the owner. blood-web calls itself experimental, so every package file names the same commit of it. |
+| The website's files are built on Vercel, under LEKANGER SOLUTIONS | The owner asked for that team. The build fetches Blood and a WebAssembly linker, because Vercel's own linker is too old for Blood. |
 | The website shows the Twitch, Kick and YouTube logos | Asked for by the owner. |

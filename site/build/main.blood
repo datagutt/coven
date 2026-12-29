@@ -1,0 +1,111 @@
+/// coven.im as plain files: the whole page as it looks before anything moves, and what makes it move.
+namespace coven_site
+
+const TITLE: str = "Coven: one cat reads all your chats"
+const DESCRIPTION: str = "Coven reads your Twitch, Kick and YouTube chats on a server of your own, around the clock."
+const RUNTIME: str = "site/vendor/blood-web"
+const INK: str = "#0b090d"
+const PINK: str = "#ff4c93"
+const ORANGE: str = "#ff5a1f"
+const YELLOW: str = "#ffd21f"
+const TEAL: str = "#009e8f"
+const VIOLET: str = "#4a1270"
+
+/// One part of the page. It is readable at once, and moves when the browser has fetched the WebAssembly file.
+fn part(mut v: web.View<page.Msg>, wasm: str, name: str, trigger: web.IslandTrigger, told: str) {
+    v.island<page.Msg, page.Msg>(web.IslandSpec { name: name.clone(), src: wasm.clone(), trigger, state: told.clone(), class_name: "part" }) { v => page.draw(page.part(name, told), mut v) }
+}
+
+fn body(mut v: web.View<page.Msg>, wasm: str, version: str) {
+    v.div { v =>
+        v.id("page")
+        part(mut v, wasm, "hero", .Load, "")
+        v.main_el { v =>
+            part(mut v, wasm, "night", .Idle, "")
+            page.edge(mut v, INK, YELLOW, [PINK, ORANGE, INK], false)
+            part(mut v, wasm, "rain", .Idle, "")
+            page.edge(mut v, INK, TEAL, [YELLOW, PINK, ORANGE], true)
+            part(mut v, wasm, "claws", .Idle, "")
+            part(mut v, wasm, "wardrobe", .Idle, "")
+            part(mut v, wasm, "spells", .Idle, "")
+            page.edge(mut v, "#180a26", PINK, [TEAL, YELLOW, VIOLET], false)
+            part(mut v, wasm, "door", .Idle, "")
+            page.edge(mut v, PINK, "#120820", [YELLOW, ORANGE, VIOLET], true)
+            part(mut v, wasm, "cellar", .Idle, "")
+            page.edge(mut v, "#120820", ORANGE, [PINK, YELLOW, INK], false)
+            part(mut v, wasm, "stickers", .Idle, "")
+            part(mut v, wasm, "scale", .Idle, "")
+            part(mut v, wasm, "adopt", .Idle, version)
+        }
+    }
+    part(mut v, wasm, "familiar", .Load, "")
+    computer(mut v)
+}
+
+/// The script opens the panel for the visitor's kind of computer here, out of sight. `adopt` measures which one is open.
+fn computer(mut v: web.View<page.Msg>) {
+    v.div { v =>
+        v.class("computer"); v.aria_hidden(); v.client_platform_tabs("os")
+        for os in ["windows", "mac", "linux"] { v.span { v => v.client_tab("os", os, false); v.attr("tabindex", "-1") } }
+        for os in ["windows", "mac", "linux"] { v.div { v => v.client_tab_panel("os", os, false) } }
+    }
+}
+
+fn head(site: web_build.Site, css: str) -> web.Head {
+    let h = web.Head.new(TITLE)
+    h.description = DESCRIPTION
+    h.canonical = site.canonical("/")
+    h.theme_color = INK
+    h.view_transitions = false
+    h.strict_csp = true
+    h.og.title = "Coven"
+    h.og.description = "One cat reads all your chats. Twitch, Kick and YouTube, in a single stream that never sleeps."
+    h.og.image = site.canonical("/card.jpg")
+    h.og.image_width = "1200"
+    h.og.image_height = "630"
+    h.og.image_alt = "The word COVEN in blacklight colours, with a black cat in a witch's hat for a V."
+    h.meta("twitter:card", "summary_large_image")
+    h.favicon_svg("/icon.svg")
+    h.preload_font("/fonts/chango.woff2")
+    h.preload_font("/fonts/familjen-grotesk.woff2")
+    h.stylesheet(css)
+    h
+}
+
+/// The app's version, from its package file.
+fn version_of(package: str) -> str {
+    for line in package.lines() {
+        let l = line.trim()
+        if l.starts_with("version:") { return l[8u64..l.len()].trim().trim_matches("\"").clone() }
+    }
+    "0.1.0"
+}
+
+fn build(wasm: str, out: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let site = web_build.Site.new(out)
+    site.origin = "https://coven.im"
+    site.public_dir = "site/public"
+    site.runtime_file = "$RUNTIME/blood-dom.min.js"
+    site.emit_cf_headers = false
+    site.emit_manifest = false
+    let css = site.add_css_bundle("page.css", ["site/css/$f.css" for f in ["page", "hero", "night", "rain", "claws", "wardrobe", "spells", "door", "cellar", "stickers", "adopt"]])?
+    let h = head(site, css)
+    for f in ["canvas2d", "gpu", "audio"] { h.module_script(site.add_asset("blood-$f.js", "$RUNTIME/blood-$f.min.js")?) }
+    let moves = site.add_asset("page.wasm", wasm)?
+    site.add_raw_file("icon.svg", "client/icon.svg")?
+    for f in ["chango.woff2", "familjen-grotesk.woff2", "jersey-10.woff2", "pirata-one.woff2", "chango-OFL.txt", "familjengrotesk-OFL.txt", "jersey10-OFL.txt", "pirataone-OFL.txt"] { site.add_raw_file("fonts/$f", "site/fonts/$f")? }
+    let v = web.View.new<page.Msg>()
+    body(mut v, moves, version_of(std.sys.Fs.read_text("client/package.blood")?))
+    site.add_page("/", web.Document.from_view(move h, v))
+    let made = site.build()?
+    std.sys.Stdio.write_out(made.format_table())?
+}
+
+/// main WASM OUT, from the repository's folder.
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2u64 { std.sys.Stdio.eprintln("usage: main WASM OUT"); return }
+        build(args[0], args[1])?
+    }
+}

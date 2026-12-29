@@ -1,0 +1,394 @@
+/// The title: the poster, what the cat says, and its food.
+namespace page
+
+@derive(Copy, Eq)
+enum Mood { Eat, Hiss, Purr, Spit }
+struct Word { text: str, x: f64, y: f64, eye: f64, age: f64 = 0.0, life: f64, mine: bool, color: str, turn: f64, wide: f64, out: bool = false, vx: f64 = 0.0, vy: f64 = 0.0 }
+
+const ASK_FIT: u32 = 10u32
+const ASK_BITE: u32 = 11u32
+const ASK_SPIT: u32 = 12u32
+const ASK_FLOOD: u32 = 13u32
+/// From here on: the answer with this number has been up long enough.
+const ASK_REPLY: u32 = 1000u32
+const FONT: str = "\"Familjen Grotesk\", Arial, sans-serif"
+
+pub struct Hero {
+    beat: Beat = Beat {}
+    dice: Dice = Dice {}
+    food: str = ""
+    reply: str = ""
+    replies: u32 = 0u32
+    bites: Vec<str> = []
+    place: Place = Place {}
+    long: f64 = 0.0
+    fitting: u32 = 0u32
+    ready: bool = false
+    lx: f64 = 0.0
+    ly: f64 = 0.0
+    tx: f64 = 0.0
+    ty: f64 = 0.0
+    words: Vec<Word> = []
+    t: f64 = 6.0
+    gulp: f64 = 0.0
+    blink: f64 = 0.0
+    hop: f64 = 0.0
+    near: bool = false
+    slit: f64 = 0.0
+    angry: f64 = 0.0
+    happy: f64 = 0.0
+    purring: bool = false
+    rx: f64 = 0.0
+    ry: f64 = 0.0
+    rt: f64 = -9.0
+    // The hat, once it is knocked off.
+    gone: bool = false
+    hat_y: f64 = 0.0
+    hat_v: f64 = 0.0
+    hat_back: f64 = 0.0
+    knocks: u64 = 0u64
+    still: f64 = 0.0
+    stared: bool = false
+    dive: f64 = 0.0
+    shown: f64 = -1.0
+    flood: u64 = 0u64
+}
+
+fn Hero.init(mut s: Hero, mut c: web.Cmds<Msg>) {
+    s.beat.start(mut c, ".hero")
+    c.clock(ASK_SIZE)
+    c.observe_resize(ASK_SIZE, ".hero-stage")
+}
+
+fn Hero.draw(s: Hero, mut v: web.View<Msg>) {
+    v.header { v =>
+        v.class("hero")
+        v.div { v =>
+            v.class("hero-stage"); v.on_pointer_move(.HeroMove); v.on_pointer_leave(.HeroLeave); v.on_pointer_down(.HeroPress)
+            v.canvas { v => v.class("sky"); v.aria_hidden() }
+            v.canvas { v => v.class("ink"); v.aria_hidden() }
+            v.div { v => v.class("inside"); v.aria_hidden(); v.div { v => v.class("stars") }; v.p { v => v.text("It’s quiet in here.") } }
+            v.h1 { v => v.class("unseen"); v.text("Coven") }
+            v.div { v =>
+                v.class("chest")
+                v.p { v =>
+                    v.class("tagline")
+                    v.span { v => v.attr("aria-live", "polite"); v.text(if s.reply.is_empty() { "One cat reads all your chats." } else { s.reply }) }
+                    v.el("br") { _v => () }
+                    v.text("Twitch, Kick and YouTube, in a single stream that never sleeps.")
+                }
+                v.form { v =>
+                    v.on_submit(.Feed); v.on_pointer_down(.Nothing)
+                    v.label { v =>
+                        v.span { v => v.class("unseen"); v.text("Say something to the cat") }
+                        v.input { v => v.name_attr("food"); v.attr("maxlength", "28"); v.attr("autocomplete", "off"); v.placeholder("Say something to the cat"); v.prop_str("value", s.food); v.on_input(.Food) }
+                    }
+                    v.button { v => v.class("pill"); v.text("Feed it") }
+                    v.a("#adopt") { v => v.class("plain"); v.text("Get Coven") }
+                }
+            }
+            v.a("#night") { v =>
+                v.class("deeper"); v.on_pointer_down(.Nothing)
+                v.span { v => v.text("Scroll into its eyes") }
+                picture(mut v, "0 0 28 30") { v => v.aria_hidden(); v.svg_el("path") { v => v.attr("d", "M4 4L14 13L24 4") }; v.svg_el("path") { v => v.attr("d", "M4 16L14 25L24 16") } }
+            }
+        }
+    }
+}
+
+/// True when one of the words stands by itself in what was said.
+fn has(said: str, words: [str]) -> bool {
+    for w in words {
+        let from_: u64 = 0u64
+        for _ in 0..said.len() {
+            let at = said.find_from(w, from_) ?? { break }
+            let end = at + w.len()
+            if (at == 0u64 || !in_word(said.byte(at - 1u64))) && (end == said.len() || !in_word(said.byte(end))) { return true }
+            from_ = end
+        }
+    }
+    false
+}
+fn in_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' }
+fn has_part(said: str, parts: [str]) -> bool { for p in parts { if said.contains(p) { return true } }; false }
+/// A raid is a raid however it goes on: "raids", "raiding".
+fn raided(said: str) -> bool { said.starts_with("raid") || said.contains(" raid") || said.contains("!raid") }
+
+/// What the cat makes of its food. The first that fits counts.
+fn taste(said: str) -> Option<(str, Mood)> {
+    if has(said, ["dog", "woof", "bark", "puppy"]) { return .Some(("Excuse me?", .Hiss)) }
+    if has_part(said, ["tiktok", "tik tok"]) { return .Some(("Bleh. It won’t go down.", .Spit)) }
+    if has(said, ["fish", "tuna", "salmon", "shrimp", "chicken", "cheese"]) { return .Some(("Yes. More of that.", .Purr)) }
+    if has_part(said, ["good cat", "good kitty", "good boy", "good girl", "pspsps", "cute", "love"]) { return .Some(("I know.", .Purr)) }
+    if has(said, ["vet"]) { return .Some(("We don’t say that word here.", .Hiss)) }
+    if raided(said) { return .Some(("Oh no. Oh yes.", .Eat)) }
+    for w in ["hi", "hello", "hey", "hei"] { if said.starts_with(w) && has(said, [w.clone()]) { return .Some(("Hello. Got food?", .Eat)) } }
+    .None
+}
+
+fn Hero.answer(mut s: Hero, words: str, mut c: web.Cmds<Msg>) -> bool {
+    s.reply = words.clone()
+    s.replies += 1u32
+    c.timeout(ASK_REPLY + s.replies, 3600u32)
+    true
+}
+fn Hero.feed(mut s: Hero, mut c: web.Cmds<Msg>) -> bool {
+    let text = if s.food.trim().is_empty() { "meow" } else { s.food.trim().clone() }
+    s.food = ""
+    let said = lower(text)
+    s.say(text, true, .None, false)
+    let t = taste(said)
+    s.bites.push(said.clone())
+    c.timeout(ASK_BITE, 1700u32)
+    if t is .Some((_, .Spit)) { c.timeout(ASK_SPIT, 1750u32) }
+    if raided(said) { s.flood = 60u64; c.timeout(ASK_FLOOD, 45u32) }
+    if has_part(said, ["dog", "woof", "bark", "puppy"]) { find(mut c, "dog") }
+    if said == "meow" { find(mut c, "meow"); rain(mut c, "0", 40u64) }
+    true
+}
+fn Hero.bitten(mut s: Hero, mut c: web.Cmds<Msg>) -> bool {
+    if s.bites.is_empty() { return false }
+    let said = s.bites[0].clone()
+    s.bites = s.bites.slice(1u64, s.bites.len())
+    let .Some((words, mood)) = taste(said) else { return s.answer("Nom.", mut c) }
+    if mood == Mood.Hiss { s.angry = 1.8; play(mut c, "hiss") }
+    if mood == Mood.Purr { s.happy = 3.0; play(mut c, "meow") }
+    s.answer(words, mut c)
+}
+
+/// Something said by nobody in particular, or by the visitor.
+fn Hero.say(mut s: Hero, text: str, mine: bool, at: Option<(f64, f64)>, thrown: bool) {
+    let label = if !text.is_empty() { text.clone() } else {
+        let all = ["first", "gg", "hello from Oslo", "song name?", "LET’S GO", "clip it", "hydrate", "what a save", "hi chat", "meow", "W", "lol", "is this live?", "raid!", "wait what", "one more game", "who is this cat"]
+        all[s.dice.of(all.len())].clone()
+    }
+    let wide: f64 = 0.0
+    for ch in label.chars() { wide += letter_width(ch) * 24.0 }
+    let p = s.place
+    let side = s.dice.next() < 0.5
+    let (x, y) = at ?? if mine { (p.w / 2.0, p.room - 24.0) } else { (if side { -60.0 } else { p.w + 60.0 }, p.h * (0.15 + s.dice.next() * 0.5)) }
+    let colors = ["#c9a2ff", "#7dff4f", "#ff7b7b"]
+    let color = if mine { "#fff4d8" } else { colors[s.dice.of(3u64)].clone() }
+    s.words.push(Word { text: label, x, y, eye: if s.dice.next() < 0.5 { -1.0 } else { 1.0 }, life: if mine { 1.7 } else { 3.0 + s.dice.next() * 1.4 }, mine, color, turn: s.dice.side() * 2.0, wide, out: thrown, vx: s.dice.side() * 900.0, vy: -300.0 - s.dice.next() * 600.0 })
+    if s.words.len() > 90u64 { s.words = s.words.slice(s.words.len() - 90u64, s.words.len()) }
+}
+fn Hero.spill(mut s: Hero, n: u64) {
+    for _ in 0..n { let at = (s.place.w / 2.0 + s.dice.side() * 80.0, s.place.oy + 160.0 * s.place.s); s.say("", false, .Some(at), true) }
+}
+
+fn Hero.on(mut s: Hero, m: Msg, ev: web.Event, mut c: web.Cmds<Msg>) -> bool {
+    match m {
+        .Food => { s.food = ev.value.clone(); false }
+        .Feed => s.feed(mut c),
+        .HeroLeave => { s.near = false; s.still = 0.0; false }
+        .HeroMove => {
+            look(mut c, ev)
+            let at = web.PointerEvent.parse(ev.value)
+            let p = s.place
+            let (dx, dy) = (at.x - p.w / 2.0, at.y - p.eye)
+            s.tx = clamp(dx / 420.0, -1.0, 1.0); s.ty = clamp(dy / 320.0, -1.0, 1.0)
+            let was = s.near
+            s.near = std.f64.hypot(dx, dy) < 220.0 * p.s; s.still = 0.0
+            // Under the chin.
+            if dx < 150.0 * p.s && dx > -150.0 * p.s && dy > 90.0 * p.s && dy < 230.0 * p.s { s.happy = std.f64.min(1.4, s.happy + 0.05) }
+            if was && !s.near { s.stared = false }
+            false
+        }
+        .HeroPress => {
+            let at = web.PointerEvent.parse(ev.value)
+            let p = s.place
+            let (dx, dy) = (at.x - p.w / 2.0, at.y - p.eye)
+            let away = if dx < 0.0 { 0.0 - dx } else { dx }
+            if away < 230.0 * p.s && dy < 110.0 * p.s && dy > -110.0 * p.s { s.blink = 1.0; play(mut c, "pop"); return false }
+            if away < 170.0 * p.s && dy < 0.0 && dy > -480.0 * p.s && !s.gone {
+                s.hop = 1.0; s.knocks += 1u64
+                play(mut c, "pop ${s.knocks}")
+                s.spill(7u64)
+                if s.knocks < 5u64 { return false }
+                s.knocks = 0u64; s.gone = true; s.hat_y = 0.0; s.hat_v = -900.0; s.hat_back = 0.0
+                s.spill(30u64)
+                play(mut c, "meow"); find(mut c, "hat")
+                return s.answer("That was my good hat.", mut c)
+            }
+            s.rx = at.x; s.ry = at.y; s.rt = s.t
+            s.say("", false, .Some((at.x, at.y)), false)
+            play(mut c, "pop")
+            false
+        }
+        _ => false,
+    }
+}
+
+fn Hero.heard(mut s: Hero, ev: web.HostEvent, mut c: web.Cmds<Msg>) -> bool {
+    match ev {
+        .Clock(_, at) => { s.dice.stir(at.epoch_ms + 1.0); return false }
+        // The first size counts at once, the next ones when the window has come to rest.
+        .Resize(_, _) => { if s.fitting == 0u32 { c.measure_all(ASK_BOX, ".hero, .hero-stage, .chest") } else { c.timeout(ASK_FIT, 120u32) }; s.fitting += 1u32; return false }
+        .Timeout(ASK_FIT) => { s.fitting -= 1u32; if s.fitting == 1u32 { c.measure_all(ASK_BOX, ".hero, .hero-stage, .chest") }; return false }
+        .MeasureAll(_, all) => { s.fit(all, mut c); return false }
+        .GpuContextLost(_, lost) => { s.ready = false; if !lost && s.place.w > 0.0 { s.press_plate(mut c) }; return false }
+        .Timeout(ASK_BITE) => return s.bitten(mut c),
+        .Timeout(ASK_SPIT) => {
+            s.angry = 0.7
+            for _ in 0..9u64 { s.say("bleh", false, .Some((s.place.w / 2.0, s.place.eye + 190.0 * s.place.s)), true) }
+            play(mut c, "buzz")
+            return false
+        }
+        .Timeout(ASK_FLOOD) => { if s.flood > 0u64 { s.flood -= 1u64; s.say("", false, .None, false); c.timeout(ASK_FLOOD, 45u32) }; return false }
+        .Timeout(n) => if n >= ASK_REPLY { if n == ASK_REPLY + s.replies { s.reply = ""; return true }; return false },
+        _ => (),
+    }
+    let .Some(dt) = s.beat.tick(ev, mut c) else { return false }
+    s.dived(mut c)
+    s.step(dt, mut c)
+}
+
+fn Hero.fit(mut s: Hero, all: str, mut c: web.Cmds<Msg>) {
+    let r = all.split("\n")
+    if r.len() < 3u64 { return }
+    let (track, stage, chest) = (web.Rect.parse(r[0]), web.Rect.parse(r[1]), web.Rect.parse(r[2]))
+    s.long = track.height - stage.height
+    if stage.width < 1.0 || stage.height < 1.0 || (stage.width == s.place.w && stage.height == s.place.h) { return }
+    // Diving moves the words down, see hero.css.
+    let room = chest.top - stage.top - unit(s.dive * 5.0) * 60.0
+    s.place = Place.new(stage.width, stage.height, room, std.f64.min(2.0, if s.beat.frame.dpr > 0.0 { s.beat.frame.dpr } else { 1.0 }))
+    s.press_plate(mut c)
+    s.beat.wake(mut c)
+}
+/// Sends the shader and the distances to the graphics card.
+fn Hero.press_plate(mut s: Hero, mut c: web.Cmds<Msg>) {
+    let p = s.place.plate()
+    let g = web.GpuBuf.new()
+    if s.ready { g.delete_texture(1u32); g.delete_texture(2u32) } else { g.create_frag_program(1u32, PAINT) }
+    g.create_texture_rgba(1u32, p.w.to_u32(), p.h.to_u32(), p.near, false, false)
+    g.create_texture_rgba(2u32, p.w.to_u32(), p.h.to_u32(), p.far, false, false)
+    s.ready = true
+    c.gpu_owned(".sky", g.to_vec())
+}
+/// Scrolling goes into the eye. With reduced motion the stage doesn't stay, so there is nothing to dive into.
+fn Hero.dived(mut s: Hero, mut c: web.Cmds<Msg>) {
+    let d = if s.beat.calm || s.long <= 50.0 { 0.0 } else { unit(s.beat.frame.scroll_y / s.long) }
+    if d == s.shown { return }
+    let was = s.dive > 0.9
+    s.shown = d; s.dive = d
+    c.set_style_sel(".hero-stage", "--gone", num(unit(d * 5.0)))
+    c.set_style_sel(".hero-stage", "--deep", num(unit((d - 0.72) * 5.0)))
+    if d > 0.9 && !was { c.set_attr_sel(".hero-stage", "data-dark", "") }
+    if d <= 0.9 && was { c.remove_attr_sel(".hero-stage", "data-dark") }
+}
+
+fn Hero.step(mut s: Hero, dt: f64, mut c: web.Cmds<Msg>) -> bool {
+    let p = s.place
+    if p.w == 0.0 || !s.ready { return false }
+    let d = s.dive
+    let shown = false
+    s.t += dt
+    s.lx += (s.tx * (1.0 - d) - s.lx) * std.f64.min(1.0, dt * 7.0)
+    s.ly += (s.ty * (1.0 - d) - s.ly) * std.f64.min(1.0, dt * 7.0)
+    s.angry = std.f64.max(0.0, s.angry - dt); s.happy = std.f64.max(0.0, s.happy - dt)
+    s.slit += ((if s.angry > 0.0 { 1.0 } else { 0.0 }) - s.slit) * std.f64.min(1.0, dt * 9.0)
+    s.gulp += ((if s.near { 0.75 } else { 0.08 }) - s.gulp) * std.f64.min(1.0, dt * 3.0)
+    s.blink = std.f64.max(0.0, s.blink - dt * 5.0); s.hop = std.f64.max(0.0, s.hop - dt * 1.7)
+    if dt > 0.0 {
+        if !s.near && s.dice.next() < dt * 0.18 { s.blink = 1.0 }
+        if d < 0.2 && s.dice.next() < dt * 1.5 && s.words.len() < 9u64 { s.say("", false, .None, false) }
+        if s.near && !s.stared {
+            s.still += dt
+            if s.still > 9.0 { s.stared = true; s.blink = 1.0; find(mut c, "stare"); shown = s.answer("Fine. You win.", mut c) }
+        }
+        if s.gone {
+            s.hat_v += 1500.0 * dt; s.hat_y += s.hat_v * dt; s.hat_back += dt
+            // It fell off the page. A spare comes down.
+            if s.hat_back > 3.2 {
+                s.hat_y = -900.0 * p.s + (s.hat_back - 3.2) * 1500.0 * p.s; s.hat_v = 0.0
+                if s.hat_y >= 0.0 { s.gone = false; s.hat_y = 0.0; s.hop = 0.25; play(mut c, "bonk 2") }
+            }
+        }
+    }
+    let purr = s.happy > 0.0
+    if purr != s.purring { s.purring = purr; c.broadcast("purr", if purr { "1" } else { "0" }) }
+    let lid = std.f64.max(std.f64.sin(std.f64.min(1.0, s.blink) * std.f64.PI), if s.happy > 0.3 && s.angry <= 0.0 { 0.62 } else { 0.0 })
+    let lift = if s.gone { 0.0 - s.hat_y / (70.0 * p.s) } else { std.f64.sin(s.hop * std.f64.PI) }
+    // Diving goes into the pupil on the right, and ends in the dark inside it.
+    let zoom = std.f64.exp(d * d * (3.0 - 2.0 * d) * 4.1588830833596715)
+    let (zx, zy) = (p.w / 2.0 + 122.0 * p.s, p.eye + 6.0 * p.s)
+    s.sky(lid, lift, zoom, zx, zy, mut c)
+    s.face(dt, zoom, zx, zy, mut c)
+    shown
+}
+
+fn Hero.sky(s: Hero, lid: f64, lift: f64, zoom: f64, zx: f64, zy: f64, mut c: web.Cmds<Msg>) {
+    let p = s.place
+    let g = web.GpuBuf.new()
+    let sharp = std.f64.min(1.5, s.beat.frame.dpr)
+    g.resize(p.w.to_f32(), p.h.to_f32(), sharp.to_f32())
+    if zoom >= 47.0 { g.clear_color(0.043f32, 0.035f32, 0.051f32, 1.0f32); c.gpu_owned(".sky", g.to_vec()); return }
+    g.use_program(1u32)
+    g.bind_texture(0u32, 1u32, "FA"); g.bind_texture(1u32, 2u32, "FB")
+    g.uniform_2f("S", p.w.to_f32(), p.h.to_f32())
+    for (name, v) in [("R", std.f64.round(p.w * sharp) / p.w), ("T", s.t), ("s", p.s), ("G", std.f64.max(s.gulp, s.dive)), ("B", lid), ("N", s.slit * (1.0 - s.dive)), ("hop", lift)] { g.uniform_1f(name, v.to_f32()) }
+    g.uniform_2f("E", (p.ox + 512.0 * p.s).to_f32(), (p.oy + 640.0 * p.s).to_f32())
+    g.uniform_2f("L", s.lx.to_f32(), s.ly.to_f32())
+    g.uniform_3f("Z", s.rx.to_f32(), s.ry.to_f32(), s.rt.to_f32())
+    g.uniform_3f("M", zx.to_f32(), zy.to_f32(), zoom.to_f32())
+    g.draw_fullscreen()
+    c.gpu_owned(".sky", g.to_vec())
+}
+
+/// Whiskers, nose and mouth, and the words on their way into the eyes.
+fn Hero.face(mut s: Hero, dt: f64, zoom: f64, zx: f64, zy: f64, mut c: web.Cmds<Msg>) {
+    let p = s.place
+    let g = Pen.new()
+    g.sheet(p.w, p.h, std.f64.min(2.0, s.beat.frame.dpr))
+    if zoom > 9.0 { g.done(mut c, ".ink"); return }
+    g.save()
+    g.shift(zx * (1.0 - zoom), zy * (1.0 - zoom)); g.zoom(zoom, zoom)
+    g.save(); g.shift(p.ox, p.oy); g.zoom(p.s, p.s); g.soft()
+    let back = s.slit * 40.0
+    for m in [-1.0f64, 1.0] {
+        for n in 0..3u64 {
+            let i = n.to_f64()
+            let wag = std.f64.sin(s.t * (if s.happy > 0.0 { 9.0 } else { 1.3 }) + i) * 7.0
+            g.begin(); g.to(512.0 + m * 118.0, 752.0 + i * 13.0)
+            g.bend(512.0 + m * 260.0, 738.0 + i * 22.0 + wag - back, 512.0 + m * 390.0, 716.0 + i * 48.0 + wag * 2.0 - back * 2.4)
+            g.stroke(PAPER, 5.0)
+        }
+    }
+    g.begin(); g.trace(outline("M484 752L540 752Q552 754 543 764L520 785Q512 792 504 785L481 764Q472 754 484 752"), 0.0, 0.0, 1.0); g.fill(ORANGE)
+    if s.slit > 0.3 {
+        g.begin(); g.oval(512.0, 822.0, 58.0 * s.slit, 34.0 * s.slit); g.fill(PINK)
+        for x in [478.0f64, 546.0] { g.begin(); g.to(x - 11.0, 796.0); g.line(x, 828.0); g.line(x + 11.0, 796.0); g.fill(PAPER) }
+    } else {
+        let open = std.f64.max(0.0, s.gulp - 0.5) * 26.0
+        g.begin(); g.to(512.0, 790.0); g.bend(510.0, 828.0 + open, 466.0, 824.0 + open * 0.4); g.to(512.0, 790.0); g.bend(514.0, 828.0 + open, 558.0, 824.0 + open * 0.4); g.stroke(PAPER, 12.0)
+        g.begin(); g.to(530.0, 824.0 + open * 0.4); g.line(543.0, 852.0 + open * 0.4); g.line(555.0, 822.0 + open * 0.4); g.fill(PAPER)
+    }
+    g.back()
+    g.c.text_align(1u8); g.c.text_baseline(2u8)
+    let left: Vec<Word> = []
+    let old: Vec<Word> = []
+    std.mem.swap(mut old, mut s.words)
+    for w in move old {
+        w.age += dt
+        if w.out { w.x += w.vx * dt; w.y += w.vy * dt; w.vy += 1300.0 * dt; if w.age > 0.75 { w.out = false; w.age = 0.4 } }
+        let n = std.f64.min(1.0, w.age / w.life)
+        let e = if w.out { 0.0 } else { n * n * (3.0 - 2.0 * n) }
+        let (ex, ey) = (p.w / 2.0 + w.eye * 122.0 * p.s + s.lx * 30.0 * p.s, p.eye + 6.0 * p.s + s.ly * 24.0 * p.s)
+        let n2 = n * n
+        let big: f64 = if w.mine { 34.0 } else { 24.0 }
+        let size = big * (1.0 - n2 * n2 * n * 0.94)
+        g.save()
+        g.shift(w.x + (ex - w.x) * e, w.y + (ey - w.y) * e + std.f64.sin(e * std.f64.PI) * 130.0 * w.turn)
+        g.turn(w.turn * 0.25 * std.f64.sin(n * 5.0) + n2 * n2 * n2 * 4.0 * w.eye)
+        g.c.font("700 ${num(size)}px $FONT")
+        let wide = w.wide * (size / 24.0) + size
+        g.begin(); g.c.round_rect((0.0 - wide / 2.0).to_f32(), (0.0 - size * 0.8).to_f32(), wide.to_f32(), (size * 1.6).to_f32(), (size * 0.8).to_f32()); g.fill(INK)
+        g.write(w.text, 0.0, size * 0.04, w.color)
+        g.back()
+        if n >= 1.0 && !w.out { s.gulp = std.f64.min(1.1, s.gulp + (if w.mine { 0.9 } else { 0.35 })); if w.mine { s.blink = 1.0; play(mut c, "gulp") } }
+        if w.age < w.life { left.push(move w) }
+    }
+    s.words = move left
+    g.back()
+    g.done(mut c, ".ink")
+}

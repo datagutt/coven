@@ -76,7 +76,7 @@ ports() { base=$(cat "$dir/port"); irc=$base; api=$((base + 1)); port=$((base + 
 case ${2:-} in
 build)
   [ -f "$dir/port" ] || echo $((20000 + RANDOM % 20000)) > "$dir/port"; ports
-  mkdir -p "$dir/src"; rsync -a --delete --exclude .git --exclude spikes --exclude .blood "$root/" "$dir/src/"
+  mkdir -p "$dir/src"; rsync -a --delete --exclude .git --exclude spikes --exclude /target --exclude .blood "$root/" "$dir/src/"
   cd "$dir/src" || exit 1
   python3 -c "p='workspace.blood'; s=open(p).read(); open(p,'w').write(s.replace(', \"spikes/*\"',''))"
   python3 tools/try/app.py || exit 1

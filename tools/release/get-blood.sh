@@ -11,8 +11,9 @@ case "$(uname -s)-$(uname -m)" in
   MINGW64_NT-*-x86_64 | MSYS_NT-*-x86_64) what=windows-x86_64 sum=99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb;;
   *) echo "There is no Blood $version for this computer." >&2; exit 1;;
 esac
-kind=tar.gz check="shasum -a 256"
-[ "$what" != windows-x86_64 ] || kind=zip check=sha256sum
+kind=tar.gz check=sha256sum
+[ "$what" != windows-x86_64 ] || kind=zip
+[ "$what" != macos-arm64 ] || check="shasum -a 256"
 file=$(mktemp); trap 'rm -f "$file"' EXIT
 curl -fsSL "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$what.$kind" -o "$file"
 echo "$sum  $file" | $check -c - > /dev/null

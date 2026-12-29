@@ -1,0 +1,118 @@
+/// Every sound is made here, from nothing.
+namespace page
+
+const RATE: f64 = 48000.0
+@derive(Copy, Eq)
+enum Wave { Sine, Triangle, Square, Saw }
+
+struct Mix { all: Vec<f32> }
+fn Mix.of(seconds: f64) -> Mix { Mix { all: Vec.filled<f32>((seconds * RATE).to_u64(), 0.0f32) } }
+fn Mix.add(mut m: Mix, i: u64, v: f64) { if i < m.all.len() { m.all[i] += v.to_f32() } }
+
+/// Takes the corner off a jump, so that it doesn't ring.
+fn soften(at: f64, step: f64) -> f64 {
+    if at < step { let t = at / step; return t + t - t * t - 1.0 }
+    if at > 1.0 - step { let t = (at - 1.0) / step; return t * t + t + t + 1.0 }
+    0.0
+}
+fn Wave.at(w: Wave, p: f64, step: f64) -> f64 {
+    match w {
+        .Sine => std.f64.sin(p * 6.283185307179586),
+        .Triangle => if p < 0.25 { p * 4.0 } else if p < 0.75 { 2.0 - p * 4.0 } else { p * 4.0 - 4.0 },
+        .Square => { let q = if p < 0.5 { p + 0.5 } else { p - 0.5 }; (if p < 0.5 { 1.0 } else { -1.0 }) + soften(p, step) - soften(q, step) }
+        .Saw => 2.0 * p - 1.0 - soften(p, step),
+    }
+}
+/// Up to `loud` in a moment and then away, evenly to the ear.
+struct Swell { up: u64, end: u64, v: f64 = 0.0001, rise: f64, fall: f64 }
+fn Swell.new(start: f64, long: f64, loud: f64) -> Swell {
+    let (up, end) = ((start * RATE).to_u64(), (long * RATE).to_u64())
+    Swell { up, end, rise: std.f64.pow(loud / 0.0001, 1.0 / (start * RATE)), fall: std.f64.pow(0.0001 / loud, 1.0 / ((long - start) * RATE)) }
+}
+fn Swell.next(mut s: Swell, i: u64) -> f64 { let v = s.v; s.v *= if i < s.up { s.rise } else { s.fall }; v }
+
+/// A tone that slides from one pitch to another.
+fn Mix.tone(mut m: Mix, wave: Wave, low: f64, high: f64, long: f64, loud: f64, wait: f64) {
+    let from_ = (wait * RATE).to_u64()
+    let s = Swell.new(0.012, long, loud)
+    let slide = std.f64.pow(std.f64.max(20.0, high) / low, 1.0 / (long * RATE))
+    let (p, f): (f64, f64) = (0.0, low / RATE)
+    for i in 0..s.end { m.add(from_ + i, wave.at(p, f) * s.next(i)); p += f; if p >= 1.0 { p -= 1.0 }; f *= slide }
+}
+/// A filter that lets one pitch through.
+struct Band { b: f64 = 0.0, c: f64 = 0.0, d: f64 = 0.0, x1: f64 = 0.0, x2: f64 = 0.0, y1: f64 = 0.0, y2: f64 = 0.0 }
+fn Band.tune(mut b: Band, f: f64, q: f64) {
+    let w = 6.283185307179586 * f / RATE
+    let a = std.f64.sin(w) / (2.0 * q)
+    b.b = a / (1.0 + a); b.c = 2.0 * std.f64.cos(w) / (1.0 + a); b.d = (1.0 - a) / (1.0 + a)
+}
+fn Band.run(mut b: Band, x: f64) -> f64 {
+    let y = b.b * (x - b.x2) + b.c * b.y1 - b.d * b.y2
+    b.x2 = b.x1; b.x1 = x; b.y2 = b.y1; b.y1 = y
+    y
+}
+/// Noise around a pitch that slides.
+fn Mix.hush(mut m: Mix, mut dice: Dice, low: f64, high: f64, long: f64, loud: f64, q: f64) {
+    let s = Swell.new(0.02, long, loud)
+    let band = Band {}
+    for i in 0..s.end {
+        if i % 64u64 == 0u64 { band.tune(low * std.f64.pow(high / low, i.to_f64() / s.end.to_f64()), q) }
+        m.add(i, band.run(dice.side() * 2.0) * s.next(i))
+    }
+}
+/// From one value to the next along `[time, value]` pairs.
+fn along(t: f64, all: [(f64, f64)]) -> f64 {
+    let (at, was) = all[0]
+    for i in 1..all.len() {
+        let (next, v) = all[i]
+        if t < next { return was + (v - was) * (t - at) / (next - at) }
+        at = next; was = v
+    }
+    was
+}
+fn meow(mut dice: Dice) -> Vec<f32> {
+    let m = Mix.of(0.7)
+    let k = 0.9 + dice.next() * 0.25
+    let band = Band {}
+    let p: f64 = 0.0
+    for i in 0..m.all.len() {
+        let t = i.to_f64() / RATE
+        let f = along(t, [(0.0, 430.0), (0.16, 690.0), (0.62, 400.0)]) * k / RATE
+        if i % 64u64 == 0u64 { band.tune(along(t, [(0.0, 700.0), (0.2, 1900.0), (0.62, 800.0)]), 3.2) }
+        let loud = if t < 0.35 { along(t, [(0.0, 0.0), (0.09, 0.5), (0.35, 0.32)]) } else { 0.32 * std.f64.exp((0.35 - t) * 24.0) }
+        m.add(i, band.run(Wave.Saw.at(p, f)) * loud)
+        p += f; if p >= 1.0 { p -= 1.0 }
+    }
+    m.all
+}
+/// One second of purring, that can be played round and round.
+fn purring(mut dice: Dice) -> Vec<f32> {
+    let m = Mix.of(1.0)
+    let noise = [dice.side() * 2.0 for _ in 0..m.all.len()]
+    let (a, b): (f64, f64) = (0.0, 0.0)
+    for round in 0..2u64 {
+        for i in 0..noise.len() {
+            a += (noise[i] - a) * 0.022; b += (a - b) * 0.022
+            let beat = std.f64.fract(i.to_f64() * 24.0 / RATE)
+            if round == 1u64 { m.add(i, b * 1.2 * beat) }
+        }
+    }
+    m.all
+}
+
+/// The sound that goes by a name. `n` makes it higher or harder, where that means something.
+fn sound(name: str, n: f64, mut dice: Dice) -> Vec<f32> {
+    if name == "meow" { return meow(mut dice) }
+    let m = Mix.of(if name == "ding" { 0.75 } else if name == "hiss" { 0.72 } else if name == "creak" { 0.6 } else { 0.5 })
+    if name == "pop" { m.tone(.Sine, 320.0 + n * 60.0, 620.0 + n * 90.0, 0.09, 0.16, 0.0) }
+    else if name == "bonk" { m.tone(.Triangle, 190.0 + dice.next() * 160.0, 90.0, 0.08, 0.1 * std.f64.max(0.1, n), 0.0) }
+    else if name == "gulp" { m.tone(.Sine, 420.0, 90.0, 0.18, 0.3, 0.0); m.tone(.Sine, 140.0, 300.0, 0.12, 0.2, 0.17) }
+    else if name == "scratch" { m.hush(mut dice, 5200.0, 1400.0, 0.16, 0.5, 0.8) }
+    else if name == "hiss" { m.hush(mut dice, 3800.0, 6400.0, 0.7, 0.5, 0.7) }
+    else if name == "knock" { for w in [0.0f64, 0.17, 0.34] { m.tone(.Triangle, 170.0, 70.0, 0.1, 0.5, w); m.tone(.Square, 90.0, 50.0, 0.05, 0.12, w) } }
+    else if name == "creak" { for i in 0..9u64 { let k = i.to_f64(); m.tone(.Saw, 150.0 + k * 14.0, 120.0 + k * 16.0, 0.07, 0.05, k * 0.06) } }
+    else if name == "ding" { m.tone(.Sine, 1320.0, 1318.0, 0.7, 0.18, 0.0); m.tone(.Sine, 1980.0, 1976.0, 0.5, 0.09, 0.02) }
+    else if name == "buzz" { m.tone(.Saw, 130.0, 70.0, 0.28, 0.2, 0.0) }
+    else if name == "zap" { m.tone(.Saw, 1500.0, 60.0, 0.35, 0.14, 0.0) }
+    m.all
+}
