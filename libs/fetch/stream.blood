@@ -1,0 +1,51 @@
+/// Reads an answer while it is still arriving, from a server that keeps adding to it.
+namespace fetch
+
+/// One connection, which takes one question at a time; `close` must be called once.
+pub linear struct Stream { priv host: str, priv line: wire.Wire, priv rx: std.bytes.Bytes, priv head: Option<Head> }
+
+/// Connects to the server of `s`, apart from the connection that `s` has.
+pub fn Stream.open(s: Site) -> Stream needs { wire.NativeWire } fails { wire.Fault } {
+    let line = wire.Wire.open(s.host, s.port, s.tls, 10000)?
+    Stream { host: s.address(), line, rx: std.bytes.Bytes.new(), head: .None }
+}
+
+pub fn Stream.close(move s: Stream) needs { wire.NativeWire } {
+    let Stream { line, .. } = move s
+    wire.Wire.close(move line)
+}
+
+/// Asks for `path`, with `headers` and `body` as for `Site.ask`. The answer before must have ended.
+pub fn Stream.ask(mut s: Stream, path: str, headers: str, body: str) needs { wire.NativeWire } fails { wire.Fault } {
+    s.rx.clear()
+    s.head = .None
+    s.line.send(question(s.host, path, headers, body, ""))?
+}
+
+/// The answer's status, or 0 until its first lines are here.
+pub fn Stream.status(s: Stream) -> u64 { if s.head is .Some(h) { h.status } else { 0 } }
+
+/// Appends what arrives of the answer within `timeout_ms` to `into`, and says whether that was the end of it. Fails
+/// when a piece of it is bigger than `limit`. After a fault the connection is of no more use.
+pub fn Stream.more(mut s: Stream, mut into: std.bytes.Bytes, timeout_ms: u64, limit: u64) -> bool needs { wire.NativeWire } fails { wire.Fault } {
+    s.line.read(mut s.rx, timeout_ms)?
+    if s.head.is_none() {
+        let h = read_head(s.rx.view_of())? ?? { if s.rx.len() > 65536 { fail .Failed }; return false }
+        s.rx.consume(h.size)
+        s.head = .Some(h)
+    }
+    let h = s.head.clone() ?? return false
+    if h.length > limit || s.rx.len() > limit + 65536 { fail .Failed }
+    if !h.chunked {
+        if s.rx.len() < h.length { return false }
+        into.push_bytes(s.rx.view_of()[0..h.length])
+        s.rx.consume(h.length)
+        return true
+    }
+    loop {
+        let (from, size) = read_chunk(s.rx.view_of(), 0)? ?? return false
+        if size == 0 { s.rx.consume(from); return true }
+        into.push_bytes(s.rx.view_of()[from..from + size])
+        s.rx.consume(from + size + 2)
+    }
+}

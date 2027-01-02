@@ -1320,3 +1320,26 @@ Run on 29 December 2026 on an M3 Pro, with `tools/try/try.sh DIR new` at 1000x72
 - The Android app, built from the same code, signed in on an emulator with Android's own browser. The front page and `/admin` fit the phone.
 
 Not covered: the real Twitch and Kick, how long erasing takes in a large database, Windows and Linux.
+
+## YouTube live chat as it is written: passed
+
+Run on 2 January 2027 on Linux without an account, against real live streams and against `tools/try/youtube.mjs`, which can stream now too. YouTube's website has its chat sent in an answer that goes on for 10 seconds, and then asks for the next. The server does the same, and asks for messages every 10 to 15 seconds, as before, only for a channel where that doesn't work.
+
+The reader from before and the new one, side by side for a minute on @IShowSpeed, @LofiGirl, @LiveNOWFOX, @KaiCenatLive and @SkyNews:
+
+| | Asking | Streaming |
+|---|---|---|
+| From being written to being passed on, half of the messages within | 6.8 s | 1.5 s |
+| 90% of them within | 12.8 s | 1.9 s |
+| Most messages at once | 40 | 4 |
+| Received | 1.1 MB | 1.1 MB |
+| The reader | 0.1% of a core, 18 MB | 0.7% of a core, 19 MB |
+
+- No message that the old one passed on was missing from the new one, and none came twice.
+- Leaving all five channels, and coming back to some, ended and opened their connections.
+- With the made-up YouTube: the connection cut in the middle of an answer, streaming refused, "too many requests", a web page instead of an answer, and no network for 35 seconds. No message was missing afterwards. After a cut the chat went on at once. After the others it came in batches, and streaming was tried again after a minute.
+- A stream that ended showed as offline after 12 seconds.
+
+Kick needed no change. Of 115 messages in 45 seconds from six live channels, the tenth of a second that its reader collects messages for put 3 together with the one before.
+
+Not covered: a real stream ending, more than five streams at once, a Kick chat in which everybody writes at once, macOS and Windows.

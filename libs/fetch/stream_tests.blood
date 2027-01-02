@@ -1,0 +1,55 @@
+namespace fetch
+
+fn hear_question(c: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(c, mut b, 65536)?
+}
+
+fn say(c: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.send(c, std.bytes.of_str(text))? }
+
+/// Answers in parts, each after the reader has the one before, and then another question with one that isn't in chunks.
+fn serve_parts(listener: std.os.Fd, heard: std.sync.Channel<()>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let c = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move c)
+    hear_question(c)?
+    for part in ["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;x=1\r\none\r\n", "3\r\ntwo\r\n6\r\n th", "ree\r\n0\r\nX-End: yes\r\n\r\n"] { say(c, part)?; let _ = try heard.recv() }
+    hear_question(c)?
+    say(c, "HTTP/1.1 404 No\r\nContent-Length: 4\r\n\r\nnone")?
+}
+
+fn hear_parts(port: u64, heard: std.sync.Channel<()>) -> Vec<str> needs { wire.NativeWire } fails { wire.Fault } {
+    let site = Site.new("127.0.0.1", port, false)
+    defer Site.close(move site)
+    let s = Stream.open(site)?
+    defer Stream.close(move s)
+    let out: Vec<str> = []
+    for path in ["/a", "/b"] {
+        s.ask(path, "", "")?
+        assert s.status() == 0
+        for _ in 0..50u64 {
+            let b = std.bytes.Bytes.new()
+            let over = s.more(mut b, 100, 100)?
+            if b.len() > 0 || over { out.push("${s.status()} ${b.to_str() ?? "?"}${if over { "." } else { "" }}"); let _ = heard.send(()) }
+            if over { break }
+        }
+    }
+    out
+}
+
+test "an answer is read while it arrives, and then another on the same connection" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?.to_u64()
+        let heard = std.sync.Channel.unbounded<()>()
+        scope {
+            let server = fork { serve_parts(listener, heard)? }
+            let seen = try hear_parts(port, heard)
+            heard.close()
+            let served = server.join()
+            assert seen is .Ok(all) && all == ["200 one", "200 two", "200  three.", "404 none."]
+            assert served.is_ok()
+        }
+        heard.release()
+    }
+}

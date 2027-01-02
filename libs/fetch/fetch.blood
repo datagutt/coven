@@ -19,15 +19,12 @@ pub fn Site.close(move s: Site) needs { wire.NativeWire } {
     for w in move line { wire.Wire.close(move w) }
 }
 
+fn Site.address(s: Site) -> str { if s.port == (if s.tls { 443 } else { 80 }) { s.host.clone() } else { "${s.host}:${s.port}" } }
+
 /// Asks for `path`. `headers` are whole lines, each ending in CRLF; a `body` makes it a POST unless
 /// `method` says otherwise. Fails when the answer is bigger than `limit`.
 pub fn Site.ask(mut s: Site, path: str, headers: str, body: str, limit: u64, method: str = "") -> Reply needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
-    let plain: u64 = if s.tls { 443 } else { 80 }
-    let host = if s.port == plain { s.host.clone() } else { "${s.host}:${s.port}" }
-    let verb = if !method.is_empty() { method.clone() } else if body.is_empty() { "GET" } else { "POST" }
-    // Some servers refuse a POST that doesn't say it is empty.
-    let length = if body.is_empty() && verb != "POST" { "" } else { "Content-Length: ${body.len()}\r\n" }
-    let text = "$verb $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: coven\r\n$headers$length\r\n$body"
+    let text = question(s.address(), path, headers, body, method)
     let begun = false
     // A kept connection may have been closed meanwhile; then a new one gets the same question. Any
     // other trouble may mean it was heard, and asking twice could say something twice.
@@ -36,6 +33,13 @@ pub fn Site.ask(mut s: Site, path: str, headers: str, body: str, limit: u64, met
     }
     s.line.push_linear(wire.Wire.open(s.host, s.port, s.tls, 10000)?)
     match (try s.exchange(text, limit, mut begun)) { .Ok(r) => r, .Err(f) => { s.hang_up(); fail f } }
+}
+
+fn question(host: str, path: str, headers: str, body: str, method: str) -> str {
+    let verb = if !method.is_empty() { method.clone() } else if body.is_empty() { "GET" } else { "POST" }
+    // Some servers refuse a POST that doesn't say it is empty.
+    let length = if body.is_empty() && verb != "POST" { "" } else { "Content-Length: ${body.len()}\r\n" }
+    "$verb $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: coven\r\n$headers$length\r\n$body"
 }
 
 /// `begun` becomes true once an answer has started to arrive.
@@ -107,25 +111,31 @@ fn read_body(b: [u8], h: Head) -> Option<std.bytes.Bytes> fails { wire.Fault } {
     let chunks: Vec<(u64, u64)> = []
     let at = h.size
     loop {
-        let from = at
-        let size: u64 = 0
-        while at < b.len && hex(b[at]) is .Some(d) { size = size * 16 + d; at += 1; if size > 1073741824 { fail .Failed } }
-        if at < b.len && at == from { fail .Failed }
-        while at < b.len && b[at] != '\n' { at += 1 }
-        at += 1
-        if size == 0 {
-            // Trailers end with an empty line.
-            let line = at
-            while at < b.len {
-                if b[at] == '\n' { if at - line < 2 { for (x, y) in chunks { out.push_bytes(b[x..y]) }; return .Some(out) }; line = at + 1 }
-                at += 1
-            }
-            return .None
-        }
-        if at + size + 2 > b.len { return .None }
-        chunks.push((at, at + size))
-        at += size + 2
+        let (from, size) = read_chunk(b, at)? ?? return .None
+        if size == 0 { for (x, y) in chunks { out.push_bytes(b[x..y]) }; return .Some(out) }
+        at = from + size
+        chunks.push((from, at))
+        at += 2
     }
+}
+
+/// Where the bytes of the chunk at `at` start and how many they are, or none when more must arrive first. The last
+/// chunk has none, and "starts" where the whole answer ends.
+fn read_chunk(b: [u8], at: u64) -> Option<(u64, u64)> fails { wire.Fault } {
+    let i = at
+    let size: u64 = 0
+    while i < b.len && hex(b[i]) is .Some(d) { size = size * 16 + d; i += 1; if size > 1073741824 { fail .Failed } }
+    if i < b.len && i == at { fail .Failed }
+    while i < b.len && b[i] != '\n' { i += 1 }
+    i += 1
+    if size > 0 { return if i + size + 2 > b.len { .None } else { .Some((i, size)) } }
+    // Trailers end with an empty line.
+    let line = i
+    while i < b.len {
+        if b[i] == '\n' { if i - line < 2 { return .Some((i + 1, 0)) }; line = i + 1 }
+        i += 1
+    }
+    .None
 }
 
 fn hex(b: u8) -> Option<u64> {

@@ -1,5 +1,8 @@
 /// Reads the live chat of YouTube channels without an account: finds the stream a channel shows
-/// now, asks for its messages at the pace YouTube wants, and notices when it is over.
+/// now, has YouTube send its messages as they are written, and notices when it is over.
+///
+/// YouTube's website gets them the same way. When that doesn't work for a channel, we ask for its
+/// messages at the pace YouTube wants, which is every 10 to 15 seconds.
 namespace coven_server
 
 const TUBE_HEADERS: str = "Content-Type: application/json\r\n"
@@ -15,6 +18,16 @@ const TUBE_LAST_NS: u64 = 300000000000
 /// 5. So a gap shorter than this is no loss, and after a longer one we start over.
 const TUBE_LOST_NS: u64 = 90000000000
 const TUBE_LONGEST_WAIT_NS: u64 = 600000000000
+/// What we need of a streamed answer.
+const TUBE_SAID: str = "continuationContents(liveChatContinuation(actions,continuations))"
+/// How long one look at all the streamed answers takes when nothing arrives.
+const FEED_LOOK_MS: u64 = 50
+/// YouTube ends a streamed answer after 10 seconds and wants to be asked again. One that says nothing
+/// for this long is broken.
+const FEED_DEAD_NS: u64 = 20000000000
+/// After streaming didn't work for a channel, we ask for its messages this long: at first, and at most.
+const TUBE_PLAIN_NS: u64 = 60000000000
+const TUBE_PLAIN_LAST_NS: u64 = 3600000000000
 
 /// Hub to reader: a channel somebody wants to add, or with `watch` watches, which YouTube must know first.
 @derive(std.Eq, std.Json) pub struct Look { user: i64, seat: u64, typed: str, watch: bool = false }
@@ -33,6 +46,11 @@ struct Tube {
     wait: u64 = 0
     fails: u64 = 0
     told: Told = .Nothing
+    /// Until when we ask for messages instead of having them streamed, and how long that was the last time.
+    plain_until: u64 = 0
+    plain: u64 = 0
+    /// Whether the connection broke the last time it was streamed.
+    broke: bool = false
     /// What we last complained about, so the log says it once.
     trouble: str = ""
 }
@@ -137,22 +155,139 @@ fn Tube.look(mut t: Tube, mut site: fetch.Site, news: std.sync.Channel<News>) ne
     }
 }
 
+fn Tube.pass_on(t: Tube, what: Vec<Happening>, news: std.sync.Channel<News>) {
+    let heard: Vec<Happened> = [Happened { name: t.name.clone(), what: w.clone() } for w in what]
+    if !heard.is_empty() { tell(news, .Heard { platform: "youtube", heard }) }
+}
+
 /// Asks for new messages. No way to ask for more means that the stream is over or that we came back
 /// too late; looking again tells which.
 fn Tube.poll(mut t: Tube, mut site: fetch.Site, news: std.sync.Channel<News>) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Unread } {
     let h = tube_heard(tube_ask(mut site, "live_chat/get_live_chat", "\"continuation\":${quoted(t.next)}", "")?, now_ms())
-    let heard: Vec<Happened> = [Happened { name: t.name.clone(), what: w.clone() } for w in h.what]
-    if !heard.is_empty() { tell(news, .Heard { platform: "youtube", heard }) }
+    t.pass_on(h.what, news)
     if h.next.is_empty() { t.stumble("the chat of ${t.video} ended", true, news); return }
     t.fails = 0
     t.next = h.next.clone()
     t.due = std.sys.Clock.now() + std.num.clamp<u64>(h.wait_ms, 1000, 60000) * 1000000
 }
 
-/// Runs until `asked` closes. One question at a time, so a closing server never waits for more than one.
+/// Streaming didn't work. Asking does the same more slowly, and knows what to do about every trouble.
+fn Tube.go_plain(mut t: Tube, why: str) needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    t.complain("its chat comes in batches for now, because streaming it didn't work: $why")
+    t.plain = std.num.clamp<u64>(t.plain * 2, TUBE_PLAIN_NS, TUBE_PLAIN_LAST_NS)
+    t.plain_until = std.sys.Clock.now() + spread(t.plain)
+}
+
+/// A connection on which YouTube sends the messages of a channel's stream as they are written.
+linear struct Feed {
+    name: str
+    video: str
+    stream: fetch.Stream
+    /// The start of something that isn't all here yet.
+    rest: std.bytes.Bytes
+    /// Whether an answer is arriving, and whether it said how to go on after it.
+    open: bool
+    goes_on: bool
+    asked: u64
+    heard: u64
+}
+
+fn Feed.close(move f: Feed) needs { wire.NativeWire } {
+    let Feed { stream, .. } = move f
+    fetch.Stream.close(move stream)
+}
+
+fn Feed.ask(mut f: Feed, next: str) needs { wire.NativeWire, std.sys.Clock } fails { wire.Fault } {
+    f.stream.ask("/youtubei/v1/live_chat/get_streaming_live_chat?prettyPrint=false&fields=$TUBE_SAID", TUBE_HEADERS, "{$TUBE_CLIENT,\"continuation\":${quoted(next)}}")?
+    f.rest.clear()
+    f.open = true
+    f.goes_on = false
+    f.asked = std.sys.Clock.now()
+    f.heard = f.asked
+}
+
+/// Passes on what arrives within `wait_ms`; false when nothing did.
+fn Feed.hear(mut f: Feed, mut t: Tube, news: std.sync.Channel<News>, wait_ms: u64) -> bool needs { wire.NativeWire, std.sys.Clock } fails { Unread } {
+    let had = f.rest.len()
+    let over = match (try f.stream.more(mut f.rest, wait_ms, MAX_LIST)) { .Ok(over) => over, .Err(e) => fail Unread { why: e.words() } }
+    let status = f.stream.status()
+    if status != 0 && status != 200 { fail Unread { why: "it answered $status", status } }
+    let came = over || f.rest.len() > had
+    let now = std.sys.Clock.now()
+    if came { f.heard = now } else if now > f.heard + FEED_DEAD_NS { fail Unread { why: wire.Fault.Timeout.words() } }
+    let items = take_items(mut f.rest) ?? fail Unread { why: "its answer wasn't what Coven expects", status }
+    for item in items {
+        let h = match (try std.json.Value.parse(item)) { .Ok(v) => tube_heard(v, now_ms()), .Err(_) => fail Unread { why: "its answer wasn't what Coven expects", status } }
+        t.pass_on(h.what, news)
+        if !h.next.is_empty() { t.next = h.next.clone(); f.goes_on = true }
+    }
+    if over {
+        // The stream is over, or we came back too late. Asking tells which.
+        if !f.goes_on { fail Unread { why: "it didn't say how to go on", status } }
+        f.open = false
+        t.fails = 0
+        t.plain = 0
+        t.broke = false
+        // At once, unless YouTube ended it much sooner than it should.
+        t.due = std.num.max<u64>(now, f.asked + SECOND_NS)
+    }
+    came
+}
+
+fn feed_of(feeds: Vec<Feed>, t: Tube) -> Option<u64> {
+    for i in 0..feeds.len() { if feeds[i].name == t.name && feeds[i].video == t.video { return .Some(i) } }
+    .None
+}
+
+fn drop_feed(mut feeds: Vec<Feed>, i: u64) needs { wire.NativeWire } { if (try feeds.swap_remove(i)) is .Ok(f) { Feed.close(move f) } }
+
+/// Ends those of channels that were left, and of streams that are over.
+fn drop_left(mut feeds: Vec<Feed>, tubes: Vec<Tube>) needs { wire.NativeWire } {
+    let i: u64 = 0
+    while i < feeds.len() { if tubes.any({ t => t.name == feeds[i].name && t.video == feeds[i].video }) { i += 1 } else { drop_feed(mut feeds, i) } }
+}
+
+/// Has YouTube send what is written in the channel's stream from now on.
+fn Tube.stream(mut t: Tube, mut feeds: Vec<Feed>, site: fetch.Site) needs { wire.NativeWire, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    match (try {
+        if feed_of(feeds, t).is_none() {
+            let stream = fetch.Stream.open(site)?
+            feeds.push_linear(Feed { name: t.name.clone(), video: t.video.clone(), stream, rest: std.bytes.Bytes.new(), open: false, goes_on: false, asked: 0, heard: 0 })
+        }
+        if feed_of(feeds, t) is .Some(i) { feeds[i].ask(t.next)? }
+    }) { .Ok(_) => {}, .Err(f) => lose_feed(mut feeds, mut t, Unread { why: f.words() }) }
+}
+
+/// A connection can break, or have grown old since the last answer, so then another one is tried first. That is no use
+/// when YouTube did answer.
+fn lose_feed(mut feeds: Vec<Feed>, mut t: Tube, u: Unread) needs { wire.NativeWire, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if feed_of(feeds, t) is .Some(i) { drop_feed(mut feeds, i) }
+    if t.broke || u.status != 0 { t.go_plain(u.why) }
+    t.broke = true
+}
+
+/// Passes on what the streams bring within a moment; false when nothing came.
+fn hear_feeds(mut feeds: Vec<Feed>, mut tubes: Vec<Tube>, news: std.sync.Channel<News>) -> bool needs { wire.NativeWire, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let each = std.num.max<u64>(FEED_LOOK_MS / std.num.max<u64>(feeds.len(), 1), 1)
+    let any = false
+    for i in 0..tubes.len() {
+        let at = feed_of(feeds, tubes[i]) ?? continue
+        if !feeds[at].open { continue }
+        match (try feeds[at].hear(mut tubes[i], news, each)) { .Ok(came) => any = any || came, .Err(u) => lose_feed(mut feeds, mut tubes[i], u) }
+    }
+    any
+}
+
+/// Runs until `asked` closes.
 pub fn read_youtube(asked: std.sync.Channel<Wanted>, news: std.sync.Channel<News>) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    let site = fetch.Site.new(TUBE_HOST, 443, true)
+    read_tubes(fetch.Site.new(TUBE_HOST, 443, true), asked, news)
+}
+
+/// One question at a time, so a closing server never waits for more than one.
+fn read_tubes(move site: fetch.Site, asked: std.sync.Channel<Wanted>, news: std.sync.Channel<News>) needs { wire.NativeWire, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     defer fetch.Site.close(move site)
+    let feeds = Vec.new_linear<Feed>()
+    defer { for f in move feeds { Feed.close(move f) } }
     let tubes: Vec<Tube> = []
     let looks: Vec<Look> = []
     // After trouble with all of YouTube nothing is asked before this.
@@ -163,16 +298,20 @@ pub fn read_youtube(asked: std.sync.Channel<Wanted>, news: std.sync.Channel<News
         let now = std.sys.Clock.now()
         // Trouble, or this computer slept.
         if now - answered > TUBE_LOST_NS && lose(mut tubes) { tell(news, .Lost { platform: "youtube", name: "", why: "no answers", ago_ms: ((now - answered) / 1000000).to_i64() }) }
+        drop_left(mut feeds, tubes)
+        let streams = false
         let first: u64 = 0
         let soonest = now + TUBE_LONGEST_WAIT_NS
         let wait = TUBE_LONGEST_WAIT_NS
         for i in 0..tubes.len() {
             // Not longer than until we must say that chat is being missed.
             if tubes[i].told is .In { wait = answered + TUBE_LOST_NS + SECOND_NS - now }
-            let at = std.num.max<u64>(quiet_until, if tubes[i].next.is_empty() { tubes[i].check } else { std.num.min<u64>(tubes[i].check, tubes[i].due) })
+            let arrives = if feed_of(feeds, tubes[i]) is .Some(f) { feeds[f].open } else { false }
+            if arrives { streams = true }
+            let at = std.num.max<u64>(quiet_until, if tubes[i].next.is_empty() || arrives { tubes[i].check } else { std.num.min<u64>(tubes[i].check, tubes[i].due) })
             if at < soonest { soonest = at; first = i }
         }
-        match asked.recv_timeout(if !looks.is_empty() || soonest <= now { 0 } else { std.num.min<u64>(wait, soonest - now) }) {
+        match asked.recv_timeout(if !looks.is_empty() || streams || soonest <= now { 0 } else { std.num.min<u64>(wait, soonest - now) }) {
             .Ok(next) => { for l in next.looks { looks.push(l.clone()) }; tubes = follow(tubes, next.names); continue }
             .Err(.Closed) => return
             .Err(_) => {}
@@ -187,7 +326,11 @@ pub fn read_youtube(asked: std.sync.Channel<Wanted>, news: std.sync.Channel<News
             tell(news, .Looked { look: l, name, why })
             continue
         }
-        if soonest > now { continue }
+        if soonest > now {
+            if hear_feeds(mut feeds, mut tubes, news) { answered = std.sys.Clock.now() }
+            continue
+        }
+        if !tubes[first].next.is_empty() && tubes[first].check > now && tubes[first].plain_until <= now { tubes[first].stream(mut feeds, site); continue }
         match (try { if tubes[first].next.is_empty() || tubes[first].check <= now { tubes[first].look(mut site, news)? } else { tubes[first].poll(mut site, news)? } }) {
             .Ok(_) => { answered = std.sys.Clock.now(); pause = 0 }
             .Err(u) => if u.all {

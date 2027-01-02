@@ -129,3 +129,111 @@ test "following keeps what is known of a channel, and losing them starts over" {
     assert [t.name.clone() for t in tubes] == ["@b", "@a", "@c"] && tubes[1].next == "x" && tubes[2].told is .Nothing
     assert lose(mut tubes) && tubes[1].next.is_empty() && tubes[1].told is .Nothing && tubes[0].told is .Off && !lose(mut tubes)
 }
+
+test "a list of answers is taken apart while it arrives" {
+    let rx = std.bytes.Bytes.new()
+    let got: Vec<str> = []
+    let text = "[{\"a\":\"x}\\\"{\\\\\",\"b\":{\"c\":[1]}}\r\n,\r\n{\"e\":\"🙌\"}]"
+    for i in 0..text.len() { rx.push_byte(text.byte(i)); for item in take_items(mut rx) ?? ["?"] { got.push(item.clone()) } }
+    assert got == ["{\"a\":\"x}\\\"{\\\\\",\"b\":{\"c\":[1]}}", "{\"e\":\"🙌\"}"] && rx.is_empty()
+    for odd in ["<!DOCTYPE html>", "{}x", "null"] { rx.clear(); rx.push_str(odd); assert take_items(mut rx).is_none() }
+}
+
+/// One message, and where to go on after it.
+fn tube_says(text: str, next: str) -> str {
+    "{\"continuationContents\":{\"liveChatContinuation\":{\"continuations\":[{\"timedContinuationData\":{\"timeoutMs\":1000,\"continuation\":\"$next\"}}],\"actions\":[{\"addChatItemAction\":{\"item\":{\"liveChatTextMessageRenderer\":{\"message\":{\"runs\":[{\"text\":\"$text\"}]},\"authorName\":{\"simpleText\":\"@ada\"},\"id\":\"$text\",\"timestampUsec\":\"1000000\",\"authorExternalChannelId\":\"UCada\"}}}}]}}}"
+}
+
+/// Waits for a question that has all of `has` in it, and answers with `status` and `text`.
+fn tube_answers(c: std.os.Fd, has: Vec<str>, status: u64, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    // The question ends with its body.
+    while !(b.to_str() ?? "").ends_with("}") { if std.sys.Net.recv_upto(c, mut b, 65536)? == 0 { fail std.sys.io(.BrokenPipe, "${has[0]}: the reader hung up") } }
+    let asked = b.to_str() ?? ""
+    for part in has { if !asked.contains(part) { fail std.sys.io(.Invalid, "expected $part in $asked") } }
+    std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 $status Something\r\nContent-Length: ${text.len()}\r\n\r\n$text"))?
+}
+
+/// Answers what comes before the first messages.
+fn tube_shows(c: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    tube_answers(c, ["/navigation/resolve_url?", "@ada/live"], 200, "{\"endpoint\":{\"watchEndpoint\":{\"videoId\":\"4t4AQ15yj1M\"}}}")?
+    tube_answers(c, ["/next?", "4t4AQ15yj1M"], 200, "{\"contents\":{\"twoColumnWatchNextResults\":{\"conversationBar\":{\"liveChatRenderer\":{\"continuations\":[{\"reloadContinuationData\":{\"continuation\":\"top\"}}]}}}}}")?
+    tube_answers(c, ["/live_chat/get_live_chat?", "\"top\""], 200, "{}")?
+}
+
+/// `text` as a chunk of 4096 bytes.
+fn tube_chunk(text: str) -> str { "1000\r\n$text${" ".repeat(4096 - text.len())}\r\n" }
+
+/// Two streamed answers on one connection. Then it breaks, and the reader comes back with another.
+fn tube_streams(listener: std.os.Fd, heard: std.sync.Channel<()>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let c = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move c)
+    tube_shows(c)?
+    {
+        let s = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move s)
+        let b = std.bytes.Bytes.new()
+        while !(b.to_str() ?? "").ends_with("}") { if std.sys.Net.recv_upto(s, mut b, 65536)? == 0 { return } }
+        std.sys.Net.send(s, std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n${tube_chunk("[${tube_says("first", "a")}")}"))?
+        // Not before the first was passed on.
+        let _ = try heard.recv()
+        std.sys.Net.send(s, std.bytes.of_str("${tube_chunk(",\r\n${tube_says("second", "b")}]")}0\r\n\r\n"))?
+        tube_answers(s, ["/live_chat/get_streaming_live_chat?", "\"b\""], 200, "[${tube_says("third", "c")}]")?
+    }
+    let s = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move s)
+    tube_answers(s, ["/live_chat/get_streaming_live_chat?", "\"c\""], 200, "[${tube_says("fourth", "d")}]")?
+}
+
+/// Refuses to stream, so the reader has to ask.
+fn tube_refuses(listener: std.os.Fd, heard: std.sync.Channel<()>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let c = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move c)
+    tube_shows(c)?
+    let s = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move s)
+    tube_answers(s, ["/live_chat/get_streaming_live_chat?", "\"top\""], 404, "{}")?
+    tube_answers(c, ["/live_chat/get_live_chat?", "\"top\""], 200, tube_says("first", "a"))?
+    tube_answers(c, ["/live_chat/get_live_chat?", "\"a\""], 200, tube_says("second", "b"))?
+}
+
+/// The next `n` messages that the reader passes on. Says on `heard` that there was one.
+fn tube_texts(news: std.sync.Channel<News>, heard: std.sync.Channel<()>, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    while out.len() < n {
+        match news.recv_timeout(10000000000) {
+            .Ok(.Heard { heard: all, .. }) => { for h in all { if h.what is .Said { message, .. } { out.push(message.text.clone()); let _ = heard.send(()) } } }
+            .Ok(_) => {}
+            .Err(_) => break
+        }
+    }
+    out
+}
+
+test "a chat arrives as it is written, and is asked for when YouTube doesn't stream it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wire.NativeWire } {
+        for streams in [true, false] {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+            defer std.sys.Net.close_quiet(move listener)
+            let port = std.sys.Net.local_port(listener)?.to_u64()
+            let asked = std.sync.Channel.unbounded<Wanted>()
+            let news = std.sync.Channel.unbounded<News>()
+            let heard = std.sync.Channel.unbounded<()>()
+            let _ = asked.send(Wanted { names: ["@ada"] })
+            scope {
+                let tube = fork { if streams { tube_streams(listener, heard)? } else { tube_refuses(listener, heard)? } }
+                let reader = fork { read_tubes(fetch.Site.new("127.0.0.1", port, false), asked, news) }
+                let texts = tube_texts(news, heard, if streams { 4 } else { 2 })
+                asked.close()
+                heard.close()
+                reader.join_ok()
+                let served = tube.join()
+                assert texts == (if streams { ["first", "second", "third", "fourth"] } else { ["first", "second"] })
+                assert served.is_ok()
+            }
+            asked.release()
+            news.release()
+            heard.release()
+        }
+    }
+}
